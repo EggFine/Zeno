@@ -309,6 +309,8 @@ test("a host that is never idle still checks for new framework code after a few 
   expect(updateDue({ ...at, running: 3, last: t - 5 * h })).toBe(false);
   expect(updateDue({ ...at, running: 3, last: t - 7 * h })).toBe(true);
   expect(updateDue({ ...at, running: 3, last: t - 7 * h, everyMs: 12 * h })).toBe(false); // the owner set a longer interval
+  expect(updateDue({ ...at, running: 3, last: t - 7 * h, bench: true })).toBe(false); // a benchmark task postpones it
+  expect(updateDue({ ...at, running: 3, last: t - 13 * h, bench: true })).toBe(true); // but not for good
 });
 
 test("selfUpdate defers while tasks run on this host", async () => {
@@ -361,8 +363,14 @@ test("a release's test suite that never exits is stopped at its deadline, childr
   expect(hung.exitCode).not.toBe(0);
   expect(hung.stdout).toContain("started");
   expect(Date.now() - started).toBeLessThan(10_000);
-  const ok = await runWithDeadline([shellBash(), "-c", "echo done"], tmpdir(), 5_000);
-  expect(ok).toEqual({ exitCode: 0, stdout: "done\n", stderr: "", timedOut: false });
+  let pid = 0;
+  const ok = await runWithDeadline([shellBash(), "-c", "echo done"], tmpdir(), 5_000, (p) => { pid = p; });
+  expect(pid).toBeGreaterThan(0); // selfUpdate registers it, so a measurement can pause the suite
+  expect(ok).toEqual({ exitCode: 0, stdout: "done\n", stderr: "", timedOut: false, paused: false });
+  // time while a measurement holds the machine is not the command's: 1 s of its own is not used up while it is held
+  const from = Date.now();
+  const held = await runWithDeadline([shellBash(), "-c", "sleep 3; echo done"], tmpdir(), 1_000, undefined, () => Date.now() - from < 20_000);
+  expect(held).toMatchObject({ exitCode: 0, timedOut: false, paused: true });
 });
 
 test("a release refused only on timeouts is retried after a cooldown", async () => {
