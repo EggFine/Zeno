@@ -76,7 +76,10 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:prs-page");
     await app.waitFor("id:pr-detail-title");
-    await app.waitFor("id:pr-ledger-summary");
+    // Description tab is first & default — shows full untruncated PR description immediately
+    await app.waitFor("id:pr-description-pane");
+    await app.waitFor("id:pr-desc-text");
+    await app.waitFor("id:prs-repo-menu");
     if (process.env.NOOP_SHOT) {
       await app.screenshot(`${process.env.NOOP_SHOT}/prs-dark.png`);
       await app.keyboard.press("mod+shift+l");
@@ -87,14 +90,10 @@ describe("Pull Requests workspace in the app", () => {
     }
 
     // Reviews tab shows internal review & newest-first discussions (reviews + author/other replies)
+    await app.press("id:pr-tab-review");
+    await app.waitFor("id:pr-ledger-summary");
     await app.waitFor("id:pr-discussions");
     await app.waitFor("id:pr-discussion-d-8625-1");
-    await app.waitFor("id:prs-repo-menu");
-
-    // Description tab shows full untruncated PR description
-    await app.press("id:pr-tab-description");
-    await app.waitFor("id:pr-description-pane");
-    await app.waitFor("id:pr-desc-text");
 
     // Details tab holds linked Noop tasks, private reports, and CI; open linked task directly
     await app.press("id:pr-tab-details");

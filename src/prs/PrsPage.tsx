@@ -16,8 +16,9 @@
  *   7. Balanced single-row bottom action bar with numbered shortcuts (`1 / 2 / 3`) that never wraps.
  */
 import type { InputRef, ViewStyle } from "nsh";
-import { cleanup, computed, effect, keymap, List, openUrl, reduceMotion, Scroll, signal, Storage, Text, untracked, View } from "nsh";
-import { Dialog, Input as BaseInput, Menu, Submenu } from "nsh/base";
+import { cleanup, computed, effect, Image, keymap, List, openUrl, reduceMotion, Scroll, signal, Storage, Text, untracked, View } from "nsh";
+import { Dialog, Input as BaseInput, Menu, Submenu, TextView } from "nsh/base";
+import { parseHubMarkdown } from "../state/markdown";
 import { liquidGlassButton } from "../ui/glass";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L } from "../state/i18n";
@@ -159,6 +160,86 @@ function repoPrCount(items: PrItem[], repo: string): number {
   return n;
 }
 
+const AVATAR_TONES = ["#4f6d9a", "#5f7d6e", "#8c6d5a", "#6e6292", "#4c7b8b", "#8a5c72"];
+function avatarFallbackBg(login: string): string {
+  let h = 0;
+  for (let i = 0; i < login.length; i++) h = (h * 31 + login.charCodeAt(i)) >>> 0;
+  return AVATAR_TONES[h % AVATAR_TONES.length];
+}
+
+/** Crisp circular GitHub avatar with deterministic initial monogram fallback underneath. */
+function GithubAvatar(props: { login: string; avatarUrl?: string; size?: number }) {
+  const sz = props.size ?? 28;
+  const cleanLogin = () => props.login.replace(/\[bot\]$/i, "").trim();
+  const uri = () => {
+    if (props.avatarUrl) return props.avatarUrl;
+    const handle = cleanLogin();
+    if (!handle || handle === "unknown" || !/^[\w-]+$/.test(handle)) return "";
+    return `https://github.com/${handle}.png?size=64`;
+  };
+  const initial = () => (cleanLogin()[0] ?? "?").toUpperCase();
+  return (
+    <View
+      style={{
+        width: sz,
+        height: sz,
+        borderRadius: sz / 2,
+        borderCurve: "circular",
+        overflow: "hidden",
+        backgroundColor: avatarFallbackBg(props.login),
+        alignItems: "center",
+        justifyContent: "center",
+        flexShrink: 0,
+        borderWidth: 0.5,
+        borderColor: alpha(colors.text, isDark() ? 0.16 : 0.10),
+      }}
+    >
+      <Text style={{ fontSize: Math.max(9, Math.round(sz * 0.42)), fontWeight: "600", color: "#ffffff" }}>
+        {initial()}
+      </Text>
+      <If when={!!uri()}>
+        <Image
+          src={uri()}
+          accessibilityLabel={props.login}
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            width: sz,
+            height: sz,
+            borderRadius: sz / 2,
+            objectFit: "cover",
+          }}
+        />
+      </If>
+    </View>
+  );
+}
+
+/** Native Markdown renderer using NSH `TextView` (headings, inline code, code blocks, GFM tables, lists, clickable links). */
+function PrMarkdown(props: { text: string; compact?: boolean; testID?: string }) {
+  const fs = () => (props.compact ? 13.5 : 14);
+  const lh = () => (props.compact ? 21 : 22);
+  const doc = () => parseHubMarkdown(props.text, true);
+  return (
+    <View testID={props.testID} style={{ minWidth: 0 }}>
+      <TextView
+        document={doc()}
+        selectable
+        onLinkPress={({ url }) => {
+          if (/^(https?|mailto):/i.test(url)) void openUrl(url).catch(() => {});
+        }}
+        styles={{
+          root: { gap: props.compact ? 7 : 9, fontSize: fs(), lineHeight: lh(), color: colors.text },
+          code: { fontFamily: mono, fontSize: props.compact ? 12.5 : 13, color: colors.text, backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.065) },
+          emphasis: { fontStyle: "normal", fontWeight: "600" },
+          link: { color: colors.accent },
+        }}
+      />
+    </View>
+  );
+}
+
 /** One refined row in the inset-grouped Evidence card (Noob-style calm hierarchy). */
 function EvidenceRow(props: {
   icon: Parameters<typeof Icon>[0]["name"];
@@ -222,7 +303,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const searchOpen = signal(false);
   let searchRef: InputRef | undefined;
   const selectedId = signal<string | null>(props.selectedId ?? null);
-  const detailTab = signal<"review" | "description" | "details">("review");
+  const detailTab = signal<"description" | "review" | "details">("description");
   const ciExpanded = signal(true);
   const roundsExpanded = signal(false);
   const mergeMethod = signal<PrMergeMethod>("squash");
@@ -326,7 +407,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     if (!pr) return;
     if (pr.id !== lastPrId) {
       lastPrId = pr.id;
-      detailTab.set("review");
+      detailTab.set("description");
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
@@ -722,16 +803,33 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               }
             }}
           />
-          <IconButton
-            testID="prs-refresh"
-            icon="refresh"
-            size="sm"
-            label={activeRepo()
-              ? L(`Refresh ${shortRepoName(activeRepo())}`, `刷新 ${shortRepoName(activeRepo())}`)
-              : L("Refresh PRs", "刷新 PR 列表")}
-            disabled={!!snap().refreshing}
-            onPress={() => void b.onRefresh(true, activeRepo() || undefined)}
-          />
+          <If
+            when={!!snap().refreshing}
+            else={
+              <IconButton
+                testID="prs-refresh"
+                icon="refresh"
+                size="sm"
+                label={activeRepo()
+                  ? L(`Refresh ${shortRepoName(activeRepo())}`, `刷新 ${shortRepoName(activeRepo())}`)
+                  : L("Refresh PRs", "刷新 PR 列表")}
+                onPress={() => void b.onRefresh(true, activeRepo() || undefined)}
+              />
+            }
+          >
+            <View
+              testID="prs-refresh"
+              accessibilityLabel={L("Refreshing pull requests…", "正在刷新 PR…")}
+              style={{
+                width: touch ? 36 : 28,
+                height: touch ? 36 : 28,
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              <Spinner size={14} tint={colors.muted} />
+            </View>
+          </If>
         </View>
 
         {/* On-demand search field (auto-focuses when opened) */}
@@ -865,30 +963,36 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
 
     return (
       <View testID="prs-detail" style={{ flex: 1, minWidth: 0, backgroundColor: colors.background }}>
-        <Scroll
-          fadingEdgeLength={{ start: 14, end: 18 }}
-          style={{ flex: 1 }}
-          contentStyle={{
+        {/* Pinned Sticky Top Header: Author/Meta + PR Title + Status + Compact Tabs */}
+        <View
+          testID="pr-sticky-header"
+          style={{
+            borderBottomWidth: 0.5,
+            borderBottomColor: colors.line,
+            backgroundColor: colors.background,
             paddingHorizontal: props.wide ? 24 : 16,
-            paddingTop: props.wide ? 20 : 12,
-            paddingBottom: 24,
-            maxWidth: 780,
-            width: "100%",
-            alignSelf: "center",
-            gap: 16,
+            paddingTop: props.wide ? 18 : 10,
+            paddingBottom: 12,
           }}
         >
-          {/* Mobile back bar */}
-          <If when={!props.wide}>
-            <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Button size="sm" variant="ghost" icon="back" label={L("Pull Requests", "返回列表")} onPress={() => pickPr(null)} />
-              <Button size="sm" variant="ghost" icon="external-link" label="GitHub" onPress={() => void openUrl(pr().url).catch(() => {})} />
-            </View>
-          </If>
+          <View
+            style={{
+              maxWidth: 780,
+              width: "100%",
+              alignSelf: "center",
+              gap: 10,
+            }}
+          >
+            {/* Mobile back bar */}
+            <If when={!props.wide}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+                <Button size="sm" variant="ghost" icon="back" label={L("Pull Requests", "返回列表")} onPress={() => pickPr(null)} />
+                <Button size="sm" variant="ghost" icon="external-link" label="GitHub" onPress={() => void openUrl(pr().url).catch(() => {})} />
+              </View>
+            </If>
 
-          {/* 1. Calm Editorial Header */}
-          <View style={{ gap: 10 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+              <GithubAvatar login={pr().author} avatarUrl={pr().authorAvatar} size={18} />
               <Text style={{ fontSize: 13, fontWeight: "500", color: colors.muted }}>{pr().author}</Text>
               <Text style={{ fontSize: 13, color: colors.faint }}>·</Text>
               <Text style={{ fontSize: 13, color: colors.faint }}>{`${pr().repo} #${pr().number}`}</Text>
@@ -918,18 +1022,19 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               testID="pr-detail-title"
               role="header"
               style={{
-                fontSize: touch ? 22 : 24,
-                lineHeight: touch ? 29 : 32,
+                fontSize: touch ? 20 : 22,
+                lineHeight: touch ? 26 : 29,
                 fontWeight: "700",
-                letterSpacing: -0.45,
+                letterSpacing: -0.4,
                 color: colors.text,
                 userSelect: "text",
+                numberOfLines: 2,
               }}
             >
               {cleanTitle(pr().title)}
             </Text>
 
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 2 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
               <PrVerdictPill pr={pr()} />
               <If when={conflict()}>
                 <Badge label={L("Merge conflict", "存在代码冲突")} variant="warn" pill />
@@ -940,9 +1045,38 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               <If when={pr().labelUnverified}>
                 <Badge label={L("Unverified label", "未验证标签")} variant="warn" pill />
               </If>
-              <Text style={{ fontSize: 13, color: colors.faint }}>{verdictCaption()}</Text>
+              <Text style={{ fontSize: 12.5, color: colors.faint }}>{verdictCaption()}</Text>
+            </View>
+
+            <View style={{ marginTop: 2 }}>
+              <Segmented<"description" | "review" | "details">
+                fill
+                accessibilityLabel={L("PR detail sections", "PR 详情分区")}
+                value={detailTab()}
+                onChange={detailTab.set}
+                options={[
+                  { value: "description", label: L("Overview", "描述"), testID: "pr-tab-description" },
+                  { value: "review", label: L("Reviews", "评审"), count: discussions().length || undefined, testID: "pr-tab-review" },
+                  { value: "details", label: L("Links", "关联"), count: detailLinkCount() || undefined, testID: "pr-tab-details" },
+                ]}
+              />
             </View>
           </View>
+        </View>
+
+        <Scroll
+          fadingEdgeLength={{ start: 10, end: 18 }}
+          style={{ flex: 1 }}
+          contentStyle={{
+            paddingHorizontal: props.wide ? 24 : 16,
+            paddingTop: 16,
+            paddingBottom: 24,
+            maxWidth: 780,
+            width: "100%",
+            alignSelf: "center",
+            gap: 16,
+          }}
+        >
 
           {/* 2. Exception-only Risk Callout (borderless soft tonal fill, silent when clean!) */}
           <If when={hasRisk()}>
@@ -1012,72 +1146,84 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* 3. Dedicated Detail Tabs: Review & Replies / Full Description / Links & CI */}
-          <Segmented<"review" | "description" | "details">
-            fill
-            accessibilityLabel={L("PR detail sections", "PR 详情分区")}
-            value={detailTab()}
-            onChange={detailTab.set}
-            options={[
-              { value: "review", label: L("Reviews", "评审与回复"), count: discussions().length || undefined, testID: "pr-tab-review" },
-              { value: "description", label: L("Description", "PR 描述"), testID: "pr-tab-description" },
-              { value: "details", label: L("Links & CI", "关联与 CI"), count: detailLinkCount() || undefined, testID: "pr-tab-details" },
-            ]}
-          />
-
-          {/* TAB 1: Private Noop Conclusion + Newest-first GitHub Reviews & Replies */}
+          {/* TAB 2: Private Noop Conclusion + Separate Card-per-Reply GitHub Reviews (newest first, with avatars & TextView Markdown) */}
           <If when={detailTab() === "review"}>
-            <View style={{ gap: 18 }}>
-              {/* Private Noop Review Conclusion — calm editorial prose right on the canvas */}
-              <View style={{ gap: 8 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                  <Text style={{ fontSize: 12, fontWeight: "600", color: colors.faint }}>
-                    {L("Noop internal review", "Noop 内部评审结论")}
-                  </Text>
-                  <If when={(pr().ledgerRounds?.length ?? 0) > 1}>
-                    <View
-                      role="button"
-                      onPress={() => roundsExpanded.set(!roundsExpanded())}
-                      focusStyle={focusRing()}
-                      style={{ cursor: "default" }}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: "500", color: colors.muted }}>
-                        {roundsExpanded()
-                          ? L("Hide earlier rounds", "收起历史轮次")
-                          : L(`${pr().ledgerRounds!.length - 1} earlier rounds`, `前 ${pr().ledgerRounds!.length - 1} 轮评审`)}
-                      </Text>
+            <View style={{ gap: 20 }}>
+              {/* Private Noop Review Conclusion — distinct editorial card clearly separated from public GitHub comments */}
+              <View
+                style={{
+                  borderRadius: 12,
+                  borderCurve: "continuous",
+                  overflow: "hidden",
+                  backgroundColor: pr().ledger?.verdict === "approve"
+                    ? tints.up
+                    : pr().ledger?.verdict === "changes_requested"
+                      ? tints.danger
+                      : isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)",
+                  flexDirection: "row",
+                }}
+              >
+                <View
+                  style={{
+                    width: 3,
+                    backgroundColor: pr().ledger?.verdict === "approve"
+                      ? colors.up
+                      : pr().ledger?.verdict === "changes_requested"
+                        ? colors.danger
+                        : colors.muted,
+                  }}
+                />
+                <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 14, paddingVertical: 12, gap: 8 }}>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+                    <Text style={{ fontSize: 12, fontWeight: "600", color: colors.text }}>
+                      {L("Noop internal review", "Noop 内部评审结论")}
+                    </Text>
+                    <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.07) }}>
+                      <Text style={{ fontSize: 10.5, fontWeight: "500", color: colors.muted }}>{L("Private", "仅内部可见")}</Text>
+                    </View>
+                    <If when={(pr().ledgerRounds?.length ?? 0) > 1}>
+                      <View
+                        role="button"
+                        onPress={() => roundsExpanded.set(!roundsExpanded())}
+                        focusStyle={focusRing()}
+                        style={{ marginLeft: "auto", cursor: "default" }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: "500", color: colors.accent }}>
+                          {roundsExpanded()
+                            ? L("Hide earlier", "收起历史轮次")
+                            : L(`${pr().ledgerRounds!.length - 1} earlier`, `前 ${pr().ledgerRounds!.length - 1} 轮`)}
+                        </Text>
+                      </View>
+                    </If>
+                  </View>
+
+                  <If when={pr().ledger} else={
+                    <Text testID="pr-ledger-summary" style={{ fontSize: 13.5, lineHeight: 21, color: colors.muted }}>
+                      {L("No internal Noop review yet. You can ask the reviewer to verify this PR.", "尚无 Noop 内部评审结论，可让 Agent 审查并产出私有分析报告。")}
+                    </Text>
+                  }>
+                    <PrMarkdown testID="pr-ledger-summary" text={cleanProse(pr().ledger!.summary)} compact />
+                  </If>
+
+                  <If when={roundsExpanded() && (pr().ledgerRounds?.length ?? 0) > 1}>
+                    <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 0.5, borderTopColor: colors.line }}>
+                      <Each of={pr().ledgerRounds!.slice(1)} key={(r, i) => `${r.date}-${r.headSha ?? i}`}>
+                        {(r) => (
+                          <View style={{ gap: 2 }}>
+                            <Text style={{ fontSize: 11.5, fontWeight: "500", color: colors.faint }}>
+                              {`${r().date}${r().round ? ` · Round ${r().round}` : ""}`}
+                            </Text>
+                            <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{cleanProse(r().summary)}</Text>
+                          </View>
+                        )}
+                      </Each>
                     </View>
                   </If>
                 </View>
-
-                <If when={pr().ledger} else={
-                  <Text testID="pr-ledger-summary" style={{ fontSize: 14.5, lineHeight: 23, color: colors.muted }}>
-                    {L("No internal Noop review yet. You can ask the reviewer to verify this PR.", "尚无 Noop 内部评审结论，可让 Agent 审查并产出私有分析报告。")}
-                  </Text>
-                }>
-                  <Text testID="pr-ledger-summary" style={{ fontSize: 15, lineHeight: 24, color: colors.text, userSelect: "text" }}>
-                    {cleanProse(pr().ledger!.summary)}
-                  </Text>
-                </If>
-
-                <If when={roundsExpanded() && (pr().ledgerRounds?.length ?? 0) > 1}>
-                  <View style={{ gap: 10, paddingTop: 4 }}>
-                    <Each of={pr().ledgerRounds!.slice(1)} key={(r, i) => `${r.date}-${r.headSha ?? i}`}>
-                      {(r) => (
-                        <View style={{ paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: colors.line, gap: 2 }}>
-                          <Text style={{ fontSize: 12, color: colors.faint }}>
-                            {`${r().date}${r().round ? ` · Round ${r().round}` : ""}`}
-                          </Text>
-                          <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{cleanProse(r().summary)}</Text>
-                        </View>
-                      )}
-                    </Each>
-                  </View>
-                </If>
               </View>
 
-              {/* GitHub Reviews, Comments & Inline Replies — newest first, including author & all participants */}
-              <View testID="pr-discussions" style={{ gap: 10 }}>
+              {/* GitHub Reviews, Comments & Inline Replies — EACH reply in its own separate card, newest first, with GitHub avatar & TextView Markdown */}
+              <View testID="pr-discussions" style={{ gap: 12 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                   <Text style={{ fontSize: 12, fontWeight: "600", color: colors.faint }}>
                     {L("Reviews & replies (newest first)", "评审与讨论回复（最新在前）")}
@@ -1097,37 +1243,62 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     </Text>
                   </If>
                 }>
-                  <View style={{ borderRadius: 14, borderCurve: "continuous", overflow: "hidden", ...cardElevation() }}>
+                  <View style={{ gap: 12 }}>
                     <Each of={discussions()} key={(d) => d.id}>
-                      {(d, idx) => {
+                      {(d) => {
                         const badge = () => discussionBadge(d());
+                        const accent = () =>
+                          d().state === "APPROVED"
+                            ? colors.up
+                            : d().state === "CHANGES_REQUESTED"
+                              ? colors.danger
+                              : null;
+                        const kindLabel = () =>
+                          d().kind === "inline" ? L("Inline comment", "行内评论")
+                            : d().kind === "review" ? L("Review", "评审")
+                              : L("Comment", "评论");
                         return (
                           <View
                             testID={`pr-discussion-${d().id}`}
                             style={{
-                              paddingHorizontal: 16,
-                              paddingVertical: 12,
-                              gap: 6,
-                              borderTopWidth: idx() === 0 ? 0 : 0.5,
-                              borderTopColor: colors.line,
+                              borderRadius: 12,
+                              borderCurve: "continuous",
+                              overflow: "hidden",
+                              flexDirection: "row",
+                              ...cardElevation(),
                             }}
                           >
-                            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
-                              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{d().author}</Text>
-                              <If when={badge()}>
-                                {(bg) => (
-                                  <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bg().bg }}>
-                                    <Text style={{ fontSize: 11, fontWeight: "500", color: bg().fg }}>{bg().label}</Text>
+                            <If when={accent() !== null}>
+                              <View style={{ width: 3, backgroundColor: accent()! }} />
+                            </If>
+                            <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
+                              {/* Distinct author row with circular GitHub avatar, role/verdict pill, and timestamp */}
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                                <GithubAvatar login={d().author} avatarUrl={d().avatarUrl} size={28} />
+                                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                    <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.text }}>{d().author}</Text>
+                                    <If when={badge()}>
+                                      {(bg) => (
+                                        <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bg().bg }}>
+                                          <Text style={{ fontSize: 11, fontWeight: "500", color: bg().fg, fontFamily: d().kind === "inline" ? mono : undefined }}>
+                                            {bg().label}
+                                          </Text>
+                                        </View>
+                                      )}
+                                    </If>
                                   </View>
-                                )}
+                                  <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+                                    {`${kindLabel()} · ${agoPhrase(d().at)}`}
+                                  </Text>
+                                </View>
+                              </View>
+
+                              {/* Markdown-rendered reply body via native TextView */}
+                              <If when={d().body.trim().length > 0}>
+                                <PrMarkdown text={d().body.trim()} compact />
                               </If>
-                              <Text style={{ marginLeft: "auto", fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>
-                                {agoPhrase(d().at)}
-                              </Text>
                             </View>
-                            <Text style={{ fontSize: 13.5, lineHeight: 21, color: colors.text, userSelect: "text" }}>
-                              {d().body.trim()}
-                            </Text>
                           </View>
                         );
                       }}
@@ -1138,7 +1309,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* TAB 2: Full PR Description (untruncated, spacious editorial reading) */}
+          {/* TAB 1: Full PR Description rendered with native TextView Markdown */}
           <If when={detailTab() === "description"}>
             <View testID="pr-description-pane" style={{ gap: 12 }}>
               <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
@@ -1147,21 +1318,18 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 </Text>
               </View>
               <If when={pr().body.trim().length > 0} else={
-                <Text style={{ fontSize: 14, lineHeight: 22, color: colors.muted }}>
-                  {L("No description provided for this pull request.", "该 PR 未填写描述。")}
-                </Text>
+                <If when={!pr().detailFetchedAt} else={
+                  <Text style={{ fontSize: 14, lineHeight: 22, color: colors.muted }}>
+                    {L("No description provided for this pull request.", "该 PR 未填写描述。")}
+                  </Text>
+                }>
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}>
+                    <Spinner size={13} tint={colors.faint} />
+                    <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading description…", "加载描述中…")}</Text>
+                  </View>
+                </If>
               }>
-                <Text
-                  testID="pr-desc-text"
-                  style={{
-                    fontSize: 14.5,
-                    lineHeight: 23,
-                    color: colors.text,
-                    userSelect: "text",
-                  }}
-                >
-                  {pr().body.trim()}
-                </Text>
+                <PrMarkdown testID="pr-desc-text" text={pr().body.trim()} />
               </If>
             </View>
           </If>
@@ -1323,7 +1491,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             {/* Primary action adapts cleanly to PR state */}
             <If when={conflict()} else={
               <If when={staleRc()} else={
-                /* Ready / Normal PR: standalone emerald Liquid Glass Merge button with confident minWidth */
+                /* Merge button: always emerald Liquid Glass green (dimmed only while draft/busy) */
                 <View
                   role="button"
                   testID="pr-merge-btn"
@@ -1341,13 +1509,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     gap: 6,
                     opacity: pr().isDraft || !!busyOp() ? 0.5 : 1,
                     cursor: "default",
-                    ...liquidGlassButton(ready() ? "success" : "secondary", pr().isDraft || !!busyOp()),
+                    ...liquidGlassButton("success", pr().isDraft || !!busyOp()),
                   }}
                 >
                   <If when={busyOp() === "merge"}>
-                    <Spinner size={13} tint={ready() ? colors.prApprovedFg : colors.text} />
+                    <Spinner size={13} tint={colors.prApprovedFg} />
                   </If>
-                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: ready() ? colors.prApprovedFg : colors.text, numberOfLines: 1 }}>
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.prApprovedFg, numberOfLines: 1 }}>
                     {L("Merge", "合并")}
                   </Text>
                 </View>

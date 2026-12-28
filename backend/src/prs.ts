@@ -304,26 +304,25 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
 
 // ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
-/** Tier-1 fast index fields: excludes slow git test-merge `mergeable` (adds ~2.4s + 502 risk on GitHub); mergeable refreshes in background right after list renders. */
+/** Tier-1 ultra-fast index fields: fetches up to 100 open PRs/repo in ~1.5s (~55 KB, 2 points) without heavy body/commits/mergeable. */
 const PR_INDEX_FIELDS = `
-  url number title body isDraft createdAt updatedAt
+  url number state title isDraft createdAt updatedAt
   baseRefName headRefName headRefOid maintainerCanModify
   additions deletions changedFiles
   reviewDecision
-  author { login }
+  author { login avatarUrl(size: 64) }
   headRepository { nameWithOwner }
   repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
   labels(first: 10) { nodes { name } }
   latestOpinionatedReviews(last: 5) { nodes { state submittedAt author { login } } }
-  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
 `;
 
-/** Tier-2 full detail fields: hydrated on-demand when the owner opens a PR (includes fresh `mergeable`). */
+/** Tier-2 full detail fields: hydrated on-demand when the owner opens a PR (includes fresh `state` + `mergeable`). */
 const PR_DETAIL_FIELDS = `
-  body mergeable
-  reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login } } } } }
-  reviews(last: 15) { nodes { state submittedAt body author { login } } }
-  comments(last: 20) { nodes { body createdAt author { login } } }
+  state body mergeable
+  reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
+  reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
+  comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
   commits(last: 1) {
     nodes {
       commit {
@@ -360,7 +359,7 @@ export function buildPrGraphqlQueries(repos: string[], includePersonal = true): 
     }
     chunk.forEach((r, i) => {
       const [owner, name] = r.split("/");
-      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 25, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
+      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
     });
     if (parts.length > 1) queries.push(`query { ${parts.join("\n")} }`);
   });
@@ -453,6 +452,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       id: `rev-${++seq}`,
       kind: "review",
       author: String(r.author?.login ?? "unknown"),
+      ...(r.author?.avatarUrl ? { avatarUrl: String(r.author.avatarUrl) } : {}),
       state,
       body: body.slice(0, 2000),
       at: String(r.submittedAt ?? ""),
@@ -467,6 +467,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       id: `cmt-${++seq}`,
       kind: "comment",
       author: String(c.author?.login ?? "unknown"),
+      ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
       ...(state ? { state } : {}),
       body: body.slice(0, 2000),
       at: String(c.createdAt ?? ""),
@@ -481,6 +482,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
         id: `inl-${++seq}`,
         kind: "inline",
         author: String(c.author?.login ?? "unknown"),
+        ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
         path: c.path ? String(c.path) : undefined,
         body: body.slice(0, 1500),
         at: String(c.createdAt ?? ""),
@@ -671,6 +673,8 @@ export function normalizePrNode(
   const repo = String(node?.repository?.nameWithOwner ?? "").toLowerCase();
   const number = Number(node?.number ?? 0);
   if (!repo || !number) return null;
+  // Never surface already merged or closed PRs (even if GitHub's search index or cache lagged).
+  if (node?.state && String(node.state).toUpperCase() !== "OPEN") return null;
 
   const id = `${repo}#${number}`;
   const body = String(node.body ?? "");
@@ -774,6 +778,7 @@ export function normalizePrNode(
     body: body.slice(0, 16000),
     excerpt: prExcerpt(body),
     author,
+    ...(node.author?.avatarUrl ? { authorAvatar: String(node.author.avatarUrl) } : {}),
     isDraft: Boolean(node.isDraft),
     createdAt: String(node.createdAt ?? ""),
     updatedAt: String(node.updatedAt ?? ""),
@@ -961,7 +966,7 @@ function refreshMergeableInBackground(repos: string[]) {
     const [owner, name] = repo.split("/");
     if (!owner || !name) continue;
     inflightMergeable.add(repo);
-    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 25, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable } } } }`;
+    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable } } } }`;
     void runGraphql(q)
       .then((res) => {
         if (!res.ok) return;
@@ -1014,6 +1019,17 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
     const rl = trackRateLimit(res.data?.rateLimit);
     const detailNode = res.data?.d0?.pullRequest;
     if (!detailNode) return cur;
+
+    // If the PR was merged or closed since the last list sync, evict it immediately.
+    if (detailNode.state && String(detailNode.state).toUpperCase() !== "OPEN") {
+      snapshot = {
+        ...snapshot,
+        items: snapshot.items.filter((x) => x.id !== prId),
+        ...(rl ? { rateLimit: rl } : {}),
+      };
+      notifyPrListeners(true);
+      return null;
+    }
 
     const updated = applyDetailNode(cur, detailNode);
     snapshot = {
@@ -1227,7 +1243,8 @@ export async function ownerMergePr(
     return { ok: false, error };
   }
   if (live.state !== "OPEN") {
-    const error = L(`PR is already ${live.state}.`, `该 PR 当前状态为 ${live.state}，无需合并。`);
+    snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== prId) };
+    const error = L(`PR is already ${live.state}.`, `该 PR 当前状态为 ${live.state}，已从列表移除。`);
     recordOp({ id: opId, prId, kind: "merge", state: "error", message: error });
     return { ok: false, error };
   }

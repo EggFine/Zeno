@@ -468,5 +468,22 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const s3 = await refreshPrSnapshot(cfg, { force: true, repo: "longbridge/gpui-kit" });
     expect(s3.items.map((x) => x.id).sort()).toEqual(["longbridge/gpui-kit#20", "longbridge/nsh#10"]);
     expect(s3.items.find((x) => x.id === "longbridge/gpui-kit#20")!.headSha).toBe("bbbbbbbb11111111");
+
+    // Merged or closed PRs are strictly excluded by normalizePrNode and evicted immediately by hydratePrDetail
+    expect(
+      normalizePrNode(
+        { ...indexNode("longbridge/nsh", 99, "2026-12-28T06:00:00Z", "cccccccc11111111"), state: "MERGED" },
+        { ownerGithub: "huacnlee", involvesMe: false, links: { tasks: new Map(), decisions: new Map() }, readLedger: () => null },
+      ),
+    ).toBeNull();
+    setPrRunners({
+      gh: async () => ({
+        code: 0,
+        out: JSON.stringify({ data: { rateLimit: { remaining: 4988 }, d0: { pullRequest: { ...detailNode, state: "MERGED" } } } }),
+        err: "",
+      }),
+    });
+    expect(await hydratePrDetail(cfg, "longbridge/nsh", 10)).toBeNull();
+    expect(getPrSnapshot().items.some((x) => x.id === "longbridge/nsh#10")).toBe(false);
   });
 });

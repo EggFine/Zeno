@@ -66,6 +66,7 @@ export type PrDiscussionItem = {
   id: string;
   kind: "review" | "comment" | "inline";
   author: string;
+  avatarUrl?: string;
   state?: string;
   path?: string;
   body: string;
@@ -91,6 +92,7 @@ export type PrItem = {
   /** Clean 2–3 line summary stripped of boilerplate markdown. */
   excerpt: string;
   author: string;
+  authorAvatar?: string;
   isDraft: boolean;
   createdAt: string;
   updatedAt: string;
