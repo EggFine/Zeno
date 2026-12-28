@@ -1113,7 +1113,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* Active Agent Task live pill (only when an agent is actively working on this PR) */}
+          {/* Active Agent Task compact single-line pill (no extra dot or secondary metadata) */}
           <If when={!!pr().activeTask}>
             <View
               role="button"
@@ -1123,25 +1123,19 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               style={{
                 flexDirection: "row",
                 alignItems: "center",
-                gap: 10,
+                gap: 8,
                 paddingHorizontal: 14,
-                paddingVertical: 11,
-                borderRadius: 12,
+                paddingVertical: 10,
+                borderRadius: 10,
                 borderCurve: "continuous",
                 backgroundColor: tints.info,
                 cursor: "default",
               }}
             >
-              <Indicator status={pr().activeTask!.state === "active" ? "running" : "queued"} />
-              <View style={{ flex: 1, minWidth: 0 }}>
-                <Text style={{ fontSize: 13.5, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>
-                  {pr().activeTask!.title}
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.muted, numberOfLines: 1 }}>
-                  {pr().activeTask!.step || `${pr().activeTask!.agent} · ${pr().activeTask!.state}`}
-                </Text>
-              </View>
-              <Text style={{ fontSize: 12, fontWeight: "500", color: colors.info }}>{pr().activeTask!.id}</Text>
+              <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>
+                {pr().activeTask!.title}
+              </Text>
+              <Text style={{ fontSize: 12, fontWeight: "500", color: colors.info, fontFamily: mono }}>{pr().activeTask!.id}</Text>
               <Icon name="chevron" size={14} tint={colors.info} />
             </View>
           </If>
