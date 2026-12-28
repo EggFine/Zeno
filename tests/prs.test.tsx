@@ -169,4 +169,29 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:pr-merge-confirm-btn");
     await app.waitUntil(() => !app.shows("id:pr-row-longbridge-nsh-8625"));
   });
+
+  test("iOS PR detail stays strictly within 390pt viewport without horizontal page overflow", async () => {
+    const app = await open("../App.tsx", { network: {}, width: 390, height: 844, platform: "ios" });
+    await app.waitFor("id:try-demo");
+    await app.press("id:try-demo");
+    await app.waitFor("label:Menu");
+    await app.press("label:Menu");
+    await app.waitFor("id:sidebar-prs");
+    await app.press("id:sidebar-prs");
+    await app.waitFor("id:pr-row-longbridge-nsh-8625");
+    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-desc-text");
+
+    const scrollBox = app.layout("id:pr-detail-scroll")!;
+    const paneBox = app.layout("id:pr-description-pane")!;
+    const descBox = app.layout("id:pr-desc-text")!;
+    const headerBox = app.layout("id:pr-sticky-header")!;
+    expect(scrollBox.width).toBeLessThanOrEqual(390);
+    expect(headerBox.width).toBeLessThanOrEqual(390);
+    expect(paneBox.width).toBeLessThanOrEqual(358);
+    expect(descBox.width).toBeLessThanOrEqual(358);
+
+    await app.drag("id:pr-desc-text", { x: -120, y: 0 });
+    expect(app.layout("id:pr-desc-text")!.x).toBe(descBox.x);
+  });
 });

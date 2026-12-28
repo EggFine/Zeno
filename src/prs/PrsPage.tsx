@@ -229,7 +229,7 @@ function PrMarkdown(props: { text: string; compact?: boolean; testID?: string })
   const lh = () => (props.compact ? 21 : 22);
   const doc = () => parseHubMarkdown(props.text, true);
   return (
-    <View testID={props.testID} style={{ minWidth: 0 }}>
+    <View testID={props.testID} style={{ width: "100%", maxWidth: "100%", minWidth: 0 }}>
       <TextView
         document={doc()}
         selectable
@@ -237,7 +237,7 @@ function PrMarkdown(props: { text: string; compact?: boolean; testID?: string })
           if (/^(https?|mailto):/i.test(url)) void openUrl(url).catch(() => {});
         }}
         styles={{
-          root: { gap: props.compact ? 7 : 9, fontSize: fs(), lineHeight: lh(), color: colors.text },
+          root: { width: "100%", minWidth: 0, gap: props.compact ? 7 : 9, fontSize: fs(), lineHeight: lh(), color: colors.text },
           code: { fontFamily: mono, fontSize: props.compact ? 12.5 : 13, color: colors.text, backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.065) },
           emphasis: { fontStyle: "normal", fontWeight: "600" },
           link: { color: colors.accent },
@@ -1483,7 +1483,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     };
 
     return (
-      <View testID="prs-detail" style={{ flex: 1, minWidth: 0, backgroundColor: colors.background }}>
+      <View testID="prs-detail" style={{ flex: 1, minWidth: 0, overflow: "hidden", backgroundColor: colors.background }}>
         {/* Pinned Sticky Top Header: Author/Meta + PR Title + Status + Compact Tabs */}
         <View
           testID="pr-sticky-header"
@@ -1512,13 +1512,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               </View>
             </If>
 
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
               <GithubAvatar login={pr().author} avatarUrl={pr().authorAvatar} size={18} />
-              <Text style={{ fontSize: 13, fontWeight: "500", color: colors.muted }}>{pr().author}</Text>
-              <Text style={{ fontSize: 13, color: colors.faint }}>·</Text>
-              <Text style={{ fontSize: 13, color: colors.faint }}>{`${pr().repo} #${pr().number}`}</Text>
-              <Text style={{ fontSize: 13, color: colors.faint }}>·</Text>
-              <Text style={{ fontSize: 13, color: colors.faint }}>{agoPhrase(pr().updatedAt)}</Text>
+              <Text style={{ fontSize: 13, fontWeight: "500", color: colors.muted, flexShrink: 0 }}>{pr().author}</Text>
+              <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>·</Text>
+              <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{`${pr().repo} #${pr().number}`}</Text>
+              <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>·</Text>
+              <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>{agoPhrase(pr().updatedAt)}</Text>
               <If when={props.wide}>
                 <View style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 2 }}>
                   <If when={zoomed() && filtered().length > 1}>
@@ -1610,18 +1610,23 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         </View>
 
         <Scroll
+          testID="pr-detail-scroll"
           fadingEdgeLength={{ start: 10, end: 28 }}
-          style={{ flex: 1 }}
-          contentStyle={{
-            paddingHorizontal: colPadX(),
-            paddingTop: 16,
-            paddingBottom: 92,
-            maxWidth: colMaxWidth(),
-            width: "100%",
-            alignSelf: "center",
-            gap: 16,
-          }}
+          style={{ flex: 1, minWidth: 0 }}
         >
+          <View
+            style={{
+              width: "100%",
+              maxWidth: colMaxWidth(),
+              alignSelf: "center",
+              minWidth: 0,
+              overflow: "hidden",
+              paddingHorizontal: colPadX(),
+              paddingTop: 16,
+              paddingBottom: 92,
+              gap: 16,
+            }}
+          >
 
           {/* 2. Exception-only Risk Callout (borderless soft tonal fill, silent when clean!) */}
           <If when={hasRisk()}>
@@ -1687,7 +1692,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
 
           {/* TAB 2: Private Noop Conclusion + Separate Card-per-Reply GitHub Reviews (newest first, with avatars & TextView Markdown) */}
           <If when={detailTab() === "review"}>
-            <View style={{ gap: 20 }}>
+            <View style={{ width: "100%", minWidth: 0, gap: 20 }}>
               {/* Private Noop Review Conclusion — calm tonal card, zero AI-style left accent bars */}
               <View
                 style={{
@@ -1829,9 +1834,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
 
           {/* TAB 1: Full PR Description rendered with native TextView Markdown */}
           <If when={detailTab() === "description"}>
-            <View testID="pr-description-pane" style={{ gap: 12 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-                <Text style={{ fontSize: 12, color: colors.faint, fontFamily: mono, numberOfLines: 1 }}>
+            <View testID="pr-description-pane" style={{ width: "100%", minWidth: 0, gap: 12 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, minWidth: 0 }}>
+                <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: colors.faint, fontFamily: mono, numberOfLines: 1 }}>
                   {diffSubtitle()}
                 </Text>
               </View>
@@ -1854,7 +1859,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
 
           {/* TAB 3: Live Embedded Task Conversation (Chat directly with the Agent on this PR) */}
           <If when={detailTab() === "chat"}>
-            <View testID="pr-chat-pane" style={{ gap: 14 }}>
+            <View testID="pr-chat-pane" style={{ width: "100%", minWidth: 0, gap: 14 }}>
               <If when={prTaskList().length > 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
                   <Each of={prTaskList()} key={(t) => t.id}>
@@ -1980,7 +1985,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
 
           {/* TAB 4: Linked Tasks, Private Reports, CI Checks & Timeline */}
           <If when={detailTab() === "details"}>
-            <View testID="pr-details-pane" style={{ gap: 16 }}>
+            <View testID="pr-details-pane" style={{ width: "100%", minWidth: 0, gap: 16 }}>
               <View style={{ gap: 8 }}>
                 <View style={{ borderRadius: 14, borderCurve: "continuous", overflow: "hidden", ...cardElevation() }}>
                   <EvidenceRow
@@ -2109,6 +2114,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               </Text>
             </View>
           </If>
+          </View>
         </Scroll>
 
         {/* Floating Noop Adaptive Liquid Glass Composer (identical feel to Main Chat & TaskDetail) */}
