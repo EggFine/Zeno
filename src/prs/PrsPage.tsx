@@ -1074,7 +1074,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     variant={ready() ? "success" : "secondary"}
                     pill
                     glass
-                    kbd={!touch ? "1" : undefined}
                     label={L("Merge", "合并")}
                     loading={busyOp() === "merge"}
                     disabled={pr().isDraft || !!busyOp()}
@@ -1085,7 +1084,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     variant="secondary"
                     pill
                     glass
-                    kbd={!touch ? "2" : undefined}
                     label={pr().reviewStatus === "approved" ? L("Request changes…", "改为打回…") : L("Approve…", "改为通过…")}
                     disabled={!!busyOp()}
                     onPress={() => openOverride(pr())}
@@ -1095,7 +1093,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     variant="secondary"
                     pill
                     glass
-                    kbd={!touch ? "3" : undefined}
                     label={L("Re-review", "重新审查")}
                     loading={busyOp() === "review"}
                     disabled={!!busyOp()}
@@ -1137,7 +1134,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     variant="primary"
                     pill
                     glass
-                    kbd={!touch ? "1" : undefined}
                     label={L("Push to Approve", "派 Agent 推进通过")}
                     loading={busyOp() === "followup_stale"}
                     disabled={!!busyOp()}
@@ -1148,7 +1144,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     variant="secondary"
                     pill
                     glass
-                    kbd={!touch ? "2" : undefined}
                     label={L("Override…", "改判状态…")}
                     disabled={!!busyOp()}
                     onPress={() => openOverride(pr())}
@@ -1163,7 +1158,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   variant="primary"
                   pill
                   glass
-                  kbd={!touch ? "1" : undefined}
                   label={L("Resolve conflicts", "派 Agent 解决冲突")}
                   loading={busyOp() === "resolve_conflict"}
                   disabled={!!busyOp()}
@@ -1174,7 +1168,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   variant="secondary"
                   pill
                   glass
-                  kbd={!touch ? "2" : undefined}
                   label={L("Resolve & merge", "解冲突并合并")}
                   loading={busyOp() === "resolve_conflict_and_merge"}
                   disabled={!!busyOp()}
@@ -1185,7 +1178,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   variant="secondary"
                   pill
                   glass
-                  kbd={!touch ? "3" : undefined}
                   label={L("Override…", "改判…")}
                   disabled={!!busyOp()}
                   onPress={() => openOverride(pr())}
