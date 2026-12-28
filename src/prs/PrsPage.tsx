@@ -17,9 +17,9 @@
  */
 import type { InputRef, ViewStyle } from "nsh";
 import { cleanup, computed, effect, keymap, List, openUrl, reduceMotion, Scroll, signal, Text, untracked, View } from "nsh";
-import { Dialog, Menu } from "nsh/base";
+import { Dialog, Menu, Submenu } from "nsh/base";
 import { liquidGlassButton } from "../ui/glass";
-import { menuBox, menuEnter, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
+import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L } from "../state/i18n";
 import {
   filterPrs,
@@ -1120,111 +1120,36 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               gap: 8,
             }}
           >
-            {/* Primary action: Liquid Glass SplitButton adapts cleanly to PR state */}
+            {/* Primary action adapts cleanly to PR state */}
             <If when={conflict()} else={
               <If when={staleRc()} else={
-                /* Ready / Normal PR: Merge SplitButton (left = confirm merge, right ∨ = pick merge method) */
+                /* Ready / Normal PR: standalone emerald Liquid Glass Merge button with confident minWidth */
                 <View
+                  role="button"
+                  testID="pr-merge-btn"
+                  accessibilityLabel={L("Merge pull request", "合并 PR")}
+                  onPress={() => !(pr().isDraft || !!busyOp()) && openMergeConfirm(pr())}
+                  activeStyle={{ transform: [{ scale: 0.98 }], opacity: 0.88 }}
+                  focusStyle={focusRing()}
                   style={{
+                    minWidth: 112,
+                    height: touch ? 38 : 34,
+                    paddingHorizontal: 22,
                     flexDirection: "row",
                     alignItems: "center",
-                    height: touch ? 38 : 34,
-                    padding: 2,
-                    overflow: "hidden",
+                    justifyContent: "center",
+                    gap: 6,
                     opacity: pr().isDraft || !!busyOp() ? 0.5 : 1,
+                    cursor: "default",
                     ...liquidGlassButton(ready() ? "success" : "secondary", pr().isDraft || !!busyOp()),
                   }}
                 >
-                  <View
-                    role="button"
-                    testID="pr-merge-btn"
-                    accessibilityLabel={L("Merge pull request", "合并 PR")}
-                    onPress={() => !(pr().isDraft || !!busyOp()) && openMergeConfirm(pr())}
-                    onMouseEnter={() => splitHover.set("left")}
-                    onMouseLeave={() => splitHover.set(null)}
-                    hoverStyle={{ backgroundColor: ready() ? "rgba(255,255,255,0.18)" : alpha(colors.text, isDark() ? 0.10 : 0.06) }}
-                    activeStyle={{ opacity: 0.82 }}
-                    focusStyle={focusRing()}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 6,
-                      height: "100%",
-                      paddingLeft: 14,
-                      paddingRight: pr().allowedMethods.length > 1 ? 11 : 14,
-                      borderRadius: 999,
-                      borderCurve: "circular",
-                      cursor: "default",
-                      transitionProperty: "background-color, opacity",
-                      transitionDuration: 120,
-                    }}
-                  >
-                    <If when={busyOp() === "merge"}>
-                      <Spinner size={13} tint={ready() ? colors.prApprovedFg : colors.text} />
-                    </If>
-                    <Text style={{ fontSize: 13.5, fontWeight: "600", color: ready() ? colors.prApprovedFg : colors.text, numberOfLines: 1 }}>
-                      {L("Merge", "合并")}
-                    </Text>
-                  </View>
-                  <If when={pr().allowedMethods.length > 1}>
-                    <View
-                      style={{
-                        width: 0.5,
-                        height: 15,
-                        backgroundColor: ready() ? "rgba(255,255,255,0.34)" : colors.line,
-                        opacity: splitHover() ? 0 : 1,
-                        transitionProperty: "opacity",
-                        transitionDuration: 120,
-                      }}
-                    />
-                    <Menu
-                      placement="top"
-                      align="end"
-                      offset={8}
-                      margin={8}
-                      popupStyle={menuBox()}
-                      popupStartingStyle={menuEnter("top")}
-                      trigger={
-                        <View
-                          role="button"
-                          testID="pr-merge-method"
-                          accessibilityLabel={L(`Merge method: ${mergeMethod()}`, `合并方式：${mergeMethod()}`)}
-                          onMouseEnter={() => splitHover.set("right")}
-                          onMouseLeave={() => splitHover.set(null)}
-                          hoverStyle={{ backgroundColor: ready() ? "rgba(255,255,255,0.18)" : alpha(colors.text, isDark() ? 0.10 : 0.06) }}
-                          activeStyle={{ opacity: 0.78 }}
-                          focusStyle={focusRing()}
-                          style={{
-                            height: "100%",
-                            paddingLeft: 8,
-                            paddingRight: 10,
-                            borderRadius: 999,
-                            borderCurve: "circular",
-                            alignItems: "center",
-                            justifyContent: "center",
-                            cursor: "default",
-                            transitionProperty: "background-color, opacity",
-                            transitionDuration: 120,
-                          }}
-                        >
-                          <Icon name="chevron-down" size={13} tint={ready() ? colors.prApprovedFg : colors.muted} />
-                        </View>
-                      }
-                    >
-                      <MenuPanel style={{ minWidth: 186 }}>
-                        <Each of={pr().allowedMethods} key={(m) => m}>
-                          {(m) => (
-                            <MenuRow
-                              testID={`pr-method-${m()}`}
-                              label={mergeMethodLabel(m())}
-                              checked={mergeMethod() === m()}
-                              onSelect={() => mergeMethod.set(m())}
-                            />
-                          )}
-                        </Each>
-                      </MenuPanel>
-                    </Menu>
+                  <If when={busyOp() === "merge"}>
+                    <Spinner size={13} tint={ready() ? colors.prApprovedFg : colors.text} />
                   </If>
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: ready() ? colors.prApprovedFg : colors.text, numberOfLines: 1 }}>
+                    {L("Merge", "合并")}
+                  </Text>
                 </View>
               }>
                 {/* Stale Request Changes (>7d): Primary push-to-approve pill */}
@@ -1367,7 +1292,64 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 </View>
               }
             >
-              <MenuPanel style={{ minWidth: 196 }}>
+              <MenuPanel style={{ minWidth: 204 }}>
+                <If when={!conflict() && !staleRc() && pr().allowedMethods.length > 1}>
+                  <Submenu
+                    offset={4}
+                    trigger={
+                      <View
+                        testID="pr-merge-method"
+                        hoverStyle={menuRowHover()}
+                        activeStyle={menuRowHover()}
+                        style={{
+                          minHeight: menuRow.height,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: menuRow.gap,
+                          paddingHorizontal: menuRow.padX,
+                          borderRadius: menuRowCorner,
+                          borderCurve: "continuous",
+                          cursor: "default",
+                        }}
+                      >
+                        <Icon name="git-merge" size={menuRow.icon} tint={colors.muted} />
+                        <Text style={{ flex: 1, minWidth: 0, ...menuRow.label, color: colors.text, numberOfLines: 1 }}>{L("Merge method", "合并方式")}</Text>
+                        <Text style={{ fontSize: 12, color: colors.muted }}>{mergeMethod()}</Text>
+                        <Icon name="chevron" size={12} tint={colors.faint} />
+                      </View>
+                    }
+                    back={
+                      <View
+                        style={{
+                          minHeight: menuRow.height,
+                          flexDirection: "row",
+                          alignItems: "center",
+                          gap: menuRow.gap,
+                          paddingHorizontal: menuRow.padX,
+                          borderRadius: menuRowCorner,
+                          borderCurve: "continuous",
+                        }}
+                      >
+                        <Icon name="back" size={menuRow.icon} tint={colors.muted} />
+                        <Text style={{ ...menuRow.label, color: colors.text }}>{L("Back", "返回")}</Text>
+                      </View>
+                    }
+                  >
+                    <MenuPanel style={{ minWidth: 180 }}>
+                      <Each of={pr().allowedMethods} key={(m) => m}>
+                        {(m) => (
+                          <MenuRow
+                            testID={`pr-method-${m()}`}
+                            label={mergeMethodLabel(m())}
+                            checked={mergeMethod() === m()}
+                            onSelect={() => mergeMethod.set(m())}
+                          />
+                        )}
+                      </Each>
+                    </MenuPanel>
+                  </Submenu>
+                  <MenuSep />
+                </If>
                 <MenuRow
                   testID="pr-edit-title-item"
                   icon="pencil"
