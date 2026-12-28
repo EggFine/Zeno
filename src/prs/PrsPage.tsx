@@ -320,6 +320,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const selectedId = signal<string | null>(props.selectedId ?? null);
   const detailTab = signal<"overview" | "chat" | "details">("overview");
   const descExpanded = signal(false);
+  const descHeight = signal(0);
   const detailZoomed = signal(false);
   const zoomed = () => props.wide && detailZoomed();
   const ciExpanded = signal(true);
@@ -469,6 +470,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       lastPrId = pr.id;
       detailTab.set("overview");
       descExpanded.set(false);
+      descHeight.set(0);
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
@@ -1743,10 +1745,10 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* TAB 1 (GitHub-style Conversation): Collapsible PR Description at top, followed by Noop Internal Review & GitHub Reviews/Replies */}
+          {/* TAB 1 (GitHub-style Conversation): ~1-page collapsible PR Description at top, followed by Internal Review & Reviews */}
           <If when={detailTab() === "overview"}>
             <View testID="pr-overview-pane" style={{ width: "100%", minWidth: 0, gap: 16 }}>
-              {/* Collapsible PR Description card (collapsed by default so reviews sit immediately in view) */}
+              {/* PR Description card: shows ~1 page (~320pt) of real Markdown by default, expandable inline when longer */}
               <View
                 testID="pr-description-pane"
                 style={{
@@ -1759,68 +1761,85 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 }}
               >
                 <View
-                  role="button"
-                  testID="pr-desc-toggle"
-                  accessibilityLabel={descExpanded() ? L("Collapse PR description", "收起 PR 描述") : L("Expand PR description", "展开 PR 描述")}
-                  accessibilityState={{ expanded: descExpanded() }}
-                  onPress={() => descExpanded.set(!descExpanded())}
-                  hoverStyle={{ backgroundColor: colors.glassHover }}
-                  activeStyle={{ backgroundColor: colors.glassPressed }}
-                  focusStyle={focusRing()}
                   style={{
                     flexDirection: "row",
                     alignItems: "center",
                     gap: 8,
                     paddingHorizontal: 14,
-                    paddingVertical: 11,
-                    cursor: "default",
+                    paddingTop: 11,
+                    paddingBottom: 8,
                   }}
                 >
-                  <Text style={{ fontSize: 12.5, fontWeight: "600", color: colors.text, flexShrink: 0 }}>
-                    {L("Description", "PR 描述")}
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: colors.text, flexShrink: 0 }}>
+                    {L("Description", "描述")}
                   </Text>
                   <Text style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: colors.faint, fontFamily: mono, numberOfLines: 1 }}>
                     {diffSubtitle()}
                   </Text>
-                  <Text style={{ fontSize: 12, fontWeight: "500", color: colors.muted, flexShrink: 0 }}>
-                    {descExpanded() ? L("Collapse", "收起") : L("Expand", "展开")}
-                  </Text>
-                  <Icon name={descExpanded() ? "chevron-up" : "chevron-down"} size={13} tint={colors.muted} />
                 </View>
 
-                <If when={!descExpanded() && (pr().excerpt || pr().body.trim())}>
+                <View
+                  style={{
+                    width: "100%",
+                    minWidth: 0,
+                    paddingHorizontal: 14,
+                    paddingBottom: 12,
+                    ...(descExpanded() ? {} : { maxHeight: 320, overflow: "hidden" }),
+                  }}
+                >
                   <View
-                    role="button"
-                    onPress={() => descExpanded.set(true)}
-                    style={{ paddingHorizontal: 14, paddingBottom: 11, cursor: "default" }}
+                    style={{ width: "100%", minWidth: 0, flexShrink: 0 }}
+                    onLayout={({ bounds }) => {
+                      if (bounds.size.height > 0) descHeight.set(Math.round(bounds.size.height));
+                    }}
                   >
-                    <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted, numberOfLines: 2 }}>
-                      {cleanProse(pr().excerpt || pr().body.trim())}
-                    </Text>
-                  </View>
-                </If>
-
-                <If when={descExpanded()}>
-                  <View style={{ paddingHorizontal: 14, paddingVertical: 12, borderTopWidth: 0.5, borderTopColor: colors.line, width: "100%", minWidth: 0 }}>
                     <If when={pr().body.trim().length > 0} else={
                       <If when={!pr().detailFetchedAt} else={
                         <Text style={{ fontSize: 13.5, lineHeight: 21, color: colors.muted }}>
-                          {L("No description provided for this pull request.", "该 PR 未填写描述。")}
+                          {L("No description provided.", "未填写描述。")}
                         </Text>
                       }>
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
                           <Spinner size={13} tint={colors.faint} />
-                          <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading description…", "加载描述中…")}</Text>
+                          <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading…", "加载中…")}</Text>
                         </View>
                       </If>
                     }>
                       <PrMarkdown testID="pr-desc-text" text={pr().body.trim()} />
                     </If>
                   </View>
+                </View>
+
+                <If when={descExpanded() || descHeight() > 324 || pr().body.length > 480 || pr().body.split("\n").length > 10}>
+                  <View
+                    role="button"
+                    testID="pr-desc-toggle"
+                    accessibilityLabel={descExpanded() ? L("Collapse description", "收起描述") : L("Expand description", "展开全文")}
+                    accessibilityState={{ expanded: descExpanded() }}
+                    onPress={() => descExpanded.set(!descExpanded())}
+                    hoverStyle={{ backgroundColor: colors.glassHover }}
+                    activeStyle={{ backgroundColor: colors.glassPressed }}
+                    focusStyle={focusRing()}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 5,
+                      paddingVertical: 8,
+                      borderTopWidth: 0.5,
+                      borderTopColor: colors.line,
+                      cursor: "default",
+                    }}
+                  >
+                    <Text style={{ fontSize: 12, fontWeight: "500", color: colors.muted }}>
+                      {descExpanded() ? L("Show less", "收起") : L("Show more", "展开全文")}
+                    </Text>
+                    <Icon name={descExpanded() ? "chevron-up" : "chevron-down"} size={13} tint={colors.muted} />
+                  </View>
                 </If>
               </View>
 
-              {/* Private Noop Review Conclusion — calm tonal card, zero AI-style left accent bars */}
+              {/* Private Internal Review Conclusion — calm tonal card, zero AI-style left accent bars */}
               <View
                 style={{
                   borderRadius: 12,
@@ -1837,11 +1856,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <Text style={{ fontSize: 12, fontWeight: "600", color: colors.text }}>
-                      {L("Noop internal review", "Noop 内部评审结论")}
+                      {L("Internal review", "内部评审")}
                     </Text>
-                    <View style={{ paddingHorizontal: 6, paddingVertical: 1.5, borderRadius: 999, backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.07) }}>
-                      <Text style={{ fontSize: 10.5, fontWeight: "500", color: colors.muted }}>{L("Private", "仅内部可见")}</Text>
-                    </View>
                     <If when={(pr().ledgerRounds?.length ?? 0) > 1}>
                       <View
                         role="button"
@@ -1851,7 +1867,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                       >
                         <Text style={{ fontSize: 12, fontWeight: "500", color: colors.accent }}>
                           {roundsExpanded()
-                            ? L("Hide earlier", "收起历史轮次")
+                            ? L("Hide earlier", "收起历史")
                             : L(`${pr().ledgerRounds!.length - 1} earlier`, `前 ${pr().ledgerRounds!.length - 1} 轮`)}
                         </Text>
                       </View>
@@ -1860,7 +1876,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
 
                   <If when={pr().ledger} else={
                     <Text testID="pr-ledger-summary" style={{ fontSize: 13.5, lineHeight: 21, color: colors.muted }}>
-                      {L("No internal Noop review yet. You can ask the reviewer to verify this PR.", "尚无 Noop 内部评审结论，可让 Agent 审查并产出私有分析报告。")}
+                      {L("No internal review yet.", "暂无内部评审。")}
                     </Text>
                   }>
                     <PrMarkdown testID="pr-ledger-summary" text={cleanProse(pr().ledger!.summary)} compact />
@@ -1886,7 +1902,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               <View testID="pr-discussions" style={{ gap: 12 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                   <Text style={{ fontSize: 12, fontWeight: "600", color: colors.faint }}>
-                    {L("Reviews & replies (newest first)", "评审与讨论回复（最新在前）")}
+                    {L("Reviews", "评审")}
                   </Text>
                   <If when={!pr().detailFetchedAt && discussions().length === 0}>
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>

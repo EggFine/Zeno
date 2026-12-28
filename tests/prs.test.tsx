@@ -76,10 +76,10 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:prs-page");
     await app.waitFor("id:pr-detail-title");
-    // GitHub-style default Overview tab: PR description collapsed at top, internal review & discussions immediately visible below
+    // GitHub-style default Overview tab: ~1-page Markdown PR description at top with Show more toggle, plus internal review & discussions below
     await app.waitFor("id:pr-description-pane");
+    await app.waitFor("id:pr-desc-text");
     await app.waitFor("id:pr-desc-toggle");
-    expect(app.shows("id:pr-desc-text")).toBe(false);
     await app.waitFor("id:pr-ledger-summary");
     await app.waitFor("id:pr-discussions");
     await app.waitFor("id:pr-discussion-d-8625-1");
@@ -88,11 +88,11 @@ describe("Pull Requests workspace in the app", () => {
     expect(app.shows("id:pr-edit-title-btn")).toBe(false);
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
 
-    // Expand PR description inline and collapse back
+    // Expand full PR description inline and collapse back to ~1-page cap
     await app.press("id:pr-desc-toggle");
-    await app.waitFor("id:pr-desc-text");
+    await app.waitFor("text:Show less");
     await app.press("id:pr-desc-toggle");
-    await app.waitUntil(() => !app.shows("id:pr-desc-text"));
+    await app.waitFor("text:Show more");
 
     // Zoom right detail pane hides PR list for wider reading while keeping zoom button at the exact same screen coordinates
     await app.waitFor("id:pr-detail-zoom");
@@ -188,8 +188,6 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
     await app.press("id:pr-row-longbridge-nsh-8625");
-    await app.waitFor("id:pr-desc-toggle");
-    await app.press("id:pr-desc-toggle");
     await app.waitFor("id:pr-desc-text");
 
     const scrollBox = app.layout("id:pr-detail-scroll")!;
