@@ -468,18 +468,17 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     const conflict = () => pr().mergeable === "CONFLICTING";
     const statusIcon = (): { fg: string; icon: Parameters<typeof Icon>[0]["name"]; weight: number } => {
       const p = pr();
-      if (p.isDraft) return { fg: colors.faint, icon: "git-pr-draft", weight: 1.85 };
-      if (conflict()) return { fg: colors.warn, icon: "alert-triangle", weight: 1.9 };
-      if (p.reviewStatus === "approved") return { fg: colors.up, icon: "check-circle", weight: 1.95 };
-      if (p.reviewStatus === "changes_requested") return { fg: colors.danger, icon: "x-circle", weight: 1.95 };
-      if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 1.9 };
-      if (p.activeTask) return { fg: colors.info, icon: "git-pr", weight: 1.9 };
-      return { fg: colors.muted, icon: "git-pr", weight: 1.85 };
+      if (p.isDraft) return { fg: colors.faint, icon: "git-pr-draft", weight: 2.2 };
+      if (p.reviewStatus === "approved") return { fg: colors.up, icon: "check-circle", weight: 2.5 };
+      if (p.reviewStatus === "changes_requested") return { fg: colors.danger, icon: "x-circle", weight: 2.5 };
+      if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 2.35 };
+      if (p.activeTask) return { fg: colors.info, icon: "git-pr", weight: 2.3 };
+      return { fg: colors.muted, icon: "git-pr", weight: 2.2 };
     };
     const rowBg = (): ViewStyle =>
       isSel()
         ? {
-            backgroundColor: isDark() ? alpha(colors.text, 0.08) : colors.inset,
+            backgroundColor: alpha(colors.text, isDark() ? 0.10 : 0.065),
           }
         : {};
     return (
@@ -489,8 +488,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         accessibilityLabel={`${pr().repo}#${pr().number} ${cleanTitle(pr().title)}`}
         accessibilityState={{ selected: isSel() }}
         onPress={() => pickPr(pr().id)}
-        hoverStyle={isSel() ? undefined : { backgroundColor: colors.glassHover }}
-        activeStyle={{ backgroundColor: colors.glassPressed }}
+        hoverStyle={isSel() ? undefined : { backgroundColor: alpha(colors.text, isDark() ? 0.045 : 0.03) }}
+        activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085) }}
         focusStyle={focusRing()}
         style={{
           flexDirection: "row",
@@ -508,9 +507,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           ...rowBg(),
         }}
       >
-        {/* Crisp 16px hollow-ring status icon (CircleCheck / CircleX / AlertTriangle / Clock / GitPR) */}
-        <View style={{ marginTop: 2, flexShrink: 0 }}>
-          <Icon name={statusIcon().icon} size={16} weight={statusIcon().weight} tint={statusIcon().fg} />
+        {/* Crisp 17px bold hollow-ring status icon (CircleCheck / CircleX / Clock / GitPR) */}
+        <View style={{ marginTop: 1, flexShrink: 0 }}>
+          <Icon name={statusIcon().icon} size={17} weight={statusIcon().weight} tint={statusIcon().fg} />
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
           <Text
@@ -541,6 +540,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </Text>
             <If when={!!pr().activeTask}>
               <Indicator status="running" />
+            </If>
+            <If when={conflict()}>
+              <Icon name="git-branch" size={13} tint={colors.warn} />
             </If>
             <If when={pr().risks.perfRegression}>
               <Icon name="gauge" size={13} tint={colors.danger} />
@@ -1060,10 +1062,10 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 <Each of={pr().story!} key={(s, i) => `${s.at}-${s.taskId ?? i}`}>
                   {(s) => (
                     <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-                      <Text style={{ width: 46, fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"], marginTop: 1 }}>
+                      <Text style={{ width: 50, fontSize: 12, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
                         {s().at.length > 10 ? agoShort(s().at) : s().at}
                       </Text>
-                      <View style={{ width: 6, height: 6, borderRadius: 3, borderWidth: 1.5, borderColor: s().kind === "override" ? colors.warn : colors.faint, marginTop: 7 }} />
+                      <View style={{ width: 6, height: 6, borderRadius: 3, borderWidth: 1.5, borderColor: s().kind === "override" ? colors.warn : colors.faint, marginTop: 7, flexShrink: 0 }} />
                       <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 20, color: colors.muted }}>
                         {cleanProse(s().text)}
                       </Text>
