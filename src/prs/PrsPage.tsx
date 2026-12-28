@@ -70,10 +70,10 @@ export type PrsHubBridge = {
   onLoadPrs?: () => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
   onSendToTask?: (taskId: string, text: string) => Promise<void>;
-  mergingPrs?: () => Record<string, { at: number; opId?: string }>;
-  mergeSettled?: () => { prId: string; ok: boolean; message: string; at: number } | null;
-  onMarkPrMerging?: (prId: string, opId?: string) => void;
-  onClearPrMerging?: (prId: string) => void;
+  pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
+  prOpSettled?: () => { prId: string; kind: "merge" | "override"; ok: boolean; message: string; at: number } | null;
+  onMarkPrOpPending?: (prId: string, kind: "merge" | "override", opId?: string) => void;
+  onClearPrOpPending?: (prId: string) => void;
   onPatchPrOptimistic?: (prId: string, patch: Partial<PrItem>) => void;
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
@@ -532,10 +532,10 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     editTitleOpen.set(true);
   }
 
-  // Surface real GitHub merge completion/failure toasts strictly when the server confirms it
+  // Surface real GitHub merge / override completion & failure toasts strictly when the server confirms it
   let lastSettledAt = 0;
   effect(() => {
-    const s = b.mergeSettled?.();
+    const s = b.prOpSettled?.();
     if (!s || s.at <= lastSettledAt) return;
     lastSettledAt = s.at;
     b.onToast?.(s.message);
@@ -544,19 +544,24 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     }
   });
 
-  const isPrMerging = (prId: string) =>
-    Boolean(b.mergingPrs?.()?.[prId])
-    || (snap().ops ?? []).some((o) => o.prId === prId && o.kind === "merge" && o.state === "running");
+  const pendingKindOf = (prId: string): "merge" | "override" | null => {
+    const local = b.pendingPrOps?.()?.[prId]?.kind;
+    if (local) return local;
+    const op = (snap().ops ?? []).find((o) => o.prId === prId && (o.kind === "merge" || o.kind === "override") && o.state === "running");
+    return op?.kind === "merge" ? "merge" : op?.kind === "override" ? "override" : null;
+  };
+  const isPrMerging = (prId: string) => pendingKindOf(prId) === "merge";
+  const isPrOverriding = (prId: string) => pendingKindOf(prId) === "override";
 
   // ---- Actions
   async function runMerge(pr: PrItem, opts?: { subject?: string; body?: string }) {
-    if (isPrMerging(pr.id)) return;
+    if (pendingKindOf(pr.id)) return;
     feedback.set(null);
     const subject = opts?.subject?.trim();
     const method = mergeMethod();
     // 0ms non-blocking dialog close + explicit "Merging…" indicator on this PR (never prematurely removes or fakes success)
     mergeConfirmOpen.set(false);
-    b.onMarkPrMerging?.(pr.id);
+    b.onMarkPrOpPending?.(pr.id, "merge");
     try {
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
@@ -567,21 +572,21 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         ...(opts?.body !== undefined ? { body: opts.body } : {}),
       });
       if (!r.ok) {
-        b.onClearPrMerging?.(pr.id);
+        b.onClearPrOpPending?.(pr.id);
         const err = String(r.data.error ?? L("Merge failed.", "合并失败。"));
         feedback.set({ tone: "danger", text: err });
         b.onToast?.(err);
       } else if (r.data.queued) {
         const opId = typeof r.data.opId === "string" ? r.data.opId : undefined;
-        b.onMarkPrMerging?.(pr.id, opId);
+        b.onMarkPrOpPending?.(pr.id, "merge", opId);
       } else {
         // Direct / Demo mode: GitHub/demo already merged synchronously; pull authoritative snapshot and notify real success.
         await b.onLoadPrs?.();
-        b.onClearPrMerging?.(pr.id);
+        b.onClearPrOpPending?.(pr.id);
         b.onToast?.(String(r.data.message ?? L(`Merged ${shortRepoName(pr.repo)}#${pr.number}`, `已合并 ${shortRepoName(pr.repo)}#${pr.number}`)));
       }
     } catch (e) {
-      b.onClearPrMerging?.(pr.id);
+      b.onClearPrOpPending?.(pr.id);
       const err = e instanceof Error ? e.message : L("Merge failed.", "合并失败。");
       feedback.set({ tone: "danger", text: err });
       b.onToast?.(err);
@@ -691,25 +696,35 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   }
 
   async function submitOverride(pr: PrItem) {
-    if (busyOp()) return;
-    busyOp.set("override");
+    if (pendingKindOf(pr.id)) return;
     feedback.set(null);
     const status = untracked(overrideTarget);
     const reason = untracked(overrideReason).trim();
     const dispatchFix = status === "changes_requested" && untracked(overrideDispatch);
+    // 0ms non-blocking close + honest "Updating…" state until GitHub confirms (never fakes removal then snaps back)
     overrideOpen.set(false);
+    overrideReason.set("");
+    b.onMarkPrOpPending?.(pr.id, "override");
     try {
       const r = await b.api("POST", "/api/prs/override", { repo: pr.repo, number: pr.number, status, reason, dispatchFix });
       if (!r.ok) {
-        feedback.set({ tone: "danger", text: String(r.data.error ?? L("Update failed.", "改判失败。")) });
+        b.onClearPrOpPending?.(pr.id);
+        const err = String(r.data.error ?? L("Update failed.", "改判失败。"));
+        feedback.set({ tone: "danger", text: err });
+        b.onToast?.(err);
+      } else if (r.data.queued) {
+        const opId = typeof r.data.opId === "string" ? r.data.opId : undefined;
+        b.onMarkPrOpPending?.(pr.id, "override", opId);
       } else {
-        b.onPatchPrOptimistic?.(pr.id, { reviewStatus: status, reviewSource: "owner", reviewStale: false, staleRcDays: 0 });
-        const msg = String(r.data.message ?? L("Review state updated.", "评审状态已更新。"));
-        b.onToast?.(msg);
+        await b.onLoadPrs?.();
+        b.onClearPrOpPending?.(pr.id);
+        b.onToast?.(String(r.data.message ?? L("Review state updated.", "评审状态已更新。")));
       }
-    } finally {
-      overrideReason.set("");
-      busyOp.set(null);
+    } catch (e) {
+      b.onClearPrOpPending?.(pr.id);
+      const err = e instanceof Error ? e.message : L("Update failed.", "改判失败。");
+      feedback.set({ tone: "danger", text: err });
+      b.onToast?.(err);
     }
   }
 
@@ -776,7 +791,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const prRow = (pr: () => PrItem) => {
     const isSel = () => props.wide && current()?.id === pr().id;
     const conflict = () => pr().mergeable === "CONFLICTING";
-    const merging = () => isPrMerging(pr().id);
+    const pendingOp = () => pendingKindOf(pr().id);
+    const merging = () => pendingOp() === "merge";
+    const overriding = () => pendingOp() === "override";
     const statusIcon = (): { fg: string; icon: Parameters<typeof Icon>[0]["name"]; weight: number } => {
       const p = pr();
       // Distinct scannable semantics: Approved = green, Open = blue, RC = red, Needs call = amber, Draft = grey.
@@ -812,17 +829,17 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           marginVertical: 2,
           borderRadius: 10,
           borderCurve: "continuous",
-          opacity: merging() ? 0.72 : 1,
+          opacity: pendingOp() ? 0.72 : 1,
           cursor: "default",
           transitionProperty: "background-color, opacity",
           transitionDuration: reduceMotion() ? 0 : duration.quick,
           ...rowBg(),
         }}
       >
-        {/* Crisp 14px bold hollow-ring status icon, or live green spinner while merging on GitHub */}
+        {/* Crisp 14px bold hollow-ring status icon, or live spinner while merging / updating review on GitHub */}
         <View style={{ marginTop: 2.5, flexShrink: 0 }}>
-          <If when={merging()} else={<Icon name={statusIcon().icon} size={14} weight={statusIcon().weight} tint={statusIcon().fg} />}>
-            <Spinner size={14} tint={colors.up} />
+          <If when={!!pendingOp()} else={<Icon name={statusIcon().icon} size={14} weight={statusIcon().weight} tint={statusIcon().fg} />}>
+            <Spinner size={14} tint={merging() ? colors.up : colors.warn} />
           </If>
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
@@ -853,14 +870,19 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             >
               {`#${pr().number} · ${pr().author} · ${agoShort(pr().updatedAt)}`}
             </Text>
-            <If when={merging() || pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr())}>
+            <If when={!!pendingOp() || pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr())}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 15, flexShrink: 0 }}>
                 <If when={merging()}>
                   <Text testID={`pr-row-merging-${pr().number}`} style={{ fontSize: 11, fontWeight: "600", color: colors.up }}>
                     {L("Merging…", "合并中…")}
                   </Text>
                 </If>
-                <If when={!merging() && pr().activeTask?.state === "active"}>
+                <If when={overriding()}>
+                  <Text testID={`pr-row-overriding-${pr().number}`} style={{ fontSize: 11, fontWeight: "600", color: colors.warn }}>
+                    {L("Updating…", "更新中…")}
+                  </Text>
+                </If>
+                <If when={!pendingOp() && pr().activeTask?.state === "active"}>
                   <Spinner size={11} tint={colors.info} />
                 </If>
                 <If when={conflict()}>
@@ -1117,6 +1139,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     const staleRc = () => isStaleRc(pr());
     const hasRisk = () => hasPrRisk(pr());
     const merging = () => isPrMerging(pr().id);
+    const overriding = () => isPrOverriding(pr().id);
+    const pending = () => merging() || overriding();
     const runningOp = () => (snap().ops ?? []).find((o) => o.prId === pr().id && o.state === "running");
     const lastOp = () => (snap().ops ?? []).find((o) => o.prId === pr().id);
     const ci = () => pr().ci;
@@ -2209,24 +2233,26 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           </If>
 
           {/* Live feedback banner */}
-          <If when={merging() || feedback() || runningOp() || (lastOp()?.state === "error")}>
+          <If when={pending() || feedback() || runningOp() || (lastOp()?.state === "error")}>
             <View
               style={{
                 paddingHorizontal: 14,
                 paddingVertical: 10,
                 borderRadius: 10,
                 borderCurve: "continuous",
-                backgroundColor: !merging() && (feedback()?.tone === "danger" || lastOp()?.state === "error") ? tints.danger : feedback()?.tone === "success" ? tints.up : tints.info,
+                backgroundColor: !pending() && (feedback()?.tone === "danger" || lastOp()?.state === "error") ? tints.danger : feedback()?.tone === "success" ? tints.up : tints.info,
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 8,
               }}
             >
-              <If when={merging() || !!runningOp()}><Spinner size={13} tint={merging() ? colors.up : colors.info} /></If>
-              <Text style={{ flex: 1, fontSize: 13, color: !merging() && (feedback()?.tone === "danger" || lastOp()?.state === "error") ? colors.danger : feedback()?.tone === "success" ? colors.up : colors.text }}>
+              <If when={pending() || !!runningOp()}><Spinner size={13} tint={merging() ? colors.up : overriding() ? colors.warn : colors.info} /></If>
+              <Text style={{ flex: 1, fontSize: 13, color: !pending() && (feedback()?.tone === "danger" || lastOp()?.state === "error") ? colors.danger : feedback()?.tone === "success" ? colors.up : colors.text }}>
                 {merging()
                   ? (runningOp()?.message ?? L("Merging on GitHub…", "正在向 GitHub 提交合并…"))
-                  : (runningOp()?.message ?? feedback()?.text ?? lastOp()?.message ?? "")}
+                  : overriding()
+                    ? (runningOp()?.message ?? L("Updating review state on GitHub…", "正在向 GitHub 更新评审状态…"))
+                    : (runningOp()?.message ?? feedback()?.text ?? lastOp()?.message ?? "")}
               </Text>
             </View>
           </If>

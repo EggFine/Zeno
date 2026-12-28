@@ -170,7 +170,7 @@ export function startCloudBridge(cfg: Cfg) {
     } else if (it.type === "pr_merge") {
       // Advance cursor and run concurrently so a slow chat turn or repo refresh never delays an owner's PR merge.
       after = it.seq; saveCursor();
-      void ownerMergePr(loadConfig(), it, { onNotice: (text) => appendEvent({ from: "hub", kind: "notice", text }) })
+      void ownerMergePr(loadConfig(), it)
         .catch((e) => console.error(`pr merge: ${e}`))
         .finally(async () => { await pushPrs(true); await pushStatus(true); });
       return;
