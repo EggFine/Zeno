@@ -234,6 +234,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const roundsExpanded = signal(false);
   const mergeMethod = signal<PrMergeMethod>("squash");
   const busyOp = signal<string | null>(null);
+  const splitHover = signal<"left" | "right" | null>(null);
   const feedback = signal<{ tone: "info" | "success" | "danger"; text: string } | null>(null);
 
   // Dialog states
@@ -1128,6 +1129,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     flexDirection: "row",
                     alignItems: "center",
                     height: touch ? 38 : 34,
+                    padding: 2,
                     overflow: "hidden",
                     opacity: pr().isDraft || !!busyOp() ? 0.5 : 1,
                     ...liquidGlassButton(ready() ? "success" : "secondary", pr().isDraft || !!busyOp()),
@@ -1138,6 +1140,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     testID="pr-merge-btn"
                     accessibilityLabel={L("Merge pull request", "合并 PR")}
                     onPress={() => !(pr().isDraft || !!busyOp()) && openMergeConfirm(pr())}
+                    onMouseEnter={() => splitHover.set("left")}
+                    onMouseLeave={() => splitHover.set(null)}
+                    hoverStyle={{ backgroundColor: ready() ? "rgba(255,255,255,0.18)" : alpha(colors.text, isDark() ? 0.10 : 0.06) }}
                     activeStyle={{ opacity: 0.82 }}
                     focusStyle={focusRing()}
                     style={{
@@ -1145,9 +1150,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                       alignItems: "center",
                       gap: 6,
                       height: "100%",
-                      paddingLeft: 16,
-                      paddingRight: pr().allowedMethods.length > 1 ? 12 : 16,
+                      paddingLeft: 14,
+                      paddingRight: pr().allowedMethods.length > 1 ? 11 : 14,
+                      borderRadius: 999,
+                      borderCurve: "circular",
                       cursor: "default",
+                      transitionProperty: "background-color, opacity",
+                      transitionDuration: 120,
                     }}
                   >
                     <If when={busyOp() === "merge"}>
@@ -1158,7 +1167,16 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     </Text>
                   </View>
                   <If when={pr().allowedMethods.length > 1}>
-                    <View style={{ width: 0.5, height: 16, backgroundColor: ready() ? "rgba(255,255,255,0.32)" : colors.line }} />
+                    <View
+                      style={{
+                        width: 0.5,
+                        height: 15,
+                        backgroundColor: ready() ? "rgba(255,255,255,0.34)" : colors.line,
+                        opacity: splitHover() ? 0 : 1,
+                        transitionProperty: "opacity",
+                        transitionDuration: 120,
+                      }}
+                    />
                     <Menu
                       placement="top"
                       align="end"
@@ -1171,15 +1189,22 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                           role="button"
                           testID="pr-merge-method"
                           accessibilityLabel={L(`Merge method: ${mergeMethod()}`, `合并方式：${mergeMethod()}`)}
+                          onMouseEnter={() => splitHover.set("right")}
+                          onMouseLeave={() => splitHover.set(null)}
+                          hoverStyle={{ backgroundColor: ready() ? "rgba(255,255,255,0.18)" : alpha(colors.text, isDark() ? 0.10 : 0.06) }}
                           activeStyle={{ opacity: 0.78 }}
                           focusStyle={focusRing()}
                           style={{
                             height: "100%",
-                            paddingLeft: 9,
-                            paddingRight: 11,
+                            paddingLeft: 8,
+                            paddingRight: 10,
+                            borderRadius: 999,
+                            borderCurve: "circular",
                             alignItems: "center",
                             justifyContent: "center",
                             cursor: "default",
+                            transitionProperty: "background-color, opacity",
+                            transitionDuration: 120,
                           }}
                         >
                           <Icon name="chevron-down" size={13} tint={ready() ? colors.prApprovedFg : colors.muted} />
@@ -1221,6 +1246,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   flexDirection: "row",
                   alignItems: "center",
                   height: touch ? 38 : 34,
+                  padding: 2,
                   overflow: "hidden",
                   opacity: !!busyOp() ? 0.5 : 1,
                   ...liquidGlassButton("primary", !!busyOp()),
@@ -1231,6 +1257,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   testID="pr-resolve-conflict-btn"
                   accessibilityLabel={L("Resolve conflicts", "派 Agent 解决冲突")}
                   onPress={() => !busyOp() && void runAction(pr(), "resolve_conflict")}
+                  onMouseEnter={() => splitHover.set("left")}
+                  onMouseLeave={() => splitHover.set(null)}
+                  hoverStyle={{ backgroundColor: isDark() ? "rgba(0,0,0,0.10)" : "rgba(255,255,255,0.14)" }}
                   activeStyle={{ opacity: 0.82 }}
                   focusStyle={focusRing()}
                   style={{
@@ -1238,9 +1267,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     alignItems: "center",
                     gap: 6,
                     height: "100%",
-                    paddingLeft: 16,
-                    paddingRight: 12,
+                    paddingLeft: 14,
+                    paddingRight: 11,
+                    borderRadius: 999,
+                    borderCurve: "circular",
                     cursor: "default",
+                    transitionProperty: "background-color, opacity",
+                    transitionDuration: 120,
                   }}
                 >
                   <If when={busyOp() === "resolve_conflict" || busyOp() === "resolve_conflict_and_merge"}>
@@ -1250,7 +1283,16 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     {L("Resolve conflicts", "派 Agent 解决冲突")}
                   </Text>
                 </View>
-                <View style={{ width: 0.5, height: 16, backgroundColor: isDark() ? "rgba(13,17,23,0.22)" : "rgba(255,255,255,0.28)" }} />
+                <View
+                  style={{
+                    width: 0.5,
+                    height: 15,
+                    backgroundColor: isDark() ? "rgba(13,17,23,0.22)" : "rgba(255,255,255,0.28)",
+                    opacity: splitHover() ? 0 : 1,
+                    transitionProperty: "opacity",
+                    transitionDuration: 120,
+                  }}
+                />
                 <Menu
                   placement="top"
                   align="end"
@@ -1263,9 +1305,23 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                       role="button"
                       testID="pr-conflict-more"
                       accessibilityLabel={L("More conflict actions", "更多解冲突选项")}
+                      onMouseEnter={() => splitHover.set("right")}
+                      onMouseLeave={() => splitHover.set(null)}
+                      hoverStyle={{ backgroundColor: isDark() ? "rgba(0,0,0,0.10)" : "rgba(255,255,255,0.14)" }}
                       activeStyle={{ opacity: 0.78 }}
                       focusStyle={focusRing()}
-                      style={{ height: "100%", paddingLeft: 9, paddingRight: 11, alignItems: "center", justifyContent: "center", cursor: "default" }}
+                      style={{
+                        height: "100%",
+                        paddingLeft: 8,
+                        paddingRight: 10,
+                        borderRadius: 999,
+                        borderCurve: "circular",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        cursor: "default",
+                        transitionProperty: "background-color, opacity",
+                        transitionDuration: 120,
+                      }}
                     >
                       <Icon name="chevron-down" size={13} tint={colors.onAccent} />
                     </View>
