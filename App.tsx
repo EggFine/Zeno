@@ -367,49 +367,66 @@ function createHub(cfg: Config) {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let prsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   const detailInflight = new Set<string>();
-  const optimisticMerged = new Map<string, { at: number; item?: PrSnapshot["items"][number] }>();
+  const mergingPrs = signal<Record<string, { at: number; opId?: string }>>({});
+  const mergeSettled = signal<{ prId: string; ok: boolean; message: string; at: number } | null>(null);
   let failures = 0;
   let lastFrame = 0;
 
   function applyPrs(next: PrSnapshot, fromServer = true) {
     if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
     if (fromServer) {
-      const nowMs = Date.now();
-      // Reconcile optimistic merges only against real server snapshots (never local optimistic mutations).
-      for (const [id, entry] of [...optimisticMerged]) {
-        const failed = (next.ops ?? []).some((o) => o.prId === id && o.kind === "merge" && o.state === "error" && (Date.parse(o.at) || 0) >= entry.at - 5_000);
-        const gone = !next.items.some((x) => x.id === id);
-        if (failed || gone || nowMs - entry.at > 90_000) optimisticMerged.delete(id);
+      const pending = untracked(mergingPrs);
+      const ids = Object.keys(pending);
+      if (ids.length) {
+        const nowMs = Date.now();
+        let changed = false;
+        const remaining: Record<string, { at: number; opId?: string }> = { ...pending };
+        for (const id of ids) {
+          const entry = pending[id];
+          const op = (next.ops ?? []).find((o) =>
+            o.prId === id && o.kind === "merge"
+            && (entry.opId ? o.id === entry.opId : (Date.parse(o.at) || 0) >= entry.at - 5_000),
+          );
+          const gone = !next.items.some((x) => x.id === id);
+          if (op?.state === "error") {
+            delete remaining[id];
+            changed = true;
+            mergeSettled.set({ prId: id, ok: false, message: op.message || L("Merge failed.", "合并失败。"), at: nowMs });
+          } else if (op?.state === "done" || gone) {
+            delete remaining[id];
+            changed = true;
+            mergeSettled.set({ prId: id, ok: true, message: op?.message || L(`Merged ${id}`, `已合并 ${id}`), at: nowMs });
+          } else if (nowMs - entry.at > 90_000) {
+            delete remaining[id];
+            changed = true;
+            mergeSettled.set({ prId: id, ok: false, message: L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请检查主机状态或刷新确认。`), at: nowMs });
+          }
+        }
+        if (changed) mergingPrs.set(remaining);
       }
     }
-    const filtered: PrSnapshot = optimisticMerged.size
-      ? { ...next, items: next.items.filter((x) => !optimisticMerged.has(x.id)) }
-      : next;
-    prs.set(filtered);
+    prs.set(next);
     if (!isDemo(cfg.url)) {
       try {
-        void Storage.setItem(prsCacheKey, JSON.stringify({ ...filtered, refreshing: false }));
+        void Storage.setItem(prsCacheKey, JSON.stringify({ ...next, refreshing: false }));
       } catch {
         /* ignore quota / storage errors */
       }
     }
   }
 
-  function removePrOptimistic(prId: string) {
-    const cur = untracked(prs);
-    const existing = cur.items.find((x) => x.id === prId);
-    optimisticMerged.set(prId, { at: Date.now(), item: existing });
-    applyPrs({ ...cur, items: cur.items.filter((x) => x.id !== prId) }, false);
+  function markPrMerging(prId: string, opId?: string) {
+    const cur = untracked(mergingPrs);
+    const prev = cur[prId];
+    mergingPrs.set({ ...cur, [prId]: { at: prev?.at ?? Date.now(), ...(opId ? { opId } : prev?.opId ? { opId: prev.opId } : {}) } });
   }
 
-  function restorePrOptimistic(prId: string) {
-    const entry = optimisticMerged.get(prId);
-    optimisticMerged.delete(prId);
-    if (!entry?.item) return;
-    const cur = untracked(prs);
-    if (!cur.items.some((x) => x.id === prId)) {
-      applyPrs({ ...cur, items: [entry.item, ...cur.items] }, false);
-    }
+  function clearPrMerging(prId: string) {
+    const cur = untracked(mergingPrs);
+    if (!(prId in cur)) return;
+    const next = { ...cur };
+    delete next[prId];
+    mergingPrs.set(next);
   }
 
   function patchPrOptimistic(prId: string, patch: Partial<PrSnapshot["items"][number]>) {
@@ -702,7 +719,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, setPrRepos, removePrOptimistic, restorePrOptimistic, patchPrOptimistic, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, prs, mergingPrs, mergeSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrMerging, clearPrMerging, patchPrOptimistic, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -8913,10 +8930,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             events: hub.events,
             api: hub.api,
             onRefresh: hub.refreshPrs,
+            onLoadPrs: hub.loadPrs,
             onLoadDetail: hub.loadPrDetail,
             onSendToTask: (taskId, text) => hub.send(text, taskId, [], true).then(() => {}),
-            onRemovePrOptimistic: hub.removePrOptimistic,
-            onRestorePrOptimistic: hub.restorePrOptimistic,
+            mergingPrs: hub.mergingPrs,
+            mergeSettled: hub.mergeSettled,
+            onMarkPrMerging: hub.markPrMerging,
+            onClearPrMerging: hub.clearPrMerging,
             onPatchPrOptimistic: hub.patchPrOptimistic,
             onOpenTask: openTask,
             onOpenDocFile: (path) => nav.push({ name: "doc", path }),

@@ -67,10 +67,13 @@ export type PrsHubBridge = {
   events?: () => HubEvent[];
   api: (method: string, path: string, body?: unknown) => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
   onRefresh: (force?: boolean, repo?: string) => Promise<void>;
+  onLoadPrs?: () => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
   onSendToTask?: (taskId: string, text: string) => Promise<void>;
-  onRemovePrOptimistic?: (prId: string) => void;
-  onRestorePrOptimistic?: (prId: string) => void;
+  mergingPrs?: () => Record<string, { at: number; opId?: string }>;
+  mergeSettled?: () => { prId: string; ok: boolean; message: string; at: number } | null;
+  onMarkPrMerging?: (prId: string, opId?: string) => void;
+  onClearPrMerging?: (prId: string) => void;
   onPatchPrOptimistic?: (prId: string, patch: Partial<PrItem>) => void;
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
@@ -525,17 +528,31 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     editTitleOpen.set(true);
   }
 
+  // Surface real GitHub merge completion/failure toasts strictly when the server confirms it
+  let lastSettledAt = 0;
+  effect(() => {
+    const s = b.mergeSettled?.();
+    if (!s || s.at <= lastSettledAt) return;
+    lastSettledAt = s.at;
+    b.onToast?.(s.message);
+    if (!s.ok && current()?.id === s.prId) {
+      feedback.set({ tone: "danger", text: s.message });
+    }
+  });
+
+  const isPrMerging = (prId: string) =>
+    Boolean(b.mergingPrs?.()?.[prId])
+    || (snap().ops ?? []).some((o) => o.prId === prId && o.kind === "merge" && o.state === "running");
+
   // ---- Actions
   async function runMerge(pr: PrItem, opts?: { subject?: string; body?: string }) {
-    if (busyOp()) return;
-    busyOp.set("merge");
+    if (isPrMerging(pr.id)) return;
     feedback.set(null);
     const subject = opts?.subject?.trim();
     const method = mergeMethod();
-    // 0ms optimistic close + list removal so rapid-fire PR merges feel instant; rolls back cleanly on error
+    // 0ms non-blocking dialog close + explicit "Merging…" indicator on this PR (never prematurely removes or fakes success)
     mergeConfirmOpen.set(false);
-    b.onRemovePrOptimistic?.(pr.id);
-    b.onToast?.(L(`Merging ${shortRepoName(pr.repo)}#${pr.number}…`, `正在合并 ${shortRepoName(pr.repo)}#${pr.number}…`));
+    b.onMarkPrMerging?.(pr.id);
     try {
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
@@ -546,20 +563,24 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         ...(opts?.body !== undefined ? { body: opts.body } : {}),
       });
       if (!r.ok) {
-        b.onRestorePrOptimistic?.(pr.id);
+        b.onClearPrMerging?.(pr.id);
         const err = String(r.data.error ?? L("Merge failed.", "合并失败。"));
         feedback.set({ tone: "danger", text: err });
         b.onToast?.(err);
-      } else if (!r.data.queued && r.data.message) {
-        b.onToast?.(String(r.data.message));
+      } else if (r.data.queued) {
+        const opId = typeof r.data.opId === "string" ? r.data.opId : undefined;
+        b.onMarkPrMerging?.(pr.id, opId);
+      } else {
+        // Direct / Demo mode: GitHub/demo already merged synchronously; pull authoritative snapshot and notify real success.
+        await b.onLoadPrs?.();
+        b.onClearPrMerging?.(pr.id);
+        b.onToast?.(String(r.data.message ?? L(`Merged ${shortRepoName(pr.repo)}#${pr.number}`, `已合并 ${shortRepoName(pr.repo)}#${pr.number}`)));
       }
     } catch (e) {
-      b.onRestorePrOptimistic?.(pr.id);
+      b.onClearPrMerging?.(pr.id);
       const err = e instanceof Error ? e.message : L("Merge failed.", "合并失败。");
       feedback.set({ tone: "danger", text: err });
       b.onToast?.(err);
-    } finally {
-      busyOp.set(null);
     }
   }
 
@@ -756,6 +777,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const prRow = (pr: () => PrItem) => {
     const isSel = () => props.wide && current()?.id === pr().id;
     const conflict = () => pr().mergeable === "CONFLICTING";
+    const merging = () => isPrMerging(pr().id);
     const statusIcon = (): { fg: string; icon: Parameters<typeof Icon>[0]["name"]; weight: number } => {
       const p = pr();
       // Distinct scannable semantics: Approved = green, Open = blue, RC = red, Needs call = amber, Draft = grey.
@@ -791,15 +813,18 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           marginVertical: 2,
           borderRadius: 10,
           borderCurve: "continuous",
+          opacity: merging() ? 0.72 : 1,
           cursor: "default",
-          transitionProperty: "background-color",
+          transitionProperty: "background-color, opacity",
           transitionDuration: reduceMotion() ? 0 : duration.quick,
           ...rowBg(),
         }}
       >
-        {/* Crisp 14px bold hollow-ring status icon (CircleCheck / CircleX / Clock / GitPR) */}
+        {/* Crisp 14px bold hollow-ring status icon, or live green spinner while merging on GitHub */}
         <View style={{ marginTop: 2.5, flexShrink: 0 }}>
-          <Icon name={statusIcon().icon} size={14} weight={statusIcon().weight} tint={statusIcon().fg} />
+          <If when={merging()} else={<Icon name={statusIcon().icon} size={14} weight={statusIcon().weight} tint={statusIcon().fg} />}>
+            <Spinner size={14} tint={colors.up} />
+          </If>
         </View>
         <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
           <Text
@@ -829,9 +854,14 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             >
               {`#${pr().number} · ${pr().author} · ${agoShort(pr().updatedAt)}`}
             </Text>
-            <If when={pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr())}>
+            <If when={merging() || pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr())}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 15, flexShrink: 0 }}>
-                <If when={pr().activeTask?.state === "active"}>
+                <If when={merging()}>
+                  <Text testID={`pr-row-merging-${pr().number}`} style={{ fontSize: 11, fontWeight: "600", color: colors.up }}>
+                    {L("Merging…", "合并中…")}
+                  </Text>
+                </If>
+                <If when={!merging() && pr().activeTask?.state === "active"}>
                   <Spinner size={11} tint={colors.info} />
                 </If>
                 <If when={conflict()}>
@@ -1087,6 +1117,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     const ready = () => isPrReadyToMerge(pr());
     const staleRc = () => isStaleRc(pr());
     const hasRisk = () => hasPrRisk(pr());
+    const merging = () => isPrMerging(pr().id);
     const runningOp = () => (snap().ops ?? []).find((o) => o.prId === pr().id && o.state === "running");
     const lastOp = () => (snap().ops ?? []).find((o) => o.prId === pr().id);
     const ci = () => pr().ci;
@@ -1217,9 +1248,10 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               <View
                 role="button"
                 testID="pr-merge-btn"
-                accessibilityLabel={L("Merge pull request", "合并 PR")}
-                onPress={() => !busyOp() && openMergeConfirm(pr())}
-                activeStyle={{ transform: [{ scale: 0.98 }], opacity: 0.88 }}
+                accessibilityLabel={merging() ? L("Merging pull request…", "正在合并 PR…") : L("Merge pull request", "合并 PR")}
+                accessibilityState={{ disabled: merging() || !!busyOp() }}
+                onPress={() => !merging() && !busyOp() && openMergeConfirm(pr())}
+                activeStyle={merging() || !!busyOp() ? undefined : { transform: [{ scale: 0.98 }], opacity: 0.88 }}
                 focusStyle={focusRing()}
                 style={{
                   minWidth: 92,
@@ -1229,16 +1261,16 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   alignItems: "center",
                   justifyContent: "center",
                   gap: 6,
-                  opacity: !!busyOp() ? 0.5 : 1,
+                  opacity: merging() || !!busyOp() ? 0.65 : 1,
                   cursor: "default",
-                  ...liquidGlassButton("success", !!busyOp()),
+                  ...liquidGlassButton("success", merging() || !!busyOp()),
                 }}
               >
-                <If when={busyOp() === "merge"}>
+                <If when={merging()}>
                   <Spinner size={12} tint={colors.prApprovedFg} />
                 </If>
                 <Text style={{ fontSize: 13, fontWeight: "600", color: colors.prApprovedFg, numberOfLines: 1 }}>
-                  {L("Merge", "合并")}
+                  {merging() ? L("Merging…", "合并中…") : L("Merge", "合并")}
                 </Text>
               </View>
             </If>
@@ -1386,8 +1418,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               <MenuRow
                 testID="pr-bypass-merge-item"
                 icon="git-merge"
-                label={L("Merge without approval…", "跳过评审直接合并…")}
-                disabled={!!busyOp()}
+                label={merging() ? L("Merging…", "合并中…") : L("Merge without approval…", "跳过评审直接合并…")}
+                disabled={merging() || !!busyOp()}
                 onSelect={() => openMergeConfirm(pr())}
               />
             </If>
@@ -2116,22 +2148,24 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           </If>
 
           {/* Live feedback banner */}
-          <If when={feedback() || runningOp() || (lastOp()?.state === "error")}>
+          <If when={merging() || feedback() || runningOp() || (lastOp()?.state === "error")}>
             <View
               style={{
                 paddingHorizontal: 14,
                 paddingVertical: 10,
                 borderRadius: 10,
                 borderCurve: "continuous",
-                backgroundColor: feedback()?.tone === "danger" || lastOp()?.state === "error" ? tints.danger : feedback()?.tone === "success" ? tints.up : tints.info,
+                backgroundColor: !merging() && (feedback()?.tone === "danger" || lastOp()?.state === "error") ? tints.danger : feedback()?.tone === "success" ? tints.up : tints.info,
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 8,
               }}
             >
-              <If when={!!runningOp()}><Spinner size={13} tint={colors.info} /></If>
-              <Text style={{ flex: 1, fontSize: 13, color: feedback()?.tone === "danger" || lastOp()?.state === "error" ? colors.danger : feedback()?.tone === "success" ? colors.up : colors.text }}>
-                {runningOp()?.message ?? feedback()?.text ?? lastOp()?.message ?? ""}
+              <If when={merging() || !!runningOp()}><Spinner size={13} tint={merging() ? colors.up : colors.info} /></If>
+              <Text style={{ flex: 1, fontSize: 13, color: !merging() && (feedback()?.tone === "danger" || lastOp()?.state === "error") ? colors.danger : feedback()?.tone === "success" ? colors.up : colors.text }}>
+                {merging()
+                  ? (runningOp()?.message ?? L("Merging on GitHub…", "正在向 GitHub 提交合并…"))
+                  : (runningOp()?.message ?? feedback()?.text ?? lastOp()?.message ?? "")}
               </Text>
             </View>
           </If>
@@ -2348,8 +2382,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                           ? L("Confirm rebase and merge", "确认 Rebase 合并")
                           : L("Confirm merge", "确认合并"))
                   }
-                  loading={busyOp() === "merge"}
-                  disabled={!mergeSubjectDraft().trim() || !!busyOp()}
+                  loading={merging()}
+                  disabled={!mergeSubjectDraft().trim() || merging()}
                   onPress={() => void runMerge(pr(), { subject: mergeSubjectDraft(), body: mergeBodyDraft() })}
                 />
                 <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => mergeConfirmOpen.set(false)} />
