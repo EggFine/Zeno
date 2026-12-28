@@ -4628,36 +4628,45 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
           desktop={props.inWindow ? { windowDrag: true } : undefined}
           style={{
             height: 52,
-            flexDirection: "row",
-            alignItems: "center",
-            gap: 12,
-            paddingLeft: props.wide ? 28 : 16,
-            paddingRight: props.inWindow && platform.os === "windows" ? 136 : 16,
+            justifyContent: "center",
             borderBottomWidth: 0.5,
             borderBottomColor: colors.line,
           }}
         >
-          <SettingsNavPill
-            canBack={hist().length > 0 || cmdEditing()}
-            canForward={fwd().length > 0}
-            backLabel={L("Back", "后退")}
-            forwardLabel={L("Forward", "前进")}
-            onBack={goBack}
-            onForward={goFwd}
-          />
-          <Text role="header" testID="settings-page-title" style={{ flex: 1, fontSize: 15, fontWeight: "700", color: colors.text, numberOfLines: 1 }}>
-            {activeTitle()}
-          </Text>
-          <If when={!props.inWindow && props.onClose}>
-            <IconButton
-              testID="settings-done"
-              icon="close"
-              size="sm"
-              label={L("Back to Channel", "返回主会话")}
-              shortcut="Esc"
-              onPress={() => props.onClose?.()}
+          <View
+            style={{
+              width: "100%",
+              maxWidth: 620,
+              alignSelf: "center",
+              flexDirection: "row",
+              alignItems: "center",
+              gap: 12,
+              paddingLeft: props.wide ? 28 : 16,
+              paddingRight: props.inWindow && platform.os === "windows" ? 136 : (props.wide ? 28 : 16),
+            }}
+          >
+            <SettingsNavPill
+              canBack={hist().length > 0 || cmdEditing()}
+              canForward={fwd().length > 0}
+              backLabel={L("Back", "后退")}
+              forwardLabel={L("Forward", "前进")}
+              onBack={goBack}
+              onForward={goFwd}
             />
-          </If>
+            <Text role="header" testID="settings-page-title" style={{ flex: 1, fontSize: 15, fontWeight: "700", color: colors.text, numberOfLines: 1 }}>
+              {activeTitle()}
+            </Text>
+            <If when={!props.inWindow && props.onClose}>
+              <IconButton
+                testID="settings-done"
+                icon="close"
+                size="sm"
+                label={L("Back to Channel", "返回主会话")}
+                shortcut="Esc"
+                onPress={() => props.onClose?.()}
+              />
+            </If>
+          </View>
         </View>
 
         <Scroll ref={(r) => { detailScroll = r; }} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
