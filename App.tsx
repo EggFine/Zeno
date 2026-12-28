@@ -367,18 +367,20 @@ function createHub(cfg: Config) {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let prsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   const detailInflight = new Set<string>();
-  const optimisticMerged = new Map<string, number>();
+  const optimisticMerged = new Map<string, { at: number; item?: PrSnapshot["items"][number] }>();
   let failures = 0;
   let lastFrame = 0;
 
-  function applyPrs(next: PrSnapshot) {
+  function applyPrs(next: PrSnapshot, fromServer = true) {
     if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
-    const nowMs = Date.now();
-    // Reconcile optimistic merges: if primary reported an error for a merge op, restore the PR; if primary removed it, clear guard.
-    for (const [id, at] of [...optimisticMerged]) {
-      const failed = (next.ops ?? []).some((o) => o.prId === id && o.kind === "merge" && o.state === "error" && (Date.parse(o.at) || 0) >= at - 5_000);
-      const gone = !next.items.some((x) => x.id === id);
-      if (failed || gone || nowMs - at > 45_000) optimisticMerged.delete(id);
+    if (fromServer) {
+      const nowMs = Date.now();
+      // Reconcile optimistic merges only against real server snapshots (never local optimistic mutations).
+      for (const [id, entry] of [...optimisticMerged]) {
+        const failed = (next.ops ?? []).some((o) => o.prId === id && o.kind === "merge" && o.state === "error" && (Date.parse(o.at) || 0) >= entry.at - 5_000);
+        const gone = !next.items.some((x) => x.id === id);
+        if (failed || gone || nowMs - entry.at > 90_000) optimisticMerged.delete(id);
+      }
     }
     const filtered: PrSnapshot = optimisticMerged.size
       ? { ...next, items: next.items.filter((x) => !optimisticMerged.has(x.id)) }
@@ -394,14 +396,25 @@ function createHub(cfg: Config) {
   }
 
   function removePrOptimistic(prId: string) {
-    optimisticMerged.set(prId, Date.now());
     const cur = untracked(prs);
-    applyPrs({ ...cur, items: cur.items.filter((x) => x.id !== prId) });
+    const existing = cur.items.find((x) => x.id === prId);
+    optimisticMerged.set(prId, { at: Date.now(), item: existing });
+    applyPrs({ ...cur, items: cur.items.filter((x) => x.id !== prId) }, false);
+  }
+
+  function restorePrOptimistic(prId: string) {
+    const entry = optimisticMerged.get(prId);
+    optimisticMerged.delete(prId);
+    if (!entry?.item) return;
+    const cur = untracked(prs);
+    if (!cur.items.some((x) => x.id === prId)) {
+      applyPrs({ ...cur, items: [entry.item, ...cur.items] }, false);
+    }
   }
 
   function patchPrOptimistic(prId: string, patch: Partial<PrSnapshot["items"][number]>) {
     const cur = untracked(prs);
-    applyPrs({ ...cur, items: cur.items.map((x) => (x.id === prId ? { ...x, ...patch } : x)) });
+    applyPrs({ ...cur, items: cur.items.map((x) => (x.id === prId ? { ...x, ...patch } : x)) }, false);
   }
 
   // Local-first offline cache: hydrate immediately on startup before the network answers
@@ -689,7 +702,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, setPrRepos, removePrOptimistic, patchPrOptimistic, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, setPrRepos, removePrOptimistic, restorePrOptimistic, patchPrOptimistic, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -8903,6 +8916,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             onLoadDetail: hub.loadPrDetail,
             onSendToTask: (taskId, text) => hub.send(text, taskId, [], true).then(() => {}),
             onRemovePrOptimistic: hub.removePrOptimistic,
+            onRestorePrOptimistic: hub.restorePrOptimistic,
             onPatchPrOptimistic: hub.patchPrOptimistic,
             onOpenTask: openTask,
             onOpenDocFile: (path) => nav.push({ name: "doc", path }),

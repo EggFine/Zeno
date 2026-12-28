@@ -70,6 +70,7 @@ export type PrsHubBridge = {
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
   onSendToTask?: (taskId: string, text: string) => Promise<void>;
   onRemovePrOptimistic?: (prId: string) => void;
+  onRestorePrOptimistic?: (prId: string) => void;
   onPatchPrOptimistic?: (prId: string, patch: Partial<PrItem>) => void;
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
@@ -530,26 +531,33 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     busyOp.set("merge");
     feedback.set(null);
     const subject = opts?.subject?.trim();
+    const method = mergeMethod();
+    // 0ms optimistic close + list removal so rapid-fire PR merges feel instant; rolls back cleanly on error
+    mergeConfirmOpen.set(false);
+    b.onRemovePrOptimistic?.(pr.id);
+    b.onToast?.(L(`Merging ${shortRepoName(pr.repo)}#${pr.number}…`, `正在合并 ${shortRepoName(pr.repo)}#${pr.number}…`));
     try {
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
         number: pr.number,
         headSha: pr.headSha,
-        method: mergeMethod(),
+        method,
         ...(subject ? { subject } : {}),
         ...(opts?.body !== undefined ? { body: opts.body } : {}),
       });
       if (!r.ok) {
-        feedback.set({ tone: "danger", text: String(r.data.error ?? L("Merge failed.", "合并失败。")) });
-      } else {
-        mergeConfirmOpen.set(false);
-        // Instant optimistic removal so the user can rapid-fire merge PRs without waiting 5s for the primary roundtrip
-        b.onRemovePrOptimistic?.(pr.id);
-        const msg = r.data.queued
-          ? L(`Merging ${shortRepoName(pr.repo)}#${pr.number}…`, `正在合并 ${shortRepoName(pr.repo)}#${pr.number}…`)
-          : String(r.data.message ?? L("Merged.", "已合并。"));
-        b.onToast?.(msg);
+        b.onRestorePrOptimistic?.(pr.id);
+        const err = String(r.data.error ?? L("Merge failed.", "合并失败。"));
+        feedback.set({ tone: "danger", text: err });
+        b.onToast?.(err);
+      } else if (!r.data.queued && r.data.message) {
+        b.onToast?.(String(r.data.message));
       }
+    } catch (e) {
+      b.onRestorePrOptimistic?.(pr.id);
+      const err = e instanceof Error ? e.message : L("Merge failed.", "合并失败。");
+      feedback.set({ tone: "danger", text: err });
+      b.onToast?.(err);
     } finally {
       busyOp.set(null);
     }
@@ -2325,6 +2333,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 <Button
                   testID="pr-merge-confirm-btn"
                   pill
+                  glass
                   variant={ready() ? "success" : "danger"}
                   label={
                     !ready()
@@ -2343,7 +2352,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   disabled={!mergeSubjectDraft().trim() || !!busyOp()}
                   onPress={() => void runMerge(pr(), { subject: mergeSubjectDraft(), body: mergeBodyDraft() })}
                 />
-                <Button variant="secondary" pill label={L("Cancel", "取消")} onPress={() => mergeConfirmOpen.set(false)} />
+                <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => mergeConfirmOpen.set(false)} />
               </View>
             </View>
           </View>
@@ -2407,10 +2416,11 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               />
             </View>
             <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-              <Button variant="ghost" pill label={L("Cancel", "取消")} onPress={() => editTitleOpen.set(false)} />
+              <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => editTitleOpen.set(false)} />
               <Button
                 testID="pr-edit-title-save"
                 pill
+                glass
                 variant="primary"
                 label={L("Save", "保存")}
                 loading={busyOp() === "title"}
@@ -2441,6 +2451,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 <Button
                   grow
                   pill
+                  glass
                   variant={overrideTarget() === "changes_requested" ? "danger" : "secondary"}
                   label="Request Changes"
                   onPress={() => overrideTarget.set("changes_requested")}
@@ -2448,6 +2459,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 <Button
                   grow
                   pill
+                  glass
                   variant={overrideTarget() === "approved" ? "success" : "secondary"}
                   label="Approved"
                   onPress={() => overrideTarget.set("approved")}
@@ -2472,10 +2484,11 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 </View>
               </If>
               <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-                <Button variant="ghost" pill label={L("Cancel", "取消")} onPress={() => overrideOpen.set(false)} />
+                <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => overrideOpen.set(false)} />
                 <Button
                   testID="pr-override-confirm"
                   pill
+                  glass
                   variant={overrideTarget() === "approved" ? "success" : "primary"}
                   label={L("Apply", "确认改判")}
                   onPress={() => void submitOverride(pr())}
