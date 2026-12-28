@@ -19,6 +19,7 @@ import type { InputRef, ViewStyle } from "nsh";
 import { cleanup, computed, effect, Image, keymap, List, openUrl, reduceMotion, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { Dialog, Input as BaseInput, Menu, Submenu, TextView } from "nsh/base";
 import { parseHubMarkdown } from "../state/markdown";
+import type { HubEvent } from "../state/hub";
 import { liquidGlassButton } from "../ui/glass";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L } from "../state/i18n";
@@ -60,9 +61,13 @@ import {
 
 export type PrsHubBridge = {
   prs: () => PrSnapshot;
+  events?: () => HubEvent[];
   api: (method: string, path: string, body?: unknown) => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
   onRefresh: (force?: boolean, repo?: string) => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
+  onSendToTask?: (taskId: string, text: string) => Promise<void>;
+  onRemovePrOptimistic?: (prId: string) => void;
+  onPatchPrOptimistic?: (prId: string, patch: Partial<PrItem>) => void;
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
   onOpenMediaDoc: (path: string, name: string) => void;
@@ -302,13 +307,26 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const searchOpen = signal(false);
   let searchRef: InputRef | undefined;
   const selectedId = signal<string | null>(props.selectedId ?? null);
-  const detailTab = signal<"description" | "review" | "details">("description");
+  const detailTab = signal<"description" | "review" | "chat" | "details">("description");
   const ciExpanded = signal(true);
   const roundsExpanded = signal(false);
   const mergeMethod = signal<PrMergeMethod>("squash");
   const busyOp = signal<string | null>(null);
   const splitHover = signal<"left" | "right" | null>(null);
   const feedback = signal<{ tone: "info" | "success" | "danger"; text: string } | null>(null);
+
+  // Embedded PR Task Chat & persistent bottom composer state
+  const composerText = signal("");
+  const composerSending = signal(false);
+  const activeChatTaskId = signal<string | null>(null);
+  const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean }>({
+    id: "",
+    events: [],
+    decisions: [],
+    loading: false,
+  });
+  const localChat = signal<HubEvent[]>([]);
+  let localChatSeq = 0;
 
   // Restore last selected repository immediately from local storage
   effect(() => {
@@ -327,8 +345,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const overrideTarget = signal<"approved" | "changes_requested">("changes_requested");
   const overrideReason = signal("");
   const overrideDispatch = signal(true);
-  const customOpen = signal(false);
-  const customNote = signal("");
 
   const snap = () => b.prs();
   // Preserve configured repo order so the user's primary/first repo is always first
@@ -410,12 +426,46 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
+      composerText.set("");
+      activeChatTaskId.set(null);
+      localChat.set([]);
       const pref = snap().defaultMergeMethod ?? "squash";
       mergeMethod.set(pr.allowedMethods.includes(pref) ? pref : pr.allowedMethods[0] ?? "squash");
     }
     if (!pr.detailFetchedAt || (pr.updatedAt && pr.detailFetchedAt < pr.updatedAt)) {
       void b.onLoadDetail?.(pr.repo, pr.number);
     }
+  });
+
+  // Load full Task conversation whenever the focused task for the current PR changes
+  const focusedTaskId = computed(() => {
+    const pr = current();
+    if (!pr) return "";
+    return activeChatTaskId() || pr.activeTask?.id || pr.linkedTasks?.[0]?.id || "";
+  });
+  let lastLoadedTaskId = "";
+  effect(() => {
+    const tid = focusedTaskId();
+    if (!tid) {
+      lastLoadedTaskId = "";
+      taskHistory.set({ id: "", events: [], decisions: [], loading: false });
+      return;
+    }
+    if (tid === lastLoadedTaskId) return;
+    lastLoadedTaskId = tid;
+    taskHistory.set({ id: tid, events: [], decisions: [], loading: true });
+    void b.api("GET", `/api/tasks/get?id=${encodeURIComponent(tid)}`).then((r) => {
+      if (lastLoadedTaskId !== tid) return;
+      if (r.ok) {
+        const events = Array.isArray(r.data.events) ? (r.data.events as HubEvent[]) : [];
+        const decisions = Array.isArray(r.data.decisions) ? (r.data.decisions as string[]) : [];
+        taskHistory.set({ id: tid, events, decisions, loading: false });
+      } else {
+        taskHistory.set({ id: tid, events: [], decisions: [], loading: false });
+      }
+    }).catch(() => {
+      if (lastLoadedTaskId === tid) taskHistory.set({ id: tid, events: [], decisions: [], loading: false });
+    });
   });
 
   const pickPr = (id: string | null) => {
@@ -453,10 +503,11 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         feedback.set({ tone: "danger", text: String(r.data.error ?? L("Merge failed.", "合并失败。")) });
       } else {
         mergeConfirmOpen.set(false);
+        // Instant optimistic removal so the user can rapid-fire merge PRs without waiting 5s for the primary roundtrip
+        b.onRemovePrOptimistic?.(pr.id);
         const msg = r.data.queued
-          ? L(`Merge queued for ${shortRepoName(pr.repo)}#${pr.number}…`, `已提交合并 ${shortRepoName(pr.repo)}#${pr.number}…`)
+          ? L(`Merging ${shortRepoName(pr.repo)}#${pr.number}…`, `正在合并 ${shortRepoName(pr.repo)}#${pr.number}…`)
           : String(r.data.message ?? L("Merged.", "已合并。"));
-        feedback.set({ tone: "success", text: msg });
         b.onToast?.(msg);
       }
     } finally {
@@ -476,8 +527,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to update title.", "修改标题失败。")) });
       } else {
         editTitleOpen.set(false);
-        const msg = String(r.data.message ?? L("Title updated.", "标题已更新。"));
-        feedback.set({ tone: "success", text: msg });
+        b.onPatchPrOptimistic?.(pr.id, { title: next });
+        const msg = L(`Updated title for ${shortRepoName(pr.repo)}#${pr.number}`, `已更新 ${shortRepoName(pr.repo)}#${pr.number} 标题`);
         b.onToast?.(msg);
       }
     } finally {
@@ -495,6 +546,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         feedback.set({ tone: "danger", text: String(r.data.error ?? L("Dispatch failed.", "派发失败。")) });
       } else {
         const taskId = typeof r.data.taskId === "string" ? r.data.taskId : "";
+        if (taskId) activeChatTaskId.set(taskId);
         const msg = r.data.queued
           ? L("Dispatched to primary…", "已发送指令给主机…")
           : taskId
@@ -505,6 +557,68 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       }
     } finally {
       busyOp.set(null);
+    }
+  }
+
+  /** Send a chat instruction directly from the bottom PR composer: continues the PR's open Task or dispatches a new PR-linked Task. */
+  async function sendComposer(pr: PrItem) {
+    const text = untracked(composerText).trim();
+    if (!text || untracked(composerSending)) return;
+    composerText.set("");
+    composerSending.set(true);
+    feedback.set(null);
+    detailTab.set("chat");
+
+    const openStates = new Set(["active", "inbox", "waiting", "parked", "blocked"]);
+    const picked = untracked(activeChatTaskId);
+    const pickedOpen = picked && (pr.activeTask?.id === picked || pr.linkedTasks?.some((t) => t.id === picked && openStates.has(t.state))) ? picked : "";
+    const targetTaskId = pickedOpen || pr.activeTask?.id || "";
+    const tempId = `local-pr:${++localChatSeq}`;
+    const optimistic: HubEvent = {
+      id: tempId,
+      ts: new Date().toISOString(),
+      from: "owner",
+      kind: "owner",
+      ref: targetTaskId || pr.id,
+      thread: true,
+      text,
+    };
+    localChat.update((arr) => [...arr, optimistic]);
+
+    try {
+      if (targetTaskId && b.onSendToTask) {
+        await b.onSendToTask(targetTaskId, text);
+        activeChatTaskId.set(targetTaskId);
+        b.onToast?.(L(`Sent to ${targetTaskId}`, `已发送到 ${targetTaskId}`));
+      } else {
+        const r = await b.api("POST", "/api/prs/action", {
+          repo: pr.repo,
+          number: pr.number,
+          action: "custom",
+          note: text,
+        });
+        if (!r.ok) {
+          composerText.set(text);
+          localChat.update((arr) => arr.filter((x) => x.id !== tempId));
+          feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
+          return;
+        }
+        const taskId = typeof r.data.taskId === "string" ? r.data.taskId : "";
+        if (taskId) {
+          activeChatTaskId.set(taskId);
+          localChat.update((arr) => arr.map((x) => (x.id === tempId ? { ...x, ref: taskId } : x)));
+        }
+        const msg = taskId
+          ? L(`Dispatched ${taskId}`, `已派发任务 ${taskId}`)
+          : L(`Sent to Agent for ${shortRepoName(pr.repo)}#${pr.number}`, `已通知 Agent 跟进 ${shortRepoName(pr.repo)}#${pr.number}`);
+        b.onToast?.(msg);
+      }
+    } catch (e) {
+      composerText.set(text);
+      localChat.update((arr) => arr.filter((x) => x.id !== tempId));
+      feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      composerSending.set(false);
     }
   }
 
@@ -521,10 +635,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       if (!r.ok) {
         feedback.set({ tone: "danger", text: String(r.data.error ?? L("Update failed.", "改判失败。")) });
       } else {
-        const msg = r.data.queued
-          ? L("Updating review state…", "正在更新评审状态…")
-          : String(r.data.message ?? L("Review state updated.", "评审状态已更新。"));
-        feedback.set({ tone: "success", text: msg });
+        b.onPatchPrOptimistic?.(pr.id, { reviewStatus: status, reviewSource: "owner", reviewStale: false, staleRcDays: 0 });
+        const msg = String(r.data.message ?? L("Review state updated.", "评审状态已更新。"));
         b.onToast?.(msg);
       }
     } finally {
@@ -557,7 +669,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       if (next) pickPr(next.id);
     };
     const act = (slot: 1 | 2 | 3) => {
-      if (untracked(mergeConfirmOpen) || untracked(editTitleOpen) || untracked(overrideOpen) || untracked(customOpen)) return;
+      if (untracked(mergeConfirmOpen) || untracked(editTitleOpen) || untracked(overrideOpen)) return;
       const pr = untracked(current);
       if (!pr) return;
       if (pr.mergeable === "CONFLICTING") {
@@ -571,7 +683,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       } else if (isStaleRc(pr)) {
         if (slot === 1) void runAction(pr, "followup_stale");
         else if (slot === 2) openOverride(pr);
-        else if (slot === 3) customOpen.set(true);
+        else if (slot === 3) detailTab.set("chat");
       } else {
         if (slot === 1) void runAction(pr, "review");
         else if (slot === 2) openOverride(pr);
@@ -944,6 +1056,51 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     };
     const detailLinkCount = () =>
       (pr().linkedTasks?.length ?? 0) + (pr().privateReports?.length ?? 0) + (pr().decisionId ? 1 : 0);
+    const prTaskList = () => {
+      const seen = new Set<string>();
+      const out: { id: string; title: string; state: string; agent: string }[] = [];
+      const push = (t?: { id: string; title: string; state: string; agent: string }) => {
+        if (!t || !t.id || seen.has(t.id)) return;
+        seen.add(t.id);
+        out.push(t);
+      };
+      push(pr().activeTask);
+      for (const t of pr().linkedTasks ?? []) push(t);
+      const customId = activeChatTaskId();
+      if (customId && !seen.has(customId)) {
+        push({ id: customId, title: `${shortRepoName(pr().repo)}#${pr().number}`, state: "active", agent: "lead" });
+      }
+      return out;
+    };
+    const chatMessages = (): HubEvent[] => {
+      const tid = focusedTaskId();
+      const hist = taskHistory();
+      const refs = new Set<string>();
+      if (tid) refs.add(tid);
+      for (const d of hist.id === tid ? hist.decisions : []) refs.add(d);
+      if (pr().decisionId) refs.add(pr().decisionId!);
+      const byId = new Map<string, HubEvent>();
+      const addAll = (list: HubEvent[]) => {
+        for (const e of list) {
+          if (!e?.id || !e.text?.trim()) continue;
+          if (tid) {
+            if (!e.ref || !refs.has(e.ref)) continue;
+            if (/^hub/i.test(e.from) && e.kind === "system" && !e.thread) continue;
+          } else {
+            if (e.ref !== pr().id) continue;
+          }
+          byId.set(e.id, e);
+        }
+      };
+      if (hist.id === tid) addAll(hist.events);
+      addAll(b.events?.() ?? []);
+      const serverTexts = new Set([...byId.values()].filter((e) => e.from === "owner").map((e) => e.text.trim()));
+      for (const loc of localChat()) {
+        if (loc.ref !== (tid || pr().id)) continue;
+        if (!serverTexts.has(loc.text.trim())) byId.set(loc.id, loc);
+      }
+      return [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
+    };
     const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
       if (d.state === "APPROVED") return { label: "Approved", fg: colors.up, bg: tints.up };
       if (d.state === "CHANGES_REQUESTED") return { label: "Request Changes", fg: colors.danger, bg: tints.danger };
@@ -1053,7 +1210,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
 
             <View style={{ marginTop: 2 }}>
-              <Segmented<"description" | "review" | "details">
+              <Segmented<"description" | "review" | "chat" | "details">
                 fill
                 accessibilityLabel={L("PR detail sections", "PR 详情分区")}
                 value={detailTab()}
@@ -1061,6 +1218,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 options={[
                   { value: "description", label: L("Overview", "描述"), testID: "pr-tab-description" },
                   { value: "review", label: L("Reviews", "评审"), count: discussions().length || undefined, testID: "pr-tab-review" },
+                  { value: "chat", label: L("Chat", "会话"), count: chatMessages().length || undefined, testID: "pr-tab-chat" },
                   { value: "details", label: L("Links", "关联"), count: detailLinkCount() || undefined, testID: "pr-tab-details" },
                 ]}
               />
@@ -1311,7 +1469,133 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* TAB 3: Linked Tasks, Private Reports, CI Checks & Timeline */}
+          {/* TAB 3: Live Embedded Task Conversation (Chat directly with the Agent on this PR) */}
+          <If when={detailTab() === "chat"}>
+            <View testID="pr-chat-pane" style={{ gap: 14 }}>
+              <If when={prTaskList().length > 0}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <Each of={prTaskList()} key={(t) => t.id}>
+                    {(t) => {
+                      const active = () => focusedTaskId() === t().id;
+                      return (
+                        <View
+                          role="button"
+                          testID={`pr-chat-task-${t().id}`}
+                          onPress={() => activeChatTaskId.set(t().id)}
+                          hoverStyle={{ opacity: 0.85 }}
+                          focusStyle={focusRing()}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 5,
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                            backgroundColor: active() ? alpha(colors.text, isDark() ? 0.14 : 0.09) : alpha(colors.text, isDark() ? 0.05 : 0.035),
+                            cursor: "default",
+                          }}
+                        >
+                          <If when={t().state === "active"}>
+                            <Spinner size={10} tint={colors.info} />
+                          </If>
+                          <Text style={{ fontSize: 12, fontWeight: active() ? "600" : "500", fontFamily: mono, color: active() ? colors.text : colors.muted }}>
+                            {t().id}
+                          </Text>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                  <If when={!!focusedTaskId()}>
+                    <View
+                      role="button"
+                      testID="pr-chat-open-task"
+                      onPress={() => b.onOpenTask(focusedTaskId())}
+                      hoverStyle={{ opacity: 0.8 }}
+                      focusStyle={focusRing()}
+                      style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 4, paddingHorizontal: 6, cursor: "default" }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: "500", color: colors.accent }}>
+                        {L("Open task", "完整任务页")}
+                      </Text>
+                      <Icon name="chevron" size={12} tint={colors.accent} />
+                    </View>
+                  </If>
+                </View>
+              </If>
+
+              <If when={taskHistory().loading && chatMessages().length === 0}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 }}>
+                  <Spinner size={13} tint={colors.faint} />
+                  <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading task conversation…", "正在加载任务会话…")}</Text>
+                </View>
+              </If>
+
+              <If when={!taskHistory().loading && chatMessages().length === 0}>
+                <View style={{ paddingVertical: 20, gap: 6 }}>
+                  <Text style={{ fontSize: 14, color: colors.muted, lineHeight: 22 }}>
+                    {focusedTaskId()
+                      ? L(`No messages in ${focusedTaskId()} yet. Send an instruction below to follow up with the Agent.`, `${focusedTaskId()} 暂无对话记录。直接在下方输入框发消息即可指示 Agent 跟进。`)
+                      : L(`No Agent conversation for ${shortRepoName(pr().repo)}#${pr().number} yet. Type below to dispatch an Agent directly on this PR.`, `还没有针对 ${shortRepoName(pr().repo)}#${pr().number} 的 Agent 会话。直接在下方输入框发送说明或打回原因，即可调度 Agent 跟进。`)}
+                  </Text>
+                </View>
+              </If>
+
+              <If when={chatMessages().length > 0}>
+                <View style={{ gap: 12 }}>
+                  <Each of={chatMessages()} key={(m) => m.id}>
+                    {(m) => {
+                      const isOwner = () => m().from === "owner";
+                      return (
+                        <If
+                          when={isOwner()}
+                          else={
+                            <View style={{ gap: 4, paddingVertical: 2 }}>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                <Text style={{ fontSize: 12.5, fontWeight: "600", color: colors.text }}>{m().from}</Text>
+                                <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
+                              </View>
+                              <PrMarkdown text={m().text.trim()} compact />
+                            </View>
+                          }
+                        >
+                          <View style={{ alignItems: "flex-end", gap: 3 }}>
+                            <View
+                              style={{
+                                maxWidth: "85%",
+                                paddingHorizontal: 14,
+                                paddingVertical: 9,
+                                borderRadius: 16,
+                                borderCurve: "continuous",
+                                backgroundColor: isDark() ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.065)",
+                              }}
+                            >
+                              <Text style={{ fontSize: 13.5, lineHeight: 20, color: colors.text, userSelect: "text" }}>
+                                {m().text.trim()}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 11, color: colors.faint, paddingRight: 4, fontVariant: ["tabular-nums"] }}>
+                              {agoPhrase(m().ts)}
+                            </Text>
+                          </View>
+                        </If>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
+
+              <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}>
+                  <Spinner size={12} tint={colors.info} />
+                  <Text style={{ flex: 1, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>
+                    {pr().activeTask!.step}
+                  </Text>
+                </View>
+              </If>
+            </View>
+          </If>
+
+          {/* TAB 4: Linked Tasks, Private Reports, CI Checks & Timeline */}
           <If when={detailTab() === "details"}>
             <View testID="pr-details-pane" style={{ gap: 16 }}>
               <View style={{ gap: 8 }}>
@@ -1444,7 +1728,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           </If>
         </Scroll>
 
-        {/* Minimal Liquid Glass Decision Action Bar: Primary SplitButton + ··· More Menu */}
+        {/* Unified Noop Bottom Dock: Compact PR Action Bar + Persistent PR Chat Composer */}
         <View
           testID="pr-action-bar"
           style={{
@@ -1452,7 +1736,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             borderTopColor: colors.line,
             backgroundColor: colors.background,
             paddingHorizontal: props.wide ? 24 : 16,
-            paddingVertical: 12,
+            paddingTop: 10,
+            paddingBottom: 12,
           }}
         >
           <View
@@ -1460,11 +1745,11 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               maxWidth: 780,
               width: "100%",
               alignSelf: "center",
-              flexDirection: "row",
-              alignItems: "center",
-              gap: 8,
+              gap: 10,
             }}
           >
+            {/* Row 1: Primary PR Action (Merge / Resolve / Review) + ··· More Menu */}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             {/* Primary action adapts strictly to PR state: only Approved PRs get the green Merge primary button */}
             <If when={conflict()} else={
               <If when={staleRc()} else={
@@ -1748,15 +2033,64 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     onSelect={() => void runAction(pr(), "fix_ci")}
                   />
                 </If>
-                <MenuSep />
-                <MenuRow
-                  testID="pr-custom-btn"
-                  icon="message-square"
-                  label={L("Custom instructions…", "给 Agent 其他指示…")}
-                  onSelect={() => { customNote.set(""); customOpen.set(true); }}
-                />
               </MenuPanel>
             </Menu>
+            </View>
+
+            {/* Row 2: Persistent Noop Chat Composer scoped directly to this PR / its active Task */}
+            <View
+              testID="pr-composer"
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-end",
+                gap: 8,
+                paddingLeft: 14,
+                paddingRight: 6,
+                paddingVertical: 5,
+                borderRadius: 20,
+                borderCurve: "continuous",
+                borderWidth: 0.5,
+                borderColor: colors.border,
+                backgroundColor: colors.field,
+              }}
+            >
+              <BaseInput
+                testID="pr-composer-input"
+                autoComplete="off"
+                multiline
+                value={composerText()}
+                onChange={({ value }) => composerText.set(value)}
+                submitBehavior={touch ? "newline" : "submit"}
+                onSubmit={() => void sendComposer(pr())}
+                placeholder={
+                  pr().activeTask
+                    ? L(`Follow up in ${pr().activeTask!.id}…`, `在 ${pr().activeTask!.id} 中继续指示 Agent，或补充打回原因…`)
+                    : L(`Instruct Agent on ${shortRepoName(pr().repo)}#${pr().number}…`, `针对 ${shortRepoName(pr().repo)}#${pr().number} 指示 Agent 跟进或打回…`)
+                }
+                class="placeholder:text-faint"
+                style={{
+                  flex: 1,
+                  minHeight: 30,
+                  maxHeight: 112,
+                  paddingHorizontal: 0,
+                  paddingVertical: 5,
+                  fontSize: 14,
+                  lineHeight: 20,
+                  color: colors.text,
+                  borderWidth: 0,
+                  backgroundColor: "transparent",
+                }}
+              />
+              <IconButton
+                testID="pr-composer-send"
+                variant="primary"
+                icon="arrow-up"
+                size="sm"
+                label={L("Send to Agent", "发送给 Agent")}
+                disabled={!composerText().trim() || composerSending()}
+                onPress={() => void sendComposer(pr())}
+              />
+            </View>
           </View>
         </View>
 
@@ -2040,47 +2374,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   variant={overrideTarget() === "approved" ? "success" : "primary"}
                   label={L("Apply", "确认改判")}
                   onPress={() => void submitOverride(pr())}
-                />
-              </View>
-            </View>
-          </View>
-        </Dialog>
-
-        {/* Custom Instruction Dialog (centered over scrim) */}
-        <Dialog
-          open={customOpen()}
-          animation="fade"
-          backdropClass="bg-scrim"
-          onOpenChange={({ open }) => !open && customOpen.set(false)}
-          style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
-        >
-          <View style={{ width: "100%", maxWidth: 440, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.popover, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
-            <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10, height: 50, borderBottomWidth: 0.5, borderBottomColor: colors.line }}>
-              <Text role="header" style={{ flex: 1, fontSize: 15, fontWeight: "600", color: colors.text }}>
-                {L(`Instruct agent · ${shortRepoName(pr().repo)}#${pr().number}`, `给 Agent 下达指令 · ${shortRepoName(pr().repo)}#${pr().number}`)}
-              </Text>
-              <IconButton icon="close" size="sm" label={L("Close", "关闭")} onPress={() => customOpen.set(false)} />
-            </View>
-            <View style={{ padding: 20, gap: 14 }}>
-              <Input
-                testID="pr-custom-input"
-                value={customNote()}
-                onChange={customNote.set}
-                placeholder={L("What should the agent do on this PR?", "告诉 Agent 需要对这个 PR 做什么…")}
-              />
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-                <Button variant="ghost" pill label={L("Cancel", "取消")} onPress={() => customOpen.set(false)} />
-                <Button
-                  testID="pr-custom-submit"
-                  variant="primary"
-                  pill
-                  disabled={!customNote().trim()}
-                  label={L("Dispatch", "派发任务")}
-                  onPress={() => {
-                    const text = untracked(customNote).trim();
-                    customOpen.set(false);
-                    if (text) void runAction(pr(), "custom", text);
-                  }}
                 />
               </View>
             </View>

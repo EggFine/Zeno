@@ -308,9 +308,9 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
 
 // ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
-/** Tier-1 ultra-fast index fields: fetches up to 100 open PRs/repo in ~1.5s (~55 KB, 2 points) without heavy body/commits/mergeable. */
+/** Tier-1 fast index fields: fetches up to 100 open PRs/repo with full `body` (~2.2s, 2 points) so clicking ANY PR renders Description in 0ms; excludes slow commits/mergeable. */
 const PR_INDEX_FIELDS = `
-  url number state title isDraft createdAt updatedAt
+  url number state title body isDraft createdAt updatedAt
   baseRefName headRefName headRefOid maintainerCanModify
   additions deletions changedFiles
   reviewDecision
@@ -321,9 +321,9 @@ const PR_INDEX_FIELDS = `
   latestOpinionatedReviews(last: 5) { nodes { state submittedAt author { login } } }
 `;
 
-/** Tier-2 full detail fields: hydrated on-demand when the owner opens a PR (includes fresh `state` + `mergeable`). */
+/** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
 const PR_DETAIL_FIELDS = `
-  state body mergeable
+  state body
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
   reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
   comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
@@ -610,7 +610,16 @@ function scanLocalPrLinks(): LocalPrLinks {
     for (const p of paths) {
       const { meta, body } = readDoc(p);
       const explicitPr = meta.pr ? String(meta.pr).toLowerCase() : "";
-      const keys = extractKeys(`${explicitPr}\n${meta.title ?? ""}\n${body.slice(0, 2500)}`);
+      const explicitKeys = explicitPr ? extractKeys(explicitPr) : [];
+      // Avoid false links when a task body mentions another PR in passing: prefer explicit `meta.pr`, then title PR refs, and only fall back to body.
+      const titleStr = String(meta.title ?? "");
+      let titleKeys = extractKeys(titleStr);
+      if (!titleKeys.length && meta.repo && REPO_RE.test(String(meta.repo).trim().toLowerCase())) {
+        const repoSlug = String(meta.repo).trim().toLowerCase();
+        const nums = [...titleStr.matchAll(/(?:^|[\s(])#(\d+)\b/g)].map((m) => `${repoSlug}#${m[1]}`);
+        if (nums.length) titleKeys = [...new Set(nums)];
+      }
+      const keys = explicitKeys.length ? explicitKeys : titleKeys.length ? titleKeys : extractKeys(body.slice(0, 1800));
       if (!keys.length) continue;
       const parsed = parseTaskBody(meta.title ?? meta.id, body);
       const lastRun = parsed.runs.at(-1);
@@ -681,7 +690,7 @@ export function normalizePrNode(
   if (node?.state && String(node.state).toUpperCase() !== "OPEN") return null;
 
   const id = `${repo}#${number}`;
-  const body = String(node.body ?? "");
+  const body = String(node.body ?? "").slice(0, 8000);
   const headSha = String(node.headRefOid ?? "");
   const author = String(node.author?.login ?? "unknown");
   const labels = (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? "")).filter(Boolean);
@@ -1318,6 +1327,12 @@ export async function ownerMergePr(
     return { ok: false, error };
   }
 
+  // Remove immediately from snapshot & push `$prs` before git commit/push so clients update right away
+  snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== prId) };
+  const message = L(`Merged ${prId} (${method})`, `已合并 ${prId}（${method}）`);
+  recordOp({ id: opId, prId, kind: "merge", state: "done", message });
+  hooks.onNotice?.(`🔀 ${message}${live.title ? ` — ${live.title}` : ""}`);
+
   const withdrawnCards = await locked(async () => {
     const cards = withdrawMergeCardsForPr(repo, number);
     journal(hostName(cfg), `🔀 merged ${prId} (--${method}, ${live.headRefOid.slice(0, 9)})`);
@@ -1325,11 +1340,6 @@ export async function ownerMergePr(
     return cards;
   });
 
-  // Remove immediately from snapshot so UI updates right away
-  snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== prId) };
-  const message = L(`Merged ${prId} (${method})`, `已合并 ${prId}（${method}）`);
-  recordOp({ id: opId, prId, kind: "merge", state: "done", message });
-  hooks.onNotice?.(`🔀 ${message}${live.title ? ` — ${live.title}` : ""}`);
   return { ok: true, message, withdrawnCards };
 }
 

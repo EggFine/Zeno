@@ -367,19 +367,41 @@ function createHub(cfg: Config) {
   let retry: ReturnType<typeof setTimeout> | undefined;
   let prsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   const detailInflight = new Set<string>();
+  const optimisticMerged = new Map<string, number>();
   let failures = 0;
   let lastFrame = 0;
 
   function applyPrs(next: PrSnapshot) {
     if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
-    prs.set(next);
+    const nowMs = Date.now();
+    // Reconcile optimistic merges: if primary reported an error for a merge op, restore the PR; if primary removed it, clear guard.
+    for (const [id, at] of [...optimisticMerged]) {
+      const failed = (next.ops ?? []).some((o) => o.prId === id && o.kind === "merge" && o.state === "error" && (Date.parse(o.at) || 0) >= at - 5_000);
+      const gone = !next.items.some((x) => x.id === id);
+      if (failed || gone || nowMs - at > 45_000) optimisticMerged.delete(id);
+    }
+    const filtered: PrSnapshot = optimisticMerged.size
+      ? { ...next, items: next.items.filter((x) => !optimisticMerged.has(x.id)) }
+      : next;
+    prs.set(filtered);
     if (!isDemo(cfg.url)) {
       try {
-        void Storage.setItem(prsCacheKey, JSON.stringify({ ...next, refreshing: false }));
+        void Storage.setItem(prsCacheKey, JSON.stringify({ ...filtered, refreshing: false }));
       } catch {
         /* ignore quota / storage errors */
       }
     }
+  }
+
+  function removePrOptimistic(prId: string) {
+    optimisticMerged.set(prId, Date.now());
+    const cur = untracked(prs);
+    applyPrs({ ...cur, items: cur.items.filter((x) => x.id !== prId) });
+  }
+
+  function patchPrOptimistic(prId: string, patch: Partial<PrSnapshot["items"][number]>) {
+    const cur = untracked(prs);
+    applyPrs({ ...cur, items: cur.items.map((x) => (x.id === prId ? { ...x, ...patch } : x)) });
   }
 
   // Local-first offline cache: hydrate immediately on startup before the network answers
@@ -667,7 +689,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, setPrRepos, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, setPrRepos, removePrOptimistic, patchPrOptimistic, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -8868,9 +8890,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
           wide={wide()}
           bridge={{
             prs: hub.prs,
+            events: hub.events,
             api: hub.api,
             onRefresh: hub.refreshPrs,
             onLoadDetail: hub.loadPrDetail,
+            onSendToTask: (taskId, text) => hub.send(text, taskId, [], true).then(() => {}),
+            onRemovePrOptimistic: hub.removePrOptimistic,
+            onPatchPrOptimistic: hub.patchPrOptimistic,
             onOpenTask: openTask,
             onOpenDocFile: (path) => nav.push({ name: "doc", path }),
             onOpenMediaDoc: (path, name) => reading.set({ src: mediaUrl(hub.cfg.url, hub.cfg.token, path), name, at: readerAt() }),

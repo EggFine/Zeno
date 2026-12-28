@@ -95,6 +95,13 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-discussions");
     await app.waitFor("id:pr-discussion-d-8625-1");
 
+    // Persistent PR chat composer dispatches/continues Task conversation directly in the embedded Chat tab
+    await app.waitFor("id:pr-composer-input");
+    await app.type("id:pr-composer-input", "Double check Android 16 edge-to-edge padding");
+    await app.press("id:pr-composer-send");
+    await app.waitFor("id:pr-chat-pane");
+    await app.waitFor("text:/Double check Android 16 edge-to-edge padding/");
+
     // Details tab holds linked Noop tasks, private reports, and CI; open linked task directly
     await app.press("id:pr-tab-details");
     await app.waitFor("id:pr-linked-task-T-0116");
