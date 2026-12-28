@@ -90,31 +90,44 @@ async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok
 
   const token = await resolveGithubToken();
   if (token) {
-    try {
-      const res = await fetch("https://api.github.com/graphql", {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-          "User-Agent": "noop-prs",
-        },
-        body: JSON.stringify({ query }),
-        signal: AbortSignal.timeout(15_000),
-      });
-      if (res.status === 401) {
-        cachedGhToken = "";
-        cachedGhTokenAt = 0;
+    let lastErr = "GitHub GraphQL failed";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        const res = await fetch("https://api.github.com/graphql", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "Content-Type": "application/json",
+            "User-Agent": "noop-prs",
+          },
+          body: JSON.stringify({ query }),
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (res.status === 401) {
+          cachedGhToken = "";
+          cachedGhTokenAt = 0;
+        }
+        if (res.ok) {
+          const parsed = (await res.json()) as { data?: any; errors?: Array<{ message?: string }> };
+          if (parsed?.data) return { ok: true, data: parsed.data };
+          lastErr = (parsed?.errors?.[0]?.message ?? "GraphQL returned no data").slice(0, 200);
+          return { ok: false, error: lastErr };
+        }
+        lastErr = `GitHub GraphQL HTTP ${res.status}`;
+        if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
+        return { ok: false, error: lastErr };
+      } catch (e) {
+        lastErr = e instanceof Error ? e.message.slice(0, 200) : String(e);
+        if (attempt === 0) {
+          await new Promise((r) => setTimeout(r, 600));
+          continue;
+        }
       }
-      if (res.ok) {
-        const parsed = (await res.json()) as { data?: any; errors?: Array<{ message?: string }> };
-        if (parsed?.data) return { ok: true, data: parsed.data };
-        const msg = parsed?.errors?.[0]?.message ?? "GraphQL returned no data";
-        return { ok: false, error: msg.slice(0, 200) };
-      }
-      return { ok: false, error: `GitHub GraphQL HTTP ${res.status}` };
-    } catch (e) {
-      return { ok: false, error: e instanceof Error ? e.message.slice(0, 200) : String(e) };
     }
+    return { ok: false, error: lastErr };
   }
 
   // Fallback to `gh api graphql` if no token could be resolved directly.
@@ -291,12 +304,12 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
 
 // ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
-/** Tier-1 lightweight index fields: scalar metadata + body + opinionated review & CI summary (~1 GraphQL point per repo, <500ms). */
+/** Tier-1 fast index fields: excludes slow git test-merge `mergeable` (adds ~2.4s + 502 risk on GitHub); mergeable refreshes in background right after list renders. */
 const PR_INDEX_FIELDS = `
   url number title body isDraft createdAt updatedAt
   baseRefName headRefName headRefOid maintainerCanModify
   additions deletions changedFiles
-  mergeable mergeStateStatus reviewDecision
+  reviewDecision
   author { login }
   headRepository { nameWithOwner }
   repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
@@ -305,9 +318,9 @@ const PR_INDEX_FIELDS = `
   commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
 `;
 
-/** Tier-2 full detail fields: hydrated incrementally only for changed/new PRs or on-demand when the owner opens a PR. */
+/** Tier-2 full detail fields: hydrated on-demand when the owner opens a PR (includes fresh `mergeable`). */
 const PR_DETAIL_FIELDS = `
-  body
+  body mergeable
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login } } } } }
   reviews(last: 15) { nodes { state submittedAt body author { login } } }
   comments(last: 20) { nodes { body createdAt author { login } } }
@@ -921,10 +934,13 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   const latestReview = pickLatestReview(detailNode) ?? item.latestReview;
   const discussions = collectDiscussions(detailNode);
   const risks = detectBodyRisks(body, item.risks);
+  const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
+  const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
   return {
     ...item,
     body,
     excerpt: prExcerpt(body),
+    mergeable,
     ci,
     unresolvedThreads,
     latestReview,
@@ -932,6 +948,49 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     risks,
     detailFetchedAt: now(),
   };
+}
+
+const inflightMergeable = new Set<string>();
+
+/** Non-blocking background refresh of GitHub `mergeable` (conflict status) so the fast list never waits 3s on git test-merge. */
+function refreshMergeableInBackground(repos: string[]) {
+  if (testModeNoDisk || !repos.length) return;
+  if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return;
+  for (const repo of repos) {
+    if (inflightMergeable.has(repo)) continue;
+    const [owner, name] = repo.split("/");
+    if (!owner || !name) continue;
+    inflightMergeable.add(repo);
+    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 25, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable } } } }`;
+    void runGraphql(q)
+      .then((res) => {
+        if (!res.ok) return;
+        const rl = trackRateLimit(res.data?.rateLimit);
+        const nodes: any[] = res.data?.r0?.pullRequests?.nodes ?? [];
+        const byNum = new Map<number, PrItem["mergeable"]>();
+        for (const n of nodes) {
+          const m = String(n?.mergeable ?? "").toUpperCase();
+          if (m === "MERGEABLE" || m === "CONFLICTING") byNum.set(Number(n.number), m);
+        }
+        if (!byNum.size) return;
+        let changed = false;
+        const nextItems = sortPrs(
+          snapshot.items.map((x) => {
+            if (x.repo !== repo) return x;
+            const nextM = byNum.get(x.number);
+            if (!nextM || nextM === x.mergeable) return x;
+            changed = true;
+            return { ...x, mergeable: nextM };
+          }),
+        );
+        if (changed) {
+          snapshot = { ...snapshot, items: nextItems, ...(rl ? { rateLimit: rl } : {}) };
+          notifyPrListeners(true);
+        }
+      })
+      .catch(() => {})
+      .finally(() => { inflightMergeable.delete(repo); });
+  }
 }
 
 /** On-demand hydration of a single PR's full body, reviews, comments, and CI checks (~1 GraphQL point). */
@@ -1028,13 +1087,15 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
           const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links });
           if (!item) continue;
           const prev = prevById.get(item.id);
+          const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : (prev?.mergeable ?? "UNKNOWN");
           // Carry forward cached Tier-2 discussions & CI checks whenever (updatedAt, headSha) are unchanged!
           const hasInlineDetail = Boolean(n.reviews?.nodes || n.comments?.nodes);
           const merged: PrItem = hasInlineDetail
-            ? { ...item, detailFetchedAt: now() }
+            ? { ...item, mergeable, detailFetchedAt: now() }
             : prev && prev.detailFetchedAt && prev.updatedAt === item.updatedAt && prev.headSha === item.headSha
               ? {
                   ...item,
+                  mergeable,
                   body: item.body || prev.body,
                   excerpt: item.excerpt || prev.excerpt,
                   discussions: prev.discussions,
@@ -1048,13 +1109,14 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
                 ? {
                     // Keep stale discussions readable offline until on-demand detail refreshes it
                     ...item,
+                    mergeable,
                     body: item.body || prev.body,
                     excerpt: item.excerpt || prev.excerpt,
                     discussions: prev.discussions,
                     latestReview: prev.latestReview,
                     unresolvedThreads: prev.unresolvedThreads,
                   }
-                : item;
+                : { ...item, mergeable };
           const cur = byId.get(merged.id);
           if (!cur) byId.set(merged.id, merged);
           else if (personal && !cur.involvesMe) byId.set(merged.id, { ...cur, involvesMe: true });
@@ -1091,6 +1153,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       ops: snapshot.ops ?? [],
     };
     notifyPrListeners(true);
+    // Fire-and-forget conflict (`mergeable`) check right after fast list is pushed (0ms blocking on list UI)
+    if (!errors.length) refreshMergeableInBackground(queryRepos);
     return snapshot;
   })().finally(() => { inflightRefresh = null; });
 
