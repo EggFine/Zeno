@@ -912,14 +912,16 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/merge" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; title?: unknown; deleteBranch?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number), headSha = String(b.headSha ?? "").trim();
       const method = typeof b.method === "string" && ["squash", "merge", "rebase"].includes(b.method) ? b.method : undefined;
+      const subject = typeof b.subject === "string" ? b.subject.trim().slice(0, 256) : "";
+      const body = typeof b.body === "string" ? b.body.slice(0, 8000) : undefined;
       const title = typeof b.title === "string" ? b.title.trim().slice(0, 256) : "";
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{7,40}$/i.test(headSha))
         return json({ error: "repo, number and headSha required" }, 400);
       const opId = `merge:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_merge", repo, number, headSha, ...(method ? { method } : {}), ...(title ? { title } : {}), deleteBranch: b.deleteBranch === true, opId });
+      this.toInbox({ type: "pr_merge", repo, number, headSha, ...(method ? { method } : {}), ...(subject ? { subject } : {}), ...(body !== undefined ? { body } : {}), ...(title ? { title } : {}), deleteBranch: b.deleteBranch === true, opId });
       return json({ ok: true, queued: true, opId });
     }
     if (p === "/api/prs/title" && m === "POST") {

@@ -761,6 +761,9 @@ export type MergePrInput = {
   number: number;
   headSha: string;
   method?: PrMergeMethod;
+  /** Optional commit subject (e.g. GitHub squash commit title) and extended description. */
+  subject?: string;
+  body?: string;
   /** Optional updated PR title applied right before merging. */
   title?: string;
   deleteBranch?: boolean;
@@ -840,7 +843,10 @@ export async function ownerMergePr(
     return { ok: false, error };
   }
 
-  const updatedTitle = typeof input.title === "string" ? input.title.trim().slice(0, 256) : "";
+  const subject = typeof input.subject === "string" ? input.subject.trim().slice(0, 256) : "";
+  const body = typeof input.body === "string" ? input.body.trim().slice(0, 8000) : "";
+  const updatedTitle = (typeof input.title === "string" ? input.title.trim() : "")
+    || (subject ? subject.replace(new RegExp(`\\s*\\(#${number}\\)\\s*$`), "").trim() : "");
   if (updatedTitle && updatedTitle !== (live.title ?? "").trim()) {
     const patch = await ghExec(["api", "-X", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `title=${updatedTitle}`]);
     if (patch.code !== 0) {
@@ -852,6 +858,10 @@ export async function ownerMergePr(
   }
 
   const args = ["pr", "merge", String(number), "-R", repo, `--${method}`, "--match-head-commit", live.headRefOid];
+  if (method !== "rebase") {
+    if (subject) args.push("--subject", subject);
+    if (typeof input.body === "string") args.push("--body", body);
+  }
   if (input.deleteBranch) args.push("--delete-branch");
   const merged = await ghExec(args);
   if (merged.code !== 0) {
