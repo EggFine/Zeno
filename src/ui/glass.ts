@@ -110,9 +110,9 @@ export function clearGlassPill(opts: {
 }
 
 /**
- * Adaptive Liquid Glass for the floating message composer:
- * - Unfocused: crystal-clear `"clear"` Liquid Glass matching the floating pills above it (weightless while reading).
- * - Focused: frosted `"regular"` Liquid Glass with higher opacity so dense messages underneath never bleed through while typing.
+ * Adaptive frosted Liquid Glass for the floating message composer:
+ * - Unfocused: airy frosted `"regular"` Liquid Glass with a crisp hairline rim (visible capsule, softly blurs text beneath).
+ * - Focused: richer frosted opacity so active typing stays 100% sharp over busy chat messages.
  */
 export function clearComposerGlass(cornerRadius: number, active = false): ViewStyle {
   const dark = isDark();
@@ -123,35 +123,32 @@ export function clearComposerGlass(cornerRadius: number, active = false): ViewSt
       borderWidth: 0,
       backgroundColor: "transparent",
       boxShadow: "none",
-      glassEffect: active ? "regular" : "clear",
+      glassEffect: "regular",
       glassTintColor: active
-        ? (dark ? "rgba(18, 22, 30, 0.76)" : "rgba(255, 255, 255, 0.84)")
-        : (dark ? "rgba(8, 10, 14, 0.42)" : "rgba(255, 255, 255, 0.28)"),
+        ? (dark ? "rgba(20, 24, 32, 0.84)" : "rgba(255, 255, 255, 0.88)")
+        : (dark ? "rgba(14, 18, 24, 0.58)" : "rgba(255, 255, 255, 0.62)"),
     };
   }
   if (isLiquidMac) {
-    if (!active) {
-      return {
-        borderRadius: cornerRadius,
-        borderCurve: "circular",
-        borderWidth: 0,
-        backgroundColor: "transparent",
-        boxShadow: "none",
-        glassEffect: "clear",
-        glassTintColor: dark ? "rgba(8, 10, 14, 0.42)" : "rgba(255, 255, 255, 0.28)",
-      };
-    }
     return {
       borderRadius: cornerRadius,
       borderCurve: "circular",
       borderWidth: 0,
       glassEffect: "regular",
-      glassTintColor: dark ? "rgba(24, 28, 36, 0.78)" : "rgba(255, 255, 255, 0.80)",
-      backdropFilter: "blur(28px) saturate(1.5)",
-      backgroundColor: dark ? "rgba(24, 28, 36, 0.84)" : "rgba(255, 255, 255, 0.88)",
-      boxShadow: dark
-        ? "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.45), 0 8px 26px rgba(0,0,0,0.34)"
-        : "inset 0 1px 0 rgba(255,255,255,0.95), 0 0 0 0.5px rgba(15,23,42,0.10), 0 8px 24px rgba(15,23,42,0.08)",
+      glassTintColor: active
+        ? (dark ? "rgba(24, 28, 36, 0.84)" : "rgba(255, 255, 255, 0.86)")
+        : (dark ? "rgba(20, 24, 32, 0.58)" : "rgba(255, 255, 255, 0.58)"),
+      backdropFilter: active ? "blur(32px) saturate(1.5)" : "blur(24px) saturate(1.5)",
+      backgroundColor: active
+        ? (dark ? "rgba(24, 28, 36, 0.88)" : "rgba(255, 255, 255, 0.92)")
+        : (dark ? "rgba(22, 26, 34, 0.64)" : "rgba(255, 255, 255, 0.68)"),
+      boxShadow: active
+        ? (dark
+          ? "inset 0 1px 0 rgba(255,255,255,0.16), 0 0 0 0.5px rgba(255,255,255,0.14), 0 10px 28px rgba(0,0,0,0.38)"
+          : "inset 0 1px 0 rgba(255,255,255,0.96), 0 0 0 0.5px rgba(15,23,42,0.14), 0 10px 28px rgba(15,23,42,0.10)")
+        : (dark
+          ? "inset 0 1px 0 rgba(255,255,255,0.12), 0 0 0 0.5px rgba(255,255,255,0.09), 0 4px 16px rgba(0,0,0,0.28)"
+          : "inset 0 1px 0 rgba(255,255,255,0.92), 0 0 0 0.5px rgba(15,23,42,0.10), 0 4px 16px rgba(15,23,42,0.06)"),
     };
   }
   if (noBackdropBlur) {
