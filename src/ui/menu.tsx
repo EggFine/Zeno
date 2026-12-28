@@ -26,17 +26,15 @@ export const menuPopup = (): ViewStyle => {
   if (isLiquidMac) {
     return {
       minWidth: 148,
-      padding: 4,
-      borderRadius: 10,
+      padding: 5,
+      borderRadius: 14,
       borderCurve: "continuous",
       borderWidth: 0,
+      backgroundColor: "transparent",
+      boxShadow: "none",
       glassEffect: "regular",
-      glassTintColor: dark ? "rgba(22, 26, 34, 0.56)" : "rgba(255, 255, 255, 0.52)",
-      backdropFilter: "blur(28px) saturate(1.7)",
-      backgroundColor: dark ? "rgba(24, 28, 36, 0.72)" : "rgba(255, 255, 255, 0.76)",
-      boxShadow: dark
-        ? "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.48), 0 10px 30px rgba(0,0,0,0.42)"
-        : "inset 0 1px 0 rgba(255,255,255,0.92), 0 0 0 0.5px rgba(15,23,42,0.12), 0 10px 28px rgba(15,23,42,0.14)",
+      glassTintColor: dark ? "rgba(24, 28, 36, 0.42)" : "rgba(255, 255, 255, 0.34)",
+      backdropFilter: "blur(24px) saturate(1.6)",
     };
   }
   return {
@@ -57,8 +55,8 @@ export const menuPopup = (): ViewStyle => {
   };
 };
 
-/** A row's corner inside the popup: concentric with the popup's 10pt corner across its 4pt padding. */
-export const menuRowCorner = ios ? corner.sheet - space.sm : 6;
+/** A row's corner inside the popup: concentric with the popup's corner across its padding. */
+export const menuRowCorner = ios ? corner.sheet - space.sm : isLiquidMac ? 9 : 6;
 
 /**
  * The popup box a `Menu` / `ContextMenu` gets (`popupStyle`, which its submenus take too).

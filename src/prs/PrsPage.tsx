@@ -301,11 +301,15 @@ function EvidenceRow(props: {
 }
 
 const LAST_REPO_KEY = "noop.prs.lastRepo";
+const LAST_FILTER_KEY = "noop.prs.lastFilter";
+const VALID_FILTERS = new Set<PrFilter>(["ready", "conflicts", "stale_rc", "pending"]);
+let rememberedRepo = "";
+let rememberedFilter: PrFilter = "ready";
 
 export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId?: string | null; onSelect?: (id: string | null) => void }) {
   const b = props.bridge;
-  const filter = signal<PrFilter>("all");
-  const savedRepo = signal<string>("");
+  const filter = signal<PrFilter>(rememberedFilter);
+  const savedRepo = signal<string>(rememberedRepo);
   const query = signal("");
   const searchOpen = signal(false);
   let searchRef: InputRef | undefined;
@@ -334,12 +338,29 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const localChat = signal<HubEvent[]>([]);
   let localChatSeq = 0;
 
-  // Restore last selected repository immediately from local storage
+  // Restore last selected repository & filter tab from local storage
+  let filterPicked = false;
   effect(() => {
     void Storage.getItem(LAST_REPO_KEY).then((v) => {
-      if (v && !untracked(savedRepo)) savedRepo.set(v);
+      if (v && !untracked(savedRepo)) {
+        rememberedRepo = v;
+        savedRepo.set(v);
+      }
+    }).catch(() => {});
+    void Storage.getItem(LAST_FILTER_KEY).then((v) => {
+      if (!filterPicked && v && VALID_FILTERS.has(v as PrFilter)) {
+        rememberedFilter = v as PrFilter;
+        filter.set(v as PrFilter);
+      }
     }).catch(() => {});
   });
+
+  const pickFilter = (next: PrFilter) => {
+    filterPicked = true;
+    rememberedFilter = next;
+    filter.set(next);
+    void Storage.setItem(LAST_FILTER_KEY, next).catch(() => {});
+  };
 
   // Dialog states
   const mergeConfirmOpen = signal(false);
@@ -375,6 +396,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   });
 
   const pickRepo = (repo: string) => {
+    rememberedRepo = repo;
     savedRepo.set(repo);
     void Storage.setItem(LAST_REPO_KEY, repo).catch(() => {});
     // Reset selection so the newly picked project selects its top PR cleanly
@@ -839,17 +861,17 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     >
       {/* Compact filter + repo/search toolbar — zero redundant summary noise */}
       <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 8 }}>
-        {/* Nex-style Liquid Glass capsule Segmented TabBar */}
+        {/* Nex-style Liquid Glass capsule Segmented TabBar (Mergeable first, remembers last tab) */}
         <Segmented<PrFilter>
           fill
           accessibilityLabel={L("Filter pull requests", "筛选 PR")}
           value={filter()}
-          onChange={filter.set}
+          onChange={pickFilter}
           options={[
-            { value: "all", label: L("All", "全部"), count: counts().total, testID: "prs-filter-all" },
-            { value: "ready", label: L("Ready", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
+            { value: "ready", label: L("Mergeable", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
             { value: "conflicts", label: L("Conflicts", "冲突"), count: counts().conflicts, testID: "prs-filter-conflicts" },
             { value: "stale_rc", label: L("Stale", "滞留"), count: counts().staleRc, testID: "prs-filter-stale" },
+            { value: "pending", label: L("Review", "待审"), count: counts().pending, testID: "prs-filter-pending" },
           ]}
         />
 
@@ -1022,7 +1044,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         contentStyle={{ paddingTop: 2, paddingBottom: 24 }}
         style={{ flex: 1 }}
         empty={() => {
-          const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && filter() === "all" && !query();
+          const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();
           return (
             <View style={{ padding: 36, alignItems: "center", gap: 10 }}>
               <If when={initialSyncing()} else={<Icon name="git-pr" size={24} tint={colors.faint} />}>
@@ -1033,7 +1055,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   ? activeRepo()
                     ? L(`Fetching PRs for ${shortRepoName(activeRepo())}…`, `正在同步 ${shortRepoName(activeRepo())} 的 PR…`)
                     : L("Fetching open pull requests…", "正在同步 GitHub PR…")
-                  : repoItems().length || filter() !== "all" || !!query()
+                  : repoItems().length || !!query()
                     ? L("Nothing in this view.", "当前筛选下没有 PR。")
                     : activeRepo()
                       ? L(`No open pull requests in ${shortRepoName(activeRepo())}.`, `${shortRepoName(activeRepo())} 暂无待处理 PR。`)
@@ -1312,7 +1334,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 </View>
               }
             >
-              <MenuPanel style={{ minWidth: 192 }}>
+              <MenuPanel style={{ minWidth: 164 }}>
                 <MenuRow
                   testID="pr-resolve-and-merge-btn"
                   icon="git-merge"
@@ -1351,7 +1373,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           }
         >
-          <MenuPanel style={{ minWidth: 212 }}>
+          <MenuPanel style={{ minWidth: 156 }}>
             <If when={!ready() && !conflict() && !pr().isDraft}>
               <MenuRow
                 testID="pr-bypass-merge-item"
@@ -1517,13 +1539,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                       onPress={() => stepPr(1)}
                     />
                   </If>
-                  <IconButton
-                    testID="pr-edit-title-btn"
-                    icon="pencil"
-                    size="sm"
-                    label={L("Edit PR title", "修改 PR 标题")}
-                    onPress={() => openEditTitle(pr())}
-                  />
                   <IconButton
                     testID="pr-open-github"
                     icon="external-link"

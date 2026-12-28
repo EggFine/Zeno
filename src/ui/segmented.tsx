@@ -79,14 +79,14 @@ export function Segmented<T extends string>(props: {
               }}
               hoverStyle={active() ? undefined : { backgroundColor: colors.glassHover }}
               style={{
-                ...(spread ? { flex: 1, paddingHorizontal: 8 } : { paddingHorizontal: 11 }),
+                ...(spread ? { flexGrow: 1, flexShrink: 1, minWidth: 0, paddingHorizontal: 6 } : { paddingHorizontal: 11 }),
                 height: itemHeight,
                 borderRadius: thumbRadius,
                 borderCurve: "circular",
                 flexDirection: "row",
                 alignItems: "center",
                 justifyContent: "center",
-                gap: 5,
+                gap: spread && pointer ? 4 : 5,
                 cursor: "default",
                 transitionProperty: "background-color, color",
                 transitionDuration: duration.quick,

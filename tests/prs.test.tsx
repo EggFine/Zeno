@@ -76,17 +76,19 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:prs-page");
     await app.waitFor("id:pr-detail-title");
-    // Description tab is first & default — shows full untruncated PR description immediately
+    // Description tab is first & default — shows full untruncated PR description immediately; no All tab, no duplicate Edit icon
     await app.waitFor("id:pr-description-pane");
     await app.waitFor("id:pr-desc-text");
     await app.waitFor("id:prs-repo-menu");
+    expect(app.shows("id:prs-filter-all")).toBe(false);
+    expect(app.shows("id:pr-edit-title-btn")).toBe(false);
+    await app.waitFor("id:pr-row-longbridge-nsh-8625");
 
-    // Zoom right detail pane hides PR list for wider reading, Escape restores split view
+    // Zoom right detail pane hides PR list for wider reading, clicking again restores split view
     await app.waitFor("id:pr-detail-zoom");
     expect(app.shows("id:prs-list-column")).toBe(true);
     await app.press("id:pr-detail-zoom");
     await app.waitUntil(() => !app.shows("id:prs-list-column"));
-    await app.waitFor("id:pr-zoom-next");
     await app.press("id:pr-detail-zoom");
     await app.waitFor("id:prs-list-column");
     if (process.env.NOOP_SHOT) {
@@ -122,6 +124,11 @@ describe("Pull Requests workspace in the app", () => {
     // Filter to conflicts within default first repo (nsh) → shows #8631 and Resolve conflicts primary action
     await app.press("id:prs-filter-conflicts");
     await app.waitFor("id:pr-row-longbridge-nsh-8631");
+    // Leaving Pull Requests and returning remembers the last selected filter tab (Conflicts)
+    await app.press("text:Channel");
+    await app.waitFor("id:sidebar-prs");
+    await app.press("id:sidebar-prs");
+    await app.waitFor("id:pr-row-longbridge-nsh-8631");
     await app.press("id:pr-row-longbridge-nsh-8631");
     await app.waitFor("id:pr-resolve-conflict-btn");
     await app.press("id:pr-resolve-conflict-btn");
@@ -137,11 +144,11 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-risk-banner");
     await app.waitFor("id:pr-followup-stale-btn");
 
-    // Switch back to nsh → non-Approved PR (#8559) hides green Merge button and requires explicit bypass via ··· menu
+    // Switch back to nsh → non-Approved PR (#8559) lives under Review tab, hides green Merge button and requires explicit bypass via ··· menu
     await app.press("id:prs-repo-menu");
     await app.waitFor("id:prs-repo-longbridge-nsh");
     await app.press("id:prs-repo-longbridge-nsh");
-    await app.press("id:prs-filter-all");
+    await app.press("id:prs-filter-pending");
     await app.waitFor("id:pr-row-longbridge-nsh-8559");
     await app.press("id:pr-row-longbridge-nsh-8559");
     await app.waitFor("id:pr-ask-review-btn");

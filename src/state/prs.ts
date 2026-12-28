@@ -171,7 +171,7 @@ export type PrSnapshot = {
   rateLimit?: { remaining: number; resetAt?: string };
 };
 
-export type PrFilter = "all" | "ready" | "conflicts" | "stale_rc" | "attention";
+export type PrFilter = "ready" | "conflicts" | "stale_rc" | "pending" | "all" | "attention";
 
 export const STALE_RC_DAYS = 7;
 
@@ -237,6 +237,7 @@ export function filterPrs(
       if (f === "ready" && !isPrReadyToMerge(pr)) return false;
       if (f === "conflicts" && pr.mergeable !== "CONFLICTING") return false;
       if (f === "stale_rc" && !isStaleRc(pr)) return false;
+      if (f === "pending" && (isPrReadyToMerge(pr) || pr.mergeable === "CONFLICTING" || isStaleRc(pr))) return false;
       if (f === "attention" && !needsPrAttention(pr)) return false;
       if (q) {
         const hay = `${pr.repo}#${pr.number} ${pr.title} ${pr.author} ${pr.headRef} ${pr.ledger?.summary ?? ""}`.toLowerCase();
@@ -248,16 +249,20 @@ export function filterPrs(
 }
 
 export function prCounts(items: PrItem[]) {
-  let ready = 0, conflicts = 0, staleRc = 0, attention = 0, approved = 0, rc = 0;
+  let ready = 0, conflicts = 0, staleRc = 0, pending = 0, attention = 0, approved = 0, rc = 0;
   for (const pr of items) {
     if (pr.reviewStatus === "approved") approved++;
     if (pr.reviewStatus === "changes_requested") rc++;
-    if (isPrReadyToMerge(pr)) ready++;
-    if (pr.mergeable === "CONFLICTING") conflicts++;
-    if (isStaleRc(pr)) staleRc++;
+    const isReady = isPrReadyToMerge(pr);
+    const isConflict = pr.mergeable === "CONFLICTING";
+    const isStale = isStaleRc(pr);
+    if (isReady) ready++;
+    if (isConflict) conflicts++;
+    if (isStale) staleRc++;
+    if (!isReady && !isConflict && !isStale) pending++;
     if (needsPrAttention(pr)) attention++;
   }
-  return { total: items.length, ready, approved, rc, conflicts, staleRc, attention };
+  return { total: items.length, ready, approved, rc, conflicts, staleRc, pending, attention };
 }
 
 /** Clean short excerpt from a GitHub PR markdown body (2–3 readable lines, skipping HTML comments & boilerplate headers). */
