@@ -318,7 +318,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const searchOpen = signal(false);
   let searchRef: InputRef | undefined;
   const selectedId = signal<string | null>(props.selectedId ?? null);
-  const detailTab = signal<"description" | "review" | "chat" | "details">("description");
+  const detailTab = signal<"overview" | "chat" | "details">("overview");
+  const descExpanded = signal(false);
   const detailZoomed = signal(false);
   const zoomed = () => props.wide && detailZoomed();
   const ciExpanded = signal(true);
@@ -466,7 +467,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     if (!pr) return;
     if (pr.id !== lastPrId) {
       lastPrId = pr.id;
-      detailTab.set("description");
+      detailTab.set("overview");
+      descExpanded.set(false);
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
@@ -1645,14 +1647,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
 
             <View style={{ marginTop: 2 }}>
-              <Segmented<"description" | "review" | "chat" | "details">
+              <Segmented<"overview" | "chat" | "details">
                 fill
                 accessibilityLabel={L("PR detail sections", "PR 详情分区")}
                 value={detailTab()}
                 onChange={detailTab.set}
                 options={[
-                  { value: "description", label: L("Overview", "描述"), testID: "pr-tab-description" },
-                  { value: "review", label: L("Reviews", "评审"), count: discussions().length || undefined, testID: "pr-tab-review" },
+                  { value: "overview", label: L("Overview", "详情"), count: discussions().length || undefined, testID: "pr-tab-overview" },
                   { value: "chat", label: L("Chat", "会话"), count: chatMessages().length || undefined, testID: "pr-tab-chat" },
                   { value: "details", label: L("Links", "关联"), count: detailLinkCount() || undefined, testID: "pr-tab-details" },
                 ]}
@@ -1742,9 +1743,83 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* TAB 2: Private Noop Conclusion + Separate Card-per-Reply GitHub Reviews (newest first, with avatars & TextView Markdown) */}
-          <If when={detailTab() === "review"}>
-            <View style={{ width: "100%", minWidth: 0, gap: 20 }}>
+          {/* TAB 1 (GitHub-style Conversation): Collapsible PR Description at top, followed by Noop Internal Review & GitHub Reviews/Replies */}
+          <If when={detailTab() === "overview"}>
+            <View testID="pr-overview-pane" style={{ width: "100%", minWidth: 0, gap: 16 }}>
+              {/* Collapsible PR Description card (collapsed by default so reviews sit immediately in view) */}
+              <View
+                testID="pr-description-pane"
+                style={{
+                  width: "100%",
+                  minWidth: 0,
+                  borderRadius: 12,
+                  borderCurve: "continuous",
+                  overflow: "hidden",
+                  ...cardElevation(),
+                }}
+              >
+                <View
+                  role="button"
+                  testID="pr-desc-toggle"
+                  accessibilityLabel={descExpanded() ? L("Collapse PR description", "收起 PR 描述") : L("Expand PR description", "展开 PR 描述")}
+                  accessibilityState={{ expanded: descExpanded() }}
+                  onPress={() => descExpanded.set(!descExpanded())}
+                  hoverStyle={{ backgroundColor: colors.glassHover }}
+                  activeStyle={{ backgroundColor: colors.glassPressed }}
+                  focusStyle={focusRing()}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 8,
+                    paddingHorizontal: 14,
+                    paddingVertical: 11,
+                    cursor: "default",
+                  }}
+                >
+                  <Text style={{ fontSize: 12.5, fontWeight: "600", color: colors.text, flexShrink: 0 }}>
+                    {L("Description", "PR 描述")}
+                  </Text>
+                  <Text style={{ flex: 1, minWidth: 0, fontSize: 11.5, color: colors.faint, fontFamily: mono, numberOfLines: 1 }}>
+                    {diffSubtitle()}
+                  </Text>
+                  <Text style={{ fontSize: 12, fontWeight: "500", color: colors.muted, flexShrink: 0 }}>
+                    {descExpanded() ? L("Collapse", "收起") : L("Expand", "展开")}
+                  </Text>
+                  <Icon name={descExpanded() ? "chevron-up" : "chevron-down"} size={13} tint={colors.muted} />
+                </View>
+
+                <If when={!descExpanded() && (pr().excerpt || pr().body.trim())}>
+                  <View
+                    role="button"
+                    onPress={() => descExpanded.set(true)}
+                    style={{ paddingHorizontal: 14, paddingBottom: 11, cursor: "default" }}
+                  >
+                    <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted, numberOfLines: 2 }}>
+                      {cleanProse(pr().excerpt || pr().body.trim())}
+                    </Text>
+                  </View>
+                </If>
+
+                <If when={descExpanded()}>
+                  <View style={{ paddingHorizontal: 14, paddingVertical: 12, borderTopWidth: 0.5, borderTopColor: colors.line, width: "100%", minWidth: 0 }}>
+                    <If when={pr().body.trim().length > 0} else={
+                      <If when={!pr().detailFetchedAt} else={
+                        <Text style={{ fontSize: 13.5, lineHeight: 21, color: colors.muted }}>
+                          {L("No description provided for this pull request.", "该 PR 未填写描述。")}
+                        </Text>
+                      }>
+                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
+                          <Spinner size={13} tint={colors.faint} />
+                          <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading description…", "加载描述中…")}</Text>
+                        </View>
+                      </If>
+                    }>
+                      <PrMarkdown testID="pr-desc-text" text={pr().body.trim()} />
+                    </If>
+                  </View>
+                </If>
+              </View>
+
               {/* Private Noop Review Conclusion — calm tonal card, zero AI-style left accent bars */}
               <View
                 style={{
@@ -1881,31 +1956,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   </View>
                 </If>
               </View>
-            </View>
-          </If>
-
-          {/* TAB 1: Full PR Description rendered with native TextView Markdown */}
-          <If when={detailTab() === "description"}>
-            <View testID="pr-description-pane" style={{ width: "100%", minWidth: 0, gap: 12 }}>
-              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8, minWidth: 0 }}>
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: colors.faint, fontFamily: mono, numberOfLines: 1 }}>
-                  {diffSubtitle()}
-                </Text>
-              </View>
-              <If when={pr().body.trim().length > 0} else={
-                <If when={!pr().detailFetchedAt} else={
-                  <Text style={{ fontSize: 14, lineHeight: 22, color: colors.muted }}>
-                    {L("No description provided for this pull request.", "该 PR 未填写描述。")}
-                  </Text>
-                }>
-                  <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 8 }}>
-                    <Spinner size={13} tint={colors.faint} />
-                    <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading description…", "加载描述中…")}</Text>
-                  </View>
-                </If>
-              }>
-                <PrMarkdown testID="pr-desc-text" text={pr().body.trim()} />
-              </If>
             </View>
           </If>
 

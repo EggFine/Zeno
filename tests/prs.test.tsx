@@ -76,13 +76,23 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:prs-page");
     await app.waitFor("id:pr-detail-title");
-    // Description tab is first & default — shows full untruncated PR description immediately; no All tab, no duplicate Edit icon
+    // GitHub-style default Overview tab: PR description collapsed at top, internal review & discussions immediately visible below
     await app.waitFor("id:pr-description-pane");
-    await app.waitFor("id:pr-desc-text");
+    await app.waitFor("id:pr-desc-toggle");
+    expect(app.shows("id:pr-desc-text")).toBe(false);
+    await app.waitFor("id:pr-ledger-summary");
+    await app.waitFor("id:pr-discussions");
+    await app.waitFor("id:pr-discussion-d-8625-1");
     await app.waitFor("id:prs-repo-menu");
     expect(app.shows("id:prs-filter-all")).toBe(false);
     expect(app.shows("id:pr-edit-title-btn")).toBe(false);
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
+
+    // Expand PR description inline and collapse back
+    await app.press("id:pr-desc-toggle");
+    await app.waitFor("id:pr-desc-text");
+    await app.press("id:pr-desc-toggle");
+    await app.waitUntil(() => !app.shows("id:pr-desc-text"));
 
     // Zoom right detail pane hides PR list for wider reading while keeping zoom button at the exact same screen coordinates
     await app.waitFor("id:pr-detail-zoom");
@@ -103,12 +113,6 @@ describe("Pull Requests workspace in the app", () => {
       await app.keyboard.press("mod+shift+l");
       await app.wait(200);
     }
-
-    // Reviews tab shows internal review & newest-first discussions (reviews + author/other replies)
-    await app.press("id:pr-tab-review");
-    await app.waitFor("id:pr-ledger-summary");
-    await app.waitFor("id:pr-discussions");
-    await app.waitFor("id:pr-discussion-d-8625-1");
 
     // Persistent PR chat composer dispatches/continues Task conversation directly in the embedded Chat tab
     await app.waitFor("id:pr-composer-input");
@@ -184,6 +188,8 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
     await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-desc-toggle");
+    await app.press("id:pr-desc-toggle");
     await app.waitFor("id:pr-desc-text");
 
     const scrollBox = app.layout("id:pr-detail-scroll")!;
