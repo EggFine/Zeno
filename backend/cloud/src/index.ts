@@ -1114,6 +1114,35 @@ export class Hub extends DurableObject<Env> {
       const view = this.get("settings") ?? { current: {} };
       const deep = (a: any, b: any): any => { const o = { ...a }; for (const [k, v] of Object.entries(b ?? {})) o[k] = v && typeof v === "object" && !Array.isArray(v) ? deep(o[k] ?? {}, v) : v; return o; };
       view.current = deep(view.current ?? {}, patch);
+      const gh = patch && typeof patch === "object" ? (patch as any).github : undefined;
+      if (gh && typeof gh === "object") {
+        view.effective = view.effective ?? {};
+        view.effective.github = { ...(view.effective.github ?? {}) };
+        if (Array.isArray(gh.repos)) {
+          const repos = [...new Set(gh.repos.map((r: unknown) => String(r).trim().toLowerCase()).filter((r: string) => /^[\w.-]+\/[\w.-]+$/.test(r)))].slice(0, 40);
+          view.current.github = { ...(view.current.github ?? {}), repos };
+          view.effective.github.repos = repos;
+          const allowed = new Set(repos);
+          const curPrs = this.get("prs");
+          if (curPrs && typeof curPrs === "object") {
+            const nextUpdatedAt: Record<string, string> = {};
+            for (const [k, v] of Object.entries((curPrs.repoUpdatedAt ?? {}) as Record<string, string>)) {
+              if (allowed.has(k)) nextUpdatedAt[k] = v;
+            }
+            const nextPrs = {
+              ...curPrs,
+              repos,
+              items: Array.isArray(curPrs.items) ? curPrs.items.filter((x: any) => allowed.has(String(x?.repo ?? "").toLowerCase())) : [],
+              repoUpdatedAt: nextUpdatedAt,
+            };
+            this.set("prs", nextPrs);
+            this.broadcast(JSON.stringify({ $prs: nextPrs }));
+          }
+        }
+        if (typeof gh.default_merge_method === "string") {
+          view.effective.github.default_merge_method = gh.default_merge_method;
+        }
+      }
       this.set("settings", view);
       if (patch && typeof patch === "object" && "media_days" in patch) this.pruneMedia(true);
       return json(view);

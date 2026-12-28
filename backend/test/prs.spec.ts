@@ -6,6 +6,7 @@ import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, sortPrs } 
 import { P, writeDoc } from "../src/core";
 import {
   buildPrGraphqlQueries,
+  configuredPrRepos,
   detectBodyRisks,
   dispatchPrAction,
   getPrSnapshot,
@@ -20,6 +21,7 @@ import {
   resetPrCacheForTest,
   resolveReviewStatus,
   setPrRunners,
+  syncPrReposWithConfig,
 } from "../src/prs";
 
 let tmp = "";
@@ -485,5 +487,11 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     });
     expect(await hydratePrDetail(cfg, "longbridge/nsh", 10)).toBeNull();
     expect(getPrSnapshot().items.some((x) => x.id === "longbridge/nsh#10")).toBe(false);
+
+    // Explicit github.repos list in settings is authoritative and syncPrReposWithConfig immediately prunes removed repos
+    expect(configuredPrRepos({ github: { repos: ["longbridge/nsh"] } })).toEqual(["longbridge/nsh"]);
+    const afterPrune = syncPrReposWithConfig({ github: { repos: ["longbridge/nsh"] } });
+    expect(afterPrune.repos).toEqual(["longbridge/nsh"]);
+    expect(afterPrune.items.some((x) => x.repo === "longbridge/gpui-kit")).toBe(false);
   });
 });

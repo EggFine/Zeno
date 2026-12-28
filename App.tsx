@@ -517,6 +517,22 @@ function createHub(cfg: Config) {
     }
   }
 
+  function setPrRepos(repos: string[]) {
+    const clean = [...new Set(repos.map((r) => r.trim().toLowerCase()).filter(Boolean))];
+    const allowed = new Set(clean);
+    const cur = untracked(prs);
+    const nextUpdatedAt: Record<string, string> = {};
+    for (const [k, v] of Object.entries(cur.repoUpdatedAt ?? {})) {
+      if (allowed.has(k)) nextUpdatedAt[k] = v;
+    }
+    applyPrs({
+      ...cur,
+      repos: clean,
+      items: cur.items.filter((x) => allowed.has(x.repo.toLowerCase())),
+      repoUpdatedAt: nextUpdatedAt,
+    });
+  }
+
   function stream() {
     if (disposed || untracked(conn) === "unauthorized") return;
     const ws = openSocket(wsUrl(cfg.url, cfg.token));
@@ -651,7 +667,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, setPrRepos, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -6281,7 +6297,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     const cur = (view()?.current as Record<string, unknown> | undefined)?.github as { repos?: string[] } | undefined;
     const eff = view()?.effective?.github;
     const list = Array.isArray(cur?.repos) ? cur!.repos : Array.isArray(eff?.repos) ? eff!.repos : [];
-    return [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+    return [...new Set(list.map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
   };
   const mergeMethod = (): "squash" | "merge" | "rebase" => {
     const cur = (view()?.current as Record<string, unknown> | undefined)?.github as { default_merge_method?: string } | undefined;
@@ -6294,16 +6310,17 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     const raw = untracked(draft).trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
     const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/.exec(raw);
     if (!m) return;
-    const slug = m[1];
+    const slug = m[1].toLowerCase();
     draft.set("");
     const next = currentRepos().includes(slug) ? currentRepos() : [...currentRepos(), slug];
+    props.hub.setPrRepos(next);
     save({ github: { repos: next } });
-    void props.hub.refreshPrs(true);
+    void props.hub.refreshPrs(true, slug);
   };
   const removeRepo = (slug: string) => {
-    const next = currentRepos().filter((x) => x !== slug);
+    const next = currentRepos().filter((x) => x !== slug.toLowerCase());
+    props.hub.setPrRepos(next);
     save({ github: { repos: next } });
-    void props.hub.refreshPrs(true);
   };
   const Wrap = props.Wrap;
   return (
@@ -9002,7 +9019,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         </Sheet>
       </If>
 
-      <SettingsToast state={settings.toast} />
+      <If when={!(hasWindow && settingsOpen() && wide())}>
+        <SettingsToast state={settings.toast} />
+      </If>
       <If when={toast()}>
         {(t) => (
           <Overlay style={{ top: touch ? safeArea().top + 8 : size.bar + 10, left: 0, right: 0, alignItems: "center", paddingHorizontal: 12, pointerEvents: "box-none" }}>
@@ -9123,6 +9142,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 onMachine={(host) => { settingsOpen.set(false); Window.get("main")?.focus(); nav.push({ name: "host", host }); }}
               />
             </If>
+            <SettingsToast state={settings.toast} />
           </View>
         </Window>
       </If>

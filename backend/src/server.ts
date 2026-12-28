@@ -43,6 +43,7 @@ import {
   ownerMergePr,
   ownerOverridePr,
   refreshPrSnapshot,
+  syncPrReposWithConfig,
 } from "./prs";
 
 export type Event = {
@@ -436,6 +437,7 @@ export async function saveSettings(patch: Record<string, unknown>) {
   }
   const next = deep(cur, clean);
   writeFileSync(P("settings.json"), JSON.stringify(next, null, 2) + "\n");
+  if ("github" in clean) syncPrReposWithConfig(loadConfig());
   await settingsHook?.(JSON.stringify(clean));
   return settingsView();
 }

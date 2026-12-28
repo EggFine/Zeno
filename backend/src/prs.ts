@@ -162,14 +162,18 @@ export function parseProjectRepos(md: string): string[] {
   return [...out];
 }
 
-/** Configured repositories to monitor for open PRs:
- *  settings/config `[github].repos` + `memory/projects.md` Core repos + `[gates].agent_merge`. */
+/** Configured repositories to monitor for open PRs.
+ *  Once the owner explicitly saves `github.repos` in Settings (including deleting repos), treat that array as authoritative
+ *  so removed repos never come back from `memory/projects.md` or `[gates].agent_merge`. Auto-discover only before first save. */
 export function configuredPrRepos(cfg: Cfg): string[] {
-  const fromCfg = [cfg.github?.repos ?? []].flat().map((r) => String(r).trim().toLowerCase()).filter((r) => REPO_RE.test(r));
+  if (Array.isArray(cfg.github?.repos)) {
+    const clean = (cfg.github.repos as unknown[]).map((r) => String(r).trim().toLowerCase()).filter((r) => REPO_RE.test(r));
+    return [...new Set(clean)];
+  }
   const projectsFile = P("memory", "projects.md");
   const fromProjects = existsSync(projectsFile) ? parseProjectRepos(readFileSync(projectsFile, "utf8")) : [];
   const fromGates = agentMergeRepos(cfg);
-  return [...new Set([...fromCfg, ...fromProjects, ...fromGates])];
+  return [...new Set([...fromProjects, ...fromGates])];
 }
 
 export function defaultMergeMethodOf(cfg: Cfg): PrMergeMethod {
@@ -893,6 +897,26 @@ export function getPrSnapshot(): PrSnapshot {
   return snapshot;
 }
 
+/** Immediately sync cached PR snapshot & Dropdown repo list when `[github]` settings change (e.g. removing/adding a repo). */
+export function syncPrReposWithConfig(cfg = loadConfig()): PrSnapshot {
+  loadDiskCacheOnce();
+  const repos = configuredPrRepos(cfg);
+  const allowed = new Set(repos);
+  const nextRepoUpdatedAt: Record<string, string> = {};
+  for (const [k, v] of Object.entries(snapshot.repoUpdatedAt ?? {})) {
+    if (allowed.has(k)) nextRepoUpdatedAt[k] = v;
+  }
+  snapshot = {
+    ...snapshot,
+    repos,
+    items: snapshot.items.filter((x) => allowed.has(x.repo)),
+    repoUpdatedAt: nextRepoUpdatedAt,
+    defaultMergeMethod: defaultMergeMethodOf(cfg),
+  };
+  notifyPrListeners(true);
+  return snapshot;
+}
+
 export function resetPrCacheForTest() {
   testModeNoDisk = true;
   diskLoaded = true;
@@ -1149,7 +1173,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     }
 
     const items = sortPrs([...byId.values()]);
-    const allRepos = [...new Set([...repos, ...items.map((i) => i.repo)])];
+    const allRepos = Array.isArray(cfg.github?.repos) ? repos : [...new Set([...repos, ...items.map((i) => i.repo)])];
     const syncedAt = now();
     const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
     if (!errors.length) {
