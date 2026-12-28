@@ -352,8 +352,23 @@ export function Badge(props: { label: string; variant?: BadgeVariant; size?: "sm
  * A count (unread messages, decisions waiting), a small round pill: `accent` is the filled one that asks to be seen, `neutral` a quiet
  * number. Over 99 it reads `99+`.
  */
-export function Count(props: { value: number | string; variant?: "accent" | "neutral"; testID?: string; accessibilityLabel?: string }) {
-  const accent = () => props.variant !== "neutral";
+export function Count(props: { value: number | string; variant?: "accent" | "neutral" | "success" | "warn"; testID?: string; accessibilityLabel?: string }) {
+  const bg = () => {
+    switch (props.variant) {
+      case "neutral": return alpha(colors.text, fill.rest);
+      case "success": return colors.up;
+      case "warn": return colors.warn;
+      default: return colors.accentFill;
+    }
+  };
+  const fg = () => {
+    switch (props.variant) {
+      case "neutral": return colors.muted;
+      case "success":
+      case "warn": return "#ffffff";
+      default: return colors.onAccent;
+    }
+  };
   return (
     <View
       testID={props.testID}
@@ -366,10 +381,10 @@ export function Count(props: { value: number | string; variant?: "accent" | "neu
         justifyContent: "center",
         borderRadius: 8,
         borderCurve: "continuous",
-        backgroundColor: accent() ? colors.accentFill : alpha(colors.text, fill.rest),
+        backgroundColor: bg(),
       }}
     >
-      <Text style={{ fontSize: 10.5, lineHeight: 14, fontWeight: "600", color: accent() ? colors.onAccent : colors.muted, fontVariant: ["tabular-nums"] }}>
+      <Text style={{ fontSize: 10.5, lineHeight: 14, fontWeight: "600", color: fg(), fontVariant: ["tabular-nums"] }}>
         {typeof props.value === "number" && props.value > 99 ? "99+" : String(props.value)}
       </Text>
     </View>

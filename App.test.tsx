@@ -579,10 +579,8 @@ describe("channel", () => {
     expect(app.shows("text:请修复登录页在手机上的布局")).toBe(true);
     expect(app.shows("text:登录页在手机上也看一下")).toBe(true);
     expect(app.shows("text:手机上也正常，截图附上")).toBe(true);
-    // bottom-aligned like the main chat: a short conversation sits on the box, not under the page's bar
-    const last = app.layout("text:手机上也正常，截图附上")!;
-    const box = app.layout("id:task-composer")!;
-    expect(box.y - (last.y + last.height)).toBeLessThan(120);
+    // task header stays cleanly anchored at the top of the page (never drops into empty space)
+    expect(app.layout("id:task-head")!.y).toBeLessThan(180);
     if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-page.png`);
     await app.type("id:task-composer", "再看下 iPad");
     await app.press("id:task-send");
@@ -594,17 +592,14 @@ describe("channel", () => {
     await app.waitFor("text:再看下 iPad");
   });
 
-  test("a short task conversation sits on the box, bottom-aligned like the main chat", async () => {
+  test("a short task keeps its header anchored at the top of the page", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: {
       ...hub([], []),
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0007", title: "截图检查 gallery", agent: "dev", state: "active", created: ts(1), request: "只有一句话的任务", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
     await app.press("text:截图检查 gallery");
     await app.waitFor("text:只有一句话的任务");
-    const only = app.layout("text:只有一句话的任务")!;
-    const box = app.layout("id:task-composer")!;
-    expect(box.y - (only.y + only.height)).toBeLessThan(120);
-    expect(app.layout("id:task-head")!.y).toBeGreaterThan(300);
+    expect(app.layout("id:task-head")!.y).toBeLessThan(180);
     if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-short.png`);
   });
 

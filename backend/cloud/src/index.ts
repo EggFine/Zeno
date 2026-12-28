@@ -906,8 +906,18 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/prs" && m === "GET") return json(this.get("prs") ?? { items: [], repos: [], updatedAt: "", ops: [] });
     if (p === "/api/prs/refresh" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const { force } = (await req.json().catch(() => ({}))) as { force?: unknown };
-      this.toInbox({ type: "pr_refresh", force: force === true });
+      const b = (await req.json().catch(() => ({}))) as { force?: unknown; repo?: unknown };
+      const repo = typeof b.repo === "string" && /^[\w.-]+\/[\w.-]+$/.test(b.repo.trim()) ? b.repo.trim().toLowerCase() : "";
+      this.toInbox({ type: "pr_refresh", force: b.force === true, ...(repo ? { repo } : {}) });
+      return json({ ok: true, queued: true });
+    }
+    if (p === "/api/prs/detail" && m === "POST") {
+      if (who === "machine") return json({ error: "forbidden" }, 403);
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown };
+      const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0)
+        return json({ error: "repo and number required" }, 400);
+      this.toInbox({ type: "pr_detail", repo, number });
       return json({ ok: true, queued: true });
     }
     if (p === "/api/prs/merge" && m === "POST") {

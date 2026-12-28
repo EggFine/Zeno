@@ -12,6 +12,7 @@ import { basename, join } from "node:path";
 import type {
   PrActionKind,
   PrCheck,
+  PrDiscussionItem,
   PrItem,
   PrLedgerEntry,
   PrLinkedTask,
@@ -219,21 +220,28 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
   return risks;
 }
 
-// ------------------------------------------------------------------ GraphQL fetch & normalization
+// ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
-const PR_NODE_FIELDS = `
-  url number title body isDraft createdAt updatedAt
+/** Tier-1 lightweight index fields: scalar metadata + opinionated review summary only (~1-2 GraphQL points across 8 repos). */
+const PR_INDEX_FIELDS = `
+  url number title isDraft createdAt updatedAt
   baseRefName headRefName headRefOid maintainerCanModify
   additions deletions changedFiles
   mergeable mergeStateStatus reviewDecision
   author { login }
   headRepository { nameWithOwner }
   repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
-  labels(first: 20) { nodes { name } }
-  reviewThreads(first: 50) { nodes { isResolved } }
-  latestOpinionatedReviews(last: 10) { nodes { state submittedAt body author { login } } }
-  reviews(last: 10) { nodes { state submittedAt body author { login } } }
-  comments(last: 12) { nodes { body createdAt author { login } } }
+  labels(first: 10) { nodes { name } }
+  latestOpinionatedReviews(last: 5) { nodes { state submittedAt author { login } } }
+  commits(last: 1) { nodes { commit { committedDate statusCheckRollup { state } } } }
+`;
+
+/** Tier-2 full detail fields: hydrated incrementally only for changed/new PRs or on-demand when the owner opens a PR. */
+const PR_DETAIL_FIELDS = `
+  body
+  reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login } } } } }
+  reviews(last: 15) { nodes { state submittedAt body author { login } } }
+  comments(last: 20) { nodes { body createdAt author { login } } }
   commits(last: 1) {
     nodes {
       commit {
@@ -256,25 +264,34 @@ const PR_NODE_FIELDS = `
 export function buildPrGraphqlQueries(repos: string[], includePersonal = true): string[] {
   const queries: string[] = [];
   const valid = repos.filter((r) => REPO_RE.test(r));
-  // Batch up to 8 repos per GraphQL request to stay well under GitHub's node/timeout ceiling.
-  const CHUNK_SIZE = 8;
+  // Small chunks of 4 repos run serially (never parallel fan-out) with lightweight Tier-1 index fields + rateLimit telemetry.
+  const CHUNK_SIZE = 4;
   const chunks: string[][] = [];
   for (let i = 0; i < valid.length; i += CHUNK_SIZE) chunks.push(valid.slice(i, i + CHUNK_SIZE));
   if (!chunks.length) chunks.push([]);
 
   chunks.forEach((chunk, idx) => {
-    const parts: string[] = [];
+    const parts: string[] = ["rateLimit { remaining cost resetAt }"];
     if (idx === 0 && includePersonal) {
-      parts.push(`mine: search(query: "is:pr is:open archived:false author:@me", type: ISSUE, first: 35) { nodes { ... on PullRequest { ${PR_NODE_FIELDS} } } }`);
-      parts.push(`reviewRequested: search(query: "is:pr is:open archived:false review-requested:@me", type: ISSUE, first: 35) { nodes { ... on PullRequest { ${PR_NODE_FIELDS} } } }`);
+      parts.push(`mine: search(query: "is:pr is:open archived:false author:@me", type: ISSUE, first: 30) { nodes { ... on PullRequest { ${PR_INDEX_FIELDS} } } }`);
+      parts.push(`reviewRequested: search(query: "is:pr is:open archived:false review-requested:@me", type: ISSUE, first: 30) { nodes { ... on PullRequest { ${PR_INDEX_FIELDS} } } }`);
     }
     chunk.forEach((r, i) => {
       const [owner, name] = r.split("/");
-      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 30, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_NODE_FIELDS} } } }`);
+      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 25, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
     });
-    if (parts.length) queries.push(`query { ${parts.join("\n")} }`);
+    if (parts.length > 1) queries.push(`query { ${parts.join("\n")} }`);
   });
   return queries;
+}
+
+function buildPrDetailBatchQuery(batch: { repo: string; number: number }[]): string {
+  const parts = ["rateLimit { remaining cost resetAt }"];
+  batch.forEach((item, i) => {
+    const [owner, name] = item.repo.split("/");
+    parts.push(`d${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${item.number}) { number repository { nameWithOwner } ${PR_DETAIL_FIELDS} } }`);
+  });
+  return `query { ${parts.join("\n")} }`;
 }
 
 const GREEN_CHECK = new Set(["SUCCESS", "NEUTRAL", "SKIPPED"]);
@@ -332,6 +349,64 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
   }
   candidates.sort((a, b) => b.at.localeCompare(a.at));
   return candidates[0];
+}
+
+/** All GitHub reviews, PR comments, and inline review thread replies from everyone, strictly newest-first. */
+function collectDiscussions(node: any): PrDiscussionItem[] {
+  const out: PrDiscussionItem[] = [];
+  const seen = new Set<string>();
+  const add = (item: PrDiscussionItem) => {
+    const key = `${item.author}|${item.at}|${item.body.slice(0, 80)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+  let seq = 0;
+  for (const r of node.reviews?.nodes ?? []) {
+    if (!r) continue;
+    const body = String(r.body ?? "").trim();
+    const state = String(r.state ?? "").toUpperCase();
+    if (!body && state !== "APPROVED" && state !== "CHANGES_REQUESTED") continue;
+    add({
+      id: `rev-${++seq}`,
+      kind: "review",
+      author: String(r.author?.login ?? "unknown"),
+      state,
+      body: body.slice(0, 2000),
+      at: String(r.submittedAt ?? ""),
+    });
+  }
+  for (const c of node.comments?.nodes ?? []) {
+    if (!c) continue;
+    const body = String(c.body ?? "").trim();
+    if (!body) continue;
+    const state = body.startsWith("✅") ? "APPROVED" : body.startsWith("❌") ? "CHANGES_REQUESTED" : undefined;
+    add({
+      id: `cmt-${++seq}`,
+      kind: "comment",
+      author: String(c.author?.login ?? "unknown"),
+      ...(state ? { state } : {}),
+      body: body.slice(0, 2000),
+      at: String(c.createdAt ?? ""),
+    });
+  }
+  for (const t of node.reviewThreads?.nodes ?? []) {
+    for (const c of t?.comments?.nodes ?? []) {
+      if (!c) continue;
+      const body = String(c.body ?? "").trim();
+      if (!body) continue;
+      add({
+        id: `inl-${++seq}`,
+        kind: "inline",
+        author: String(c.author?.login ?? "unknown"),
+        path: c.path ? String(c.path) : undefined,
+        body: body.slice(0, 1500),
+        at: String(c.createdAt ?? ""),
+      });
+    }
+  }
+  out.sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0));
+  return out.slice(0, 25);
 }
 
 /** Authoritative review status:
@@ -608,7 +683,7 @@ export function normalizePrNode(
     number,
     url: String(node.url ?? `https://github.com/${repo}/pull/${number}`),
     title: String(node.title ?? ""),
-    body: body.slice(0, 4000),
+    body: body.slice(0, 16000),
     excerpt: prExcerpt(body),
     author,
     isDraft: Boolean(node.isDraft),
@@ -636,6 +711,7 @@ export function normalizePrNode(
     ...(parsedLedger.rounds.length ? { ledgerRounds: parsedLedger.rounds } : {}),
     ...(ledgerRaw ? { ledgerPath: relLedger } : {}),
     latestReview: pickLatestReview(node),
+    discussions: collectDiscussions(node),
     unresolvedThreads,
     ci,
     activeTask,
@@ -647,72 +723,233 @@ export function normalizePrNode(
   };
 }
 
-// ------------------------------------------------------------------ live snapshot cache & listeners
+// ------------------------------------------------------------------ live snapshot cache, local disk persistence & listeners
+
+const RATE_LIMIT_FLOOR = 400;
+const DETAIL_BATCH_SIZE = 5;
+const MAX_AUTO_HYDRATE = 8;
 
 let snapshot: PrSnapshot = { items: [], repos: [], updatedAt: "", ops: [] };
 let lastRefreshMs = 0;
+let rateLimitedUntilMs = 0;
+let diskLoaded = false;
+let testModeNoDisk = false;
 let inflightRefresh: Promise<PrSnapshot> | null = null;
+const inflightDetails = new Map<string, Promise<PrItem | null>>();
 const prListeners = new Set<(snap: PrSnapshot) => void>();
+
+function cacheFilePath(): string {
+  return P("prs-cache.json");
+}
+
+function loadDiskCacheOnce() {
+  if (diskLoaded || testModeNoDisk) return;
+  diskLoaded = true;
+  try {
+    const fp = cacheFilePath();
+    if (!existsSync(fp)) return;
+    const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
+    if (parsed && Array.isArray(parsed.items)) {
+      snapshot = {
+        items: parsed.items,
+        repos: Array.isArray(parsed.repos) ? parsed.repos : [],
+        updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+        ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
+        refreshing: false,
+        defaultMergeMethod: parsed.defaultMergeMethod,
+        ops: [],
+        ...(parsed.rateLimit ? { rateLimit: parsed.rateLimit } : {}),
+      };
+    }
+  } catch { /* corrupt local cache starts fresh */ }
+}
+
+function saveDiskCache() {
+  if (testModeNoDisk) return;
+  try {
+    const fp = cacheFilePath();
+    mkdirSync(join(fp, ".."), { recursive: true });
+    const toWrite: PrSnapshot = {
+      items: snapshot.items,
+      repos: snapshot.repos,
+      updatedAt: snapshot.updatedAt,
+      ...(snapshot.repoUpdatedAt ? { repoUpdatedAt: snapshot.repoUpdatedAt } : {}),
+      defaultMergeMethod: snapshot.defaultMergeMethod,
+      ...(snapshot.rateLimit ? { rateLimit: snapshot.rateLimit } : {}),
+    };
+    writeFileSync(fp, JSON.stringify(toWrite), "utf8");
+  } catch { /* best-effort local-first cache */ }
+}
 
 export function onPrsChanged(fn: (snap: PrSnapshot) => void): () => void {
   prListeners.add(fn);
   return () => prListeners.delete(fn);
 }
 
-function notifyPrListeners() {
+function notifyPrListeners(persist = true) {
+  if (persist) saveDiskCache();
   for (const fn of prListeners) {
     try { fn(snapshot); } catch {}
   }
 }
 
 export function getPrSnapshot(): PrSnapshot {
+  loadDiskCacheOnce();
+  if (!testModeNoDisk && snapshot.repos.length === 0) {
+    const repos = configuredPrRepos(loadConfig());
+    if (repos.length) snapshot = { ...snapshot, repos };
+  }
   return snapshot;
 }
 
 export function resetPrCacheForTest() {
+  testModeNoDisk = true;
+  diskLoaded = true;
   snapshot = { items: [], repos: [], updatedAt: "", ops: [] };
   lastRefreshMs = 0;
+  rateLimitedUntilMs = 0;
   inflightRefresh = null;
+  inflightDetails.clear();
 }
 
 function recordOp(op: Omit<PrOp, "at">): PrOp {
   const full: PrOp = { ...op, at: now() };
   const prev = (snapshot.ops ?? []).filter((o) => o.id !== op.id);
   snapshot = { ...snapshot, ops: [full, ...prev].slice(0, MAX_OPS) };
-  notifyPrListeners();
+  notifyPrListeners(true);
   return full;
 }
 
 export function shouldAutoRefreshPrs(nowMs = Date.now()): boolean {
+  if (rateLimitedUntilMs && nowMs < rateLimitedUntilMs) return false;
   return !lastRefreshMs || nowMs - lastRefreshMs >= AUTO_REFRESH_MS;
 }
 
-/** Fetch fresh PR snapshot via batched GraphQL (deduped & cooldown-protected). */
-export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: boolean } = {}): Promise<PrSnapshot> {
+function trackRateLimit(rl: any): { remaining: number; resetAt?: string } | undefined {
+  if (!rl || typeof rl.remaining !== "number") return undefined;
+  const remaining = Number(rl.remaining);
+  const resetAt = typeof rl.resetAt === "string" ? rl.resetAt : undefined;
+  if (remaining < RATE_LIMIT_FLOOR) {
+    const resetMs = resetAt ? Date.parse(resetAt) : NaN;
+    rateLimitedUntilMs = Number.isFinite(resetMs) ? resetMs : Date.now() + 15 * 60_000;
+  } else {
+    rateLimitedUntilMs = 0;
+  }
+  return { remaining, resetAt };
+}
+
+function applyDetailNode(item: PrItem, detailNode: any): PrItem {
+  const body = String(detailNode.body ?? item.body ?? "").slice(0, 16000);
+  const commitNode = detailNode.commits?.nodes?.[0]?.commit;
+  const ci = commitNode?.statusCheckRollup ? normalizeCi(commitNode.statusCheckRollup) : item.ci;
+  const unresolvedThreads = detailNode.reviewThreads?.nodes
+    ? (detailNode.reviewThreads.nodes as any[]).filter((t) => t && t.isResolved === false).length
+    : item.unresolvedThreads;
+  const latestReview = pickLatestReview(detailNode) ?? item.latestReview;
+  const discussions = collectDiscussions(detailNode);
+  const risks = detectBodyRisks(body, item.risks);
+  return {
+    ...item,
+    body,
+    excerpt: prExcerpt(body),
+    ci,
+    unresolvedThreads,
+    latestReview,
+    discussions,
+    risks,
+    detailFetchedAt: now(),
+  };
+}
+
+/** On-demand hydration of a single PR's full body, reviews, comments, and CI checks (~1 GraphQL point). */
+export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, numberInput: number): Promise<PrItem | null> {
+  loadDiskCacheOnce();
+  const repo = String(repoInput ?? "").trim().toLowerCase();
+  const number = Number(numberInput);
+  if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0) return null;
+  const prId = `${repo}#${number}`;
+  const existing = inflightDetails.get(prId);
+  if (existing) return existing;
+
+  const job = (async (): Promise<PrItem | null> => {
+    const cur = snapshot.items.find((x) => x.id === prId);
+    if (!cur) return null;
+    if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return cur;
+    const starved = ghExec === defaultGh ? await githubStarved(cfg) : { starved: false, note: "" };
+    if (starved.starved) return cur;
+
+    const q = buildPrDetailBatchQuery([{ repo, number }]);
+    const r = await ghExec(["api", "graphql", "-f", `query=${q}`]);
+    if (r.code !== 0) return cur;
+    let parsed: any;
+    try { parsed = JSON.parse(r.out); } catch { return cur; }
+    const rl = trackRateLimit(parsed?.data?.rateLimit);
+    const detailNode = parsed?.data?.d0?.pullRequest;
+    if (!detailNode) return cur;
+
+    const updated = applyDetailNode(cur, detailNode);
+    snapshot = {
+      ...snapshot,
+      items: snapshot.items.map((x) => (x.id === prId ? updated : x)),
+      ...(rl ? { rateLimit: rl } : {}),
+    };
+    notifyPrListeners(true);
+    return updated;
+  })().finally(() => { inflightDetails.delete(prId); });
+
+  inflightDetails.set(prId, job);
+  return job;
+}
+
+/** Fetch fresh PR snapshot via 2-tier serial incremental GraphQL (per-repo scoped, deduped, rate-limit aware, local-first cached). */
+export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: boolean; repo?: string } = {}): Promise<PrSnapshot> {
+  loadDiskCacheOnce();
   if (inflightRefresh) return inflightRefresh;
-  if (!opts.force && lastRefreshMs && Date.now() - lastRefreshMs < REFRESH_COOLDOWN_MS && snapshot.items.length) {
+  const repos = configuredPrRepos(cfg);
+  const explicitRepo = typeof opts.repo === "string" && REPO_RE.test(opts.repo.trim().toLowerCase()) ? opts.repo.trim().toLowerCase() : "";
+  // For non-forced background syncs with multiple repos, rotate 1 repo per tick (oldest synced first) so 8+ repos never burst GitHub rate limits.
+  let targetRepo = explicitRepo;
+  if (!targetRepo && !opts.force && repos.length > 1) {
+    const map = snapshot.repoUpdatedAt ?? {};
+    targetRepo = [...repos].sort((a, b) => (map[a] ?? "").localeCompare(map[b] ?? ""))[0];
+  }
+  if (!opts.force && targetRepo) {
+    const prevAt = Date.parse(snapshot.repoUpdatedAt?.[targetRepo] ?? "");
+    if (Number.isFinite(prevAt) && Date.now() - prevAt < REFRESH_COOLDOWN_MS) {
+      return snapshot;
+    }
+  }
+  if (!opts.force && !targetRepo && lastRefreshMs && Date.now() - lastRefreshMs < REFRESH_COOLDOWN_MS && snapshot.items.length) {
     return snapshot;
   }
 
   inflightRefresh = (async () => {
-    const repos = configuredPrRepos(cfg);
     const defaultMergeMethod = defaultMergeMethodOf(cfg);
+    if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs && !opts.force) {
+      snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: false };
+      notifyPrListeners(false);
+      return snapshot;
+    }
     const starved = ghExec === defaultGh ? await githubStarved(cfg) : { starved: false, note: "" };
     if (starved.starved) {
       snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: false, error: starved.note };
-      notifyPrListeners();
+      notifyPrListeners(false);
       return snapshot;
     }
 
     snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: true, error: undefined };
-    notifyPrListeners();
+    notifyPrListeners(false);
 
-    const queries = buildPrGraphqlQueries(repos, true);
+    const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
+    const queryRepos = targetRepo ? [targetRepo] : repos;
+    const queries = buildPrGraphqlQueries(queryRepos, !targetRepo);
     const links = scanLocalPrLinks();
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
     const byId = new Map<string, PrItem>();
     const errors: string[] = [];
+    let lastRateLimit = snapshot.rateLimit;
 
+    // Tier 1: Lightweight serial index queries (no body/comments/threads/CI contexts)
     for (const q of queries) {
       const r = await ghExec(["api", "graphql", "-f", `query=${q}`]);
       if (r.code !== 0) {
@@ -722,32 +959,104 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       let parsed: any;
       try { parsed = JSON.parse(r.out); } catch { errors.push("invalid GraphQL JSON"); continue; }
       const data = parsed?.data ?? {};
+      const rl = trackRateLimit(data.rateLimit);
+      if (rl) lastRateLimit = rl;
       for (const [alias, val] of Object.entries<any>(data)) {
+        if (alias === "rateLimit") continue;
         const nodes: any[] = val?.pullRequests?.nodes ?? val?.nodes ?? [];
         const personal = alias === "mine" || alias === "reviewRequested";
         for (const n of nodes) {
           const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links });
           if (!item) continue;
-          const prev = byId.get(item.id);
-          if (!prev) byId.set(item.id, item);
-          else if (personal && !prev.involvesMe) byId.set(item.id, { ...prev, involvesMe: true });
+          const prev = prevById.get(item.id);
+          // Carry forward cached Tier-2 heavy fields (body, discussions, CI checks) when updatedAt & headSha are unchanged!
+          const hasInlineDetail = Boolean(n.body !== undefined || n.reviews?.nodes || n.comments?.nodes);
+          const merged: PrItem = hasInlineDetail
+            ? { ...item, detailFetchedAt: now() }
+            : prev && prev.detailFetchedAt && prev.updatedAt === item.updatedAt && prev.headSha === item.headSha
+              ? {
+                  ...item,
+                  body: prev.body,
+                  excerpt: prev.excerpt,
+                  discussions: prev.discussions,
+                  latestReview: prev.latestReview,
+                  unresolvedThreads: prev.unresolvedThreads,
+                  ci: prev.ci.checks.length ? prev.ci : item.ci,
+                  risks: detectBodyRisks(prev.body, item.risks),
+                  detailFetchedAt: prev.detailFetchedAt,
+                }
+              : prev
+                ? {
+                    // Keep stale body/discussions readable offline until Tier 2 refreshes it
+                    ...item,
+                    body: prev.body,
+                    excerpt: prev.excerpt,
+                    discussions: prev.discussions,
+                    latestReview: prev.latestReview,
+                    unresolvedThreads: prev.unresolvedThreads,
+                  }
+                : item;
+          const cur = byId.get(merged.id);
+          if (!cur) byId.set(merged.id, merged);
+          else if (personal && !cur.involvesMe) byId.set(merged.id, { ...cur, involvesMe: true });
         }
+      }
+      if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
+    }
+
+    // If per-repo refresh, keep all other repos' cached items intact
+    if (targetRepo && !errors.length) {
+      for (const prev of snapshot.items) {
+        if (prev.repo !== targetRepo && !byId.has(prev.id)) byId.set(prev.id, prev);
+      }
+    }
+
+    // Tier 2: Incrementally hydrate ONLY new/changed PRs (serial small batches, capped to avoid rate limit spikes)
+    const ranked = sortPrs([...byId.values()]);
+    const needDetail = ranked
+      .filter((x) => !x.detailFetchedAt)
+      .slice(0, MAX_AUTO_HYDRATE);
+    if (needDetail.length && !(rateLimitedUntilMs && Date.now() < rateLimitedUntilMs)) {
+      for (let i = 0; i < needDetail.length; i += DETAIL_BATCH_SIZE) {
+        if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
+        const batch = needDetail.slice(i, i + DETAIL_BATCH_SIZE);
+        const dq = buildPrDetailBatchQuery(batch);
+        const dr = await ghExec(["api", "graphql", "-f", `query=${dq}`]);
+        if (dr.code !== 0) break;
+        let dp: any;
+        try { dp = JSON.parse(dr.out); } catch { break; }
+        const rl = trackRateLimit(dp?.data?.rateLimit);
+        if (rl) lastRateLimit = rl;
+        batch.forEach((bItem, idx) => {
+          const detailNode = dp?.data?.[`d${idx}`]?.pullRequest;
+          if (!detailNode) return;
+          const cur = byId.get(bItem.id);
+          if (cur) byId.set(bItem.id, applyDetailNode(cur, detailNode));
+        });
       }
     }
 
     const items = sortPrs([...byId.values()]);
     const allRepos = [...new Set([...repos, ...items.map((i) => i.repo)])];
+    const syncedAt = now();
+    const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
+    if (!errors.length) {
+      if (targetRepo) nextRepoUpdatedAt[targetRepo] = syncedAt;
+      else for (const r of allRepos) nextRepoUpdatedAt[r] = syncedAt;
+    }
     lastRefreshMs = Date.now();
     snapshot = {
       items: items.length || !errors.length ? items : snapshot.items,
       repos: allRepos,
-      updatedAt: now(),
+      updatedAt: syncedAt,
+      repoUpdatedAt: nextRepoUpdatedAt,
       refreshing: false,
       ...(errors.length ? { error: errors.join("; ") } : {}),
+      ...(lastRateLimit ? { rateLimit: lastRateLimit } : {}),
       defaultMergeMethod,
       ops: snapshot.ops ?? [],
     };
-    notifyPrListeners();
+    notifyPrListeners(true);
     return snapshot;
   })().finally(() => { inflightRefresh = null; });
 

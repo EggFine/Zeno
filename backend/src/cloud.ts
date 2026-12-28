@@ -17,7 +17,7 @@ import { ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
 import { type Event, MEDIA, appendEvent, applyOp, handleOwnerMessage, saveSettings, setMirror, settingsView, status, cancelTask, setHostAuth, updateFleet } from "./server";
-import { dispatchPrAction, getPrSnapshot, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
+import { dispatchPrAction, getPrSnapshot, hydratePrDetail, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
 
 const base = (cfg: Cfg) => String(cfg.cloud?.url ?? "").replace(/\/$/, "");
 const headers = (cfg: Cfg) => ({ Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" });
@@ -147,7 +147,10 @@ export function startCloudBridge(cfg: Cfg) {
     } else if (it.type === "slack_check") { // Settings → Slack → Check: the result rides on the Slack status, pushed when it changes
       await checkSlack(loadConfig()).catch((e) => console.error(`slack check: ${e}`));
     } else if (it.type === "pr_refresh") {
-      await refreshPrSnapshot(loadConfig(), { force: it.force === true }).catch((e) => console.error(`pr refresh: ${e}`));
+      await refreshPrSnapshot(loadConfig(), { force: it.force === true, repo: typeof it.repo === "string" ? it.repo : undefined }).catch((e) => console.error(`pr refresh: ${e}`));
+      await pushPrs(true);
+    } else if (it.type === "pr_detail") {
+      await hydratePrDetail(loadConfig(), String(it.repo ?? ""), Number(it.number)).catch((e) => console.error(`pr detail: ${e}`));
       await pushPrs(true);
     } else if (it.type === "pr_merge") {
       await ownerMergePr(loadConfig(), it, { onNotice: (text) => appendEvent({ from: "hub", kind: "notice", text }) }).catch((e) => console.error(`pr merge: ${e}`));

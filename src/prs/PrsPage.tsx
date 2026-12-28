@@ -16,7 +16,7 @@
  *   7. Balanced single-row bottom action bar with numbered shortcuts (`1 / 2 / 3`) that never wraps.
  */
 import type { InputRef, ViewStyle } from "nsh";
-import { cleanup, computed, effect, keymap, List, openUrl, reduceMotion, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, keymap, List, openUrl, reduceMotion, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { Dialog, Input as BaseInput, Menu, Submenu } from "nsh/base";
 import { liquidGlassButton } from "../ui/glass";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -28,6 +28,7 @@ import {
   isStaleRc,
   prCounts,
   type PrActionKind,
+  type PrDiscussionItem,
   type PrFilter,
   type PrItem,
   type PrMergeMethod,
@@ -60,7 +61,8 @@ import {
 export type PrsHubBridge = {
   prs: () => PrSnapshot;
   api: (method: string, path: string, body?: unknown) => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
-  onRefresh: (force?: boolean) => Promise<void>;
+  onRefresh: (force?: boolean, repo?: string) => Promise<void>;
+  onLoadDetail?: (repo: string, number: number) => Promise<void>;
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
   onOpenMediaDoc: (path: string, name: string) => void;
@@ -150,22 +152,11 @@ function PrVerdictPill(props: { pr: PrItem }) {
   );
 }
 
-/** Quiet inline repo filter link — zero pill clutter. */
-function RepoLink(props: { label: string; active: boolean; onPress: () => void }) {
-  return (
-    <View
-      role="button"
-      accessibilityState={{ selected: props.active }}
-      onPress={props.onPress}
-      hoverStyle={{ opacity: 0.85 }}
-      focusStyle={focusRing()}
-      style={{ paddingVertical: 2, paddingHorizontal: 6, borderRadius: 5, backgroundColor: props.active ? alpha(colors.text, 0.07) : "transparent", cursor: "default" }}
-    >
-      <Text style={{ fontSize: 12, fontWeight: props.active ? "600" : "400", color: props.active ? colors.text : colors.faint }}>
-        {props.label}
-      </Text>
-    </View>
-  );
+/** Compact per-repo PR count helper for the project dropdown menu. */
+function repoPrCount(items: PrItem[], repo: string): number {
+  let n = 0;
+  for (const p of items) if (p.repo === repo) n++;
+  return n;
 }
 
 /** One refined row in the inset-grouped Evidence card (Noob-style calm hierarchy). */
@@ -221,21 +212,30 @@ function EvidenceRow(props: {
   );
 }
 
+const LAST_REPO_KEY = "noop.prs.lastRepo";
+
 export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId?: string | null; onSelect?: (id: string | null) => void }) {
   const b = props.bridge;
   const filter = signal<PrFilter>("all");
-  const repoFilter = signal<string>("");
+  const savedRepo = signal<string>("");
   const query = signal("");
   const searchOpen = signal(false);
   let searchRef: InputRef | undefined;
   const selectedId = signal<string | null>(props.selectedId ?? null);
-  const descExpanded = signal(false);
-  const ciExpanded = signal(false);
+  const detailTab = signal<"review" | "description" | "details">("review");
+  const ciExpanded = signal(true);
   const roundsExpanded = signal(false);
   const mergeMethod = signal<PrMergeMethod>("squash");
   const busyOp = signal<string | null>(null);
   const splitHover = signal<"left" | "right" | null>(null);
   const feedback = signal<{ tone: "info" | "success" | "danger"; text: string } | null>(null);
+
+  // Restore last selected repository immediately from local storage
+  effect(() => {
+    void Storage.getItem(LAST_REPO_KEY).then((v) => {
+      if (v && !untracked(savedRepo)) savedRepo.set(v);
+    }).catch(() => {});
+  });
 
   // Dialog states
   const mergeConfirmOpen = signal(false);
@@ -250,22 +250,63 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const customOpen = signal(false);
   const customNote = signal("");
 
-  // Trigger an initial refresh when entering PRs if empty
-  effect(() => {
-    const snap = untracked(b.prs);
-    if (!snap.updatedAt && !snap.refreshing) void b.onRefresh(false);
+  const snap = () => b.prs();
+  // Preserve configured repo order so the user's primary/first repo is always first
+  const reposList = computed(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const r of snap().repos ?? []) {
+      if (!seen.has(r)) { seen.add(r); out.push(r); }
+    }
+    for (const pr of snap().items) {
+      if (!seen.has(pr.repo)) { seen.add(pr.repo); out.push(pr.repo); }
+    }
+    return out;
   });
 
-  const snap = () => b.prs();
-  const counts = computed(() => prCounts(snap().items));
-  const filtered = computed(() =>
-    filterPrs(snap().items, { filter: filter(), repo: repoFilter(), query: query() }),
-  );
-  const reposWithPrs = computed(() => {
-    const set = new Set<string>();
-    for (const pr of snap().items) set.add(pr.repo);
-    return [...set].sort();
+  // Single-project view: prefer remembered last repo if valid, otherwise default to the first configured repo
+  const activeRepo = computed(() => {
+    const list = reposList();
+    if (!list.length) return "";
+    const pref = savedRepo();
+    return pref && list.includes(pref) ? pref : list[0];
   });
+
+  const pickRepo = (repo: string) => {
+    savedRepo.set(repo);
+    void Storage.setItem(LAST_REPO_KEY, repo).catch(() => {});
+    // Reset selection so the newly picked project selects its top PR cleanly
+    selectedId.set(null);
+    props.onSelect?.(null);
+  };
+
+  // Lazy per-repo sync: only fetch the currently selected repo if not synced yet (never burst all 8 repos!)
+  const autoSyncedRepos = new Set<string>();
+  effect(() => {
+    const r = activeRepo();
+    const s = snap();
+    if (!r) {
+      if (!s.updatedAt && !s.refreshing && !autoSyncedRepos.has("__init__")) {
+        autoSyncedRepos.add("__init__");
+        void b.onRefresh(false);
+      }
+      return;
+    }
+    const repoFresh = Boolean(s.repoUpdatedAt?.[r] || (s.updatedAt && s.items.some((x) => x.repo === r)));
+    if (!repoFresh && !s.refreshing && !autoSyncedRepos.has(r)) {
+      autoSyncedRepos.add(r);
+      void b.onRefresh(false, r);
+    }
+  });
+
+  const repoItems = computed(() => {
+    const r = activeRepo();
+    return r ? snap().items.filter((p) => p.repo === r) : snap().items;
+  });
+  const counts = computed(() => prCounts(repoItems()));
+  const filtered = computed(() =>
+    filterPrs(repoItems(), { filter: filter(), query: query() }),
+  );
 
   // Preserve selection by domain ID across filter/refresh; auto-select first on wide desktop
   const current = computed<PrItem | null>(() => {
@@ -278,18 +319,23 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     return props.wide ? (list[0] ?? null) : null;
   });
 
-  // Reset per-PR toggles and align merge method when switching PR
+  // Reset per-PR toggles, align merge method, and hydrate full discussions/CI on demand when opening a PR
   let lastPrId = "";
   effect(() => {
     const pr = current();
-    if (!pr || pr.id === lastPrId) return;
-    lastPrId = pr.id;
-    descExpanded.set(false);
-    ciExpanded.set(false);
-    roundsExpanded.set(false);
-    feedback.set(null);
-    const pref = snap().defaultMergeMethod ?? "squash";
-    mergeMethod.set(pr.allowedMethods.includes(pref) ? pref : pr.allowedMethods[0] ?? "squash");
+    if (!pr) return;
+    if (pr.id !== lastPrId) {
+      lastPrId = pr.id;
+      detailTab.set("review");
+      ciExpanded.set(true);
+      roundsExpanded.set(false);
+      feedback.set(null);
+      const pref = snap().defaultMergeMethod ?? "squash";
+      mergeMethod.set(pr.allowedMethods.includes(pref) ? pref : pr.allowedMethods[0] ?? "squash");
+    }
+    if (!pr.detailFetchedAt || (pr.updatedAt && pr.detailFetchedAt < pr.updatedAt)) {
+      void b.onLoadDetail?.(pr.repo, pr.number);
+    }
   });
 
   const pickPr = (id: string | null) => {
@@ -539,7 +585,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 numberOfLines: 1,
               }}
             >
-              {`${shortRepoName(pr().repo)}#${pr().number} · ${agoShort(pr().updatedAt)}`}
+              {`#${pr().number} · ${pr().author} · ${agoShort(pr().updatedAt)}`}
             </Text>
             <If when={!!pr().activeTask}>
               <Indicator status="running" />
@@ -591,16 +637,72 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           ]}
         />
 
-        {/* Single compact row: repo links on the left, search + refresh icons on the right */}
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26 }}>
-          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
-            <If when={reposWithPrs().length > 1}>
-              <RepoLink label={L("All", "全部")} active={repoFilter() === ""} onPress={() => repoFilter.set("")} />
-              <Each of={reposWithPrs()} key={(r) => r}>
-                {(r) => (
-                  <RepoLink label={shortRepoName(r())} active={repoFilter() === r()} onPress={() => repoFilter.set(repoFilter() === r() ? "" : r())} />
-                )}
-              </Each>
+        {/* Single compact row: per-project Dropdown Menu (no cross-repo "All" view) + search & single-repo refresh */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28 }}>
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+            <If when={reposList().length > 0}>
+              <Menu
+                placement="bottom"
+                align="start"
+                offset={6}
+                margin={8}
+                popupStyle={menuBox()}
+                popupStartingStyle={menuEnter("bottom")}
+                trigger={
+                  <View
+                    role="button"
+                    testID="prs-repo-menu"
+                    accessibilityLabel={L("Switch repository", "切换项目")}
+                    hoverStyle={{ backgroundColor: colors.glassHover }}
+                    activeStyle={{ backgroundColor: colors.glassPressed }}
+                    focusStyle={focusRing()}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 5,
+                      height: 26,
+                      paddingLeft: 8,
+                      paddingRight: 7,
+                      borderRadius: 7,
+                      borderCurve: "continuous",
+                      backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05),
+                      maxWidth: "100%",
+                      cursor: "default",
+                    }}
+                  >
+                    <Text
+                      style={{
+                        fontSize: 12.5,
+                        fontWeight: "600",
+                        color: colors.text,
+                        numberOfLines: 1,
+                      }}
+                    >
+                      {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择项目")}
+                    </Text>
+                    <Icon name="chevron-down" size={12} tint={colors.muted} />
+                  </View>
+                }
+              >
+                <MenuPanel style={{ minWidth: 210 }}>
+                  <Scroll style={{ maxHeight: 300 }}>
+                    <Each of={reposList()} key={(r) => r}>
+                      {(r) => {
+                        const n = () => repoPrCount(snap().items, r());
+                        return (
+                          <MenuRow
+                            testID={`prs-repo-${r().replace("/", "-")}`}
+                            label={shortRepoName(r())}
+                            right={n() ? <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(n())}</Text> : undefined}
+                            checked={activeRepo() === r()}
+                            onSelect={() => pickRepo(r())}
+                          />
+                        );
+                      }}
+                    </Each>
+                  </Scroll>
+                </MenuPanel>
+              </Menu>
             </If>
           </View>
           <IconButton
@@ -624,9 +726,11 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             testID="prs-refresh"
             icon="refresh"
             size="sm"
-            label={L("Refresh PRs", "刷新 PR 列表")}
+            label={activeRepo()
+              ? L(`Refresh ${shortRepoName(activeRepo())}`, `刷新 ${shortRepoName(activeRepo())}`)
+              : L("Refresh PRs", "刷新 PR 列表")}
             disabled={!!snap().refreshing}
-            onPress={() => void b.onRefresh(true)}
+            onPress={() => void b.onRefresh(true, activeRepo() || undefined)}
           />
         </View>
 
@@ -661,23 +765,30 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         fadingEdgeLength={16}
         contentStyle={{ paddingTop: 2, paddingBottom: 24 }}
         style={{ flex: 1 }}
-        empty={() => (
-          <View style={{ padding: 36, alignItems: "center", gap: 10 }}>
-            <If when={snap().refreshing} else={<Icon name="git-pr" size={24} tint={colors.faint} />}>
-              <Spinner size={20} tint={colors.muted} />
-            </If>
-            <Text style={{ fontSize: 13.5, color: colors.muted, textAlign: "center", lineHeight: 20 }}>
-              {snap().refreshing
-                ? L("Fetching open pull requests…", "正在同步 GitHub PR…")
-                : snap().items.length
-                  ? L("Nothing in this view.", "当前筛选下没有 PR。")
-                  : L("No open pull requests yet. Configure GitHub repositories in Settings.", "暂无待处理 PR。可在全局设置的 GitHub 中管理关联仓库。")}
-            </Text>
-            <If when={!snap().refreshing && !snap().items.length && !!b.onOpenGithubSettings}>
-              <Button size="sm" variant="secondary" pill icon="sliders" label={L("GitHub settings…", "前往 GitHub 设置…")} onPress={() => b.onOpenGithubSettings?.()} />
-            </If>
-          </View>
-        )}
+        empty={() => {
+          const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && filter() === "all" && !query();
+          return (
+            <View style={{ padding: 36, alignItems: "center", gap: 10 }}>
+              <If when={initialSyncing()} else={<Icon name="git-pr" size={24} tint={colors.faint} />}>
+                <Spinner size={20} tint={colors.muted} />
+              </If>
+              <Text style={{ fontSize: 13.5, color: colors.muted, textAlign: "center", lineHeight: 20 }}>
+                {initialSyncing()
+                  ? activeRepo()
+                    ? L(`Fetching PRs for ${shortRepoName(activeRepo())}…`, `正在同步 ${shortRepoName(activeRepo())} 的 PR…`)
+                    : L("Fetching open pull requests…", "正在同步 GitHub PR…")
+                  : repoItems().length || filter() !== "all" || !!query()
+                    ? L("Nothing in this view.", "当前筛选下没有 PR。")
+                    : activeRepo()
+                      ? L(`No open pull requests in ${shortRepoName(activeRepo())}.`, `${shortRepoName(activeRepo())} 暂无待处理 PR。`)
+                      : L("No open pull requests yet. Configure GitHub repositories in Settings.", "暂无待处理 PR。可在全局设置的 GitHub 中管理关联仓库。")}
+              </Text>
+              <If when={!initialSyncing() && !reposList().length && !!b.onOpenGithubSettings}>
+                <Button size="sm" variant="secondary" pill icon="sliders" label={L("GitHub settings…", "前往 GitHub 设置…")} onPress={() => b.onOpenGithubSettings?.()} />
+              </If>
+            </View>
+          );
+        }}
       >
         {(item) => prRow(item)}
       </List>
@@ -712,12 +823,31 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       if (p.reviewSource === "github") return L(`Reviewed on GitHub${round}`, `GitHub 评审${round}`);
       return L("Awaiting review", "待评审");
     };
-    const githubReviewClean = () => (pr().latestReview?.body ? cleanProse(pr().latestReview!.body) : "");
-    const showGithubQuote = () => {
-      const quote = githubReviewClean();
-      if (!quote) return false;
-      const ledgerSum = pr().ledger?.summary ? cleanProse(pr().ledger!.summary) : "";
-      return quote !== ledgerSum;
+    const discussions = (): PrDiscussionItem[] => {
+      const list = pr().discussions ?? [];
+      if (list.length > 0) {
+        return [...list].sort((a, c) => (Date.parse(c.at) || 0) - (Date.parse(a.at) || 0));
+      }
+      if (pr().latestReview?.body) {
+        return [{
+          id: "latest-review",
+          kind: "review",
+          author: pr().latestReview!.author,
+          state: pr().latestReview!.state,
+          body: pr().latestReview!.body,
+          at: pr().latestReview!.at,
+        }];
+      }
+      return [];
+    };
+    const detailLinkCount = () =>
+      (pr().linkedTasks?.length ?? 0) + (pr().privateReports?.length ?? 0) + (pr().decisionId ? 1 : 0);
+    const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
+      if (d.state === "APPROVED") return { label: "Approved", fg: colors.up, bg: tints.up };
+      if (d.state === "CHANGES_REQUESTED") return { label: "Request Changes", fg: colors.danger, bg: tints.danger };
+      if (d.kind === "inline") return { label: d.path ? d.path.split("/").pop()! : L("Inline", "行内评论"), fg: colors.muted, bg: alpha(colors.text, 0.06) };
+      if (d.author === pr().author) return { label: L("Author", "作者"), fg: colors.muted, bg: alpha(colors.text, 0.06) };
+      return null;
     };
     const diffSubtitle = () =>
       `${pr().headRef} → ${pr().baseRef} · +${pr().additions} −${pr().deletions} · ${pr().changedFiles} ${L("files", "个文件")}`;
@@ -882,61 +1012,28 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </If>
 
-          {/* 3. Private Noop Review Conclusion — calm editorial prose right on the canvas */}
-          <View style={{ gap: 10 }}>
-            <If when={pr().ledger} else={
-              <If when={showGithubQuote()} else={
-                <Text style={{ fontSize: 14.5, lineHeight: 23, color: colors.muted }}>
-                  {L("No internal Noop review yet. You can ask the reviewer to verify this PR.", "尚无 Noop 内部评审结论，可让 Agent 审查并产出私有分析报告。")}
-                </Text>
-              }>
-                <Text testID="pr-ledger-summary" style={{ fontSize: 15, lineHeight: 24, color: colors.text, userSelect: "text" }}>
-                  {githubReviewClean()}
-                </Text>
-              </If>
-            }>
-              <Text testID="pr-ledger-summary" style={{ fontSize: 15, lineHeight: 24, color: colors.text, userSelect: "text" }}>
-                {cleanProse(pr().ledger!.summary)}
-              </Text>
-            </If>
+          {/* 3. Dedicated Detail Tabs: Review & Replies / Full Description / Links & CI */}
+          <Segmented<"review" | "description" | "details">
+            fill
+            accessibilityLabel={L("PR detail sections", "PR 详情分区")}
+            value={detailTab()}
+            onChange={detailTab.set}
+            options={[
+              { value: "review", label: L("Reviews", "评审与回复"), count: discussions().length || undefined, testID: "pr-tab-review" },
+              { value: "description", label: L("Description", "PR 描述"), testID: "pr-tab-description" },
+              { value: "details", label: L("Links & CI", "关联与 CI"), count: detailLinkCount() || undefined, testID: "pr-tab-details" },
+            ]}
+          />
 
-            {/* Optional GitHub reviewer note quoted softly beneath */}
-            <If when={!!pr().ledger && showGithubQuote()}>
-              <View style={{ paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: colors.line, gap: 2 }}>
-                <Text style={{ fontSize: 13.5, lineHeight: 20, color: colors.muted, numberOfLines: 3, userSelect: "text" }}>
-                  {`${pr().latestReview!.author}: ${githubReviewClean()}`}
-                </Text>
-              </View>
-            </If>
-
-            {/* Compact PR description (quiet secondary voice, expandable on demand) */}
-            <If when={pr().excerpt || pr().body}>
-              <View style={{ gap: 4 }}>
-                <Text
-                  testID="pr-desc-text"
-                  style={{
-                    fontSize: 13.5,
-                    lineHeight: 21,
-                    color: colors.muted,
-                    numberOfLines: descExpanded() ? undefined : 3,
-                    userSelect: "text",
-                  }}
-                >
-                  {cleanProse(descExpanded() ? pr().body : (pr().excerpt || pr().body))}
-                </Text>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 14, marginTop: 2 }}>
-                  <If when={pr().body.length > 180}>
-                    <View
-                      role="button"
-                      onPress={() => descExpanded.set(!descExpanded())}
-                      focusStyle={focusRing()}
-                      style={{ cursor: "default" }}
-                    >
-                      <Text style={{ fontSize: 12.5, fontWeight: "500", color: colors.accent }}>
-                        {descExpanded() ? L("Show less", "收起描述") : L("Read full description", "展开完整描述")}
-                      </Text>
-                    </View>
-                  </If>
+          {/* TAB 1: Private Noop Conclusion + Newest-first GitHub Reviews & Replies */}
+          <If when={detailTab() === "review"}>
+            <View style={{ gap: 18 }}>
+              {/* Private Noop Review Conclusion — calm editorial prose right on the canvas */}
+              <View style={{ gap: 8 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: colors.faint }}>
+                    {L("Noop internal review", "Noop 内部评审结论")}
+                  </Text>
                   <If when={(pr().ledgerRounds?.length ?? 0) > 1}>
                     <View
                       role="button"
@@ -944,138 +1041,239 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                       focusStyle={focusRing()}
                       style={{ cursor: "default" }}
                     >
-                      <Text style={{ fontSize: 12.5, fontWeight: "500", color: colors.muted }}>
+                      <Text style={{ fontSize: 12, fontWeight: "500", color: colors.muted }}>
                         {roundsExpanded()
                           ? L("Hide earlier rounds", "收起历史轮次")
-                          : L(`${pr().ledgerRounds!.length - 1} earlier rounds`, `查看前 ${pr().ledgerRounds!.length - 1} 轮评审`)}
+                          : L(`${pr().ledgerRounds!.length - 1} earlier rounds`, `前 ${pr().ledgerRounds!.length - 1} 轮评审`)}
                       </Text>
                     </View>
                   </If>
                 </View>
-              </View>
-            </If>
 
-            <If when={roundsExpanded() && (pr().ledgerRounds?.length ?? 0) > 1}>
-              <View style={{ gap: 10, paddingTop: 4 }}>
-                <Each of={pr().ledgerRounds!.slice(1)} key={(r, i) => `${r.date}-${r.headSha ?? i}`}>
-                  {(r) => (
-                    <View style={{ paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: colors.line, gap: 2 }}>
-                      <Text style={{ fontSize: 12, color: colors.faint }}>
-                        {`${r().date}${r().round ? ` · Round ${r().round}` : ""}`}
-                      </Text>
-                      <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{cleanProse(r().summary)}</Text>
+                <If when={pr().ledger} else={
+                  <Text testID="pr-ledger-summary" style={{ fontSize: 14.5, lineHeight: 23, color: colors.muted }}>
+                    {L("No internal Noop review yet. You can ask the reviewer to verify this PR.", "尚无 Noop 内部评审结论，可让 Agent 审查并产出私有分析报告。")}
+                  </Text>
+                }>
+                  <Text testID="pr-ledger-summary" style={{ fontSize: 15, lineHeight: 24, color: colors.text, userSelect: "text" }}>
+                    {cleanProse(pr().ledger!.summary)}
+                  </Text>
+                </If>
+
+                <If when={roundsExpanded() && (pr().ledgerRounds?.length ?? 0) > 1}>
+                  <View style={{ gap: 10, paddingTop: 4 }}>
+                    <Each of={pr().ledgerRounds!.slice(1)} key={(r, i) => `${r.date}-${r.headSha ?? i}`}>
+                      {(r) => (
+                        <View style={{ paddingLeft: 12, borderLeftWidth: 2, borderLeftColor: colors.line, gap: 2 }}>
+                          <Text style={{ fontSize: 12, color: colors.faint }}>
+                            {`${r().date}${r().round ? ` · Round ${r().round}` : ""}`}
+                          </Text>
+                          <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{cleanProse(r().summary)}</Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </If>
+              </View>
+
+              {/* GitHub Reviews, Comments & Inline Replies — newest first, including author & all participants */}
+              <View testID="pr-discussions" style={{ gap: 10 }}>
+                <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                  <Text style={{ fontSize: 12, fontWeight: "600", color: colors.faint }}>
+                    {L("Reviews & replies (newest first)", "评审与讨论回复（最新在前）")}
+                  </Text>
+                  <If when={!pr().detailFetchedAt && discussions().length === 0}>
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                      <Spinner size={11} tint={colors.faint} />
+                      <Text style={{ fontSize: 11.5, color: colors.faint }}>{L("Loading replies…", "加载回复中…")}</Text>
                     </View>
-                  )}
-                </Each>
-              </View>
-            </If>
-          </View>
-
-          {/* 4. Signature Inset-Grouped Evidence Card (Noob's calm visual anchor) */}
-          <View style={{ gap: 8 }}>
-            <View style={{ borderRadius: 14, borderCurve: "continuous", overflow: "hidden", ...cardElevation() }}>
-              <EvidenceRow
-                first
-                icon="git-pr"
-                title={`PR #${pr().number}`}
-                subtitle={diffSubtitle()}
-                trailing={pr().repo}
-                onPress={() => void openUrl(pr().url).catch(() => {})}
-              />
-              <Each of={pr().linkedTasks ?? []} key={(t) => t.id}>
-                {(t) => (
-                  <EvidenceRow
-                    testID={`pr-linked-task-${t().id}`}
-                    icon="layers"
-                    iconTint={t().state === "active" ? colors.info : colors.muted}
-                    title={t().title}
-                    subtitle={t().summary ? cleanProse(t().summary!) : `${t().agent} · ${t().state}`}
-                    trailing={t().id}
-                    onPress={() => b.onOpenTask(t().id)}
-                  />
-                )}
-              </Each>
-              <Each of={pr().privateReports ?? []} key={(r) => r.path}>
-                {(r) => (
-                  <EvidenceRow
-                    testID={`pr-private-report-${r().name}`}
-                    icon="document"
-                    title={r().name}
-                    subtitle={r().subtitle?.startsWith("reviews/") ? L("Private internal review notes", "Noop 私有内部评审记录") : r().subtitle}
-                    onPress={() => openPrivateReport(r())}
-                  />
-                )}
-              </Each>
-              <If when={!!pr().decisionId}>
-                <EvidenceRow
-                  icon="message-square"
-                  iconTint={colors.warn}
-                  title={L("Open decision card", "关联待拍板决策卡")}
-                  trailing={pr().decisionId}
-                  onPress={() => b.onOpenDecision(pr().decisionId!)}
-                />
-              </If>
-              {/* Quiet collapsed CI row — never blocks merge */}
-              <EvidenceRow
-                testID="pr-ci-toggle"
-                icon={ci().state === "passed" ? "check-circle" : ci().state === "failed" ? "x-circle" : "clock"}
-                iconTint={ciTint()}
-                title={ciLabel()}
-                trailing={ci().checks.length ? (ciExpanded() ? L("Hide", "收起") : L("Details", "展开")) : undefined}
-                chevron={false}
-                onPress={ci().checks.length ? () => ciExpanded.set(!ciExpanded()) : undefined}
-              />
-              <If when={ciExpanded() && ci().checks.length > 0}>
-                <View style={{ paddingHorizontal: 16, paddingBottom: 12, paddingTop: 6, gap: 6, backgroundColor: colors.inset, borderTopWidth: 0.5, borderTopColor: colors.line }}>
-                  <Each of={ci().checks} key={(c, i) => `${c.name}-${i}`}>
-                    {(c) => (
-                      <View
-                        role={c().url ? "button" : undefined}
-                        onPress={c().url ? () => void openUrl(c().url!).catch(() => {}) : undefined}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2, cursor: "default" }}
-                      >
-                        <Icon
-                          name={c().status === "passed" ? "check" : c().status === "failed" ? "close" : "clock"}
-                          size={12}
-                          tint={c().status === "passed" ? colors.up : c().status === "failed" ? colors.danger : colors.pending}
-                        />
-                        <Text style={{ flex: 1, fontSize: 12.5, color: c().status === "failed" ? colors.text : colors.muted, numberOfLines: 1 }}>{c().name}</Text>
-                        <Text style={{ fontSize: 11.5, color: colors.faint }}>{c().status}</Text>
-                      </View>
-                    )}
-                  </Each>
+                  </If>
                 </View>
+
+                <If when={discussions().length > 0} else={
+                  <If when={!!pr().detailFetchedAt}>
+                    <Text style={{ fontSize: 13.5, color: colors.muted, lineHeight: 20 }}>
+                      {L("No review comments or replies on GitHub yet.", "GitHub 上暂无评审意见或讨论回复。")}
+                    </Text>
+                  </If>
+                }>
+                  <View style={{ borderRadius: 14, borderCurve: "continuous", overflow: "hidden", ...cardElevation() }}>
+                    <Each of={discussions()} key={(d) => d.id}>
+                      {(d, idx) => {
+                        const badge = () => discussionBadge(d());
+                        return (
+                          <View
+                            testID={`pr-discussion-${d().id}`}
+                            style={{
+                              paddingHorizontal: 16,
+                              paddingVertical: 12,
+                              gap: 6,
+                              borderTopWidth: idx() === 0 ? 0 : 0.5,
+                              borderTopColor: colors.line,
+                            }}
+                          >
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 7, flexWrap: "wrap" }}>
+                              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{d().author}</Text>
+                              <If when={badge()}>
+                                {(bg) => (
+                                  <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bg().bg }}>
+                                    <Text style={{ fontSize: 11, fontWeight: "500", color: bg().fg }}>{bg().label}</Text>
+                                  </View>
+                                )}
+                              </If>
+                              <Text style={{ marginLeft: "auto", fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+                                {agoPhrase(d().at)}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 13.5, lineHeight: 21, color: colors.text, userSelect: "text" }}>
+                              {d().body.trim()}
+                            </Text>
+                          </View>
+                        );
+                      }}
+                    </Each>
+                  </View>
+                </If>
+              </View>
+            </View>
+          </If>
+
+          {/* TAB 2: Full PR Description (untruncated, spacious editorial reading) */}
+          <If when={detailTab() === "description"}>
+            <View testID="pr-description-pane" style={{ gap: 12 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+                <Text style={{ fontSize: 12, color: colors.faint, fontFamily: mono, numberOfLines: 1 }}>
+                  {diffSubtitle()}
+                </Text>
+              </View>
+              <If when={pr().body.trim().length > 0} else={
+                <Text style={{ fontSize: 14, lineHeight: 22, color: colors.muted }}>
+                  {L("No description provided for this pull request.", "该 PR 未填写描述。")}
+                </Text>
+              }>
+                <Text
+                  testID="pr-desc-text"
+                  style={{
+                    fontSize: 14.5,
+                    lineHeight: 23,
+                    color: colors.text,
+                    userSelect: "text",
+                  }}
+                >
+                  {pr().body.trim()}
+                </Text>
               </If>
             </View>
+          </If>
 
-            <If when={hasPrivateContent()}>
-              <Text style={{ fontSize: 12, color: colors.faint, paddingHorizontal: 4 }}>
-                {L("Internal review notes stay private in Noop and are never posted to GitHub.", "内部 Review 报告仅在 Noop 内可见，不会对外发布到 GitHub。")}
-              </Text>
-            </If>
-          </View>
-
-          {/* 5. Concise Timeline ("How we got here" / "经过") */}
-          <If when={(pr().story?.length ?? 0) > 0}>
-            <View style={{ gap: 10, paddingTop: 4 }}>
-              <Text role="header" style={{ fontSize: 13.5, fontWeight: "600", color: colors.text }}>
-                {L("How we got here", "经过")}
-              </Text>
-              <View style={{ gap: 10 }}>
-                <Each of={pr().story!} key={(s, i) => `${s.at}-${s.taskId ?? i}`}>
-                  {(s) => (
-                    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
-                      <Text style={{ width: 50, fontSize: 12, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
-                        {s().at.length > 10 ? agoShort(s().at) : s().at}
-                      </Text>
-                      <View style={{ width: 6, height: 6, borderRadius: 3, borderWidth: 1.5, borderColor: s().kind === "override" ? colors.warn : colors.faint, marginTop: 7, flexShrink: 0 }} />
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 20, color: colors.muted }}>
-                        {cleanProse(s().text)}
-                      </Text>
+          {/* TAB 3: Linked Tasks, Private Reports, CI Checks & Timeline */}
+          <If when={detailTab() === "details"}>
+            <View testID="pr-details-pane" style={{ gap: 16 }}>
+              <View style={{ gap: 8 }}>
+                <View style={{ borderRadius: 14, borderCurve: "continuous", overflow: "hidden", ...cardElevation() }}>
+                  <EvidenceRow
+                    first
+                    icon="git-pr"
+                    title={`PR #${pr().number}`}
+                    subtitle={diffSubtitle()}
+                    trailing={pr().repo}
+                    onPress={() => void openUrl(pr().url).catch(() => {})}
+                  />
+                  <Each of={pr().linkedTasks ?? []} key={(t) => t.id}>
+                    {(t) => (
+                      <EvidenceRow
+                        testID={`pr-linked-task-${t().id}`}
+                        icon="layers"
+                        iconTint={t().state === "active" ? colors.info : colors.muted}
+                        title={t().title}
+                        subtitle={t().summary ? cleanProse(t().summary!) : `${t().agent} · ${t().state}`}
+                        trailing={t().id}
+                        onPress={() => b.onOpenTask(t().id)}
+                      />
+                    )}
+                  </Each>
+                  <Each of={pr().privateReports ?? []} key={(r) => r.path}>
+                    {(r) => (
+                      <EvidenceRow
+                        testID={`pr-private-report-${r().name}`}
+                        icon="document"
+                        title={r().name}
+                        subtitle={r().subtitle?.startsWith("reviews/") ? L("Private internal review notes", "Noop 私有内部评审记录") : r().subtitle}
+                        onPress={() => openPrivateReport(r())}
+                      />
+                    )}
+                  </Each>
+                  <If when={!!pr().decisionId}>
+                    <EvidenceRow
+                      icon="message-square"
+                      iconTint={colors.warn}
+                      title={L("Open decision card", "关联待拍板决策卡")}
+                      trailing={pr().decisionId}
+                      onPress={() => b.onOpenDecision(pr().decisionId!)}
+                    />
+                  </If>
+                  <EvidenceRow
+                    testID="pr-ci-toggle"
+                    icon={ci().state === "passed" ? "check-circle" : ci().state === "failed" ? "x-circle" : "clock"}
+                    iconTint={ciTint()}
+                    title={ciLabel()}
+                    trailing={ci().checks.length ? (ciExpanded() ? L("Hide", "收起") : L("Details", "展开")) : undefined}
+                    chevron={false}
+                    onPress={ci().checks.length ? () => ciExpanded.set(!ciExpanded()) : undefined}
+                  />
+                  <If when={ciExpanded() && ci().checks.length > 0}>
+                    <View style={{ paddingHorizontal: 16, paddingBottom: 12, paddingTop: 6, gap: 6, backgroundColor: colors.inset, borderTopWidth: 0.5, borderTopColor: colors.line }}>
+                      <Each of={ci().checks} key={(c, i) => `${c.name}-${i}`}>
+                        {(c) => (
+                          <View
+                            role={c().url ? "button" : undefined}
+                            onPress={c().url ? () => void openUrl(c().url!).catch(() => {}) : undefined}
+                            style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 2, cursor: "default" }}
+                          >
+                            <Icon
+                              name={c().status === "passed" ? "check" : c().status === "failed" ? "close" : "clock"}
+                              size={12}
+                              tint={c().status === "passed" ? colors.up : c().status === "failed" ? colors.danger : colors.pending}
+                            />
+                            <Text style={{ flex: 1, fontSize: 12.5, color: c().status === "failed" ? colors.text : colors.muted, numberOfLines: 1 }}>{c().name}</Text>
+                            <Text style={{ fontSize: 11.5, color: colors.faint }}>{c().status}</Text>
+                          </View>
+                        )}
+                      </Each>
                     </View>
-                  )}
-                </Each>
+                  </If>
+                </View>
+
+                <If when={hasPrivateContent()}>
+                  <Text style={{ fontSize: 12, color: colors.faint, paddingHorizontal: 4 }}>
+                    {L("Internal review notes stay private in Noop and are never posted to GitHub.", "内部 Review 报告仅在 Noop 内可见，不会对外发布到 GitHub。")}
+                  </Text>
+                </If>
               </View>
+
+              {/* Concise Timeline ("How we got here" / "经过") */}
+              <If when={(pr().story?.length ?? 0) > 0}>
+                <View style={{ gap: 10, paddingTop: 4 }}>
+                  <Text role="header" style={{ fontSize: 13.5, fontWeight: "600", color: colors.text }}>
+                    {L("How we got here", "经过")}
+                  </Text>
+                  <View style={{ gap: 10 }}>
+                    <Each of={pr().story!} key={(s, i) => `${s.at}-${s.taskId ?? i}`}>
+                      {(s) => (
+                        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+                          <Text style={{ width: 50, fontSize: 12, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+                            {s().at.length > 10 ? agoShort(s().at) : s().at}
+                          </Text>
+                          <View style={{ width: 6, height: 6, borderRadius: 3, borderWidth: 1.5, borderColor: s().kind === "override" ? colors.warn : colors.faint, marginTop: 7, flexShrink: 0 }} />
+                          <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, lineHeight: 20, color: colors.muted }}>
+                            {cleanProse(s().text)}
+                          </Text>
+                        </View>
+                      )}
+                    </Each>
+                  </View>
+                </View>
+              </If>
             </View>
           </If>
 

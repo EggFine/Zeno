@@ -113,7 +113,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         number: 8625,
         url: "https://github.com/longbridge/nsh/pull/8625",
         title: "android: Skip predictive-back preview for side and top modal panels",
-        body: "Skips Android 14+ predictive-back vertical preview transform for side and top modal panels while keeping bottom sheets and centered dialogs unchanged.\n\n## Testing\n- Verified on Android 14 and Android 16 emulators.\n- Bottom sheets, cards and full-size dialogs keep the existing back preview.\n\n## Public API\nNone.",
+        body: "Skips Android 14+ predictive-back vertical preview transform for side and top modal panels while keeping bottom sheets and centered dialogs unchanged.\n\n## Motivation\nOn Android 14+ devices with predictive back gestures enabled, swiping back on a side drawer or top notification panel triggered a vertical translate preview meant only for bottom sheets. This caused clipped edges along the top status bar and awkward jumps when cancelling the gesture.\n\n## Changes\n- Check panel anchor bounds (`Edge::Bottom` vs `Edge::Left` / `Edge::Right` / `Edge::Top`) before attaching the predictive-back vertical preview interpolator.\n- Preserve existing back-gesture preview for bottom sheets, modal cards, and full-size dialogs.\n- Add unit tests covering side drawer, top sheet, bottom sheet, and medium-detent cancellation paths.\n\n## Testing\n- Verified on Android 14 (API 34) and Android 16 (API 36) emulators.\n- Confirmed bottom sheets, cards and full-size dialogs keep the existing back preview.\n\n## Public API\nNone.",
         excerpt: "Skips Android 14+ predictive-back vertical preview for side and top modal panels while preserving bottom sheets.",
         author: "H2Sxxa",
         isDraft: false,
@@ -145,6 +145,39 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         },
         ledgerPath: "reviews/longbridge__nsh#8625.md",
         latestReview: { author: "huacnlee", state: "APPROVED", body: "✅ LGTM: verified on Android 14 & 16 emulators, no API change.", at: iso(25) },
+        discussions: [
+          {
+            id: "d-8625-1",
+            kind: "review",
+            author: "huacnlee",
+            state: "APPROVED",
+            body: "LGTM: verified on Android 14 & 16 emulators, side & top drawers stay steady during predictive back and no Public API changed.",
+            at: iso(25),
+          },
+          {
+            id: "d-8625-2",
+            kind: "comment",
+            author: "H2Sxxa",
+            body: "Updated `PanelOverlay.kt` to check panel bounds instead of role name, and added a regression test for medium-detent sheets. Ready for another look!",
+            at: iso(52),
+          },
+          {
+            id: "d-8625-3",
+            kind: "inline",
+            author: "cosformula",
+            path: "crates/nsh-android/kotlin/PanelOverlay.kt",
+            body: "Good catch checking `bounds.top` here — custom top banners also hit this branch when `role` is unset.",
+            at: iso(95),
+          },
+          {
+            id: "d-8625-4",
+            kind: "review",
+            author: "huacnlee",
+            state: "CHANGES_REQUESTED",
+            body: "Side sheet panels with custom roles are still missed by the role check. Please switch to checking the anchored edge / bounds instead.",
+            at: iso(180),
+          },
+        ],
         unresolvedThreads: 0,
         ci: {
           state: "pending",
@@ -254,6 +287,23 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           matchesHead: true,
         },
         ledgerPath: "reviews/longbridge__nsh#8559.md",
+        discussions: [
+          {
+            id: "d-8559-1",
+            kind: "review",
+            author: "huacnlee",
+            state: "CHANGES_REQUESTED",
+            body: "Benchmark shows +3.2% regression in `prepare()` for inline views and +10 instructions in plain text `measure()`. Let's hoist the tight line-height guard outside the hot glyph loop.",
+            at: iso(55),
+          },
+          {
+            id: "d-8559-2",
+            kind: "comment",
+            author: "songkeys",
+            body: "Reproduced the +3.2% delta on M2 with 10k inline badges — moving the branch to paragraph setup now.",
+            at: iso(40),
+          },
+        ],
         unresolvedThreads: 1,
         ci: { state: "passed", total: 12, passed: 12, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         privateReports: [
@@ -303,6 +353,23 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           matchesHead: true,
         },
         ledgerPath: "reviews/longbridge__gpui-kit#5259.md",
+        discussions: [
+          {
+            id: "d-5259-1",
+            kind: "review",
+            author: "huacnlee",
+            state: "CHANGES_REQUESTED",
+            body: "Can we avoid adding a new `CarouselContent::spring` public method? Existing spring wrapper already covers custom physics without expanding the API surface.",
+            at: iso(60 * 24 * 11),
+          },
+          {
+            id: "d-5259-2",
+            kind: "comment",
+            author: "chrissantamaria",
+            body: "Opened this to support softer deceleration on large hero carousels. Happy to simplify if there's a preferred helper.",
+            at: iso(60 * 24 * 12),
+          },
+        ],
         unresolvedThreads: 2,
         ci: { state: "passed", total: 8, passed: 8, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         privateReports: [
@@ -725,23 +792,37 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         return ok({ events: events.filter((e) => !since || e.ts > since).slice(-300) });
       }
       case "GET /api/status": return ok(status());
-      case "GET /api/prs": return ok({
-        items: demoPrs,
-        repos: [...new Set(demoPrs.map((x) => x.repo))],
-        updatedAt: iso(0),
-        defaultMergeMethod: "squash",
-        ops: demoPrOps,
-      } satisfies PrSnapshot);
-      case "POST /api/prs/refresh": {
-        const snap: PrSnapshot = {
-          items: demoPrs,
-          repos: [...new Set(demoPrs.map((x) => x.repo))],
+      case "GET /api/prs": {
+        const repos = [...new Set(demoPrs.map((x) => x.repo))];
+        const repoUpdatedAt = Object.fromEntries(repos.map((r) => [r, iso(0)]));
+        return ok({
+          items: demoPrs.map((x) => (x.detailFetchedAt ? x : { ...x, detailFetchedAt: iso(0) })),
+          repos,
           updatedAt: iso(0),
+          repoUpdatedAt,
+          defaultMergeMethod: "squash",
+          ops: demoPrOps,
+        } satisfies PrSnapshot);
+      }
+      case "POST /api/prs/refresh": {
+        const repos = [...new Set(demoPrs.map((x) => x.repo))];
+        const repoUpdatedAt = Object.fromEntries(repos.map((r) => [r, iso(0)]));
+        const snap: PrSnapshot = {
+          items: demoPrs.map((x) => (x.detailFetchedAt ? x : { ...x, detailFetchedAt: iso(0) })),
+          repos,
+          updatedAt: iso(0),
+          repoUpdatedAt,
           defaultMergeMethod: "squash",
           ops: demoPrOps,
         };
         push({ $prs: snap });
         return ok(snap);
+      }
+      case "POST /api/prs/detail": {
+        const prId = `${String(b.repo ?? "").toLowerCase()}#${Number(b.number)}`;
+        const hit = demoPrs.find((x) => x.id === prId);
+        if (!hit) return notFound;
+        return ok({ ok: true, item: { ...hit, detailFetchedAt: iso(0) } });
       }
       case "POST /api/prs/merge": {
         const prId = `${String(b.repo ?? "").toLowerCase()}#${Number(b.number)}`;

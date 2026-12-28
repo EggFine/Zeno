@@ -86,28 +86,46 @@ describe("Pull Requests workspace in the app", () => {
       await app.wait(200);
     }
 
-    // Open private internal review ledger directly from the PR Evidence card
+    // Reviews tab shows internal review & newest-first discussions (reviews + author/other replies)
+    await app.waitFor("id:pr-discussions");
+    await app.waitFor("id:pr-discussion-d-8625-1");
+    await app.waitFor("id:prs-repo-menu");
+
+    // Description tab shows full untruncated PR description
+    await app.press("id:pr-tab-description");
+    await app.waitFor("id:pr-description-pane");
+    await app.waitFor("id:pr-desc-text");
+
+    // Details tab holds linked Noop tasks, private reports, and CI; open linked task directly
+    await app.press("id:pr-tab-details");
     await app.waitFor("id:pr-linked-task-T-0116");
     await app.press("id:pr-linked-task-T-0116");
     await app.waitFor("text:/T-0116/");
     await app.press("label:Back to Pull Requests");
     await app.waitFor("id:prs-page");
 
-    // Filter to conflicts → shows #8631 and Resolve conflicts primary action
+    // Filter to conflicts within default first repo (nsh) → shows #8631 and Resolve conflicts primary action
     await app.press("id:prs-filter-conflicts");
     await app.waitFor("id:pr-row-longbridge-nsh-8631");
     await app.press("id:pr-row-longbridge-nsh-8631");
     await app.waitFor("id:pr-resolve-conflict-btn");
     await app.press("id:pr-resolve-conflict-btn");
 
-    // Filter to Stale RC (>7d) → shows gpui-kit#5259 with Follow up action and API risk banner
+    // Switch project via Dropdown Menu (no "All repos" option) → gpui-kit → Stale RC shows #5259 with API risk banner
+    await app.press("id:prs-repo-menu");
+    await app.waitFor("id:prs-repo-longbridge-gpui-kit");
+    expect(app.shows("id:prs-repo-all")).toBe(false);
+    await app.press("id:prs-repo-longbridge-gpui-kit");
     await app.press("id:prs-filter-stale");
     await app.waitFor("id:pr-row-longbridge-gpui-kit-5259");
     await app.press("id:pr-row-longbridge-gpui-kit-5259");
     await app.waitFor("id:pr-risk-banner");
     await app.waitFor("id:pr-followup-stale-btn");
 
-    // Back to Ready (Approved) → open Merge confirmation dialog and confirm merge without waiting for CI
+    // Switch back to nsh → Ready (Approved) → open Merge confirmation dialog and confirm merge without waiting for CI
+    await app.press("id:prs-repo-menu");
+    await app.waitFor("id:prs-repo-longbridge-nsh");
+    await app.press("id:prs-repo-longbridge-nsh");
     await app.press("id:prs-filter-ready");
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
     await app.press("id:pr-row-longbridge-nsh-8625");

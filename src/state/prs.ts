@@ -62,6 +62,16 @@ export type PrPrivateReport = {
   subtitle?: string;
 };
 
+export type PrDiscussionItem = {
+  id: string;
+  kind: "review" | "comment" | "inline";
+  author: string;
+  state?: string;
+  path?: string;
+  body: string;
+  at: string;
+};
+
 export type PrStoryItem = {
   at: string;
   agent?: string;
@@ -112,6 +122,10 @@ export type PrItem = {
   /** Relative data-repo path to the full internal ledger file, e.g. `reviews/longbridge__nsh#8625.md`. */
   ledgerPath?: string;
   latestReview?: PrReviewComment;
+  /** All GitHub reviews, PR comments, and inline review replies from everyone, newest first. */
+  discussions?: PrDiscussionItem[];
+  /** ISO timestamp when full PR details (body, discussions, CI checks) were last hydrated for this head/updatedAt. */
+  detailFetchedAt?: string;
   unresolvedThreads: number;
   ci: {
     state: "passed" | "failed" | "pending" | "none";
@@ -146,10 +160,13 @@ export type PrSnapshot = {
   items: PrItem[];
   repos: string[];
   updatedAt: string;
+  /** Per-repo last successful sync ISO timestamp (enables instant local-first switching + lazy single-repo sync). */
+  repoUpdatedAt?: Record<string, string>;
   refreshing?: boolean;
   error?: string;
   defaultMergeMethod?: PrMergeMethod;
   ops?: PrOp[];
+  rateLimit?: { remaining: number; resetAt?: string };
 };
 
 export type PrFilter = "all" | "ready" | "conflicts" | "stale_rc" | "attention";

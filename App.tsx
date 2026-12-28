@@ -361,11 +361,41 @@ function createHub(cfg: Config) {
   const blockedIp = signal("");
   const loaded = signal(false);
   const headers = { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" };
+  const prsCacheKey = `hub.prs.cache:${cfg.url}`;
   let disposed = false;
   let socket: Socket | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let prsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
+  const detailInflight = new Set<string>();
   let failures = 0;
   let lastFrame = 0;
+
+  function applyPrs(next: PrSnapshot) {
+    if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
+    prs.set(next);
+    if (!isDemo(cfg.url)) {
+      try {
+        void Storage.setItem(prsCacheKey, JSON.stringify({ ...next, refreshing: false }));
+      } catch {
+        /* ignore quota / storage errors */
+      }
+    }
+  }
+
+  // Local-first offline cache: hydrate immediately on startup before the network answers
+  if (!isDemo(cfg.url)) {
+    void Storage.getItem(prsCacheKey).then((raw) => {
+      if (disposed || !raw) return;
+      try {
+        const cached = JSON.parse(raw) as PrSnapshot;
+        if (Array.isArray(cached.items) && !untracked(prs).updatedAt) {
+          prs.set({ ...cached, refreshing: false });
+        }
+      } catch {
+        /* corrupt cache */
+      }
+    }).catch(() => {});
+  }
 
   const last = () => {
     const evs = untracked(events);
@@ -402,7 +432,9 @@ function createHub(cfg: Config) {
     try {
       const r = await hubFetch(`${cfg.url}/api/prs`, { headers });
       if (r.ok) {
-        prs.set((await r.json()) as PrSnapshot);
+        const snap = (await r.json()) as PrSnapshot;
+        // Don't clobber a populated local-first cache with an empty cold-start Worker snapshot
+        if (snap.updatedAt || !untracked(prs).items.length) applyPrs(snap);
       } else if (r.status === 404) {
         prs.update((p) => ({
           ...p,
@@ -414,19 +446,30 @@ function createHub(cfg: Config) {
         }));
       }
     } catch {
-      /* network retry handles offline */
+      /* offline: keep local-first cached snapshot intact */
     }
   }
 
-  async function refreshPrs(force = false) {
+  async function refreshPrs(force = false, repo?: string) {
+    if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     prs.update((p) => ({ ...p, refreshing: true, error: undefined }));
+    // Safety valve: never leave the UI stuck on a spinner if primary is offline or throttled
+    prsRefreshTimer = setTimeout(() => {
+      prsRefreshTimer = undefined;
+      if (!disposed) prs.update((p) => (p.refreshing ? { ...p, refreshing: false } : p));
+    }, 20_000);
     try {
-      const r = await hubFetch(`${cfg.url}/api/prs/refresh`, { method: "POST", headers, body: JSON.stringify({ force }) });
+      const r = await hubFetch(`${cfg.url}/api/prs/refresh`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ force, ...(repo ? { repo } : {}) }),
+      });
       if (r.ok) {
         const data = (await r.json()) as PrSnapshot & { queued?: boolean };
-        if (Array.isArray(data.items)) prs.set(data);
+        if (Array.isArray(data.items)) applyPrs(data);
         else if (!data.queued) await loadPrs();
       } else if (r.status === 404) {
+        if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
         prs.update((p) => ({
           ...p,
           refreshing: false,
@@ -436,11 +479,41 @@ function createHub(cfg: Config) {
           ),
         }));
       } else {
+        if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
         const body = (await r.json().catch(() => ({}))) as { error?: string };
         prs.update((p) => ({ ...p, refreshing: false, error: body.error || `HTTP ${r.status}` }));
       }
     } catch (e) {
+      if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
       prs.update((p) => ({ ...p, refreshing: false, error: e instanceof Error ? e.message : String(e) }));
+    }
+  }
+
+  async function loadPrDetail(repo: string, number: number) {
+    const key = `${repo.toLowerCase()}#${number}`;
+    if (detailInflight.has(key)) return;
+    detailInflight.add(key);
+    try {
+      const r = await hubFetch(`${cfg.url}/api/prs/detail`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ repo, number }),
+      });
+      if (r.ok) {
+        const data = (await r.json()) as { item?: PrSnapshot["items"][number] };
+        if (data.item) {
+          const cur = untracked(prs);
+          const next: PrSnapshot = {
+            ...cur,
+            items: cur.items.map((x) => (x.id === data.item!.id ? data.item! : x)),
+          };
+          applyPrs(next);
+        }
+      }
+    } catch {
+      /* offline or unsupported hub — gracefully degrade to Tier-1 data */
+    } finally {
+      setTimeout(() => detailInflight.delete(key), 15_000);
     }
   }
 
@@ -461,7 +534,7 @@ function createHub(cfg: Config) {
       try {
         const d = JSON.parse(String(m.data)) as HubEvent & { $status?: Status; $prs?: PrSnapshot };
         if (d.$status) status.set(d.$status);
-        else if (d.$prs) prs.set(d.$prs);
+        else if (d.$prs) applyPrs(d.$prs);
         else events.update((evs) => merge(evs, [d]));
       } catch {
         /* not JSON */
@@ -575,9 +648,10 @@ function createHub(cfg: Config) {
     clearInterval(timer);
     clearInterval(pinger);
     clearTimeout(retry);
+    if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, loadPrs, refreshPrs, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, prs, loadPrs, refreshPrs, loadPrDetail, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -2794,30 +2868,62 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
     untracked(() => props.onActions?.(a === null ? null : { busy: a === "busy", finish: () => void finish(), cancel: () => void cancel() }));
   });
   cleanup(() => props.onActions?.(null));
-  const stateTint = () => (t()!.state === "failed" ? colors.danger : t()!.state === "blocked" ? colors.warn : colors.muted);
-  // Like the main chat: one list aligned to its bottom, so a short conversation sits on the composer and the page
-  // opens on the latest message; the head and the activity log are its first and last rows.
+  const stateTint = () => (t()!.state === "failed" ? colors.danger : t()!.state === "blocked" ? colors.warn : t()!.state === "done" ? colors.up : t()!.state === "active" ? colors.info : colors.muted);
+  const stateBg = () => (t()!.state === "failed" ? tints.danger : t()!.state === "blocked" ? tints.warn : t()!.state === "done" ? tints.up : t()!.state === "active" ? tints.info : alpha(colors.text, 0.06));
+  // Top-aligned so the Task Header always sits cleanly at the top of the page (never sinking into empty space);
+  // long conversations (> 8 items) still open at the latest message so the owner sees recent progress immediately.
   const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline(), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
   const rowCount = computed(() => list().length);
-  effect(() => { rowCount(); if (untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40); });
+  effect(() => { const n = rowCount(); if (n > 8 && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40); });
   const taskRow = (row: TaskRow): JSX.Element => {
     if ("head" in row) return (
-      <View style={{ paddingBottom: 10 }}>
-        <PageHeader testID="task-head">
-          <Text testID="task-title" style={{ userSelect: "text", fontSize: 20, fontWeight: "600", color: colors.text }}>{t()!.title}</Text>
-          <View style={{ flexDirection: "row", alignItems: "baseline", gap: 4 }}>
-          <Text testID="task-state" style={{ flexShrink: 0, fontSize: 14, color: stateTint() }}>{stateLabel()}</Text>
-          <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, color: colors.muted }}>
-            {"· " + [displayName(t()!.agent), t()!.host, t()!.activity?.model ?? t()!.model ?? t()!.cli,
-              t()!.started ? L(`Started ${clock(t()!.started!)}`, `${clock(t()!.started!)} 开始`) : "",
-              t()!.state === "active" ? L(`Running for ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}`, `用时 ${since(t()!.started, t()!.finished)}`) : "",
-              Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(" · ")}
-          </Text>
+      <View style={{ paddingBottom: 14, borderBottomWidth: 0.5, borderBottomColor: colors.line, gap: 12 }}>
+        <View testID="task-head" style={{ gap: 10 }}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 6,
+                height: 24,
+                paddingHorizontal: 10,
+                borderRadius: 999,
+                borderCurve: "circular",
+                backgroundColor: stateBg(),
+              }}
+            >
+              <Indicator status={TONE[t()!.state ?? ""] ?? "idle"} />
+              <Text testID="task-state" style={{ fontSize: 12, fontWeight: "600", color: stateTint() }}>{stateLabel()}</Text>
+            </View>
+            <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{props.id}</Text>
+            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted }}>
+              {[displayName(t()!.agent), t()!.host, t()!.activity?.model ?? t()!.model ?? t()!.cli,
+                t()!.started ? L(`Started ${clock(t()!.started!)}`, `${clock(t()!.started!)} 开始`) : "",
+                t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}`, `用时 ${since(t()!.started, t()!.finished)}`) : "",
+                Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(" · ")}
+            </Text>
           </View>
-        </PageHeader>
+          <Text testID="task-title" style={{ userSelect: "text", fontSize: 21, lineHeight: 28, fontWeight: "700", letterSpacing: -0.35, color: colors.text }}>{t()!.title}</Text>
+        </View>
         <If when={t()!.state === "active" ? activityLine(t()!.activity) : null}>
           {(a) => (
-            <Text testID="task-activity" style={{ marginTop: 10, fontSize: 13.5, lineHeight: 19, color: a().quiet ? colors.warn : colors.muted }}>{a().text}</Text>
+            <View
+              style={{
+                flexDirection: "row",
+                alignItems: "flex-start",
+                gap: 8,
+                paddingHorizontal: 12,
+                paddingVertical: 10,
+                borderRadius: 10,
+                borderCurve: "continuous",
+                backgroundColor: a().quiet ? tints.warn : alpha(colors.text, isDark() ? 0.05 : 0.032),
+              }}
+            >
+              <View style={{ marginTop: 2 }}>
+                <Icon name="clock" size={14} tint={a().quiet ? colors.warn : colors.muted} />
+              </View>
+              <Text testID="task-activity" style={{ flex: 1, fontSize: 13, lineHeight: 19, color: a().quiet ? colors.warn : colors.muted }}>{a().text}</Text>
+            </View>
           )}
         </If>
         <If when={t()!.state === "active" && t()!.activity?.plan?.length ? t()!.activity!.plan! : null}>
@@ -2867,7 +2973,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
       testID="task-page"
       each={list()}
       keyExtractor={(row) => row.key}
-      alignment="bottom"
+      alignment="top"
       fadingEdgeLength={{ start: 16, end: 20 }}
       maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
       estimatedItemSize={120}
@@ -3286,10 +3392,10 @@ function Sidebar(props: {
               <Text testID="sidebar-prs" style={{ ...rowText(), fontWeight: "500" }}>Pull Requests</Text>
               <If when={prStats().ready > 0} else={
                 <If when={prStats().conflicts > 0}>
-                  <Badge label={String(prStats().conflicts)} variant="warn" size="sm" pill />
+                  <Count value={prStats().conflicts} variant="warn" />
                 </If>
               }>
-                <Badge testID="sidebar-prs-ready" label={String(prStats().ready)} variant="success" solid size="sm" pill />
+                <Count testID="sidebar-prs-ready" value={prStats().ready} variant="success" />
               </If>
             </SidebarRow>
           </View>
@@ -8747,6 +8853,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             prs: hub.prs,
             api: hub.api,
             onRefresh: hub.refreshPrs,
+            onLoadDetail: hub.loadPrDetail,
             onOpenTask: openTask,
             onOpenDocFile: (path) => nav.push({ name: "doc", path }),
             onOpenMediaDoc: (path, name) => reading.set({ src: mediaUrl(hub.cfg.url, hub.cfg.token, path), name, at: readerAt() }),

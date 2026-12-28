@@ -9,6 +9,7 @@ import {
   detectBodyRisks,
   dispatchPrAction,
   getPrSnapshot,
+  hydratePrDetail,
   ledgerPath,
   normalizePrNode,
   ownerMergePr,
@@ -371,5 +372,103 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     expect(snap.items[0].id).toBe("longbridge/nsh#42");
     expect(snap.items[0].reviewStatus).toBe("approved");
     expect(getPrSnapshot().items.length).toBe(1);
+  });
+
+  test("2-tier incremental sync reuses unchanged PR details, sorts discussions newest-first, and supports per-repo refresh", async () => {
+    let gqlCalls: string[] = [];
+    const indexNode = (repo: string, num: number, updatedAt: string, sha: string) => ({
+      number: num,
+      url: `https://github.com/${repo}/pull/${num}`,
+      title: `PR #${num}`,
+      isDraft: false,
+      createdAt: "2026-12-27T00:00:00Z",
+      updatedAt,
+      baseRefName: "main",
+      headRefName: `feat/${num}`,
+      headRefOid: sha,
+      mergeable: "MERGEABLE",
+      reviewDecision: "APPROVED",
+      author: { login: "alice" },
+      repository: { nameWithOwner: repo, squashMergeAllowed: true, mergeCommitAllowed: true, rebaseMergeAllowed: false },
+      labels: { nodes: [] },
+      latestOpinionatedReviews: { nodes: [{ state: "APPROVED", submittedAt: "2026-12-28T04:00:00Z", author: { login: "huacnlee" }, body: "LGTM" }] },
+    });
+    const detailNode = {
+      body: "Full body for #10",
+      commits: { nodes: [{ commit: { committedDate: "2026-12-28T03:00:00Z", statusCheckRollup: { state: "SUCCESS", contexts: { nodes: [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }] } } } }] },
+      reviews: { nodes: [{ id: "rev-1", state: "APPROVED", submittedAt: "2026-12-28T04:00:00Z", author: { login: "huacnlee" }, body: "LGTM!" }] },
+      comments: { nodes: [{ id: "cmt-1", createdAt: "2026-12-28T06:00:00Z", author: { login: "alice" }, body: "Thanks, addressed!" }] },
+      reviewThreads: {
+        nodes: [{
+          isResolved: false,
+          path: "src/app.ts",
+          comments: { nodes: [{ id: "inl-1", createdAt: "2026-12-28T05:00:00Z", author: { login: "bob" }, body: "Nit: rename helper" }] },
+        }],
+      },
+    };
+    setPrRunners({
+      gh: async (args) => {
+        if (args[0] === "api" && args[1] === "graphql") {
+          const qArg = args.find((a) => a.startsWith("query=")) ?? "";
+          gqlCalls.push(qArg);
+          if (qArg.includes("pullRequest(number:")) {
+            return { code: 0, out: JSON.stringify({ data: { rateLimit: { remaining: 4990, cost: 1 }, d0: { pullRequest: detailNode }, d1: { pullRequest: detailNode } } }), err: "" };
+          }
+          if (qArg.includes('name: "gpui-kit"') && !qArg.includes('name: "nsh"')) {
+            return {
+              code: 0,
+              out: JSON.stringify({
+                data: {
+                  rateLimit: { remaining: 4989, cost: 1 },
+                  r0: { pullRequests: { nodes: [indexNode("longbridge/gpui-kit", 20, "2026-12-28T07:00:00Z", "bbbbbbbb11111111")] } },
+                },
+              }),
+              err: "",
+            };
+          }
+          return {
+            code: 0,
+            out: JSON.stringify({
+              data: {
+                rateLimit: { remaining: 4995, cost: 1 },
+                mine: { nodes: [] },
+                reviewRequested: { nodes: [] },
+                r0: { pullRequests: { nodes: [indexNode("longbridge/nsh", 10, "2026-12-28T06:00:00Z", "aaaaaaaa11111111")] } },
+                r1: { pullRequests: { nodes: [indexNode("longbridge/gpui-kit", 20, "2026-12-28T05:00:00Z", "bbbbbbbb00000000")] } },
+              },
+            }),
+            err: "",
+          };
+        }
+        return { code: 0, out: "{}", err: "" };
+      },
+    });
+
+    const cfg = { github: { repos: ["longbridge/nsh", "longbridge/gpui-kit"] } };
+    // 1st sync: Tier-1 index + Tier-2 detail hydration
+    const s1 = await refreshPrSnapshot(cfg, { force: true });
+    expect(s1.items.length).toBe(2);
+    const pr10 = s1.items.find((x) => x.id === "longbridge/nsh#10")!;
+    expect(pr10.detailFetchedAt).toBeTruthy();
+    // Strictly newest-first across comments, inline threads, and reviews (06:00 > 05:00 > 04:00)
+    expect(pr10.discussions?.map((d) => `${d.kind}:${d.author}`)).toEqual(["comment:alice", "inline:bob", "review:huacnlee"]);
+    expect(s1.rateLimit?.remaining).toBeGreaterThan(4900);
+
+    // 2nd sync with identical (updatedAt, headSha): Tier-2 MUST be skipped (0 detail queries!)
+    gqlCalls = [];
+    const s2 = await refreshPrSnapshot(cfg, { force: true });
+    expect(gqlCalls.filter((q) => q.includes("pullRequest(number:")).length).toBe(0);
+    expect(s2.items.find((x) => x.id === "longbridge/nsh#10")!.discussions?.length).toBe(3);
+
+    // Single-repo refresh updates gpui-kit while preserving nsh from local cache
+    gqlCalls = [];
+    const s3 = await refreshPrSnapshot(cfg, { force: true, repo: "longbridge/gpui-kit" });
+    expect(s3.items.map((x) => x.id).sort()).toEqual(["longbridge/gpui-kit#20", "longbridge/nsh#10"]);
+    expect(s3.items.find((x) => x.id === "longbridge/gpui-kit#20")!.headSha).toBe("bbbbbbbb11111111");
+
+    // On-demand single PR detail hydration
+    const hydrated = await hydratePrDetail(cfg, "longbridge/nsh", 10);
+    expect(hydrated?.id).toBe("longbridge/nsh#10");
+    expect(hydrated?.discussions?.length).toBe(3);
   });
 });
