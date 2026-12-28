@@ -110,9 +110,9 @@ export function clearGlassPill(opts: {
 }
 
 /**
- * Frosted Liquid Glass for the floating message composer.
- * Uses `"regular"` (real Gaussian frost + specular refraction rim) instead of unblurred `"clear"` so dense chat text
- * scrolling beneath never bleeds through and collides with what the user is typing.
+ * Adaptive Liquid Glass for the floating message composer:
+ * - Unfocused: crystal-clear `"clear"` Liquid Glass matching the floating pills above it (weightless while reading).
+ * - Focused: frosted `"regular"` Liquid Glass with higher opacity so dense messages underneath never bleed through while typing.
  */
 export function clearComposerGlass(cornerRadius: number, active = false): ViewStyle {
   const dark = isDark();
@@ -123,25 +123,32 @@ export function clearComposerGlass(cornerRadius: number, active = false): ViewSt
       borderWidth: 0,
       backgroundColor: "transparent",
       boxShadow: "none",
-      glassEffect: "regular",
-      glassTintColor: dark
-        ? (active ? "rgba(18, 22, 30, 0.68)" : "rgba(14, 18, 24, 0.60)")
-        : (active ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.72)"),
+      glassEffect: active ? "regular" : "clear",
+      glassTintColor: active
+        ? (dark ? "rgba(18, 22, 30, 0.76)" : "rgba(255, 255, 255, 0.84)")
+        : (dark ? "rgba(8, 10, 14, 0.42)" : "rgba(255, 255, 255, 0.28)"),
     };
   }
   if (isLiquidMac) {
+    if (!active) {
+      return {
+        borderRadius: cornerRadius,
+        borderCurve: "circular",
+        borderWidth: 0,
+        backgroundColor: "transparent",
+        boxShadow: "none",
+        glassEffect: "clear",
+        glassTintColor: dark ? "rgba(8, 10, 14, 0.42)" : "rgba(255, 255, 255, 0.28)",
+      };
+    }
     return {
       borderRadius: cornerRadius,
       borderCurve: "circular",
       borderWidth: 0,
       glassEffect: "regular",
-      glassTintColor: dark
-        ? (active ? "rgba(24, 28, 36, 0.72)" : "rgba(20, 24, 32, 0.64)")
-        : (active ? "rgba(255, 255, 255, 0.76)" : "rgba(255, 255, 255, 0.68)"),
+      glassTintColor: dark ? "rgba(24, 28, 36, 0.78)" : "rgba(255, 255, 255, 0.80)",
       backdropFilter: "blur(28px) saturate(1.5)",
-      backgroundColor: dark
-        ? (active ? "rgba(24, 28, 36, 0.80)" : "rgba(20, 24, 32, 0.76)")
-        : (active ? "rgba(255, 255, 255, 0.86)" : "rgba(255, 255, 255, 0.82)"),
+      backgroundColor: dark ? "rgba(24, 28, 36, 0.84)" : "rgba(255, 255, 255, 0.88)",
       boxShadow: dark
         ? "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.45), 0 8px 26px rgba(0,0,0,0.34)"
         : "inset 0 1px 0 rgba(255,255,255,0.95), 0 0 0 0.5px rgba(15,23,42,0.10), 0 8px 24px rgba(15,23,42,0.08)",
@@ -162,7 +169,9 @@ export function clearComposerGlass(cornerRadius: number, active = false): ViewSt
     borderCurve: "circular",
     borderWidth: 1,
     borderColor: active ? alpha(colors.accent, 0.45) : alpha(colors.text, dark ? 0.14 : 0.10),
-    backgroundColor: dark ? "rgba(18, 22, 29, 0.76)" : "rgba(255, 255, 255, 0.80)",
+    backgroundColor: active
+      ? (dark ? "rgba(20, 24, 32, 0.88)" : "rgba(255, 255, 255, 0.90)")
+      : (dark ? "rgba(18, 22, 29, 0.52)" : "rgba(255, 255, 255, 0.56)"),
     backdropFilter: "blur(24px) saturate(1.6)",
     boxShadow: dark
       ? "inset 0 1px 0 rgba(255,255,255,0.12), 0 6px 24px rgba(0,0,0,0.30)"

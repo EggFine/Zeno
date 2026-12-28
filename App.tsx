@@ -2885,6 +2885,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
     saying.update((l) => l.filter((x) => x.id !== id));
   }
   const composerHeight = signal(0);
+  const taskFocused = signal(false);
   const showActivity = signal(false);
   const stateLabel = () => (t()!.state === "nohost" ? L(`Waiting for ${needsLabel(t()!.needs)}`, `等 ${needsLabel(t()!.needs)}`) : STATE_OF()[t()!.state ?? ""]?.[0] ?? t()!.state ?? "");
   // Once the title has scrolled under the page's bar, the bar carries it; back at the top, the head shows it again.
@@ -3080,11 +3081,13 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             </Each>
           </View>
         </If>
-        <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, paddingLeft: 16, paddingRight: 8, paddingVertical: 8, ...composerGlass() }}>
+        <View style={{ flexDirection: "row", alignItems: "flex-end", gap: 8, paddingLeft: 16, paddingRight: 8, paddingVertical: 8, ...composerGlass(taskFocused()) }}>
           <Input
             autoComplete="off"
             testID="task-composer"
             ref={(r) => (taskComposer = r)}
+            onFocus={() => taskFocused.set(true)}
+            onBlur={() => taskFocused.set(false)}
             onSelectionChange={({ start, end }) => (taskCaret = { start, end })}
             multiline
             value={text()}

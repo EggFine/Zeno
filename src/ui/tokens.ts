@@ -149,6 +149,6 @@ export const menuGlass = (tint: string, cornerRadius: number): ViewStyle => ({
  */
 export const composerGlass = (active = false): ViewStyle => ({
   ...clearComposerGlass(corner.composer, active),
-  transitionProperty: "border-color",
+  transitionProperty: "background-color, border-color",
   transitionDuration: duration.quick,
 });
