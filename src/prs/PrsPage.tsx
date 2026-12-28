@@ -1149,31 +1149,21 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           {/* TAB 2: Private Noop Conclusion + Separate Card-per-Reply GitHub Reviews (newest first, with avatars & TextView Markdown) */}
           <If when={detailTab() === "review"}>
             <View style={{ gap: 20 }}>
-              {/* Private Noop Review Conclusion — distinct editorial card clearly separated from public GitHub comments */}
+              {/* Private Noop Review Conclusion — calm tonal card, zero AI-style left accent bars */}
               <View
                 style={{
                   borderRadius: 12,
                   borderCurve: "continuous",
-                  overflow: "hidden",
+                  paddingHorizontal: 14,
+                  paddingVertical: 12,
+                  gap: 8,
                   backgroundColor: pr().ledger?.verdict === "approve"
                     ? tints.up
                     : pr().ledger?.verdict === "changes_requested"
                       ? tints.danger
                       : isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)",
-                  flexDirection: "row",
                 }}
               >
-                <View
-                  style={{
-                    width: 3,
-                    backgroundColor: pr().ledger?.verdict === "approve"
-                      ? colors.up
-                      : pr().ledger?.verdict === "changes_requested"
-                        ? colors.danger
-                        : colors.muted,
-                  }}
-                />
-                <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 14, paddingVertical: 12, gap: 8 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <Text style={{ fontSize: 12, fontWeight: "600", color: colors.text }}>
                       {L("Noop internal review", "Noop 内部评审结论")}
@@ -1219,7 +1209,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                       </Each>
                     </View>
                   </If>
-                </View>
               </View>
 
               {/* GitHub Reviews, Comments & Inline Replies — EACH reply in its own separate card, newest first, with GitHub avatar & TextView Markdown */}
@@ -1247,12 +1236,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                     <Each of={discussions()} key={(d) => d.id}>
                       {(d) => {
                         const badge = () => discussionBadge(d());
-                        const accent = () =>
-                          d().state === "APPROVED"
-                            ? colors.up
-                            : d().state === "CHANGES_REQUESTED"
-                              ? colors.danger
-                              : null;
                         const kindLabel = () =>
                           d().kind === "inline" ? L("Inline comment", "行内评论")
                             : d().kind === "review" ? L("Review", "评审")
@@ -1263,42 +1246,38 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                             style={{
                               borderRadius: 12,
                               borderCurve: "continuous",
-                              overflow: "hidden",
-                              flexDirection: "row",
+                              paddingHorizontal: 14,
+                              paddingVertical: 12,
+                              gap: 10,
                               ...cardElevation(),
                             }}
                           >
-                            <If when={accent() !== null}>
-                              <View style={{ width: 3, backgroundColor: accent()! }} />
-                            </If>
-                            <View style={{ flex: 1, minWidth: 0, paddingHorizontal: 14, paddingVertical: 12, gap: 10 }}>
-                              {/* Distinct author row with circular GitHub avatar, role/verdict pill, and timestamp */}
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                                <GithubAvatar login={d().author} avatarUrl={d().avatarUrl} size={28} />
-                                <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-                                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                                    <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.text }}>{d().author}</Text>
-                                    <If when={badge()}>
-                                      {(bg) => (
-                                        <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bg().bg }}>
-                                          <Text style={{ fontSize: 11, fontWeight: "500", color: bg().fg, fontFamily: d().kind === "inline" ? mono : undefined }}>
-                                            {bg().label}
-                                          </Text>
-                                        </View>
-                                      )}
-                                    </If>
-                                  </View>
-                                  <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>
-                                    {`${kindLabel()} · ${agoPhrase(d().at)}`}
-                                  </Text>
+                            {/* Distinct author row with circular GitHub avatar, role/verdict pill, and timestamp */}
+                            <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                              <GithubAvatar login={d().author} avatarUrl={d().avatarUrl} size={28} />
+                              <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+                                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.text }}>{d().author}</Text>
+                                  <If when={badge()}>
+                                    {(bg) => (
+                                      <View style={{ paddingHorizontal: 7, paddingVertical: 1.5, borderRadius: 999, backgroundColor: bg().bg }}>
+                                        <Text style={{ fontSize: 11, fontWeight: "500", color: bg().fg, fontFamily: d().kind === "inline" ? mono : undefined }}>
+                                          {bg().label}
+                                        </Text>
+                                      </View>
+                                    )}
+                                  </If>
                                 </View>
+                                <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+                                  {`${kindLabel()} · ${agoPhrase(d().at)}`}
+                                </Text>
                               </View>
-
-                              {/* Markdown-rendered reply body via native TextView */}
-                              <If when={d().body.trim().length > 0}>
-                                <PrMarkdown text={d().body.trim()} compact />
-                              </If>
                             </View>
+
+                            {/* Markdown-rendered reply body via native TextView */}
+                            <If when={d().body.trim().length > 0}>
+                              <PrMarkdown text={d().body.trim()} compact />
+                            </If>
                           </View>
                         );
                       }}
