@@ -750,12 +750,12 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     const conflict = () => pr().mergeable === "CONFLICTING";
     const statusIcon = (): { fg: string; icon: Parameters<typeof Icon>[0]["name"]; weight: number } => {
       const p = pr();
-      // Follow GitHub's color semantics strictly: only Draft PRs are grey; Open PRs are GitHub green.
+      // Distinct scannable semantics: Approved = green, Open = blue, RC = red, Needs call = amber, Draft = grey.
       if (p.isDraft) return { fg: colors.faint, icon: "git-pr-draft", weight: 2.2 };
       if (p.reviewStatus === "approved") return { fg: colors.up, icon: "check-circle", weight: 2.5 };
       if (p.reviewStatus === "changes_requested") return { fg: colors.danger, icon: "x-circle", weight: 2.5 };
       if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 2.35 };
-      return { fg: colors.up, icon: "git-pr", weight: 2.3 };
+      return { fg: colors.info, icon: "git-pr", weight: 2.3 };
     };
     const rowBg = (): ViewStyle =>
       isSel()
@@ -2003,7 +2003,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   <EvidenceRow
                     first
                     icon={pr().isDraft ? "git-pr-draft" : "git-pr"}
-                    iconTint={pr().isDraft ? colors.faint : colors.up}
+                    iconTint={pr().isDraft ? colors.faint : pr().reviewStatus === "approved" ? colors.up : colors.info}
                     title={`PR #${pr().number}`}
                     subtitle={diffSubtitle()}
                     trailing={pr().repo}
