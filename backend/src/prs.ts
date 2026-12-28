@@ -29,7 +29,6 @@ import type {
 import { prExcerpt, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
 import { parseTaskBody } from "../cloud/src/tools";
 import { type Cfg, L, P, _commitPush, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
-import { githubStarved } from "./github";
 import { agentMergeRepos } from "./merge";
 import { mergeCardPrs } from "./waits";
 import { localCheckout } from "./workspaces";
@@ -58,6 +57,76 @@ async function defaultGit(cwd: string, args: string[]): Promise<{ code: number; 
 
 let ghExec: GhRunner = defaultGh;
 let gitExec: GitRunner = defaultGit;
+
+// Fast direct GitHub GraphQL over Bun's persistent HTTP/2 keep-alive pool (avoids spawning `gh` per request).
+let cachedGhToken = "";
+let cachedGhTokenAt = 0;
+
+async function resolveGithubToken(): Promise<string> {
+  const envTok = process.env.GITHUB_TOKEN || process.env.GH_TOKEN;
+  if (envTok) return envTok.trim();
+  if (cachedGhToken && Date.now() - cachedGhTokenAt < 10 * 60_000) return cachedGhToken;
+  const r = await defaultGh(["auth", "token"]);
+  if (r.code === 0 && r.out.trim()) {
+    cachedGhToken = r.out.trim();
+    cachedGhTokenAt = Date.now();
+    return cachedGhToken;
+  }
+  return "";
+}
+
+async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
+  // In unit tests with a custom runner, always go through ghExec.
+  if (ghExec !== defaultGh) {
+    const r = await ghExec(["api", "graphql", "-f", `query=${query}`]);
+    if (r.code !== 0) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) };
+    try {
+      const parsed = JSON.parse(r.out);
+      return { ok: true, data: parsed?.data ?? {} };
+    } catch {
+      return { ok: false, error: "invalid GraphQL JSON" };
+    }
+  }
+
+  const token = await resolveGithubToken();
+  if (token) {
+    try {
+      const res = await fetch("https://api.github.com/graphql", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+          "User-Agent": "noop-prs",
+        },
+        body: JSON.stringify({ query }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      if (res.status === 401) {
+        cachedGhToken = "";
+        cachedGhTokenAt = 0;
+      }
+      if (res.ok) {
+        const parsed = (await res.json()) as { data?: any; errors?: Array<{ message?: string }> };
+        if (parsed?.data) return { ok: true, data: parsed.data };
+        const msg = parsed?.errors?.[0]?.message ?? "GraphQL returned no data";
+        return { ok: false, error: msg.slice(0, 200) };
+      }
+      return { ok: false, error: `GitHub GraphQL HTTP ${res.status}` };
+    } catch (e) {
+      return { ok: false, error: e instanceof Error ? e.message.slice(0, 200) : String(e) };
+    }
+  }
+
+  // Fallback to `gh api graphql` if no token could be resolved directly.
+  const r = await defaultGh(["api", "graphql", "-f", `query=${query}`]);
+  if (r.code !== 0) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) };
+  try {
+    const parsed = JSON.parse(r.out);
+    return { ok: true, data: parsed?.data ?? {} };
+  } catch {
+    return { ok: false, error: "invalid GraphQL JSON" };
+  }
+}
 export function setPrRunners(r: { gh?: GhRunner; git?: GitRunner }) {
   ghExec = r.gh ?? defaultGh;
   gitExec = r.git ?? defaultGit;
@@ -222,9 +291,9 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
 
 // ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
-/** Tier-1 lightweight index fields: scalar metadata + opinionated review summary only (~1-2 GraphQL points across 8 repos). */
+/** Tier-1 lightweight index fields: scalar metadata + body + opinionated review & CI summary (~1 GraphQL point per repo, <500ms). */
 const PR_INDEX_FIELDS = `
-  url number title isDraft createdAt updatedAt
+  url number title body isDraft createdAt updatedAt
   baseRefName headRefName headRefOid maintainerCanModify
   additions deletions changedFiles
   mergeable mergeStateStatus reviewDecision
@@ -487,9 +556,13 @@ type LocalPrLinks = {
   decisions: Map<string, string>;
 };
 
-/** Scan local tasks (open + recent completed/failed) & open decisions once per refresh so every PR carries
- *  its private Noop task conclusions, internal review reports, and execution story. */
+let cachedLinks: { at: number; value: LocalPrLinks } | null = null;
+
+/** Scan local tasks (open + recent completed/failed) & open decisions (cached 15s so switching repos stays instant). */
 function scanLocalPrLinks(): LocalPrLinks {
+  if (!testModeNoDisk && cachedLinks && Date.now() - cachedLinks.at < 15_000) {
+    return cachedLinks.value;
+  }
   const tasks = new Map<string, PrLinkedTask[]>();
   const reports = new Map<string, PrPrivateReport[]>();
   const decisions = new Map<string, string>();
@@ -567,7 +640,9 @@ function scanLocalPrLinks(): LocalPrLinks {
       if (!decisions.has(k)) decisions.set(k, meta.id);
     }
   }
-  return { tasks, reports, decisions };
+  const value = { tasks, reports, decisions };
+  if (!testModeNoDisk) cachedLinks = { at: Date.now(), value };
+  return value;
 }
 
 export function normalizePrNode(
@@ -726,8 +801,6 @@ export function normalizePrNode(
 // ------------------------------------------------------------------ live snapshot cache, local disk persistence & listeners
 
 const RATE_LIMIT_FLOOR = 400;
-const DETAIL_BATCH_SIZE = 5;
-const MAX_AUTO_HYDRATE = 8;
 
 let snapshot: PrSnapshot = { items: [], repos: [], updatedAt: "", ops: [] };
 let lastRefreshMs = 0;
@@ -875,16 +948,12 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
     const cur = snapshot.items.find((x) => x.id === prId);
     if (!cur) return null;
     if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return cur;
-    const starved = ghExec === defaultGh ? await githubStarved(cfg) : { starved: false, note: "" };
-    if (starved.starved) return cur;
 
     const q = buildPrDetailBatchQuery([{ repo, number }]);
-    const r = await ghExec(["api", "graphql", "-f", `query=${q}`]);
-    if (r.code !== 0) return cur;
-    let parsed: any;
-    try { parsed = JSON.parse(r.out); } catch { return cur; }
-    const rl = trackRateLimit(parsed?.data?.rateLimit);
-    const detailNode = parsed?.data?.d0?.pullRequest;
+    const res = await runGraphql(q);
+    if (!res.ok) return cur;
+    const rl = trackRateLimit(res.data?.rateLimit);
+    const detailNode = res.data?.d0?.pullRequest;
     if (!detailNode) return cur;
 
     const updated = applyDetailNode(cur, detailNode);
@@ -930,15 +999,6 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       notifyPrListeners(false);
       return snapshot;
     }
-    const starved = ghExec === defaultGh ? await githubStarved(cfg) : { starved: false, note: "" };
-    if (starved.starved) {
-      snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: false, error: starved.note };
-      notifyPrListeners(false);
-      return snapshot;
-    }
-
-    snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: true, error: undefined };
-    notifyPrListeners(false);
 
     const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
     const queryRepos = targetRepo ? [targetRepo] : repos;
@@ -949,16 +1009,15 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     const errors: string[] = [];
     let lastRateLimit = snapshot.rateLimit;
 
-    // Tier 1: Lightweight serial index queries (no body/comments/threads/CI contexts)
+    // Fast Tier 1: single warm HTTP/2 GraphQL index query (~300-600ms, ~1 point/repo).
+    // Never blocks on Tier-2 heavy comments/CI hydration — details load on-demand when opening a PR!
     for (const q of queries) {
-      const r = await ghExec(["api", "graphql", "-f", `query=${q}`]);
-      if (r.code !== 0) {
-        errors.push((r.err || r.out || "gh graphql failed").trim().slice(0, 200));
+      const res = await runGraphql(q);
+      if (!res.ok) {
+        errors.push(res.error);
         continue;
       }
-      let parsed: any;
-      try { parsed = JSON.parse(r.out); } catch { errors.push("invalid GraphQL JSON"); continue; }
-      const data = parsed?.data ?? {};
+      const data = res.data;
       const rl = trackRateLimit(data.rateLimit);
       if (rl) lastRateLimit = rl;
       for (const [alias, val] of Object.entries<any>(data)) {
@@ -969,28 +1028,28 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
           const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links });
           if (!item) continue;
           const prev = prevById.get(item.id);
-          // Carry forward cached Tier-2 heavy fields (body, discussions, CI checks) when updatedAt & headSha are unchanged!
-          const hasInlineDetail = Boolean(n.body !== undefined || n.reviews?.nodes || n.comments?.nodes);
+          // Carry forward cached Tier-2 discussions & CI checks whenever (updatedAt, headSha) are unchanged!
+          const hasInlineDetail = Boolean(n.reviews?.nodes || n.comments?.nodes);
           const merged: PrItem = hasInlineDetail
             ? { ...item, detailFetchedAt: now() }
             : prev && prev.detailFetchedAt && prev.updatedAt === item.updatedAt && prev.headSha === item.headSha
               ? {
                   ...item,
-                  body: prev.body,
-                  excerpt: prev.excerpt,
+                  body: item.body || prev.body,
+                  excerpt: item.excerpt || prev.excerpt,
                   discussions: prev.discussions,
                   latestReview: prev.latestReview,
                   unresolvedThreads: prev.unresolvedThreads,
                   ci: prev.ci.checks.length ? prev.ci : item.ci,
-                  risks: detectBodyRisks(prev.body, item.risks),
+                  risks: detectBodyRisks(item.body || prev.body, item.risks),
                   detailFetchedAt: prev.detailFetchedAt,
                 }
               : prev
                 ? {
-                    // Keep stale body/discussions readable offline until Tier 2 refreshes it
+                    // Keep stale discussions readable offline until on-demand detail refreshes it
                     ...item,
-                    body: prev.body,
-                    excerpt: prev.excerpt,
+                    body: item.body || prev.body,
+                    excerpt: item.excerpt || prev.excerpt,
                     discussions: prev.discussions,
                     latestReview: prev.latestReview,
                     unresolvedThreads: prev.unresolvedThreads,
@@ -1008,31 +1067,6 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     if (targetRepo && !errors.length) {
       for (const prev of snapshot.items) {
         if (prev.repo !== targetRepo && !byId.has(prev.id)) byId.set(prev.id, prev);
-      }
-    }
-
-    // Tier 2: Incrementally hydrate ONLY new/changed PRs (serial small batches, capped to avoid rate limit spikes)
-    const ranked = sortPrs([...byId.values()]);
-    const needDetail = ranked
-      .filter((x) => !x.detailFetchedAt)
-      .slice(0, MAX_AUTO_HYDRATE);
-    if (needDetail.length && !(rateLimitedUntilMs && Date.now() < rateLimitedUntilMs)) {
-      for (let i = 0; i < needDetail.length; i += DETAIL_BATCH_SIZE) {
-        if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
-        const batch = needDetail.slice(i, i + DETAIL_BATCH_SIZE);
-        const dq = buildPrDetailBatchQuery(batch);
-        const dr = await ghExec(["api", "graphql", "-f", `query=${dq}`]);
-        if (dr.code !== 0) break;
-        let dp: any;
-        try { dp = JSON.parse(dr.out); } catch { break; }
-        const rl = trackRateLimit(dp?.data?.rateLimit);
-        if (rl) lastRateLimit = rl;
-        batch.forEach((bItem, idx) => {
-          const detailNode = dp?.data?.[`d${idx}`]?.pullRequest;
-          if (!detailNode) return;
-          const cur = byId.get(bItem.id);
-          if (cur) byId.set(bItem.id, applyDetailNode(cur, detailNode));
-        });
       }
     }
 

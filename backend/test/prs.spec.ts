@@ -445,16 +445,19 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     });
 
     const cfg = { github: { repos: ["longbridge/nsh", "longbridge/gpui-kit"] } };
-    // 1st sync: Tier-1 index + Tier-2 detail hydration
+    // 1st sync: Fast Tier-1 index ONLY (0 blocking Tier-2 detail queries!)
     const s1 = await refreshPrSnapshot(cfg, { force: true });
     expect(s1.items.length).toBe(2);
-    const pr10 = s1.items.find((x) => x.id === "longbridge/nsh#10")!;
-    expect(pr10.detailFetchedAt).toBeTruthy();
-    // Strictly newest-first across comments, inline threads, and reviews (06:00 > 05:00 > 04:00)
-    expect(pr10.discussions?.map((d) => `${d.kind}:${d.author}`)).toEqual(["comment:alice", "inline:bob", "review:huacnlee"]);
+    expect(gqlCalls.filter((q) => q.includes("pullRequest(number:")).length).toBe(0);
     expect(s1.rateLimit?.remaining).toBeGreaterThan(4900);
 
-    // 2nd sync with identical (updatedAt, headSha): Tier-2 MUST be skipped (0 detail queries!)
+    // On-demand single PR detail hydration loads discussions sorted strictly newest-first (06:00 > 05:00 > 04:00)
+    const hydrated = await hydratePrDetail(cfg, "longbridge/nsh", 10);
+    expect(hydrated?.id).toBe("longbridge/nsh#10");
+    expect(hydrated?.detailFetchedAt).toBeTruthy();
+    expect(hydrated?.discussions?.map((d) => `${d.kind}:${d.author}`)).toEqual(["comment:alice", "inline:bob", "review:huacnlee"]);
+
+    // 2nd sync with identical (updatedAt, headSha): carries forward hydrated discussions with 0 Tier-2 queries!
     gqlCalls = [];
     const s2 = await refreshPrSnapshot(cfg, { force: true });
     expect(gqlCalls.filter((q) => q.includes("pullRequest(number:")).length).toBe(0);
@@ -465,10 +468,5 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const s3 = await refreshPrSnapshot(cfg, { force: true, repo: "longbridge/gpui-kit" });
     expect(s3.items.map((x) => x.id).sort()).toEqual(["longbridge/gpui-kit#20", "longbridge/nsh#10"]);
     expect(s3.items.find((x) => x.id === "longbridge/gpui-kit#20")!.headSha).toBe("bbbbbbbb11111111");
-
-    // On-demand single PR detail hydration
-    const hydrated = await hydratePrDetail(cfg, "longbridge/nsh", 10);
-    expect(hydrated?.id).toBe("longbridge/nsh#10");
-    expect(hydrated?.discussions?.length).toBe(3);
   });
 });
