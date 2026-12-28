@@ -1638,7 +1638,7 @@ ${ledgerNote}
     body = `Owner requested a thorough review of ${prUrl} (${prId}, head \`${headSha.slice(0, 12) || "latest"}\`).
 Follow your reviewer profile and \`policies/review.md\`:
 - Check public API changes (API design standard) and zero performance regression first.
-- Verify build/tests in a fresh worktree and update \`reviews/${repo.replace("/", "__")}#${number}.md\`.
+- Verify build/tests in a fresh worktree and update \`reviews/${repo.replace("/", "__")}#${number}.md\` (write the internal ledger summary in ${L("English", "Simplified Chinese")}, the owner's language; keep public GitHub comments in English).
 - Submit a real GitHub verdict (\`--approve\` / \`--request-changes\`, or signed \`✅\`/\`❌\` comment on owner's own PR).${note ? `\n\n## Owner note\n${note}` : ""}`;
   } else if (action === "fix_ci") {
     const failedChecks = (cached?.ci.checks ?? []).filter((c) => c.status === "failed").map((c) => `- ${c.name}${c.url ? ` (${c.url})` : ""}`).join("\n");
