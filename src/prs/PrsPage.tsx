@@ -47,7 +47,6 @@ import {
   focusRing,
   Icon,
   IconButton,
-  Indicator,
   Input,
   isDark,
   mono,
@@ -654,13 +653,14 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             {cleanTitle(pr().title)}
           </Text>
 
-          {/* Quiet metadata + compact exception micro-icons */}
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          {/* Quiet metadata + uniform 12px exception micro-icons (no clashing solid dots) */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 15 }}>
             <Text
               style={{
                 flex: 1,
                 minWidth: 0,
                 fontSize: 11.5,
+                lineHeight: 15,
                 color: colors.faint,
                 fontVariant: ["tabular-nums"],
                 numberOfLines: 1,
@@ -668,20 +668,24 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             >
               {`#${pr().number} · ${pr().author} · ${agoShort(pr().updatedAt)}`}
             </Text>
-            <If when={!!pr().activeTask}>
-              <Indicator status="running" />
-            </If>
-            <If when={conflict()}>
-              <Icon name="alert-triangle" size={13} tint={colors.warn} />
-            </If>
-            <If when={pr().risks.perfRegression}>
-              <Icon name="gauge" size={13} tint={colors.danger} />
-            </If>
-            <If when={pr().risks.apiChange}>
-              <Icon name="shield-alert" size={13} tint={colors.warn} />
-            </If>
-            <If when={isStaleRc(pr())}>
-              <Icon name="clock" size={13} tint={colors.danger} />
+            <If when={pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr())}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 15, flexShrink: 0 }}>
+                <If when={pr().activeTask?.state === "active"}>
+                  <Spinner size={11} tint={colors.info} />
+                </If>
+                <If when={conflict()}>
+                  <Icon name="alert-triangle" size={12} weight={2} tint={colors.warn} />
+                </If>
+                <If when={pr().risks.perfRegression}>
+                  <Icon name="gauge" size={12} weight={2} tint={colors.danger} />
+                </If>
+                <If when={pr().risks.apiChange}>
+                  <Icon name="shield-alert" size={12} weight={2} tint={colors.warn} />
+                </If>
+                <If when={isStaleRc(pr())}>
+                  <Icon name="clock" size={12} weight={2} tint={colors.danger} />
+                </If>
+              </View>
             </If>
           </View>
         </View>
