@@ -80,6 +80,15 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-description-pane");
     await app.waitFor("id:pr-desc-text");
     await app.waitFor("id:prs-repo-menu");
+
+    // Zoom right detail pane hides PR list for wider reading, Escape restores split view
+    await app.waitFor("id:pr-detail-zoom");
+    expect(app.shows("id:prs-list-column")).toBe(true);
+    await app.press("id:pr-detail-zoom");
+    await app.waitUntil(() => !app.shows("id:prs-list-column"));
+    await app.waitFor("id:pr-zoom-next");
+    await app.press("id:pr-detail-zoom");
+    await app.waitFor("id:prs-list-column");
     if (process.env.NOOP_SHOT) {
       await app.screenshot(`${process.env.NOOP_SHOT}/prs-dark.png`);
       await app.keyboard.press("mod+shift+l");
