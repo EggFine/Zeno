@@ -662,7 +662,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       if (targetTaskId && b.onSendToTask) {
         await b.onSendToTask(targetTaskId, text);
         activeChatTaskId.set(targetTaskId);
-        b.onToast?.(L(`Sent to ${targetTaskId}`, `已发送到 ${targetTaskId}`));
       } else {
         const r = await b.api("POST", "/api/prs/action", {
           repo: pr.repo,
@@ -681,10 +680,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           activeChatTaskId.set(taskId);
           localChat.update((arr) => arr.map((x) => (x.id === tempId ? { ...x, ref: taskId } : x)));
         }
-        const msg = taskId
-          ? L(`Dispatched ${taskId}`, `已派发任务 ${taskId}`)
-          : L(`Sent to Agent for ${shortRepoName(pr.repo)}#${pr.number}`, `已通知 Agent 跟进 ${shortRepoName(pr.repo)}#${pr.number}`);
-        b.onToast?.(msg);
       }
     } catch (e) {
       composerText.set(text);
@@ -2429,7 +2424,8 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 </View>
               </If>
 
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 2 }}>
+              <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: 8, paddingTop: 2 }}>
+                <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => mergeConfirmOpen.set(false)} />
                 <Button
                   testID="pr-merge-confirm-btn"
                   pill
@@ -2452,7 +2448,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                   disabled={!mergeSubjectDraft().trim() || merging()}
                   onPress={() => void runMerge(pr(), { subject: mergeSubjectDraft(), body: mergeBodyDraft() })}
                 />
-                <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => mergeConfirmOpen.set(false)} />
               </View>
             </View>
           </View>
