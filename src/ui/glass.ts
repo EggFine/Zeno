@@ -110,8 +110,9 @@ export function clearGlassPill(opts: {
 }
 
 /**
- * X-style clear Liquid Glass for the floating message composer.
- * Replaces heavily frosted `"regular"` fog with `"clear"` + calibrated dark/light `glassTintColor` on iOS 26+.
+ * Frosted Liquid Glass for the floating message composer.
+ * Uses `"regular"` (real Gaussian frost + specular refraction rim) instead of unblurred `"clear"` so dense chat text
+ * scrolling beneath never bleeds through and collides with what the user is typing.
  */
 export function clearComposerGlass(cornerRadius: number, active = false): ViewStyle {
   const dark = isDark();
@@ -122,10 +123,10 @@ export function clearComposerGlass(cornerRadius: number, active = false): ViewSt
       borderWidth: 0,
       backgroundColor: "transparent",
       boxShadow: "none",
-      glassEffect: "clear",
+      glassEffect: "regular",
       glassTintColor: dark
-        ? (active ? "rgba(10, 13, 18, 0.52)" : "rgba(8, 10, 14, 0.44)")
-        : (active ? "rgba(255, 255, 255, 0.36)" : "rgba(255, 255, 255, 0.26)"),
+        ? (active ? "rgba(18, 22, 30, 0.68)" : "rgba(14, 18, 24, 0.60)")
+        : (active ? "rgba(255, 255, 255, 0.78)" : "rgba(255, 255, 255, 0.72)"),
     };
   }
   if (isLiquidMac) {
@@ -133,12 +134,17 @@ export function clearComposerGlass(cornerRadius: number, active = false): ViewSt
       borderRadius: cornerRadius,
       borderCurve: "circular",
       borderWidth: 0,
-      backgroundColor: "transparent",
-      boxShadow: "none",
-      glassEffect: "clear",
+      glassEffect: "regular",
       glassTintColor: dark
-        ? (active ? "rgba(16, 20, 28, 0.56)" : "rgba(12, 15, 21, 0.48)")
-        : (active ? "rgba(255, 255, 255, 0.42)" : "rgba(255, 255, 255, 0.32)"),
+        ? (active ? "rgba(24, 28, 36, 0.72)" : "rgba(20, 24, 32, 0.64)")
+        : (active ? "rgba(255, 255, 255, 0.76)" : "rgba(255, 255, 255, 0.68)"),
+      backdropFilter: "blur(28px) saturate(1.5)",
+      backgroundColor: dark
+        ? (active ? "rgba(24, 28, 36, 0.80)" : "rgba(20, 24, 32, 0.76)")
+        : (active ? "rgba(255, 255, 255, 0.86)" : "rgba(255, 255, 255, 0.82)"),
+      boxShadow: dark
+        ? "inset 0 1px 0 rgba(255,255,255,0.14), 0 0 0 0.5px rgba(0,0,0,0.45), 0 8px 26px rgba(0,0,0,0.34)"
+        : "inset 0 1px 0 rgba(255,255,255,0.95), 0 0 0 0.5px rgba(15,23,42,0.10), 0 8px 24px rgba(15,23,42,0.08)",
     };
   }
   if (noBackdropBlur) {
