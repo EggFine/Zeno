@@ -61,6 +61,8 @@ import {
 
 export type PrsHubBridge = {
   prs: () => PrSnapshot;
+  /** Authoritative configured repos from Settings (keeps the Dropdown Menu 100% in sync with Settings → GitHub). */
+  configuredRepos?: () => string[];
   events?: () => HubEvent[];
   api: (method: string, path: string, body?: unknown) => Promise<{ ok: boolean; status: number; data: Record<string, unknown> }>;
   onRefresh: (force?: boolean, repo?: string) => Promise<void>;
@@ -347,15 +349,15 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const overrideDispatch = signal(true);
 
   const snap = () => b.prs();
-  // Preserve configured repo order so the user's primary/first repo is always first
+  // Single source of truth: follow Settings → GitHub repository list strictly (never pollute with stray PR repos)
   const reposList = computed(() => {
+    const fromSettings = b.configuredRepos?.() ?? [];
+    const base = fromSettings.length > 0 ? fromSettings : (snap().repos ?? []);
     const out: string[] = [];
     const seen = new Set<string>();
-    for (const r of snap().repos ?? []) {
-      if (!seen.has(r)) { seen.add(r); out.push(r); }
-    }
-    for (const pr of snap().items) {
-      if (!seen.has(pr.repo)) { seen.add(pr.repo); out.push(pr.repo); }
+    for (const r of base) {
+      const k = r.trim().toLowerCase();
+      if (k && !seen.has(k)) { seen.add(k); out.push(k); }
     }
     return out;
   });
@@ -882,22 +884,45 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 }
               >
                 <MenuPanel style={{ minWidth: 210 }}>
-                  <Scroll style={{ maxHeight: 300 }}>
-                    <Each of={reposList()} key={(r) => r}>
-                      {(r) => {
-                        const n = () => repoPrCount(snap().items, r());
-                        return (
-                          <MenuRow
-                            testID={`prs-repo-${r().replace("/", "-")}`}
-                            label={shortRepoName(r())}
-                            right={n() ? <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(n())}</Text> : undefined}
-                            checked={activeRepo() === r()}
-                            onSelect={() => pickRepo(r())}
-                          />
-                        );
-                      }}
-                    </Each>
-                  </Scroll>
+                  <If
+                    when={reposList().length > 10}
+                    else={
+                      <Each of={reposList()} key={(r) => r}>
+                        {(r) => {
+                          const n = () => repoPrCount(snap().items, r());
+                          return (
+                            <MenuRow
+                              testID={`prs-repo-${r().replace("/", "-")}`}
+                              label={shortRepoName(r())}
+                              right={n() ? <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(n())}</Text> : undefined}
+                              checked={activeRepo() === r()}
+                              onSelect={() => pickRepo(r())}
+                            />
+                          );
+                        }}
+                      </Each>
+                    }
+                  >
+                    <Scroll
+                      style={{ maxHeight: 300, marginHorizontal: -4, marginVertical: -4 }}
+                      contentStyle={{ padding: 4, paddingRight: 10 }}
+                    >
+                      <Each of={reposList()} key={(r) => r}>
+                        {(r) => {
+                          const n = () => repoPrCount(snap().items, r());
+                          return (
+                            <MenuRow
+                              testID={`prs-repo-${r().replace("/", "-")}`}
+                              label={shortRepoName(r())}
+                              right={n() ? <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(n())}</Text> : undefined}
+                              checked={activeRepo() === r()}
+                              onSelect={() => pickRepo(r())}
+                            />
+                          );
+                        }}
+                      </Each>
+                    </Scroll>
+                  </If>
                 </MenuPanel>
               </Menu>
             </If>

@@ -1136,7 +1136,7 @@ export class Hub extends DurableObject<Env> {
               repoUpdatedAt: nextUpdatedAt,
             };
             this.set("prs", nextPrs);
-            this.broadcast(JSON.stringify({ $prs: nextPrs }));
+            this.pushPrs();
           }
         }
         if (typeof gh.default_merge_method === "string") {

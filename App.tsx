@@ -6327,7 +6327,6 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     const m = cur?.default_merge_method ?? eff ?? "squash";
     return m === "merge" || m === "rebase" ? m : "squash";
   };
-  const syncedRepos = () => props.hub.prs().repos ?? [];
   const addRepo = () => {
     const raw = untracked(draft).trim().replace(/^https?:\/\/github\.com\//i, "").replace(/\.git$/i, "").replace(/\/+$/, "");
     const m = /^([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)/.exec(raw);
@@ -6349,7 +6348,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     <View style={{ gap: 22 }}>
       <Wrap
         title={L("Repositories", "关联仓库")}
-        hint={L("Noop automatically tracks core repositories from memory/projects.md and your own PRs. Add extra owner/repo entries here.", "Noop 会自动识别 memory/projects.md 中的核心仓库及你的个人 PR；也可在此额外指定要跟踪的仓库。")}
+        hint={L("Only open PRs from these repositories are tracked and shown in the Pull Requests switcher (in this order).", "仅跟踪以下仓库的 Open PR，并按此顺序显示在 Pull Requests 的项目切换菜单中。")}
       >
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -6371,16 +6370,6 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
             </SettingsItem>
           )}
         </Each>
-        <If when={syncedRepos().length > 0}>
-          <SettingsItem style={{ gap: 6 }}>
-            <Text style={{ fontSize: 12, color: colors.muted }}>{L("Currently synced", "当前已同步")}</Text>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-              <Each of={syncedRepos()} key={(r) => r}>
-                {(r) => <Badge label={r()} size="sm" pill />}
-              </Each>
-            </View>
-          </SettingsItem>
-        </If>
       </Wrap>
 
       <Wrap title={L("Pull Requests", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Noop.", "在 Noop 中直接合并已通过 PR 时的默认合并方式。")}>
@@ -8890,6 +8879,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
           wide={wide()}
           bridge={{
             prs: hub.prs,
+            configuredRepos: () => {
+              const cur = (settings.view()?.current as Record<string, unknown> | undefined)?.github as { repos?: string[] } | undefined;
+              const eff = settings.view()?.effective?.github;
+              const list = Array.isArray(cur?.repos) ? cur!.repos : Array.isArray(eff?.repos) ? eff!.repos : [];
+              return [...new Set(list.map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
+            },
             events: hub.events,
             api: hub.api,
             onRefresh: hub.refreshPrs,

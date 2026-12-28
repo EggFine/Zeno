@@ -1110,7 +1110,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
 
     const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
     const queryRepos = targetRepo ? [targetRepo] : repos;
-    const queries = buildPrGraphqlQueries(queryRepos, !targetRepo);
+    // Strictly query configured repositories (never pull unrelated repos from global `author:@me` / `review-requested:@me` search when repos are configured)
+    const queries = buildPrGraphqlQueries(queryRepos, queryRepos.length === 0);
     const links = scanLocalPrLinks();
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
     const byId = new Map<string, PrItem>();
@@ -1174,15 +1175,16 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
     }
 
-    // If per-repo refresh, keep all other repos' cached items intact
+    // If per-repo refresh, keep only other configured repos' cached items intact
+    const allowedRepos = new Set(repos);
     if (targetRepo && !errors.length) {
       for (const prev of snapshot.items) {
-        if (prev.repo !== targetRepo && !byId.has(prev.id)) byId.set(prev.id, prev);
+        if (prev.repo !== targetRepo && (!allowedRepos.size || allowedRepos.has(prev.repo)) && !byId.has(prev.id)) byId.set(prev.id, prev);
       }
     }
 
-    const items = sortPrs([...byId.values()]);
-    const allRepos = Array.isArray(cfg.github?.repos) ? repos : [...new Set([...repos, ...items.map((i) => i.repo)])];
+    const items = sortPrs([...byId.values()].filter((x) => !allowedRepos.size || allowedRepos.has(x.repo)));
+    const allRepos = repos.length ? repos : [...new Set(items.map((i) => i.repo))];
     const syncedAt = now();
     const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
     if (!errors.length) {
