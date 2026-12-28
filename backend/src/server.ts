@@ -38,6 +38,7 @@ import {
   getPrSnapshot,
   githubSettingsPatch,
   onPrsChanged,
+  ownerEditPrTitle,
   ownerMergePr,
   ownerOverridePr,
   refreshPrSnapshot,
@@ -657,6 +658,12 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/prs/merge" && req.method === "POST") {
         const b = (await req.json().catch(() => ({}))) as any;
         const r = await ownerMergePr(loadConfig(), b, { onNotice: (text) => { appendEvent({ from: "hub", kind: "notice", text }); pushStatus(true); } });
+        return r.ok ? json(r) : json(r, 400);
+      }
+      if (url.pathname === "/api/prs/title" && req.method === "POST") {
+        const b = (await req.json().catch(() => ({}))) as any;
+        const r = await ownerEditPrTitle(loadConfig(), b);
+        if (r.ok) pushStatus(true);
         return r.ok ? json(r) : json(r, 400);
       }
       if (url.pathname === "/api/prs/override" && req.method === "POST") {

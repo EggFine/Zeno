@@ -17,7 +17,7 @@ import { ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
 import { type Event, MEDIA, appendEvent, applyOp, handleOwnerMessage, saveSettings, setMirror, settingsView, status, cancelTask, setHostAuth, updateFleet } from "./server";
-import { dispatchPrAction, getPrSnapshot, onPrsChanged, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
+import { dispatchPrAction, getPrSnapshot, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
 
 const base = (cfg: Cfg) => String(cfg.cloud?.url ?? "").replace(/\/$/, "");
 const headers = (cfg: Cfg) => ({ Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" });
@@ -151,6 +151,10 @@ export function startCloudBridge(cfg: Cfg) {
       await pushPrs(true);
     } else if (it.type === "pr_merge") {
       await ownerMergePr(loadConfig(), it, { onNotice: (text) => appendEvent({ from: "hub", kind: "notice", text }) }).catch((e) => console.error(`pr merge: ${e}`));
+      await pushPrs(true);
+      await pushStatus(true);
+    } else if (it.type === "pr_title") {
+      await ownerEditPrTitle(loadConfig(), it).catch((e) => console.error(`pr title: ${e}`));
       await pushPrs(true);
       await pushStatus(true);
     } else if (it.type === "pr_override") {

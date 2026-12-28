@@ -17,8 +17,9 @@
  */
 import type { InputRef, ViewStyle } from "nsh";
 import { cleanup, computed, effect, keymap, List, openUrl, reduceMotion, Scroll, signal, Text, untracked, View } from "nsh";
-import { Dialog } from "nsh/base";
+import { Dialog, Menu } from "nsh/base";
 import { liquidGlassButton } from "../ui/glass";
+import { menuBox, menuEnter, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
 import { L } from "../state/i18n";
 import {
   filterPrs,
@@ -107,7 +108,7 @@ function agoPhrase(iso: string | undefined): string {
 }
 
 /** High-contrast scannable pill matching the owner's workflow (green Approved / red Request Changes). */
-function PrVerdictPill(props: { pr: PrItem; sm?: boolean }) {
+function PrVerdictPill(props: { pr: PrItem }) {
   const kind = () => {
     const p = props.pr;
     if (p.isDraft) return "draft" as const;
@@ -118,14 +119,33 @@ function PrVerdictPill(props: { pr: PrItem; sm?: boolean }) {
   };
   const rcLabel = () =>
     isStaleRc(props.pr)
-      ? L(`RC · ${props.pr.staleRcDays}d`, `RC · ${props.pr.staleRcDays}天`)
+      ? L(`Request Changes · ${props.pr.staleRcDays}d`, `Request Changes · ${props.pr.staleRcDays}天`)
       : "Request Changes";
+  const pill = (bg: string, fg: string, icon: Parameters<typeof Icon>[0]["name"] | null, label: string) => (
+    <View
+      style={{
+        flexDirection: "row",
+        alignItems: "center",
+        gap: 5,
+        height: 24,
+        paddingHorizontal: 10,
+        borderRadius: 999,
+        borderCurve: "circular",
+        backgroundColor: bg,
+      }}
+    >
+      <If when={icon !== null}>
+        <Icon name={icon!} size={13} tint={fg} />
+      </If>
+      <Text style={{ fontSize: 12, fontWeight: "600", color: fg }}>{label}</Text>
+    </View>
+  );
   return (
     <>
-      <If when={kind() === "draft"}><Badge label="Draft" variant="neutral" size={props.sm ? "sm" : undefined} pill /></If>
-      <If when={kind() === "approved"}><Badge label="Approved" variant="success" solid pill size={props.sm ? "sm" : undefined} /></If>
-      <If when={kind() === "rc"}><Badge label={rcLabel()} variant="danger" solid pill size={props.sm ? "sm" : undefined} /></If>
-      <If when={kind() === "decision"}><Badge label={L("Needs call", "待拍板")} variant="warn" pill size={props.sm ? "sm" : undefined} /></If>
+      <If when={kind() === "draft"}>{pill(alpha(colors.text, 0.06), colors.muted, null, "Draft")}</If>
+      <If when={kind() === "approved"}>{pill(tints.up, colors.up, "check-circle", "Approved")}</If>
+      <If when={kind() === "rc"}>{pill(tints.danger, colors.danger, "x-circle", rcLabel())}</If>
+      <If when={kind() === "decision"}>{pill(tints.warn, colors.warn, "clock", L("Needs call", "待拍板"))}</If>
     </>
   );
 }
@@ -217,6 +237,10 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
   const feedback = signal<{ tone: "info" | "success" | "danger"; text: string } | null>(null);
 
   // Dialog states
+  const mergeConfirmOpen = signal(false);
+  const mergeTitleDraft = signal("");
+  const editTitleOpen = signal(false);
+  const editTitleDraft = signal("");
   const overrideOpen = signal(false);
   const overrideTarget = signal<"approved" | "changes_requested">("changes_requested");
   const overrideReason = signal("");
@@ -271,24 +295,59 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     props.onSelect?.(id);
   };
 
+  function openMergeConfirm(pr: PrItem) {
+    mergeTitleDraft.set(pr.title);
+    mergeConfirmOpen.set(true);
+  }
+
+  function openEditTitle(pr: PrItem) {
+    editTitleDraft.set(pr.title);
+    editTitleOpen.set(true);
+  }
+
   // ---- Actions
-  async function runMerge(pr: PrItem) {
+  async function runMerge(pr: PrItem, titleOverride?: string) {
     if (busyOp()) return;
     busyOp.set("merge");
     feedback.set(null);
+    const trimmed = titleOverride?.trim();
+    const titleChanged = trimmed && trimmed !== pr.title.trim() ? trimmed : undefined;
     try {
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
         number: pr.number,
         headSha: pr.headSha,
         method: mergeMethod(),
+        ...(titleChanged ? { title: titleChanged } : {}),
       });
       if (!r.ok) {
         feedback.set({ tone: "danger", text: String(r.data.error ?? L("Merge failed.", "合并失败。")) });
       } else {
+        mergeConfirmOpen.set(false);
         const msg = r.data.queued
           ? L(`Merge queued for ${shortRepoName(pr.repo)}#${pr.number}…`, `已提交合并 ${shortRepoName(pr.repo)}#${pr.number}…`)
           : String(r.data.message ?? L("Merged.", "已合并。"));
+        feedback.set({ tone: "success", text: msg });
+        b.onToast?.(msg);
+      }
+    } finally {
+      busyOp.set(null);
+    }
+  }
+
+  async function submitEditTitle(pr: PrItem) {
+    const next = editTitleDraft().trim();
+    if (!next || busyOp()) return;
+    if (next === pr.title.trim()) { editTitleOpen.set(false); return; }
+    busyOp.set("title");
+    feedback.set(null);
+    try {
+      const r = await b.api("POST", "/api/prs/title", { repo: pr.repo, number: pr.number, title: next });
+      if (!r.ok) {
+        feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to update title.", "修改标题失败。")) });
+      } else {
+        editTitleOpen.set(false);
+        const msg = String(r.data.message ?? L("Title updated.", "标题已更新。"));
         feedback.set({ tone: "success", text: msg });
         b.onToast?.(msg);
       }
@@ -369,7 +428,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       if (next) pickPr(next.id);
     };
     const act = (slot: 1 | 2 | 3) => {
-      if (untracked(overrideOpen) || untracked(customOpen)) return;
+      if (untracked(mergeConfirmOpen) || untracked(editTitleOpen) || untracked(overrideOpen) || untracked(customOpen)) return;
       const pr = untracked(current);
       if (!pr) return;
       if (pr.mergeable === "CONFLICTING") {
@@ -377,7 +436,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         else if (slot === 2) void runAction(pr, "resolve_conflict_and_merge");
         else if (slot === 3) openOverride(pr);
       } else if (isPrReadyToMerge(pr)) {
-        if (slot === 1) void runMerge(pr);
+        if (slot === 1) openMergeConfirm(pr);
         else if (slot === 2) openOverride(pr);
         else if (slot === 3) void runAction(pr, "review");
       } else if (isStaleRc(pr)) {
@@ -385,7 +444,7 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         else if (slot === 2) openOverride(pr);
         else if (slot === 3) customOpen.set(true);
       } else {
-        if (slot === 1 && !pr.isDraft) void runMerge(pr);
+        if (slot === 1 && !pr.isDraft) openMergeConfirm(pr);
         else if (slot === 2) void runAction(pr, "review");
         else if (slot === 3) openOverride(pr);
       }
@@ -403,28 +462,20 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
     cleanup(unbind);
   });
 
-  // ---- List column (serene, uncluttered)
-  const headlineText = () => {
-    const c = counts();
-    if (!snap().updatedAt && snap().refreshing) return L("Pull Requests", "Pull Requests");
-    if (c.ready > 0) return L(`${c.ready} ready to merge`, `${c.ready} 个可合并`);
-    if (c.conflicts > 0) return L(`${c.conflicts} with conflicts`, `${c.conflicts} 个有冲突`);
-    if (c.staleRc > 0) return L(`${c.staleRc} waiting >7d`, `${c.staleRc} 个滞留超过 7 天`);
-    return c.total ? L(`${c.total} open`, `${c.total} 个待处理`) : L("All clear", "全部清空");
-  };
-
-  const subStats = () => {
-    const c = counts();
-    return [
-      c.conflicts ? L(`${c.conflicts} conflicts`, `${c.conflicts} 个冲突`) : "",
-      c.staleRc ? L(`${c.staleRc} stale`, `${c.staleRc} 个滞留`) : "",
-      c.total ? L(`${c.total} open`, `共 ${c.total} 个`) : "",
-    ].filter(Boolean).join(" · ");
-  };
-
+  // ---- List column (minimal, high-signal, zero redundant counts)
   const prRow = (pr: () => PrItem) => {
     const isSel = () => props.wide && current()?.id === pr().id;
     const conflict = () => pr().mergeable === "CONFLICTING";
+    const statusIcon = (): { fg: string; icon: Parameters<typeof Icon>[0]["name"]; weight: number } => {
+      const p = pr();
+      if (p.isDraft) return { fg: colors.faint, icon: "git-pr-draft", weight: 1.85 };
+      if (conflict()) return { fg: colors.warn, icon: "alert-triangle", weight: 1.9 };
+      if (p.reviewStatus === "approved") return { fg: colors.up, icon: "check-circle", weight: 1.95 };
+      if (p.reviewStatus === "changes_requested") return { fg: colors.danger, icon: "x-circle", weight: 1.95 };
+      if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 1.9 };
+      if (p.activeTask) return { fg: colors.info, icon: "git-pr", weight: 1.9 };
+      return { fg: colors.muted, icon: "git-pr", weight: 1.85 };
+    };
     const rowBg = (): ViewStyle =>
       isSel()
         ? {
@@ -442,60 +493,65 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         activeStyle={{ backgroundColor: colors.glassPressed }}
         focusStyle={focusRing()}
         style={{
-          paddingHorizontal: 14,
-          paddingVertical: touch ? 13 : 11,
+          flexDirection: "row",
+          alignItems: "flex-start",
+          gap: 10,
+          paddingHorizontal: 12,
+          paddingVertical: touch ? 12 : 10,
           marginHorizontal: 8,
           marginVertical: 2,
           borderRadius: 10,
           borderCurve: "continuous",
-          gap: 7,
           cursor: "default",
           transitionProperty: "background-color",
           transitionDuration: reduceMotion() ? 0 : duration.quick,
           ...rowBg(),
         }}
       >
-        <Text
-          style={{
-            fontSize: touch ? 15.5 : 13.5,
-            lineHeight: touch ? 21 : 19,
-            fontWeight: pr().reviewStatus === "approved" || isSel() ? "600" : "500",
-            color: colors.text,
-            numberOfLines: 2,
-          }}
-        >
-          {cleanTitle(pr().title)}
-        </Text>
-
-        {/* Single calm status + metadata line */}
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <PrVerdictPill pr={pr()} sm />
-          <If when={conflict()}>
-            <Text style={{ fontSize: 11.5, fontWeight: "500", color: colors.warn }}>{L("Conflict", "冲突")}</Text>
-          </If>
-          <If when={!conflict() && pr().risks.perfRegression}>
-            <Text style={{ fontSize: 11.5, fontWeight: "500", color: colors.danger }}>{L("Perf", "性能")}</Text>
-          </If>
-          <If when={!conflict() && !pr().risks.perfRegression && pr().risks.apiChange}>
-            <Text style={{ fontSize: 11.5, fontWeight: "500", color: colors.warn }}>API</Text>
-          </If>
-          <If when={!!pr().activeTask}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
-              <Indicator status="running" />
-              <Text style={{ fontSize: 11, color: colors.info, fontWeight: "500" }}>{pr().activeTask!.id}</Text>
-            </View>
-          </If>
+        {/* Crisp 16px hollow-ring status icon (CircleCheck / CircleX / AlertTriangle / Clock / GitPR) */}
+        <View style={{ marginTop: 2, flexShrink: 0 }}>
+          <Icon name={statusIcon().icon} size={16} weight={statusIcon().weight} tint={statusIcon().fg} />
+        </View>
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
           <Text
             style={{
-              marginLeft: "auto",
-              fontSize: 11.5,
-              color: colors.faint,
-              fontVariant: ["tabular-nums"],
-              numberOfLines: 1,
+              fontSize: touch ? 15 : 13.5,
+              lineHeight: touch ? 20 : 18.5,
+              fontWeight: (pr().reviewStatus === "approved" && !conflict()) || isSel() ? "600" : "500",
+              color: colors.text,
+              numberOfLines: 2,
             }}
           >
-            {`${shortRepoName(pr().repo)}#${pr().number} · ${agoShort(pr().updatedAt)}`}
+            {cleanTitle(pr().title)}
           </Text>
+
+          {/* Quiet metadata + compact exception micro-icons */}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+            <Text
+              style={{
+                flex: 1,
+                minWidth: 0,
+                fontSize: 11.5,
+                color: colors.faint,
+                fontVariant: ["tabular-nums"],
+                numberOfLines: 1,
+              }}
+            >
+              {`${shortRepoName(pr().repo)}#${pr().number} · ${agoShort(pr().updatedAt)}`}
+            </Text>
+            <If when={!!pr().activeTask}>
+              <Indicator status="running" />
+            </If>
+            <If when={pr().risks.perfRegression}>
+              <Icon name="gauge" size={13} tint={colors.danger} />
+            </If>
+            <If when={pr().risks.apiChange}>
+              <Icon name="shield-alert" size={13} tint={colors.warn} />
+            </If>
+            <If when={isStaleRc(pr())}>
+              <Icon name="clock" size={13} tint={colors.danger} />
+            </If>
+          </View>
         </View>
       </View>
     );
@@ -514,15 +570,32 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         borderRightColor: colors.line,
       }}
     >
-      {/* Calm, compact header (~88px) */}
-      <View style={{ paddingHorizontal: 16, paddingTop: 18, paddingBottom: 10, gap: 10 }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text testID="prs-headline" role="header" style={{ fontSize: touch ? 24 : 21, lineHeight: touch ? 30 : 26, fontWeight: "700", letterSpacing: -0.45, color: colors.text }}>
-              {headlineText()}
-            </Text>
-            <If when={subStats()}>
-              <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{subStats()}</Text>
+      {/* Compact filter + repo/search toolbar — zero redundant summary noise */}
+      <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 8 }}>
+        {/* Nex-style Liquid Glass capsule Segmented TabBar */}
+        <Segmented<PrFilter>
+          fill
+          accessibilityLabel={L("Filter pull requests", "筛选 PR")}
+          value={filter()}
+          onChange={filter.set}
+          options={[
+            { value: "all", label: L("All", "全部"), count: counts().total, testID: "prs-filter-all" },
+            { value: "ready", label: L("Ready", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
+            { value: "conflicts", label: L("Conflicts", "冲突"), count: counts().conflicts, testID: "prs-filter-conflicts" },
+            { value: "stale_rc", label: L("Stale", "滞留"), count: counts().staleRc, testID: "prs-filter-stale" },
+          ]}
+        />
+
+        {/* Single compact row: repo links on the left, search + refresh icons on the right */}
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 26 }}>
+          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2 }}>
+            <If when={reposWithPrs().length > 1}>
+              <RepoLink label={L("All", "全部")} active={repoFilter() === ""} onPress={() => repoFilter.set("")} />
+              <Each of={reposWithPrs()} key={(r) => r}>
+                {(r) => (
+                  <RepoLink label={shortRepoName(r())} active={repoFilter() === r()} onPress={() => repoFilter.set(repoFilter() === r() ? "" : r())} />
+                )}
+              </Each>
             </If>
           </View>
           <IconButton
@@ -551,32 +624,6 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             onPress={() => void b.onRefresh(true)}
           />
         </View>
-
-        {/* Nex-style Liquid Glass capsule Segmented TabBar */}
-        <Segmented<PrFilter>
-          fill
-          accessibilityLabel={L("Filter pull requests", "筛选 PR")}
-          value={filter()}
-          onChange={filter.set}
-          options={[
-            { value: "all", label: L("All", "全部"), count: counts().total, testID: "prs-filter-all" },
-            { value: "ready", label: L("Ready", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
-            { value: "conflicts", label: L("Conflicts", "冲突"), count: counts().conflicts, testID: "prs-filter-conflicts" },
-            { value: "stale_rc", label: L("Stale", "滞留"), count: counts().staleRc, testID: "prs-filter-stale" },
-          ]}
-        />
-
-        {/* Subtle inline repo links when multiple repos exist */}
-        <If when={reposWithPrs().length > 1}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, marginTop: -2 }}>
-            <RepoLink label={L("All repos", "全部")} active={repoFilter() === ""} onPress={() => repoFilter.set("")} />
-            <Each of={reposWithPrs()} key={(r) => r}>
-              {(r) => (
-                <RepoLink label={shortRepoName(r())} active={repoFilter() === r()} onPress={() => repoFilter.set(repoFilter() === r() ? "" : r())} />
-              )}
-            </Each>
-          </View>
-        </If>
 
         {/* On-demand search field (auto-focuses when opened) */}
         <If when={searchOpen() || !!query()}>
@@ -671,15 +718,15 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
       `${pr().headRef} → ${pr().baseRef} · +${pr().additions} −${pr().deletions} · ${pr().changedFiles} ${L("files", "个文件")}`;
     const hasPrivateContent = () =>
       !!pr().ledger || !!pr().ledgerPath || (pr().privateReports?.length ?? 0) > 0;
-    const cardElevation = (): ViewStyle =>
-      isDark()
-        ? { backgroundColor: colors.surface, borderWidth: 0.5, borderColor: colors.border }
-        : {
-            backgroundColor: colors.surface,
-            borderWidth: 0.5,
-            borderColor: alpha(colors.text, 0.08),
-            boxShadow: "0 1px 2px rgba(0,0,0,0.03), 0 4px 16px rgba(0,0,0,0.03)",
-          };
+    const cardElevation = (): ViewStyle => ({
+      backgroundColor: isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)",
+      borderWidth: 0,
+    });
+
+    const mergeMethodLabel = (m: PrMergeMethod) =>
+      m === "squash" ? L("Squash and merge", "Squash 合并")
+        : m === "rebase" ? L("Rebase and merge", "Rebase 合并")
+          : L("Create a merge commit", "Merge commit");
 
     return (
       <View testID="prs-detail" style={{ flex: 1, minWidth: 0, backgroundColor: colors.background }}>
@@ -687,13 +734,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           fadingEdgeLength={{ start: 14, end: 18 }}
           style={{ flex: 1 }}
           contentStyle={{
-            paddingHorizontal: props.wide ? 44 : 18,
-            paddingTop: props.wide ? 28 : 14,
-            paddingBottom: 36,
-            maxWidth: 760,
+            paddingHorizontal: props.wide ? 24 : 16,
+            paddingTop: props.wide ? 20 : 12,
+            paddingBottom: 24,
+            maxWidth: 780,
             width: "100%",
             alignSelf: "center",
-            gap: 22,
+            gap: 16,
           }}
         >
           {/* Mobile back bar */}
@@ -713,7 +760,14 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               <Text style={{ fontSize: 13, color: colors.faint }}>·</Text>
               <Text style={{ fontSize: 13, color: colors.faint }}>{agoPhrase(pr().updatedAt)}</Text>
               <If when={props.wide}>
-                <View style={{ marginLeft: "auto" }}>
+                <View style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 2 }}>
+                  <IconButton
+                    testID="pr-edit-title-btn"
+                    icon="pencil"
+                    size="sm"
+                    label={L("Edit PR title", "修改 PR 标题")}
+                    onPress={() => openEditTitle(pr())}
+                  />
                   <IconButton
                     testID="pr-open-github"
                     icon="external-link"
@@ -755,19 +809,18 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
             </View>
           </View>
 
-          {/* 2. Exception-only Risk Callout (silent when clean!) */}
+          {/* 2. Exception-only Risk Callout (borderless soft tonal fill, silent when clean!) */}
           <If when={hasRisk()}>
             <View
               testID="pr-risk-banner"
               style={{
                 gap: 8,
-                paddingVertical: 12,
+                paddingVertical: 11,
                 paddingHorizontal: 14,
                 borderRadius: 12,
                 borderCurve: "continuous",
+                borderWidth: 0,
                 backgroundColor: pr().risks.perfRegression ? tints.danger : tints.warn,
-                borderWidth: 0.5,
-                borderColor: alpha(pr().risks.perfRegression ? colors.danger : colors.warn, 0.28),
               }}
             >
               <If when={pr().risks.apiChange}>
@@ -1043,175 +1096,351 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
           </If>
         </Scroll>
 
-        {/* Anchored Single-Row Liquid Glass Decision Action Bar */}
+        {/* Minimal Liquid Glass Decision Action Bar: Primary SplitButton + ··· More Menu */}
         <View
           testID="pr-action-bar"
           style={{
             borderTopWidth: 0.5,
             borderTopColor: colors.line,
             backgroundColor: colors.background,
-            paddingHorizontal: props.wide ? 32 : 16,
-            paddingVertical: 14,
+            paddingHorizontal: props.wide ? 24 : 16,
+            paddingVertical: 12,
           }}
         >
           <View
             style={{
-              maxWidth: 760,
+              maxWidth: 780,
               width: "100%",
               alignSelf: "center",
               flexDirection: "row",
-              flexWrap: props.wide ? "nowrap" : "wrap",
               alignItems: "center",
               gap: 8,
             }}
           >
-            {/* Primary & secondary choices adapt cleanly to PR state */}
+            {/* Primary action: Liquid Glass SplitButton adapts cleanly to PR state */}
             <If when={conflict()} else={
               <If when={staleRc()} else={
-                <>
-                  <Button
+                /* Ready / Normal PR: Merge SplitButton (left = confirm merge, right ∨ = pick merge method) */
+                <View
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    height: touch ? 38 : 34,
+                    overflow: "hidden",
+                    opacity: pr().isDraft || !!busyOp() ? 0.5 : 1,
+                    ...liquidGlassButton(ready() ? "success" : "secondary", pr().isDraft || !!busyOp()),
+                  }}
+                >
+                  <View
+                    role="button"
                     testID="pr-merge-btn"
-                    variant={ready() ? "success" : "secondary"}
-                    pill
-                    glass
-                    label={L("Merge", "合并")}
-                    loading={busyOp() === "merge"}
-                    disabled={pr().isDraft || !!busyOp()}
-                    onPress={() => void runMerge(pr())}
-                  />
-                  <Button
-                    testID="pr-override-btn"
-                    variant="secondary"
-                    pill
-                    glass
-                    label={pr().reviewStatus === "approved" ? L("Request changes…", "改为打回…") : L("Approve…", "改为通过…")}
-                    disabled={!!busyOp()}
-                    onPress={() => openOverride(pr())}
-                  />
-                  <Button
-                    testID="pr-review-btn"
-                    variant="secondary"
-                    pill
-                    glass
-                    label={L("Re-review", "重新审查")}
-                    loading={busyOp() === "review"}
-                    disabled={!!busyOp()}
-                    onPress={() => void runAction(pr(), "review")}
-                  />
+                    accessibilityLabel={L("Merge pull request", "合并 PR")}
+                    onPress={() => !(pr().isDraft || !!busyOp()) && openMergeConfirm(pr())}
+                    activeStyle={{ opacity: 0.82 }}
+                    focusStyle={focusRing()}
+                    style={{
+                      flexDirection: "row",
+                      alignItems: "center",
+                      gap: 6,
+                      height: "100%",
+                      paddingLeft: 16,
+                      paddingRight: pr().allowedMethods.length > 1 ? 12 : 16,
+                      cursor: "default",
+                    }}
+                  >
+                    <If when={busyOp() === "merge"}>
+                      <Spinner size={13} tint={ready() ? colors.prApprovedFg : colors.text} />
+                    </If>
+                    <Text style={{ fontSize: 13.5, fontWeight: "600", color: ready() ? colors.prApprovedFg : colors.text, numberOfLines: 1 }}>
+                      {L("Merge", "合并")}
+                    </Text>
+                  </View>
                   <If when={pr().allowedMethods.length > 1}>
-                    <View
-                      role="button"
-                      testID="pr-merge-method"
-                      accessibilityLabel={L(`Merge method: ${mergeMethod()}`, `合并方式：${mergeMethod()}`)}
-                      onPress={() => {
-                        const methods = pr().allowedMethods;
-                        const idx = methods.indexOf(mergeMethod());
-                        mergeMethod.set(methods[(idx + 1) % methods.length]);
-                      }}
-                      activeStyle={{ transform: [{ scale: 0.97 }] }}
-                      focusStyle={focusRing()}
-                      style={{
-                        flexDirection: "row",
-                        alignItems: "center",
-                        gap: 4,
-                        paddingHorizontal: 11,
-                        height: touch ? 36 : 32,
-                        flexShrink: 0,
-                        cursor: "default",
-                        ...liquidGlassButton("secondary", false),
-                      }}
+                    <View style={{ width: 0.5, height: 16, backgroundColor: ready() ? "rgba(255,255,255,0.32)" : colors.line }} />
+                    <Menu
+                      placement="top"
+                      align="end"
+                      offset={8}
+                      margin={8}
+                      popupStyle={menuBox()}
+                      popupStartingStyle={menuEnter("top")}
+                      trigger={
+                        <View
+                          role="button"
+                          testID="pr-merge-method"
+                          accessibilityLabel={L(`Merge method: ${mergeMethod()}`, `合并方式：${mergeMethod()}`)}
+                          activeStyle={{ opacity: 0.78 }}
+                          focusStyle={focusRing()}
+                          style={{
+                            height: "100%",
+                            paddingLeft: 9,
+                            paddingRight: 11,
+                            alignItems: "center",
+                            justifyContent: "center",
+                            cursor: "default",
+                          }}
+                        >
+                          <Icon name="chevron-down" size={13} tint={ready() ? colors.prApprovedFg : colors.muted} />
+                        </View>
+                      }
                     >
-                      <Text style={{ fontSize: 12.5, fontWeight: "500", color: colors.muted }}>{mergeMethod()}</Text>
-                      <Icon name="chevron-down" size={11} tint={colors.muted} />
-                    </View>
+                      <MenuPanel style={{ minWidth: 186 }}>
+                        <Each of={pr().allowedMethods} key={(m) => m}>
+                          {(m) => (
+                            <MenuRow
+                              testID={`pr-method-${m()}`}
+                              label={mergeMethodLabel(m())}
+                              checked={mergeMethod() === m()}
+                              onSelect={() => mergeMethod.set(m())}
+                            />
+                          )}
+                        </Each>
+                      </MenuPanel>
+                    </Menu>
                   </If>
-                </>
+                </View>
               }>
-                {/* Stale Request Changes (>7d) workflow */}
-                <>
-                  <Button
-                    testID="pr-followup-stale-btn"
-                    variant="primary"
-                    pill
-                    glass
-                    label={L("Push to Approve", "派 Agent 推进通过")}
-                    loading={busyOp() === "followup_stale"}
-                    disabled={!!busyOp()}
-                    onPress={() => void runAction(pr(), "followup_stale")}
-                  />
-                  <Button
-                    testID="pr-override-btn"
-                    variant="secondary"
-                    pill
-                    glass
-                    label={L("Override…", "改判状态…")}
-                    disabled={!!busyOp()}
-                    onPress={() => openOverride(pr())}
-                  />
-                </>
-              </If>
-            }>
-              {/* Conflict workflow */}
-              <>
+                {/* Stale Request Changes (>7d): Primary push-to-approve pill */}
                 <Button
-                  testID="pr-resolve-conflict-btn"
+                  testID="pr-followup-stale-btn"
                   variant="primary"
                   pill
                   glass
-                  label={L("Resolve conflicts", "派 Agent 解决冲突")}
-                  loading={busyOp() === "resolve_conflict"}
+                  label={L("Push to Approve", "派 Agent 推进通过")}
+                  loading={busyOp() === "followup_stale"}
                   disabled={!!busyOp()}
-                  onPress={() => void runAction(pr(), "resolve_conflict")}
+                  onPress={() => void runAction(pr(), "followup_stale")}
                 />
-                <Button
-                  testID="pr-resolve-and-merge-btn"
-                  variant="secondary"
-                  pill
-                  glass
-                  label={L("Resolve & merge", "解冲突并合并")}
-                  loading={busyOp() === "resolve_conflict_and_merge"}
-                  disabled={!!busyOp()}
-                  onPress={() => void runAction(pr(), "resolve_conflict_and_merge")}
+              </If>
+            }>
+              {/* Conflict workflow: SplitButton (left = Resolve conflicts, right ∨ = Resolve & merge) */}
+              <View
+                style={{
+                  flexDirection: "row",
+                  alignItems: "center",
+                  height: touch ? 38 : 34,
+                  overflow: "hidden",
+                  opacity: !!busyOp() ? 0.5 : 1,
+                  ...liquidGlassButton("primary", !!busyOp()),
+                }}
+              >
+                <View
+                  role="button"
+                  testID="pr-resolve-conflict-btn"
+                  accessibilityLabel={L("Resolve conflicts", "派 Agent 解决冲突")}
+                  onPress={() => !busyOp() && void runAction(pr(), "resolve_conflict")}
+                  activeStyle={{ opacity: 0.82 }}
+                  focusStyle={focusRing()}
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 6,
+                    height: "100%",
+                    paddingLeft: 16,
+                    paddingRight: 12,
+                    cursor: "default",
+                  }}
+                >
+                  <If when={busyOp() === "resolve_conflict" || busyOp() === "resolve_conflict_and_merge"}>
+                    <Spinner size={13} tint={colors.onAccent} />
+                  </If>
+                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.onAccent, numberOfLines: 1 }}>
+                    {L("Resolve conflicts", "派 Agent 解决冲突")}
+                  </Text>
+                </View>
+                <View style={{ width: 0.5, height: 16, backgroundColor: isDark() ? "rgba(13,17,23,0.22)" : "rgba(255,255,255,0.28)" }} />
+                <Menu
+                  placement="top"
+                  align="end"
+                  offset={8}
+                  margin={8}
+                  popupStyle={menuBox()}
+                  popupStartingStyle={menuEnter("top")}
+                  trigger={
+                    <View
+                      role="button"
+                      testID="pr-conflict-more"
+                      accessibilityLabel={L("More conflict actions", "更多解冲突选项")}
+                      activeStyle={{ opacity: 0.78 }}
+                      focusStyle={focusRing()}
+                      style={{ height: "100%", paddingLeft: 9, paddingRight: 11, alignItems: "center", justifyContent: "center", cursor: "default" }}
+                    >
+                      <Icon name="chevron-down" size={13} tint={colors.onAccent} />
+                    </View>
+                  }
+                >
+                  <MenuPanel style={{ minWidth: 192 }}>
+                    <MenuRow
+                      testID="pr-resolve-and-merge-btn"
+                      icon="git-merge"
+                      label={L("Resolve & merge", "解决冲突并合并")}
+                      onSelect={() => void runAction(pr(), "resolve_conflict_and_merge")}
+                    />
+                  </MenuPanel>
+                </Menu>
+              </View>
+            </If>
+
+            {/* Compact ··· Liquid Glass Menu holding all infrequent / secondary actions */}
+            <Menu
+              placement="top"
+              align="start"
+              offset={8}
+              margin={8}
+              popupStyle={menuBox()}
+              popupStartingStyle={menuEnter("top")}
+              trigger={
+                <View
+                  role="button"
+                  testID="pr-more-btn"
+                  accessibilityLabel={L("More actions", "更多操作")}
+                  activeStyle={{ transform: [{ scale: 0.96 }] }}
+                  focusStyle={focusRing()}
+                  style={{
+                    width: touch ? 38 : 34,
+                    height: touch ? 38 : 34,
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "default",
+                    ...liquidGlassButton("secondary", !!busyOp()),
+                  }}
+                >
+                  <Icon name="ellipsis" size={16} tint={colors.text} />
+                </View>
+              }
+            >
+              <MenuPanel style={{ minWidth: 196 }}>
+                <MenuRow
+                  testID="pr-edit-title-item"
+                  icon="pencil"
+                  label={L("Edit title…", "修改标题…")}
+                  onSelect={() => openEditTitle(pr())}
                 />
-                <Button
+                <MenuRow
                   testID="pr-override-btn"
-                  variant="secondary"
-                  pill
-                  glass
-                  label={L("Override…", "改判…")}
-                  disabled={!!busyOp()}
-                  onPress={() => openOverride(pr())}
+                  icon="sliders"
+                  label={pr().reviewStatus === "approved" ? L("Request changes…", "改为打回…") : L("Approve…", "改为通过…")}
+                  onSelect={() => openOverride(pr())}
                 />
-              </>
-            </If>
-
-            {/* Optional Fix CI button when red */}
-            <If when={ci().state === "failed" && !conflict()}>
-              <Button
-                testID="pr-fix-ci-btn"
-                variant="secondary"
-                pill
-                glass
-                label={L("Fix CI", "修复 CI")}
-                loading={busyOp() === "fix_ci"}
-                disabled={!!busyOp()}
-                onPress={() => void runAction(pr(), "fix_ci")}
-              />
-            </If>
-
-            {/* Right-aligned quiet custom instruction trigger */}
-            <View style={{ marginLeft: "auto", flexShrink: 0 }}>
-              <Button
-                testID="pr-custom-btn"
-                variant="secondary"
-                pill
-                glass
-                label={L("More…", "更多…")}
-                onPress={() => { customNote.set(""); customOpen.set(true); }}
-              />
-            </View>
+                <MenuRow
+                  testID="pr-review-btn"
+                  icon="refresh"
+                  label={L("Re-review", "重新审查")}
+                  disabled={!!busyOp()}
+                  onSelect={() => void runAction(pr(), "review")}
+                />
+                <If when={ci().state === "failed" && !conflict()}>
+                  <MenuRow
+                    testID="pr-fix-ci-btn"
+                    icon="alert-triangle"
+                    label={L("Fix CI", "修复 CI")}
+                    disabled={!!busyOp()}
+                    onSelect={() => void runAction(pr(), "fix_ci")}
+                  />
+                </If>
+                <MenuSep />
+                <MenuRow
+                  testID="pr-custom-btn"
+                  icon="message-square"
+                  label={L("Custom instructions…", "给 Agent 其他指示…")}
+                  onSelect={() => { customNote.set(""); customOpen.set(true); }}
+                />
+              </MenuPanel>
+            </Menu>
           </View>
         </View>
+
+        {/* Merge Confirmation Dialog (with inline PR title editing before squash/merge) */}
+        <Dialog
+          open={mergeConfirmOpen()}
+          animation="fade"
+          backdropClass="bg-scrim"
+          onOpenChange={({ open }) => !open && mergeConfirmOpen.set(false)}
+          style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
+        >
+          <View testID="pr-merge-confirm" style={{ width: "100%", maxWidth: 460, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.popover, borderWidth: 0.5, borderColor: colors.border, overflow: "hidden" }}>
+            <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10, height: 50, borderBottomWidth: 0.5, borderBottomColor: colors.line }}>
+              <Text role="header" style={{ flex: 1, fontSize: 15, fontWeight: "600", color: colors.text }}>
+                {L(`Confirm merge · #${pr().number}`, `确认合并 PR #${pr().number}`)}
+              </Text>
+              <IconButton icon="close" size="sm" label={L("Close", "关闭")} onPress={() => mergeConfirmOpen.set(false)} />
+            </View>
+            <View style={{ padding: 20, gap: 14 }}>
+              <View style={{ gap: 6 }}>
+                <Text style={{ fontSize: 12, fontWeight: "500", color: colors.muted }}>{L("PR title (editable before merge)", "PR 标题（合并前可直接微调）")}</Text>
+                <Input
+                  testID="pr-merge-title-input"
+                  value={mergeTitleDraft()}
+                  onChange={mergeTitleDraft.set}
+                  placeholder={pr().title}
+                />
+              </View>
+              <View style={{ gap: 4 }}>
+                <Text style={{ fontSize: 12.5, color: colors.muted }}>
+                  {`${pr().headRef} → ${pr().baseRef} · ${mergeMethodLabel(mergeMethod())}`}
+                </Text>
+                <If when={ci().state === "pending" || ci().state === "failed"}>
+                  <Text style={{ fontSize: 12, color: ci().state === "failed" ? colors.danger : colors.warn }}>
+                    {ci().state === "failed"
+                      ? L("Some CI checks failed — merging anyway at current commit.", "部分 CI 检查失败，将继续按当前提交直接合并。")
+                      : L("CI is still running — merging without waiting.", "CI 仍在运行，将不等待 CI 直接合并。")}
+                  </Text>
+                </If>
+              </View>
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+                <Button variant="ghost" pill label={L("Cancel", "取消")} onPress={() => mergeConfirmOpen.set(false)} />
+                <Button
+                  testID="pr-merge-confirm-btn"
+                  pill
+                  variant="success"
+                  label={L("Confirm merge", "确认合并")}
+                  loading={busyOp() === "merge"}
+                  disabled={!mergeTitleDraft().trim() || !!busyOp()}
+                  onPress={() => void runMerge(pr(), mergeTitleDraft())}
+                />
+              </View>
+            </View>
+          </View>
+        </Dialog>
+
+        {/* Edit PR Title Dialog */}
+        <Dialog
+          open={editTitleOpen()}
+          animation="fade"
+          backdropClass="bg-scrim"
+          onOpenChange={({ open }) => !open && editTitleOpen.set(false)}
+          style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
+        >
+          <View testID="pr-edit-title-dialog" style={{ width: "100%", maxWidth: 460, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.popover, borderWidth: 0.5, borderColor: colors.border, overflow: "hidden" }}>
+            <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10, height: 50, borderBottomWidth: 0.5, borderBottomColor: colors.line }}>
+              <Text role="header" style={{ flex: 1, fontSize: 15, fontWeight: "600", color: colors.text }}>
+                {L(`Edit title · #${pr().number}`, `修改标题 · #${pr().number}`)}
+              </Text>
+              <IconButton icon="close" size="sm" label={L("Close", "关闭")} onPress={() => editTitleOpen.set(false)} />
+            </View>
+            <View style={{ padding: 20, gap: 14 }}>
+              <Input
+                testID="pr-edit-title-input"
+                value={editTitleDraft()}
+                onChange={editTitleDraft.set}
+                onSubmit={() => void submitEditTitle(pr())}
+                placeholder={L("Pull request title…", "输入 PR 标题…")}
+              />
+              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
+                <Button variant="ghost" pill label={L("Cancel", "取消")} onPress={() => editTitleOpen.set(false)} />
+                <Button
+                  testID="pr-edit-title-save"
+                  pill
+                  variant="primary"
+                  label={L("Save title", "保存标题")}
+                  loading={busyOp() === "title"}
+                  disabled={!editTitleDraft().trim() || !!busyOp()}
+                  onPress={() => void submitEditTitle(pr())}
+                />
+              </View>
+            </View>
+          </View>
+        </Dialog>
 
         {/* Owner Override Dialog (centered over scrim) */}
         <Dialog

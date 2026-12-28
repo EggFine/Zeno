@@ -912,13 +912,25 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/merge" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; deleteBranch?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; title?: unknown; deleteBranch?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number), headSha = String(b.headSha ?? "").trim();
       const method = typeof b.method === "string" && ["squash", "merge", "rebase"].includes(b.method) ? b.method : undefined;
+      const title = typeof b.title === "string" ? b.title.trim().slice(0, 256) : "";
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !/^[0-9a-f]{7,40}$/i.test(headSha))
         return json({ error: "repo, number and headSha required" }, 400);
       const opId = `merge:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_merge", repo, number, headSha, ...(method ? { method } : {}), deleteBranch: b.deleteBranch === true, opId });
+      this.toInbox({ type: "pr_merge", repo, number, headSha, ...(method ? { method } : {}), ...(title ? { title } : {}), deleteBranch: b.deleteBranch === true, opId });
+      return json({ ok: true, queued: true, opId });
+    }
+    if (p === "/api/prs/title" && m === "POST") {
+      if (who === "machine") return json({ error: "forbidden" }, 403);
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; title?: unknown };
+      const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
+      const title = typeof b.title === "string" ? b.title.trim().slice(0, 256) : "";
+      if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !title)
+        return json({ error: "repo, number and title required" }, 400);
+      const opId = `title:${repo}#${number}:${Date.now()}`;
+      this.toInbox({ type: "pr_title", repo, number, title, opId });
       return json({ ok: true, queued: true, opId });
     }
     if (p === "/api/prs/override" && m === "POST") {

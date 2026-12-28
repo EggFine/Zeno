@@ -761,6 +761,8 @@ export type MergePrInput = {
   number: number;
   headSha: string;
   method?: PrMergeMethod;
+  /** Optional updated PR title applied right before merging. */
+  title?: string;
   deleteBranch?: boolean;
   opId?: string;
 };
@@ -836,6 +838,17 @@ export async function ownerMergePr(
     );
     recordOp({ id: opId, prId, kind: "merge", state: "error", message: error });
     return { ok: false, error };
+  }
+
+  const updatedTitle = typeof input.title === "string" ? input.title.trim().slice(0, 256) : "";
+  if (updatedTitle && updatedTitle !== (live.title ?? "").trim()) {
+    const patch = await ghExec(["api", "-X", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `title=${updatedTitle}`]);
+    if (patch.code !== 0) {
+      const error = `Failed to update PR title before merge: ${(patch.err || patch.out).trim()}`;
+      recordOp({ id: opId, prId, kind: "merge", state: "error", message: error });
+      return { ok: false, error };
+    }
+    live.title = updatedTitle;
   }
 
   const args = ["pr", "merge", String(number), "-R", repo, `--${method}`, "--match-head-commit", live.headRefOid];
@@ -974,6 +987,43 @@ export async function ownerOverridePr(
     : L(`Marked ${prId} as Request Changes`, `已将 ${prId} 改为 Request Changes`);
   recordOp({ id: opId, prId, kind: "override", state: "done", message, taskId });
   return { ok: true, message, taskId };
+}
+
+export type EditPrTitleInput = {
+  repo: string;
+  number: number;
+  title: string;
+  opId?: string;
+};
+
+/** Update a PR's title directly on GitHub and patch the cached snapshot in place. */
+export async function ownerEditPrTitle(
+  _cfg: Cfg,
+  input: EditPrTitleInput,
+): Promise<{ ok: true; title: string; message: string } | { ok: false; error: string }> {
+  const repo = String(input.repo ?? "").trim().toLowerCase();
+  const number = Number(input.number);
+  const title = String(input.title ?? "").trim().slice(0, 256);
+  if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0 || !title) {
+    return { ok: false, error: L("PR reference and non-empty title required.", "请填写有效的 PR 标题。") };
+  }
+  const prId = `${repo}#${number}`;
+  const opId = input.opId || `title:${prId}:${Date.now()}`;
+  const r = await ghExec(["api", "-X", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `title=${title}`]);
+  if (r.code !== 0) {
+    const error = `Failed to update title for ${prId}: ${(r.err || r.out).trim()}`;
+    recordOp({ id: opId, prId, kind: "action", state: "error", message: error });
+    return { ok: false, error };
+  }
+  const cur = getPrSnapshot();
+  snapshot = {
+    ...cur,
+    updatedAt: now(),
+    items: cur.items.map((x) => (x.id === prId ? { ...x, title } : x)),
+  };
+  const message = L(`Updated title for ${prId}`, `已更新 ${prId} 标题`);
+  recordOp({ id: opId, prId, kind: "action", state: "done", message });
+  return { ok: true, title, message };
 }
 
 // ------------------------------------------------------------------ Zero-token conflict preflight & agent dispatch

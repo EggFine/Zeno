@@ -6,13 +6,23 @@ describe("PRs demo API", () => {
   test("lists seeded PRs, merges without waiting for CI, dispatches conflict fix, and overrides review status", async () => {
     const hub = createDemoHub({ pace: 0 });
     const snap = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
-    expect(snap.items.length).toBe(4);
+    expect(snap.items.length).toBe(10);
     // Clean green Approved PR (#8625, even with CI pending) ranks first
     expect(snap.items[0].id).toBe("longbridge/nsh#8625");
     expect(snap.items[0].reviewStatus).toBe("approved");
     expect(snap.items[0].ci.state).toBe("pending");
     expect(snap.items[0].privateReports?.length).toBeGreaterThan(0);
     expect(snap.items[0].linkedTasks?.length).toBeGreaterThan(0);
+
+    // Edit PR title updates immediately in snapshot
+    const edited = await hub.handle("POST", "/api/prs/title", {
+      repo: "longbridge/nsh",
+      number: 8625,
+      title: "android: Skip predictive-back preview for side & top modal panels",
+    });
+    expect(edited.status).toBe(200);
+    const afterTitle = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
+    expect(afterTitle.items[0].title).toBe("android: Skip predictive-back preview for side & top modal panels");
 
     // Direct merge works even while CI is pending
     const merged = await hub.handle("POST", "/api/prs/merge", {
@@ -97,12 +107,14 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-risk-banner");
     await app.waitFor("id:pr-followup-stale-btn");
 
-    // Back to Ready (Approved) → merge #8625 directly without waiting for CI
+    // Back to Ready (Approved) → open Merge confirmation dialog and confirm merge without waiting for CI
     await app.press("id:prs-filter-ready");
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
     await app.press("id:pr-row-longbridge-nsh-8625");
     await app.waitFor("id:pr-merge-btn");
     await app.press("id:pr-merge-btn");
+    await app.waitFor("id:pr-merge-confirm-btn");
+    await app.press("id:pr-merge-confirm-btn");
     await app.waitUntil(() => !app.shows("id:pr-row-longbridge-nsh-8625"));
   });
 });
