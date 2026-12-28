@@ -573,9 +573,9 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         else if (slot === 2) openOverride(pr);
         else if (slot === 3) customOpen.set(true);
       } else {
-        if (slot === 1 && !pr.isDraft) openMergeConfirm(pr);
-        else if (slot === 2) void runAction(pr, "review");
-        else if (slot === 3) openOverride(pr);
+        if (slot === 1) void runAction(pr, "review");
+        else if (slot === 2) openOverride(pr);
+        else if (slot === 3 && !pr.isDraft) openMergeConfirm(pr);
       }
     };
     const unbind = keymap.bind(
@@ -1465,37 +1465,53 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               gap: 8,
             }}
           >
-            {/* Primary action adapts cleanly to PR state */}
+            {/* Primary action adapts strictly to PR state: only Approved PRs get the green Merge primary button */}
             <If when={conflict()} else={
               <If when={staleRc()} else={
-                /* Merge button: always emerald Liquid Glass green (dimmed only while draft/busy) */
-                <View
-                  role="button"
-                  testID="pr-merge-btn"
-                  accessibilityLabel={L("Merge pull request", "合并 PR")}
-                  onPress={() => !(pr().isDraft || !!busyOp()) && openMergeConfirm(pr())}
-                  activeStyle={{ transform: [{ scale: 0.98 }], opacity: 0.88 }}
-                  focusStyle={focusRing()}
-                  style={{
-                    minWidth: 112,
-                    height: touch ? 38 : 34,
-                    paddingHorizontal: 22,
-                    flexDirection: "row",
-                    alignItems: "center",
-                    justifyContent: "center",
-                    gap: 6,
-                    opacity: pr().isDraft || !!busyOp() ? 0.5 : 1,
-                    cursor: "default",
-                    ...liquidGlassButton("success", pr().isDraft || !!busyOp()),
-                  }}
-                >
-                  <If when={busyOp() === "merge"}>
-                    <Spinner size={13} tint={colors.prApprovedFg} />
-                  </If>
-                  <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.prApprovedFg, numberOfLines: 1 }}>
-                    {L("Merge", "合并")}
-                  </Text>
-                </View>
+                <If when={ready()} else={
+                  /* Not Approved (Request Changes / pending / needs_decision / draft): safe primary action, never direct green Merge */
+                  <Button
+                    testID="pr-ask-review-btn"
+                    variant="secondary"
+                    pill
+                    glass
+                    label={pr().reviewStatus === "changes_requested"
+                      ? L("Re-review", "重新审查")
+                      : L("Ask Agent to review", "派 Agent 审查")}
+                    loading={busyOp() === "review"}
+                    disabled={!!busyOp()}
+                    onPress={() => void runAction(pr(), "review")}
+                  />
+                }>
+                  {/* Approved & ready: emerald Liquid Glass Merge button */}
+                  <View
+                    role="button"
+                    testID="pr-merge-btn"
+                    accessibilityLabel={L("Merge pull request", "合并 PR")}
+                    onPress={() => !busyOp() && openMergeConfirm(pr())}
+                    activeStyle={{ transform: [{ scale: 0.98 }], opacity: 0.88 }}
+                    focusStyle={focusRing()}
+                    style={{
+                      minWidth: 112,
+                      height: touch ? 38 : 34,
+                      paddingHorizontal: 22,
+                      flexDirection: "row",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      gap: 6,
+                      opacity: !!busyOp() ? 0.5 : 1,
+                      cursor: "default",
+                      ...liquidGlassButton("success", !!busyOp()),
+                    }}
+                  >
+                    <If when={busyOp() === "merge"}>
+                      <Spinner size={13} tint={colors.prApprovedFg} />
+                    </If>
+                    <Text style={{ fontSize: 13.5, fontWeight: "600", color: colors.prApprovedFg, numberOfLines: 1 }}>
+                      {L("Merge", "合并")}
+                    </Text>
+                  </View>
+                </If>
               }>
                 {/* Stale Request Changes (>7d): Primary push-to-approve pill */}
                 <Button
@@ -1637,8 +1653,17 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 </View>
               }
             >
-              <MenuPanel style={{ minWidth: 204 }}>
-                <If when={!conflict() && !staleRc() && pr().allowedMethods.length > 1}>
+              <MenuPanel style={{ minWidth: 212 }}>
+                <If when={!ready() && !conflict() && !pr().isDraft}>
+                  <MenuRow
+                    testID="pr-bypass-merge-item"
+                    icon="git-merge"
+                    label={L("Merge without approval…", "跳过评审直接合并…")}
+                    disabled={!!busyOp()}
+                    onSelect={() => openMergeConfirm(pr())}
+                  />
+                </If>
+                <If when={!conflict() && !pr().isDraft && pr().allowedMethods.length > 1}>
                   <Submenu
                     offset={4}
                     trigger={
@@ -1764,6 +1789,28 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               <IconButton icon="close" size="sm" label={L("Close", "关闭")} onPress={() => mergeConfirmOpen.set(false)} />
             </View>
             <View style={{ padding: 20, gap: 16 }}>
+              <If when={!ready()}>
+                <View
+                  testID="pr-merge-bypass-warn"
+                  style={{
+                    flexDirection: "row",
+                    alignItems: "flex-start",
+                    gap: 8,
+                    paddingHorizontal: 12,
+                    paddingVertical: 10,
+                    borderRadius: 10,
+                    borderCurve: "continuous",
+                    backgroundColor: tints.warn,
+                  }}
+                >
+                  <View style={{ marginTop: 1.5 }}><Icon name="alert-triangle" size={14} tint={colors.warn} /></View>
+                  <Text style={{ flex: 1, fontSize: 12.5, lineHeight: 18, color: colors.text }}>
+                    {pr().reviewStatus === "changes_requested"
+                      ? L("This PR currently has Request Changes. Confirm to bypass review and merge anyway.", "该 PR 当前为 Request Changes 状态，确认跳过评审直接合并。")
+                      : L("This PR has not been approved yet. Confirm to bypass review and merge anyway.", "该 PR 尚未通过 Approved 评审，确认跳过评审直接合并。")}
+                  </Text>
+                </View>
+              </If>
               <View style={{ gap: 6 }}>
                 <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>
                   {L("Commit message", "提交标题")}
@@ -1839,13 +1886,19 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
                 <Button
                   testID="pr-merge-confirm-btn"
                   pill
-                  variant="success"
+                  variant={ready() ? "success" : "danger"}
                   label={
-                    mergeMethod() === "squash"
-                      ? L("Confirm squash and merge", "确认 Squash 合并")
-                      : mergeMethod() === "rebase"
-                        ? L("Confirm rebase and merge", "确认 Rebase 合并")
-                        : L("Confirm merge", "确认合并")
+                    !ready()
+                      ? (mergeMethod() === "squash"
+                        ? L("Bypass & squash merge", "跳过评审并 Squash 合并")
+                        : mergeMethod() === "rebase"
+                          ? L("Bypass & rebase merge", "跳过评审并 Rebase 合并")
+                          : L("Bypass & merge", "跳过评审并合并"))
+                      : (mergeMethod() === "squash"
+                        ? L("Confirm squash and merge", "确认 Squash 合并")
+                        : mergeMethod() === "rebase"
+                          ? L("Confirm rebase and merge", "确认 Rebase 合并")
+                          : L("Confirm merge", "确认合并"))
                   }
                   loading={busyOp() === "merge"}
                   disabled={!mergeSubjectDraft().trim() || !!busyOp()}

@@ -121,10 +121,22 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-risk-banner");
     await app.waitFor("id:pr-followup-stale-btn");
 
-    // Switch back to nsh → Ready (Approved) → open Merge confirmation dialog and confirm merge without waiting for CI
+    // Switch back to nsh → non-Approved PR (#8559) hides green Merge button and requires explicit bypass via ··· menu
     await app.press("id:prs-repo-menu");
     await app.waitFor("id:prs-repo-longbridge-nsh");
     await app.press("id:prs-repo-longbridge-nsh");
+    await app.press("id:prs-filter-all");
+    await app.waitFor("id:pr-row-longbridge-nsh-8559");
+    await app.press("id:pr-row-longbridge-nsh-8559");
+    await app.waitFor("id:pr-ask-review-btn");
+    expect(app.shows("id:pr-merge-btn")).toBe(false);
+    await app.press("id:pr-more-btn");
+    await app.waitFor("id:pr-bypass-merge-item");
+    await app.press("id:pr-bypass-merge-item");
+    await app.waitFor("id:pr-merge-bypass-warn");
+    await app.keyboard.press("Escape");
+
+    // Ready (Approved) → green Merge button opens confirmation dialog and merges without waiting for CI
     await app.press("id:prs-filter-ready");
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
     await app.press("id:pr-row-longbridge-nsh-8625");
