@@ -25,7 +25,7 @@ export const cardFill = () => (isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0
  */
 export function SettingsGroup(props: { title: string; subtitle?: string; hint?: string; aside?: JSX.Element; testID?: string; children: JSX.Element }) {
   const title = () => (
-    <View style={{ paddingHorizontal: 10, gap: 2 }}>
+    <View style={{ paddingHorizontal: 12, gap: 2 }}>
       <Text role="header" style={{ fontSize: touch ? 14 : 13, fontWeight: "600", color: colors.text }}>
         {props.title}
       </Text>
@@ -53,7 +53,7 @@ export function SettingsGroup(props: { title: string; subtitle?: string; hint?: 
         {props.children}
       </View>
       {props.hint ? (
-        <Text style={{ paddingHorizontal: 10, fontSize: touch ? 12 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>
+        <Text style={{ paddingHorizontal: 12, fontSize: touch ? 12 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>
           {props.hint}
         </Text>
       ) : null}

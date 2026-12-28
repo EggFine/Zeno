@@ -4559,7 +4559,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
         <If when={!props.inWindow}>
           <Text style={{ paddingHorizontal: 18, paddingBottom: 8, fontSize: 12, fontWeight: "600", color: colors.muted }}>{L("Team settings", "团队设置")}</Text>
         </If>
-        <View style={{ paddingHorizontal: 10, paddingBottom: 8 }}>
+        <View style={{ paddingHorizontal: 12, paddingBottom: 8 }}>
           <SearchField
             pill
             testID="settings-search"
@@ -4572,7 +4572,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
           />
         </View>
         <Scroll fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-          <View style={{ gap: 12, paddingHorizontal: 10, paddingTop: 4, paddingBottom: 8 }}>
+          <View style={{ gap: 12, paddingHorizontal: 12, paddingTop: 4, paddingBottom: 8 }}>
             <If when={found().has("account")}>
               <View
                 role="tab"
@@ -4581,7 +4581,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                 accessibilityState={{ selected: on("account") }}
                 onPress={() => goTab("account")}
                 hoverStyle={on("account") ? undefined : { backgroundColor: colors.glassHover }}
-                style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 8, paddingVertical: 7, borderRadius: 10, borderCurve: "continuous", cursor: "default", ...(on("account") ? selectedGlass() : {}) }}
+                style={{ flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 6, paddingVertical: 7, borderRadius: 10, borderCurve: "continuous", cursor: "default", ...(on("account") ? selectedGlass() : {}) }}
               >
                 <Mark size={30} />
                 <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
@@ -4605,7 +4605,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                         accessibilityState={{ selected: on(k()) }}
                         onPress={() => goTab(k())}
                         hoverStyle={on(k()) ? undefined : { backgroundColor: colors.glassHover }}
-                        style={{ flexDirection: "row", alignItems: "center", gap: 9, height: 32, paddingHorizontal: 8, borderRadius: 8, borderCurve: "continuous", cursor: "default", ...(on(k()) ? selectedGlass() : {}) }}
+                        style={{ flexDirection: "row", alignItems: "center", gap: 9, height: 32, paddingHorizontal: 6, borderRadius: 8, borderCurve: "continuous", cursor: "default", ...(on(k()) ? selectedGlass() : {}) }}
                       >
                         <SettingsTile icon={SETTINGS_TABS().find((t) => t[0] === k())![2]} color={TAB_TILE[k()]} />
                         <Text style={{ fontSize: 13, fontWeight: on(k()) ? "500" : "400", color: colors.text, numberOfLines: 1 }}>{SETTINGS_TABS().find((t) => t[0] === k())![1]}</Text>
@@ -4631,8 +4631,8 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             flexDirection: "row",
             alignItems: "center",
             gap: 12,
-            paddingLeft: 16,
-            paddingRight: props.inWindow && platform.os === "windows" ? 136 : 12,
+            paddingLeft: props.wide ? 28 : 16,
+            paddingRight: props.inWindow && platform.os === "windows" ? 136 : 16,
             borderBottomWidth: 0.5,
             borderBottomColor: colors.line,
           }}
@@ -9133,7 +9133,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
           ref={(r) => settingsWinRef.set(r)}
           onOpenChange={({ open }) => settingsOpen.set(open)}
           title={L("Settings", "设置")}
-          titleBar={{ style: "hidden", height: 52, controlsOffset: { x: 20, y: 19 } }}
+          titleBar={{ style: "hidden", height: 52, controlsOffset: { x: 18, y: 23 } }}
           parent="main"
           defaultPosition="parentCenter"
           defaultSize={{ width: 780, height: 600 }}
