@@ -1488,20 +1488,70 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
         <View
           testID="pr-sticky-header"
           style={{
+            position: "relative",
             borderBottomWidth: 0.5,
             borderBottomColor: colors.line,
             backgroundColor: colors.background,
             paddingHorizontal: colPadX(),
-            paddingTop: zoomed() ? 14 : props.wide ? 18 : 10,
-            paddingBottom: zoomed() ? 10 : 12,
+            paddingTop: props.wide ? 18 : 10,
+            paddingBottom: 12,
           }}
         >
+          {/* Fixed top-right toolbar anchored to prs-detail's top-right edge so Zoom button never shifts under the cursor */}
+          <If when={props.wide}>
+            <View
+              style={{
+                position: "absolute",
+                top: 13,
+                right: 20,
+                zIndex: 2,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 2,
+              }}
+            >
+              <If when={zoomed() && filtered().length > 1}>
+                <IconButton
+                  testID="pr-zoom-prev"
+                  icon="chevron-up"
+                  size="sm"
+                  disabled={prIndex() <= 0}
+                  label={L("Previous PR", "上一条 PR")}
+                  onPress={() => stepPr(-1)}
+                />
+                <IconButton
+                  testID="pr-zoom-next"
+                  icon="chevron-down"
+                  size="sm"
+                  disabled={prIndex() < 0 || prIndex() >= filtered().length - 1}
+                  label={L("Next PR", "下一条 PR")}
+                  onPress={() => stepPr(1)}
+                />
+              </If>
+              <IconButton
+                testID="pr-open-github"
+                icon="external-link"
+                size="sm"
+                label={L("Open on GitHub", "在 GitHub 中打开")}
+                onPress={() => void openUrl(pr().url).catch(() => {})}
+              />
+              <IconButton
+                testID="pr-detail-zoom"
+                icon={zoomed() ? "minimize" : "maximize"}
+                size="sm"
+                selected={zoomed()}
+                pop={false}
+                label={zoomed() ? L("Restore split view", "还原分栏") : L("Expand detail", "放大阅读")}
+                onPress={() => detailZoomed.set(!detailZoomed())}
+              />
+            </View>
+          </If>
           <View
             style={{
               maxWidth: colMaxWidth(),
               width: "100%",
               alignSelf: "center",
-              gap: zoomed() ? 8 : 10,
+              gap: 10,
             }}
           >
             {/* Mobile back bar */}
@@ -1512,51 +1562,13 @@ export function PrsPage(props: { bridge: PrsHubBridge; wide: boolean; selectedId
               </View>
             </If>
 
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0 }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, paddingRight: props.wide ? (zoomed() && filtered().length > 1 ? 124 : 64) : 0 }}>
               <GithubAvatar login={pr().author} avatarUrl={pr().authorAvatar} size={18} />
               <Text style={{ fontSize: 13, fontWeight: "500", color: colors.muted, flexShrink: 0 }}>{pr().author}</Text>
               <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>·</Text>
               <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{`${pr().repo} #${pr().number}`}</Text>
               <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>·</Text>
               <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>{agoPhrase(pr().updatedAt)}</Text>
-              <If when={props.wide}>
-                <View style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 2 }}>
-                  <If when={zoomed() && filtered().length > 1}>
-                    <IconButton
-                      testID="pr-zoom-prev"
-                      icon="chevron-up"
-                      size="sm"
-                      disabled={prIndex() <= 0}
-                      label={L("Previous PR", "上一条 PR")}
-                      onPress={() => stepPr(-1)}
-                    />
-                    <IconButton
-                      testID="pr-zoom-next"
-                      icon="chevron-down"
-                      size="sm"
-                      disabled={prIndex() < 0 || prIndex() >= filtered().length - 1}
-                      label={L("Next PR", "下一条 PR")}
-                      onPress={() => stepPr(1)}
-                    />
-                  </If>
-                  <IconButton
-                    testID="pr-open-github"
-                    icon="external-link"
-                    size="sm"
-                    label={L("Open on GitHub", "在 GitHub 中打开")}
-                    onPress={() => void openUrl(pr().url).catch(() => {})}
-                  />
-                  <IconButton
-                    testID="pr-detail-zoom"
-                    icon={zoomed() ? "minimize" : "maximize"}
-                    size="sm"
-                    selected={zoomed()}
-                    pop={false}
-                    label={zoomed() ? L("Restore split view", "还原分栏") : L("Expand detail", "放大阅读")}
-                    onPress={() => detailZoomed.set(!detailZoomed())}
-                  />
-                </View>
-              </If>
             </View>
 
             <Text

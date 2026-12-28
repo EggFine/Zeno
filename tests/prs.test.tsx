@@ -84,11 +84,15 @@ describe("Pull Requests workspace in the app", () => {
     expect(app.shows("id:pr-edit-title-btn")).toBe(false);
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
 
-    // Zoom right detail pane hides PR list for wider reading, clicking again restores split view
+    // Zoom right detail pane hides PR list for wider reading while keeping zoom button at the exact same screen coordinates
     await app.waitFor("id:pr-detail-zoom");
     expect(app.shows("id:prs-list-column")).toBe(true);
+    const zoomBefore = app.layout("id:pr-detail-zoom")!;
     await app.press("id:pr-detail-zoom");
     await app.waitUntil(() => !app.shows("id:prs-list-column"));
+    const zoomAfter = app.layout("id:pr-detail-zoom")!;
+    expect(zoomAfter.x).toBe(zoomBefore.x);
+    expect(zoomAfter.y).toBe(zoomBefore.y);
     await app.press("id:pr-detail-zoom");
     await app.waitFor("id:prs-list-column");
     if (process.env.NOOP_SHOT) {
