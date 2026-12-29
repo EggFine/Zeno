@@ -15,7 +15,7 @@
  *   6. Concise "How we got here" timeline.
  *   7. Balanced single-row bottom action bar with numbered shortcuts (`1 / 2 / 3`) that never wraps.
  */
-import type { InputRef, ViewStyle } from "nsh";
+import type { InputRef, TextStyle, ViewStyle } from "nsh";
 import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, keymap, List, openUrl, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { Dialog, Input as BaseInput, Menu, Submenu, TextView } from "nsh/base";
 import { parseHubMarkdown } from "../state/markdown";
@@ -1644,6 +1644,17 @@ export function PrsPage(props: {
     };
 
     // ---- The dialogs' fields: in the system sheet on iOS (`FormSheet`), in a centered card elsewhere
+    // the sheet's follow iOS's grouped forms: a quiet header, inset to the text of the field under it
+    const fieldLabel = (): TextStyle => usesFormSheet
+      ? { fontSize: 13, lineHeight: 18, color: colors.muted, paddingHorizontal: 16 }
+      : { fontSize: 13, fontWeight: "600", color: colors.text };
+    const fieldBox = (): ViewStyle => ({
+      borderRadius: usesFormSheet ? 20 : 10,
+      borderCurve: "continuous",
+      backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
+      paddingHorizontal: usesFormSheet ? 16 : 12,
+      paddingVertical: usesFormSheet ? 13 : 10,
+    });
     const mergeFields = () => (
       <>
         <If when={!ready()}>
@@ -1669,17 +1680,10 @@ export function PrsPage(props: {
           </View>
         </If>
         <View style={{ gap: 6 }}>
-          <Text style={{ fontSize: usesFormSheet ? 14 : 13, fontWeight: "600", color: colors.text }}>
+          <Text style={fieldLabel()}>
             {L("Commit message", "提交标题")}
           </Text>
-          <View
-            style={{
-              borderRadius: 10,
-              borderCurve: "continuous",
-              backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-              paddingHorizontal: 12,
-              ...(usesFormSheet ? { paddingVertical: 11 } : { height: 36, justifyContent: "center" }),
-            }}
+          <View style={{ ...fieldBox(), ...(usesFormSheet ? {} : { paddingVertical: 0, height: 36, justifyContent: "center" }) }}
           >
             <BaseInput
               testID="pr-merge-subject-input"
@@ -1706,18 +1710,10 @@ export function PrsPage(props: {
 
         <If when={mergeMethod() !== "rebase"}>
           <View style={{ gap: 6 }}>
-            <Text style={{ fontSize: usesFormSheet ? 14 : 13, fontWeight: "600", color: colors.text }}>
+            <Text style={fieldLabel()}>
               {L("Extended description", "详细说明")}
             </Text>
-            <View
-              style={{
-                borderRadius: 10,
-                borderCurve: "continuous",
-                backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-                paddingHorizontal: 12,
-                paddingVertical: 10,
-              }}
-            >
+            <View style={fieldBox()}>
               <BaseInput
                 testID="pr-merge-body-input"
                 multiline
@@ -1743,16 +1739,9 @@ export function PrsPage(props: {
         </If>
       </>
     );
+    const reasonHint = () => L("Reason (e.g. perf regression, API needs simplification)…", "原因（如：性能回退、Public API 需简化）…");
     const titleField = () => (
-      <View
-        style={{
-          borderRadius: 10,
-          borderCurve: "continuous",
-          backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
-          paddingHorizontal: 12,
-          paddingVertical: 10,
-        }}
-      >
+      <View style={fieldBox()}>
         <BaseInput
           testID="pr-edit-title-input"
           autoFocus={usesFormSheet}
@@ -1802,12 +1791,26 @@ export function PrsPage(props: {
             />
           </View>
         </If>
-        <Input
-          testID="pr-override-reason"
-          value={overrideReason()}
-          onChange={overrideReason.set}
-          placeholder={L("Reason (e.g. perf regression, API needs simplification)…", "原因（如：性能回退、Public API 需简化）…")}
-        />
+        <If when={usesFormSheet} else={
+          <Input
+            testID="pr-override-reason"
+            value={overrideReason()}
+            onChange={overrideReason.set}
+            placeholder={reasonHint()}
+          />
+        }>
+          <BaseInput
+            testID="pr-override-reason"
+            value={overrideReason()}
+            onChange={({ value }) => overrideReason.set(value)}
+            placeholder={reasonHint()}
+            accessibilityLabel={reasonHint()}
+            autoComplete="off"
+            autoCorrect={false}
+            class="placeholder:text-faint"
+            style={{ ...fieldBox(), minHeight: 48, borderWidth: 0, color: colors.text, fontSize: 16, lineHeight: 22 }}
+          />
+        </If>
         <If when={overrideTarget() === "changes_requested"}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <Text style={{ flex: 1, fontSize: usesFormSheet ? 16 : 13, color: usesFormSheet ? colors.text : colors.muted }}>
@@ -1831,10 +1834,11 @@ export function PrsPage(props: {
           onClose={() => mergeConfirmOpen.set(false)}
           closeLabel={L("Close", "关闭")}
           closeTestID="pr-merge-cancel"
-          title={!ready() ? L("Merge without approval", "跳过评审合并") : mergeMethod() === "squash" ? L("Squash and merge", "Squash 合并") : mergeMethod() === "rebase" ? L("Rebase and merge", "Rebase 合并") : L("Merge pull request", "合并 Pull Request")}
+          title={!ready() ? L("Bypass review", "跳过评审合并") : mergeMethod() === "squash" ? L("Squash and merge", "Squash 合并") : mergeMethod() === "rebase" ? L("Rebase and merge", "Rebase 合并") : L("Merge pull request", "合并 Pull Request")}
           action={{
             testID: "pr-merge-confirm-btn",
             label: L("Merge", "合并"),
+            tone: "success",
             loading: merging(),
             disabled: !mergeSubjectDraft().trim(),
             onPress: () => void runMerge(pr(), { subject: mergeSubjectDraft(), body: mergeBodyDraft() }),
@@ -1870,6 +1874,7 @@ export function PrsPage(props: {
           action={{
             testID: "pr-override-confirm",
             label: L("Apply", "确认"),
+            tone: overrideTarget() === "approved" ? "success" : undefined,
             onPress: () => void submitOverride(pr()),
           }}
         >
