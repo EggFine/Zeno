@@ -80,6 +80,8 @@ import { createTimelineWindow } from "./src/state/timeline";
 import { ShellUpdate } from "./src/overlays/shell-update";
 import { CHECK_EVERY_MS, createUpdates, shellLine, type ShellInfo, type ShellUpdateState, type UpdateState } from "./src/state/update";
 import { PrsPage, type PrsBar, type PrsHubBridge } from "./src/prs/PrsPage";
+import { forgetPrRows, PrRows, type PrRowsHost } from "./src/prs/PrRows";
+import { createPrMerge, PrMergeDialog, tellPrOp } from "./src/prs/merge";
 import { prCounts, type PrSnapshot } from "./src/state/prs";
 import {
   alpha,
@@ -378,7 +380,7 @@ function createHub(cfg: Config) {
   let prsRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   const detailInflight = new Set<string>();
   const pendingPrOps = signal<Record<string, { kind: "merge" | "override"; at: number; opId?: string }>>({});
-  const prOpSettled = signal<{ prId: string; kind: "merge" | "override"; ok: boolean; message: string; at: number } | null>(null);
+  const prOpSettled = signal<{ prId: string; kind: "merge" | "override"; ok: boolean; gone?: boolean; message: string; at: number } | null>(null);
   let failures = 0;
   let lastFrame = 0;
 
@@ -409,6 +411,7 @@ function createHub(cfg: Config) {
               prId: id,
               kind: entry.kind,
               ok: true,
+              gone,
               message: op?.message || (entry.kind === "merge" ? L(`Merged ${id}`, `已合并 ${id}`) : L(`Updated ${id}`, `已更新 ${id}`)),
               at: nowMs,
             });
@@ -852,6 +855,8 @@ function Mark(props: { size?: number }) {
 
 /** Opens a task's page from a T-0000 in any text (set by the channel). */
 let taskLink: (id: string) => void = () => {};
+/** What the PRs under a message work with (set by the channel). */
+let prHost: PrRowsHost | null = null;
 
 /** A task's state from the hub's status (set by the channel), for the chips' dots. */
 let taskState: (id: string) => string | undefined = () => undefined;
@@ -997,6 +1002,13 @@ function linkRepoRefs(text: string, context = ""): string {
       return `${pre}${name ? name + sp : ""}[#${n}](${url(repo, n)})`;
     },
   ); }).join("");
+}
+
+/** The GitHub links of a message as it shows them, a bare "#747" included, as PR ids ("owner/repo#747"), each once. */
+function linkedRefs(text: string, context: () => string): string[] {
+  if (!/#\d|github\.com\//.test(text)) return [];
+  const linked = linkRepoRefs(text, /#\d/.test(text) ? context() : "");
+  return [...new Set([...linked.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:pull|issues)\/(\d+)/g)].map((m) => `${m[1]}#${m[2]}`.toLowerCase()))];
 }
 
 /** Texts inside a pressable chip: a pointer, not the I-beam selectable texts force (per view on Linux). */
@@ -2036,6 +2048,8 @@ function Message(props: {
     const task = [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === e.ref);
     return [...(e.options ?? []), task?.title ?? "", ...props.hub.events().filter((x) => x.ref === e.ref && x.id !== e.id).map((x) => x.text)].join("\n");
   };
+  // a card asks its own question: its options stay the only thing to press there
+  const prIds = computed(() => (ask || isHub(e.from) ? [] : linkedRefs(e.text, about)));
   const body = (
     <View selectable style={{ gap: 10 }}>
       <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={e.kind === "system" && isHub(e.from)} context={about()} />
@@ -2145,6 +2159,9 @@ function Message(props: {
         ) : (
           body
         )}
+        <If when={prHost && prIds().length ? prHost : null}>
+          {(host) => <PrRows host={host()} ids={prIds()} />}
+        </If>
         <If when={props.taskRef && replyable ? taskOf(props.hub, e.ref!) : null}>
           {(t) => <TaskRefLine id={e.ref!} title={t().title} state={t().state} />}
         </If>
@@ -7363,8 +7380,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const prId = signal<string | null>(null);
   const openPrs = () => { prId.set(null); show({ name: "prs" }); };
   const selectPr = (id: string | null) => {
-    if (!id || untracked(prsBoth)) { prId.set(id); return; }
     const t = untracked(top);
+    if (!id || (untracked(prsBoth) && t.name !== "pr")) { prId.set(id); return; }
     // the page's shortcuts also reach it under a task or a report, which stays on top
     if (t.name !== "prs" && t.name !== "pr") return;
     prId.set(id);
@@ -7375,7 +7392,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   effect(() => {
     if (!prsBoth()) return;
     const routes = untracked(nav.routes);
-    if (routes.some((r) => r.name === "pr")) nav.setRoutes(routes.filter((r) => r.name !== "pr"));
+    // one opened from a message has no list under it and stays
+    const list = routes.findIndex((r) => r.name === "prs");
+    if (list >= 0 && routes.some((r, i) => i > list && r.name === "pr")) nav.setRoutes(routes.filter((r, i) => i < list || r.name !== "pr"));
   });
   /**
    * macOS, wide: the chat floats as a pane of clear Liquid Glass inset from the window's edges, on the window's glass (the
@@ -8051,8 +8070,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   }));
   cleanup(() => props.onMenu?.(null));
 
+  /** The conversation's own keys rest while a dialog is over it. */
+  const uncovered = (run: () => unknown) => () => { if (!untracked(layers).length) run(); };
   // Shortcuts. Single keys never fire while typing (`notEditing`).
-  keymap.bind("mod+enter", submit, { when: "always" });
+  keymap.bind("mod+enter", uncovered(submit), { when: "always" });
   keymap.bind("mod+k", () => composer?.focus(), { when: "always" });
   // Mod+Z recalls a held message only while the draft is empty and one is held; otherwise the key stays with the
   // composer, whose own undo / redo must keep working.
@@ -8069,23 +8090,23 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     {
       "/": () => composer?.focus(),
       "shift+/": () => help.set(!untracked(help)),
-      j: () => step(1),
-      k: () => step(-1),
-      r: () => target() && reply(target()!),
+      j: uncovered(() => step(1)),
+      k: uncovered(() => step(-1)),
+      r: uncovered(() => target() && reply(target()!)),
       g: jumpToEnd,
       "shift+g": jumpToEnd,
-      ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [String(i + 1), () => choose(i)])),
+      ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [String(i + 1), uncovered(() => choose(i))])),
     },
     { when: "notEditing" },
   );
   // The same moves with Alt work while typing, so the cursor never has to leave the composer.
   keymap.bind(
     {
-      "alt+j": () => step(1),
-      "alt+k": () => step(-1),
-      "alt+r": () => target() && reply(target()!),
+      "alt+j": uncovered(() => step(1)),
+      "alt+k": uncovered(() => step(-1)),
+      "alt+r": uncovered(() => target() && reply(target()!)),
       "alt+g": jumpToEnd,
-      ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`alt+${i + 1}`, () => choose(i)])),
+      ...Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`alt+${i + 1}`, uncovered(() => choose(i))])),
     },
     { when: "always" },
   );
@@ -8717,6 +8738,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     },
     onToast: settings.toast.show,
   };
+  // Merging from a message: the same confirmation as on the PR's page, over the conversation.
+  const prMerge = createPrMerge(prBridge);
+  const openPrPage = (id: string) => { drawer.set(false); nav.push({ name: "pr", id }); };
+  prHost = {
+    bridge: prBridge,
+    onOpen: openPrPage,
+    onMerge: (pr) => {
+      prMerge.useDefaultMethod(pr);
+      prMerge.confirm(pr);
+      // the list has no descriptions: the commit's comes with the details
+      if (!pr.detailFetchedAt || pr.detailFetchedAt < pr.updatedAt) void hub.loadPrDetail(pr.repo, pr.number);
+    },
+  };
+  cleanup(() => { prHost = null; forgetPrRows(); });
+  effect(() => tellPrOp(prBridge));
   const content = (r: Route) => {
     switch (r.name) {
       case "channel": return channelPage();
@@ -8869,6 +8905,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
           <View testID="doc-sheet" style={{ flex: 1 }}>{readerPane()}</View>
         </Sheet>
       </If>
+
+      <PrMergeDialog bridge={prBridge} merge={prMerge} />
 
       <If when={!(hasWindow && settingsOpen() && wide())}>
         <SettingsToast state={settings.toast} />
