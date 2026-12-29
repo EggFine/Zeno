@@ -79,7 +79,7 @@ import { setupAppMenu, type MenuChat } from "./src/state/app-menu";
 import { createTimelineWindow } from "./src/state/timeline";
 import { ShellUpdate } from "./src/overlays/shell-update";
 import { CHECK_EVERY_MS, createUpdates, shellLine, type ShellInfo, type ShellUpdateState, type UpdateState } from "./src/state/update";
-import { PrsPage, type PrsHubBridge } from "./src/prs/PrsPage";
+import { PrsPage, type PrsBar, type PrsHubBridge } from "./src/prs/PrsPage";
 import { prCounts, type PrSnapshot } from "./src/state/prs";
 import {
   alpha,
@@ -7592,6 +7592,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const taskFolds = signal<Record<string, Folded | null>>({});
   const taskActs = signal<Record<string, TaskActs | null>>({});
   const actsOf = (r: Route): TaskActs | null => (r.name === "task" ? taskActs()[r.id] ?? null : null);
+  /** iOS: a Pull Requests page's actions, in its navigation bar. */
+  const prBars = signal<Record<string, PrsBar>>({});
+  const prBarKey = (r: Route) => (r.name === "pr" ? r.id : r.name);
+  const prBarOf = (r: Route): PrsBar | null => (r.name === "prs" || r.name === "pr" ? prBars()[prBarKey(r)] ?? null : null);
+  const setPrBar = platform.os === "ios" ? (r: Route) => (bar: PrsBar | null) => prBars.update((m) => {
+    const { [prBarKey(r)]: _, ...rest } = m;
+    return bar ? { ...rest, [prBarKey(r)]: bar } : rest;
+  }) : null;
   /** A task's Done and Cancel, as the bar's other small buttons. */
   const TaskActButtons = (p: { acts: TaskActs }) => (
     <If when={!p.acts.busy} else={<Text style={{ fontSize: 13, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
@@ -8720,9 +8728,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
           bridge={prBridge}
           selectedId={prId()}
           onSelect={selectPr}
+          onBar={setPrBar?.(r)}
         />
       );
-      case "pr": return <PrsPage alone wide={false} bridge={prBridge} selectedId={r.id} onSelect={selectPr} onGone={() => nav.remove(r)} />;
+      case "pr": return <PrsPage alone onBar={setPrBar?.(r)} wide={false} bridge={prBridge} selectedId={r.id} onSelect={selectPr} onGone={() => nav.remove(r)} />;
       case "reports": return <ReportsPage docs={allReports()} wide={wide()} width={chatRoom()} onOpen={(d) => reading.set({ src: d.src, name: d.name, at: readerAt() })} />;
       case "host": return <MachineDetail hub={hub} host={r.host} wide={wide()} onTask={openTask} />;
       case "team":
@@ -8780,7 +8789,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             animation={wide() && index() <= 1 ? "none" : "default"}
             title={titleOf(route)}
             header={systemHeader ? undefined : <Bar route={route} />}
-            headerBackTitle={backTitle(route)}
+            // a PR's bar holds its number and a button too: a short way back
+            headerBackTitle={route.name === "prs" && platform.os === "ios" ? "PRs" : backTitle(route)}
             headerLeft={systemHeader && route === CHANNEL && !wide() ? <IconButton icon="menu" label={L("Menu", "菜单")} onPress={() => drawer.set(true)} /> : undefined}
             // iOS draws the bar's trailing buttons itself: the channel's gear, a task's Done and Cancel (a lone symbol would press only
             // the first view of headerRight, so a task page must not inherit the channel's gear)
@@ -8788,13 +8798,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               : actsOf(route) && !actsOf(route)!.busy ? { headerRightItems: [
                 { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(route)?.finish() },
                 { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(route)?.cancel() },
-              ] } : undefined}
+              ] }
+              : prBarOf(route) ? { headerRightItems: prBarOf(route)!.items() } : undefined}
             headerTitle={
               // phones: a folded page's compact title replaces the system title until its head is back in sight
-              systemHeader && folded(route) ? <FoldedTitle folded={folded(route)!} stacked /> : undefined
+              systemHeader && folded(route) ? <FoldedTitle folded={folded(route)!} stacked /> : prBarOf(route)?.title?.()
             }
             headerRight={systemHeader && route === CHANNEL ? <View style={{ flexDirection: "row", alignItems: "center" }}><IconButton icon="sliders" label={L("Settings", "设置")} onPress={openTeam} testID="settings-top" /></View>
-              : systemHeader && actsOf(route) ? <TaskActButtons acts={actsOf(route)!} /> : undefined}
+              : systemHeader && actsOf(route) ? <TaskActButtons acts={actsOf(route)!} /> : prBarOf(route)?.right()}
             // the page's own opaque fill is the system window's color (macOS's neutral #1e1e1e when dark), not the theme's: it
             // would hide the pane's material and sit lighter than the cards on it
             contentBackground={!seeThrough(route)}
