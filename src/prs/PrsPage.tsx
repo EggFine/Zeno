@@ -18,7 +18,10 @@
 import type { InputRef, TextStyle, ViewStyle } from "nsh";
 import { cleanup, computed, effect, Image, Keyboard, keyboardFrame, keymap, List, openUrl, reduceMotion, safeArea, Scroll, signal, Storage, Text, untracked, View } from "nsh";
 import { Dialog, Input as BaseInput, Menu, Submenu, TextView } from "nsh/base";
+import { layers } from "../state/layers";
 import { parseHubMarkdown } from "../state/markdown";
+import { VIDEO } from "../state/markdown-media";
+import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import type { HubEvent } from "../state/hub";
 import { liquidGlassButton } from "../ui/glass";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -242,6 +245,8 @@ function PrMarkdown(props: { text: string; compact?: boolean; testID?: string })
       <TextView
         document={doc()}
         selectable
+        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} doc={doc} />}
+        renderCustom={(node) => node.name === VIDEO ? <MarkdownVideo src={node.attributes?.src ?? ""} inline={!!node.attributes?.inline} doc={doc} /> : null}
         onLinkPress={({ url }) => {
           if (/^(https?|mailto):/i.test(url)) void openUrl(url).catch(() => {});
         }}
@@ -495,7 +500,7 @@ export function PrsPage(props: {
 
   // Escape restores split view while zoomed (only when no modal dialog is open)
   effect(() => {
-    if (touch || !zoomed() || mergeConfirmOpen() || editTitleOpen() || overrideOpen()) return;
+    if (touch || !zoomed() || layers().length || mergeConfirmOpen() || editTitleOpen() || overrideOpen()) return;
     const unbind = keymap.bind({ escape: () => detailZoomed.set(false) }, { when: "always" });
     cleanup(unbind);
   });
@@ -797,6 +802,7 @@ export function PrsPage(props: {
   effect(() => {
     if (touch) return;
     const move = (delta: number) => {
+      if (untracked(layers).length) return;
       const list = untracked(filtered);
       if (!list.length) return;
       const cur = untracked(current);
@@ -805,7 +811,7 @@ export function PrsPage(props: {
       if (next) props.onSelect(next.id);
     };
     const act = (slot: 1 | 2 | 3) => {
-      if (untracked(mergeConfirmOpen) || untracked(editTitleOpen) || untracked(overrideOpen)) return;
+      if (untracked(layers).length || untracked(mergeConfirmOpen) || untracked(editTitleOpen) || untracked(overrideOpen)) return;
       const pr = untracked(current);
       if (!pr || isPrMergeRequested(pr)) return;
       if (pr.mergeable === "CONFLICTING") {
@@ -830,7 +836,7 @@ export function PrsPage(props: {
       {
         "alt+j": () => move(1),
         "alt+k": () => move(-1),
-        "alt+z": () => { if (props.wide && untracked(current)) detailZoomed.set(!untracked(detailZoomed)); },
+        "alt+z": () => { if (!untracked(layers).length && props.wide && untracked(current)) detailZoomed.set(!untracked(detailZoomed)); },
         "alt+1": () => act(1),
         "alt+2": () => act(2),
         "alt+3": () => act(3),
