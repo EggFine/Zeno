@@ -136,6 +136,38 @@ export const readable = (p: unknown): p is string => validPath(String(p ?? "").r
 export const prefixEnd = (p: string) => p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1);
 const LIST_ROWS = 2000;
 
+/** What the owner may write: rules, memory and the members' files. Decisions, reports and review ledgers are records. */
+const EDITABLE = /^(?:memory\/(?:[^/]+\/)*[^/]+\.md|policies\/[^/]+\.md|agents\/[\w-]{1,40}\/(?:profile|memory)\.md)$/;
+export const editable = (p: unknown): p is string => validPath(p) && EDITABLE.test(p);
+/** One edit by the owner: `content` null removes the file; `was` is the text it was made from (null: a new file), so that a change
+ *  the team made meanwhile is not lost. The lead stays: tasks without a member go to it. */
+export function ownerWrite(b: any): { path: string; content: string | null; was?: string | null } | { error: string } {
+  if (!editable(b?.path)) return { error: "this file cannot be edited" };
+  if (b.content !== null && typeof b.content !== "string") return { error: "content required" };
+  if (typeof b.content === "string" && b.content.length > 200_000) return { error: "too long (200,000 characters at most)" };
+  if (b.content === null && b.path === "agents/lead/profile.md") return { error: "the lead cannot be removed" };
+  return { path: b.path, content: b.content, ...(typeof b.was === "string" || b.was === null ? { was: b.was } : {}) };
+}
+/** The files that go with one: a member's memory leaves with its profile. */
+export const memberFiles = (path: string): string[] => (/^agents\/[\w-]+\/profile\.md$/.test(path) ? [path, path.replace(/profile\.md$/, "memory.md")] : [path]);
+export async function handleOwnerWrite(sql: FilesSql, b: any): Promise<Response> {
+  const w = ownerWrite(b);
+  if ("error" in w) return json(w, 400);
+  const r = sql.exec("SELECT content, version FROM files WHERE path = ? AND deleted = 0", w.path).toArray()[0];
+  const was = r ? new TextDecoder().decode(bytes(r.content)) : null;
+  if (w.was !== undefined && w.was !== was) return json({ error: "changed meanwhile", content: was }, 409);
+  const items: Prepared[] = [];
+  for (const path of w.content === null ? memberFiles(w.path) : [w.path]) {
+    const base = liveVersion(rowOf(sql, path));
+    if (w.content === null) { if (base) items.push({ path, base, content: null, hash: null }); continue; }
+    const content = new TextEncoder().encode(w.content);
+    items.push({ path, base, content, hash: await sha256hex(content) });
+  }
+  if (!items.length) return json({ ok: true, path: w.path });
+  const res = applyCas(sql, items, "owner", `owner edited ${w.path}`);
+  return res.status === 200 ? json({ ok: true, path: w.path }) : json({ error: "changed meanwhile" }, 409);
+}
+
 /** Read-only routes for the owner: a primary-key range on `files` (never the history table). */
 export function handleReadFiles(sql: FilesSql, url: URL): Response | null {
   const p = url.pathname;

@@ -3,10 +3,11 @@
 [owner]
 name = "Your Name"
 github = "your-github"
+language = "__LANGUAGE__"              # "en" or "zh": what the team writes in; follows the language picked in the app
 
 [fleet]
 max_followup_depth = 4                # stop runaway follow-up chains
-primary = "__PRIMARY__"            # always-on macOS or Linux machine: runs routines, judge, Slack/Discord polling, reaping
+primary = "__PRIMARY__"            # an always-on machine: runs routines, judge, Slack/Discord polling, reaping
 offline_after_minutes = 8             # no heartbeat for this long → host considered offline (at least 8: heartbeats go up every ~5 min)
 reap_after_minutes = 20               # active task on an offline host → requeued
 prefer_wait_minutes = 10              # soft 'prefer' waits at most this long for an online preferred host
@@ -74,8 +75,8 @@ rotate_hours = 24                     # proposals older than the batch that neve
 # auto_routines = ["uptime-watch"]    # extra read-only routines that skip approval (same as readonly = true)
 
 [idle]
-enabled = true
-after_minutes = 20                    # queue empty this long → Chief of Staff sends you a numbered menu
+enabled = false                       # true: with nothing to do, suggest next steps as a numbered menu (Settings → How it works)
+after_minutes = 20                    # queue empty this long → the menu
 cooldown_minutes = 180                # re-offer an unanswered menu after this
 quiet_hours = "23:30-08:30"           # no menus at night (tasks keep running)
 
@@ -136,6 +137,7 @@ extra = []                            # more Claude Code tool patterns to hard-b
 # "owner/repo" = { tool = "tools/pr-security.py", reviewer = "whitehat", team = "memory/team.md" }
 
 # ------------------------------------------------------------------ routines (signal → task generators)
+# All off: the owner turns on what they want (Settings → Routines), where they can also change these and write their own.
 # every: "15m" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM"
 # skip_while_decision_open = true: while a previous copy of this routine waits on an unanswered decision, do not start
 # new copies (each would only repeat the same report); the parked copy resumes when the owner answers.
@@ -144,6 +146,7 @@ extra = []                            # more Claude Code tool patterns to hard-b
 
 [[routine]]
 name = "workflow-coach"
+enabled = false
 every = "weekdays 10:00"
 agent = "chief-of-staff"
 prompt = """Workflow coach for a new Zeno owner. Zeno ships with only a small, general team; your job is to help the owner
@@ -161,18 +164,21 @@ build, step by step, the routines and members that fit THEIR role (any job, not 
 
 [[routine]]
 name = "daily-report"
+enabled = false
 every = "weekdays 19:00"
 agent = "reporter"
 prompt = "Write today's short daily report to reports/daily/<date>.md from the journal and finished tasks. Send a 5-line summary notification."
 
 [[routine]]
 name = "weekly-report"
+enabled = false
 every = "weekly FRI 17:00"
 agent = "reporter"
 prompt = "Draft this week's report from the journal, finished tasks and reports/daily, in the format the owner set in memory/projects.md (if any). Ask before submitting anywhere official."
 
 [[routine]]
 name = "focus-check"
+enabled = false
 readonly = true                       # only observes: runs without approval; changes come back as gated followups
 every = "weekly MON 09:30"
 agent = "chief-of-staff"
@@ -180,17 +186,21 @@ prompt = "Weekly focus check. Read memory/focus.md and last week's journal/repor
 
 [[routine]]
 name = "learn-ceo"
-kind = "learn"                        # runs on EVERY host over its local Claude/Codex history (incremental)
+enabled = false
+kind = "learn"                        # reads the owner's own messages in ~/.claude/projects and ~/.codex/sessions on EVERY host (incremental);
+                                      # the app says so before it turns this on
 every = "daily 04:00"
 
 [[routine]]
 name = "evolve"
+enabled = false
 every = "daily 03:30"
 agent = "architect"
 prompt = "Run your evolve loop (see profile) on the last 7 days."
 
 [[routine]]
 name = "evolve-deep"
+enabled = false
 every = "weekly SUN 21:00"
 agent = "architect"
 weight = "heavy"

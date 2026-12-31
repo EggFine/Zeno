@@ -10,6 +10,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
 import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
+import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -42,6 +43,9 @@ function merge(a: any, b: any): any {
 export const isEnglish = (): boolean => /^en/i.test(String(loadConfig().owner?.language ?? ""));
 export const L = (en: string, zh: string): string => (isEnglish() ? en : zh);
 
+/** What the app may change about a routine. Never `signal` or `requires`: a signal is a shell command. */
+export const ROUTINE_FIELDS = ["enabled", "every", "agent", "prompt", "title", "desc"];
+
 export function loadConfig(): Cfg {
   const read = (f: string) => (existsSync(P(f)) ? Bun.TOML.parse(readFileSync(P(f), "utf8")) : {});
   // zeno.toml = machine-local bootstrap (Worker url + machine token), outside DATA because DATA itself comes from the Worker
@@ -56,8 +60,13 @@ export function loadConfig(): Cfg {
     if (r.agent && !existsSync(P("agents", String(r.agent)))) r.agent = "lead"; // a fleet without that member
     cfg.routine.push(r);
   }
-  // routine tweaks from the UI: { routines: { <name>: { enabled, every } } }
-  for (const r of cfg.routine ?? []) Object.assign(r, ui.routines?.[r.name] ?? {});
+  // from the app: changes to these ({ routines: { <name>: { enabled, every, … } } }), and routines the owner wrote there
+  // (`custom`). One they switched on or wrote runs without asking again (autonomy.ts needsApproval).
+  const tweaks: Record<string, any> = ui.routines ?? {};
+  const pick = (t: any) => Object.fromEntries(ROUTINE_FIELDS.filter((k) => t?.[k] !== undefined && t[k] !== "").map((k) => [k, t[k]]));
+  for (const r of cfg.routine) { const t = tweaks[r.name]; if (t) Object.assign(r, pick(t), t.enabled === true ? { by_owner: true } : {}); }
+  for (const [name, t] of Object.entries(tweaks))
+    if (t?.custom === true && t.deleted !== true && t.prompt && !cfg.routine.some((r: any) => r.name === name)) cfg.routine.push({ name, agent: "lead", ...pick(t), custom: true, by_owner: true });
   cfg.notify ??= {};
   // the owner's own Cloudflare hub (hub cloud deploy) is the fixed address for clients and workers,
   // overriding any legacy LAN [server].url left in config.toml from initial setup unless pinned in config.local.toml
@@ -976,10 +985,21 @@ export function signature(agent: string, host: string, cfg: Cfg, model?: string)
   return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}), ${modelLabel(model)} acting for ${who}`;
 }
 
+/** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */
 export function agentName(agent: string): string {
   const p = P("agents", agent, "profile.md");
-  const m = existsSync(p) ? readFileSync(p, "utf8").match(/^Name:\s*(.+)$/m) : null;
-  return m ? m[1].trim() : agent;
+  return existsSync(p) ? describeMember(agent, readFileSync(p, "utf8"), !isEnglish()).name : memberLabel(agent, !isEnglish());
+}
+/** The names an app cannot know by itself: those the owner gave, and those of members that are not built in. */
+export function memberNames(): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (existsSync(P("agents"))) for (const d of readdirSync(P("agents"), { withFileTypes: true })) {
+    const p = P("agents", d.name, "profile.md");
+    if (!d.isDirectory() || !existsSync(p)) continue;
+    const m = describeMember(d.name, readFileSync(p, "utf8"), !isEnglish());
+    if (m.custom || !ROLES[d.name]) out[d.name] = m.name;
+  }
+  return out;
 }
 
 /** A prompt as a child's stdin, through a private file rather than a pipe. Bun writes a `Blob` stdin from the event

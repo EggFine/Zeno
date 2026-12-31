@@ -92,7 +92,9 @@ export function createHost(player) {
           const q = new URLSearchParams(location.search);
           const ref = q.get("ref");
           if (ref) history.replaceState(null, "", location.pathname); // opened from a notification: once
-          return { origin: location.origin, theme: q.get("theme"), ref };
+          const pair = (location.hash.match(/^#pair=([A-Za-z0-9-]{8,12})$/) || [])[1];
+          if (pair) history.replaceState(null, "", location.pathname); // it works once: out of the address bar and the history
+          return { origin: location.origin, theme: q.get("theme"), ref, pair };
         }
         case "pushState":
           return pushState();

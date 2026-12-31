@@ -87,6 +87,7 @@ describe("login", () => {
     const log = newLog();
     const app = await open("./App.tsx", { network: { ...hub([]), ...auth(log) } });
     await app.waitFor("Sign in to Zeno");
+    await app.press("id:login-email");
     await app.clear("id:url");
     await app.type("id:url", "hub.test:8787/");
     await app.type("id:email", "ceo@example.com");
@@ -123,6 +124,7 @@ describe("login", () => {
   test("a wrong code, rate limits and no email configured are explained", async () => {
     const log = newLog();
     const app = await open("./App.tsx", { host: { handlers: { page: { origin: URL } } }, network: { ...hub([]), ...auth(log) } });
+    await app.press("id:login-email");
     await app.type("id:email", "ceo@example.com");
     await app.press("id:send-code");
     await app.type("id:totp", "654321");
@@ -139,11 +141,13 @@ describe("login", () => {
     await app.waitFor("id:composer");
 
     const limited = await open("./App.tsx", { host: { handlers: { page: { origin: URL } } }, network: auth(newLog(), { start: 429 }) });
+    await limited.press("id:login-email");
     await limited.type("id:email", "ceo@example.com");
     await limited.press("id:send-code");
     await limited.waitFor("text:/请求太频繁/");
 
     const noMail = await open("./App.tsx", { host: { handlers: { page: { origin: URL } } }, network: auth(newLog(), { start: 503 }) });
+    await noMail.press("id:login-email");
     await noMail.type("id:email", "ceo@example.com");
     await noMail.press("id:send-code");
     await noMail.waitFor("text:/can’t send email yet/");
@@ -151,6 +155,7 @@ describe("login", () => {
 
   test("an unreachable server is told apart", async () => {
     const app = await open("./App.tsx", { network: {} });
+    await app.press("id:login-email");
     await app.clear("id:url");
     await app.type("id:url", "nowhere.test:1");
     await app.type("id:email", "ceo@example.com");
@@ -326,8 +331,8 @@ describe("login", () => {
     await app.press("id:menu-lang-zh");
     expect(app.storage()["hub.lang"]).toBe("zh");
     await app.waitFor("主会话");
-    await app.waitFor("唐僧");
-    expect(app.shows("Tripitaka")).toBe(false);
+    await app.waitFor("负责人");
+    expect(app.shows("Lead")).toBe(false);
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.waitFor("id:settings-tab-account");
@@ -528,7 +533,7 @@ describe("channel", () => {
     expect(app.shows("id:opt-D-0001-B")).toBe(true);
     expect(app.shows("All")).toBe(true);
     expect(app.shows("None")).toBe(true);
-    expect(app.shows("↳ P-0002") || app.shows("P-0002")).toBe(true);
+    expect(app.shows("P-0002")).toBe(false); // a card says what it asks, not its number
     // sidebar
     expect(app.shows("text:/设置已更新/")).toBe(false);
     await app.waitFor("截图检查 gallery");
@@ -546,7 +551,7 @@ describe("channel", () => {
     expect(app.openedUrls()).toEqual(["https://github.com/acme/app/pull/42"]);
     expect(app.shows("id:task-chip-T-0005")).toBe(os !== "macos");
     await app.press(os === "macos" ? "text:T-0005" : "id:task-chip-T-0005");
-    await app.waitFor("Task T-0005");
+    await app.waitFor("id:task-page");
   });
 
   test("macOS decision and proposal tags remain visible message text", async () => {
@@ -741,8 +746,8 @@ describe("channel", () => {
       await app.waitFor("id:task-decisions");
       expect(app.shows("text:Decisions & updates")).toBe(true);
       expect(app.count("id:task-decision")).toBe(2);
-      await app.waitFor("text:/D-0101 A: Merge now/");
-      await app.waitFor("text:/D-0102 Needs your decision/");
+      await app.waitFor("text:/A: Merge now/");
+      await app.waitFor("id:task-decision >> text:/Needs your decision/");
       await app.waitFor("id:task-result");
       if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-decisions-${scheme}.png`).catch(() => {});
     }
@@ -986,14 +991,14 @@ describe("channel", () => {
     await app.press("id:reply-e9");
     await app.waitFor("id:reply-chip");
     expect(app.shows("id:reply-chip >> text:nsh #812 主要修的是文字排版")).toBe(true);
-    expect(app.shows("text:/^Reply to Tripitaka:/")).toBe(false);
+    expect(app.shows("text:/^Reply to Lead:/")).toBe(false);
     await app.type("id:composer", "为何我看图片不清晰呢");
     await app.press("id:send");
     await app.waitUntil(() => posts.length === 1, { timeout: 10_000 });
     expect(posts[0]).toMatchObject({ text: "为何我看图片不清晰呢", reply_to: "T-0125" });
     expect(app.shows("id:reply-chip")).toBe(false);
     await app.waitFor("id:reply-to-T-0125");
-    expect(app.shows("text:/Tripitaka: nsh #812 +主要修的是文字排版/")).toBe(true);
+    expect(app.shows("text:/Lead: nsh #812 +主要修的是文字排版/")).toBe(true);
   });
 
   test("a question can be ignored from its card or from the sidebar", async () => {
@@ -1019,12 +1024,12 @@ describe("channel", () => {
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: withTask }, [`POST ${URL}/api/tasks/cancel`]: (r: { body?: string | null }) => { cancels.push(JSON.parse(r.body!)); return { body: { ok: true } }; } },
     });
     await app.waitFor("text:要不要升级依赖？ >> nth=0");
-    app.onDialog((d) => (d.title === "Cancel T-0003?" ? "Cancel task" : null));
+    app.onDialog((d) => (d.title === "Cancel this task?" ? "Cancel task" : null));
     await app.rightClick("text:要不要升级依赖？ >> nth=0");
     await app.press("id:side-cancel-T-0003");
     await app.waitUntil(() => cancels.length === 1);
     expect(cancels[0]).toEqual({ id: "T-0003" });
-    app.onDialog((d) => (d.title === "Mark T-0007 as done?" ? "Mark as done" : null));
+    app.onDialog((d) => (d.title === "Mark this task as done?" ? "Mark as done" : null));
     await app.rightClick("text:截图检查 gallery >> nth=0");
     await app.press("id:side-done-T-0007");
     await app.waitUntil(() => cancels.length === 2);
@@ -1038,7 +1043,7 @@ describe("channel", () => {
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, active: [{ ...status.active[0], state: "active" }] } }, [`POST ${URL}/api/tasks/cancel`]: () => { calls++; return new Promise<{ status?: number; body: unknown }>((ok) => { answer = ok; }); } },
     });
     const told: string[] = [];
-    app.onDialog((d) => { told.push(d.title ?? ""); return d.title === "Cancel T-0007?" ? "Cancel task" : "OK"; });
+    app.onDialog((d) => { told.push(d.title ?? ""); return d.title === "Cancel this task?" ? "Cancel task" : "OK"; });
     await app.waitFor("text:截图检查 gallery >> nth=0");
     await app.press("text:截图检查 gallery >> nth=0");
     await app.waitFor("id:cancel-task");
@@ -1051,7 +1056,7 @@ describe("channel", () => {
     answer({ status: 503, body: {} });
     await app.waitFor("id:cancel-task");
     await app.wait(300);
-    expect(told).toEqual(["Cancel T-0007?", "Could not cancel T-0007"]);
+    expect(told).toEqual(["Cancel this task?", "Could not cancel the task"]);
     expect(calls).toBe(1);
   });
 
@@ -1096,7 +1101,7 @@ describe("channel", () => {
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
     await app.press("label:T-0005 修复登录页");
-    await app.waitFor("Task T-0005");
+    await app.waitFor("id:task-page");
   });
 
   test("a machine page on a phone keeps a long latest step inside the screen", async () => {
@@ -2774,7 +2779,7 @@ describe("notifications", () => {
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:withdrawn-D-0701"); // only the task's older messages carry this one
     expect(app.shows("id:withdrawn-D-0702")).toBe(true);
-    expect(app.shows("text:D-0701 Withdrawn")).toBe(true);
+    expect(app.shows("text:Withdrawn")).toBe(true);
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/withdrawn-task.png`);
   });
 
@@ -3057,7 +3062,7 @@ describe("phones", () => {
       await app.waitFor("id:composer");
       await app.press("id:settings-top");
       await app.waitFor("id:phone-settings");
-      for (const t of ["Notifications", "Members", "Routines", "Parallelism", "Commands", "MCP", "AI accounts", "Slack", "Discord", "Storage", "Version", "Rules & memory"]) expect(app.shows(`id:phone-settings >> text:${t}`)).toBe(true);
+      for (const t of ["Notifications", "Members", "Routines", "How it works", "Commands", "MCP", "AI accounts", "Slack", "Discord", "Storage", "Version", "Rules & memory"]) expect(app.shows(`id:phone-settings >> text:${t}`)).toBe(true);
       // The connection opens the index as a card: the server and its status.
       expect(app.shows("id:phone-settings >> id:settings-section-account >> text:****")).toBe(true);
       // The index lists sections only; their rows live on the pages they push.
@@ -3895,7 +3900,7 @@ describe("commands", () => {
       };
       for (const id of ["slack", "discord"]) {
         const app = await start(id);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Tripitaka`);
+        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
         await app.press(`id:${id}-agent-menu`);
         await app.waitFor(`id:${id}-agent-default >> text:Now Claude only, set in Members`);
         await app.waitFor(`id:${id}-agent-codex >> text:Only Codex`);
@@ -3909,7 +3914,7 @@ describe("commands", () => {
         expect(current[id === "slack" ? "discord" : "slack"].cli).toEqual(id === "slack" ? undefined : []);
         await app.press(`id:${id}-agent-menu`);
         await app.press(`id:${id}-agent-default`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Tripitaka`);
+        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
         expect(puts.pop()).toEqual({ [id]: { cli: [] } });
       }
       // before the setting existed, a primary with `cli` in settings.json reported (and had saved) one name
@@ -4074,7 +4079,7 @@ describe("folding page heads", () => {
       await app.waitFor("id:page-title-folded");
       expect(app.shows("id:finish-task")).toBe(true);
       expect(app.shows("label:截图检查 gallery, back to the top")).toBe(true);
-      expect(app.shows("text:T-0007 Waiting on external result")).toBe(true);
+      expect(app.shows("text:Waiting on external result")).toBe(true);
       expect(app.shows("text:Task progress 39")).toBe(true);
 
       await app.scroll("id:task-page", -20000);

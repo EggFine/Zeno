@@ -18,11 +18,13 @@ import { basename, dirname, join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
-import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, DATA, JOURNAL_DAY, L, P, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
 import { type Ask, CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
-import { readable, validPath } from "../cloud/src/files";
+import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
+import { describeMember } from "../../src/state/roles";
+import { validEvery } from "../../src/state/schedule";
 import { channelDigest, channelsView, parseTaskBody, TASK_ACTS, taskHistory, taskInfo } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
 import { localStore } from "./brain";
@@ -291,6 +293,7 @@ export function status() {
       return [...open, ...rest.filter((t) => !open.includes(t)).slice(0, 12)].sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""));
     })(),
     decisions: list(P("decisions", "open")).map((p) => { const m = readDoc(p).meta; return { id: m.id, kind: m.kind ?? "decision", question: m.question, held: !!m.held, task: m.task }; }),
+    names: memberNames(),
     channels_revision: JSON.stringify(channels()),
     hosts: hostViews(active, others.filter((t) => t.state === "done" || t.state === "failed")),
     /** The owner's latest "update every machine" (each host reports its progress on it in `hosts[].update`). */
@@ -299,59 +302,67 @@ export function status() {
 }
 
 // ---------------------------------------------------------------- settings (UI-adjustable, shared via data repo)
-const SETTABLE = ["clis", "assistant", "autonomy", "routines", "host", "idle", "judge", "resources", "notify_prefs", "commands", "media_days", "mcp_servers", "fleet", "slack", "discord", "claude_accounts", "github"]; // claude_accounts: { <account>: { label, priority, enabled } }; whitelisted (fleet: only host_priority and host_tags; slack: only its rules, never a token; github: repos & default_merge_method) top-level keys
+const SETTABLE = ["clis", "assistant", "autonomy", "routines", "host", "idle", "judge", "resources", "notify_prefs", "commands", "media_days", "mcp_servers", "fleet", "slack", "discord", "claude_accounts", "github", "owner", "gates"]; // claude_accounts: { <account>: { label, priority, enabled } }; whitelisted (fleet: only host_priority and host_tags; slack: only its rules, never a token; github: repos & default_merge_method) top-level keys
 
-/** What an agent is for, from its profile's first line: "# Name (中文名) — what it does". */
-/** Chinese titles and one-liners for the built-in roles (a profile's own Chinese "(标题)" and text still win where present). */
-const ROLE_ZH: Record<string, { title: string; about: string }> = {
-  apprentice: { title: "学徒", about: "从你自己的 AI 会话里学习你怎么做事、怎么判断、偏好什么" },
-  architect: { title: "团队架构师", about: "持续调整这个团队的规则、提示词、记忆和角色，贴合你真实的工作" },
-  "chief-of-staff": { title: "幕僚长", about: "团队空闲时给你列出可以直接开干的下一步选项" },
-  planner: { title: "规划", about: "按团队 OKR 主动找事、派探索任务，带着验证过的方案来找你" },
-  dispatcher: { title: "分诊调度", about: "扫描所有进来的信号，拆成任务交给对应成员" },
-  lead: { title: "负责人", about: "任务的默认负责人，决定一件事需要走多少流程" },
-  "ops-watcher": { title: "线上值守", about: "盯线上告警和 CI 健康" },
-  "oss-triage": { title: "开源社区", about: "处理你的开源项目里的 issue" },
-  "release-manager": { title: "发布", about: "版本号、CHANGELOG、Homebrew 和软件包发布" },
-  reporter: { title: "日报 / 周报", about: "根据日志、提交和 GitHub 动态写日报、周报和 OKR 进展" },
-  reviewer: { title: "PR 审查", about: "仔细审查并实际验证你项目上的 PR，尤其是别人提的" },
-  "rust-maintainer": { title: "项目维护", about: "开发和维护你的核心项目" },
-};
-const hasHan = (s?: string) => !!s && /\p{Script=Han}/u.test(s);
-
-export function agentRole(agent: string): { title?: string; about?: string } {
-  const p = P("agents", agent, "profile.md");
-  const head = existsSync(p) ? (readFileSync(p, "utf8").split("\n").find((l) => l.startsWith("# ")) ?? "") : "";
-  const m = head.match(/^#\s+(.+?)\s*(?:\(([^)]+)\))?\s*(?:[—–-]+\s*(.+))?$/);
-  const zh = ROLE_ZH[agent];
-  const title = m ? (m[2] ?? m[1]).trim() : undefined;
-  const about = m?.[3]?.trim();
-  if (isEnglish()) return { title: m?.[1]?.trim(), about };
-  return {
-    title: hasHan(title) ? title : (zh?.title ?? title),
-    about: hasHan(about) ? about : (zh?.about ?? about),
-  };
+/** What a member is called and does, from its profile (src/state/roles.ts). */
+export function agentRole(agent: string): { name: string; custom?: string; title: string; about?: string } {
+  const p = P("agents", agent, "profile.md"), m = describeMember(agent, existsSync(p) ? readFileSync(p, "utf8") : "", !isEnglish());
+  return { ...m, title: m.name }; // `title`: what clients from before members had names read
+}
+/** Ready-made members (backend/presets/agents) this team does not have yet: the app adds one by writing its file. */
+export function memberPresets(): { id: string; name: string; about?: string; text: string }[] {
+  const dir = join(CODE, "backend", "presets", "agents");
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((id) => existsSync(join(dir, id, "profile.md")) && !existsSync(P("agents", id)))
+    .map((id) => { const text = readFileSync(join(dir, id, "profile.md"), "utf8"); const { name, about } = describeMember(id, text, !isEnglish()); return { id, name, about, text }; });
 }
 
-/** What each built-in routine does, for the settings page (a routine's own `desc` in config.toml wins). */
-const ROUTINE_DESC: Record<string, string> = {
-  "triage-inbound": "扫描 GitHub 通知、待你审的 PR、指派给你的 issue 和 CI 失败，拆成任务交给对应成员",
-  "uptime-watch": "查看线上可用性告警，按升级规则处理",
-  "pr-review": "审查 Core 仓库里还没审过的 PR，每次最多 3 个",
-  "own-prs-ci": "让你自己的 PR 保持可合并：解冲突、修 CI、改掉明显的评审意见",
-  "nightly-health": "在最新 main 上跑 cargo check / test，发现回归就建任务",
-  "macos-check": "在 macOS 上构建并测试 Core 仓库，报告平台相关的失败",
-  "daily-report": "根据日志、提交和 GitHub 动态写当天的日报",
-  "weekly-report": "按 OKR 起草本周周报，正式提交前先问你",
-  "focus-check": "核对你的关注点：哪些继续、哪些已完成、哪些该新增",
-  "learn-ceo": "每台机器从本机的 Claude / Codex 会话里学习你的做事方式和判断",
-  evolve: "回顾最近 7 天，调整团队的规则、提示词和记忆",
-  "evolve-deep": "回顾最近 30 天，重写各成员的设定，提议新角色",
-  "release-monday": "周一发布：按发布手册逐步进行，每个关口找你确认",
-  "release-wednesday": "周三发布：准备好一切，发布前问你一次",
+/** The routines Zeno ships, for people: a name and what it does (one's own `title` / `desc` win). */
+const ROUTINE_INFO: Record<string, [en: string, zh: string, descEn: string, descZh: string]> = {
+  "workflow-coach": ["Help me set up the team", "帮我把团队配起来", "Suggests one routine or member at a time that would save you time, from what you actually ask for", "看你平时让它做什么，每次建议一个能帮你省事的例行任务或成员"],
+  "daily-report": ["Daily report", "日报", "Writes the day's report from the journal and finished tasks", "根据日志和完成的任务写当天的日报"],
+  "weekly-report": ["Weekly report", "周报", "Drafts the week's report; asks before submitting it anywhere", "起草本周周报，正式提交前先问你"],
+  "focus-check": ["Check what I focus on", "核对关注点", "Once a week: what to keep, what looks finished, what to add", "每周核对一次你的关注点：哪些继续、哪些已完成、哪些该新增"],
+  "learn-ceo": ["Learn how I work", "学习我的做事方式", "Reads your own messages in this machine's Claude Code and Codex history and notes how you decide", "读你在 Claude Code 和 Codex 里说过的话，记下你怎么判断、喜欢什么"],
+  evolve: ["Improve the team daily", "每天改进团队", "Looks back at the last 7 days and rewrites the team's rules, prompts and memory", "回顾最近 7 天，改写团队的规则、提示词和记忆"],
+  "evolve-deep": ["Improve the team weekly", "每周深度改进", "Looks back at the last 30 days, rewrites the members' instructions and proposes new members", "回顾最近 30 天，重写各成员的工作说明，提议新成员"],
+  "security-check": ["Security check", "安全检查", "Checks every computer and your Zeno's own settings, and reports; changes nothing", "检查每台电脑和 Zeno 自己的安全设置，只报告，不改动"],
+  "usage-report": ["Usage report", "使用情况周报", "Last week's tasks, pull requests, agent time and decisions against the week before", "汇总上周的任务、PR、运行时长和决策，和前一周对比"],
+  "discord-digest": ["Discord digest", "Discord 摘要", "What people discussed on the servers you watch, once a day", "每天汇总你关注的 Discord 服务器里大家在聊什么"],
+  "triage-inbound": ["Sort what comes in", "分拣新消息", "Turns GitHub notifications, reviews, issues and CI failures into tasks for the right member", "扫描 GitHub 通知、待你审的 PR、指派给你的 issue 和 CI 失败，拆成任务交给对应成员"],
+  "uptime-watch": ["Watch uptime", "盯线上可用性", "Reads the uptime alerts and follows your escalation rules", "查看线上可用性告警，按升级规则处理"],
+  "pr-review": ["Review pull requests", "审查 PR", "Reviews pull requests nobody has reviewed yet, three at a time", "审查 Core 仓库里还没审过的 PR，每次最多 3 个"],
+  "own-prs-ci": ["Keep my PRs mergeable", "让我的 PR 保持可合并", "Resolves conflicts, fixes CI and makes the obvious requested changes", "解冲突、修 CI、改掉明显的评审意见"],
+  "nightly-health": ["Nightly build check", "每晚构建检查", "Builds and tests the latest main and files a task for each regression", "在最新 main 上构建和测试，发现回归就建任务"],
+  "macos-check": ["Build on macOS", "macOS 构建检查", "Builds and tests the core repositories on macOS", "在 macOS 上构建并测试 Core 仓库，报告平台相关的失败"],
 };
-const routineDesc = (r: any) =>
-  String((isEnglish() ? (r.builtin ? undefined : r.desc) : r.desc ?? ROUTINE_DESC[r.name]) ?? String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120)).trim() || undefined;
+/** A routine as the app lists and edits it. `prompt` only where there is one to edit (the usage report is code, learning is fixed). */
+function routineView(r: any) {
+  const info = ROUTINE_INFO[r.name], en = isEnglish();
+  const desc = r.desc || (info ? info[en ? 2 : 3] : String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120));
+  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: r.every, agent: r.agent, enabled: r.enabled !== false,
+    ...(r.kind ? { kind: r.kind } : {}), ...(r.custom ? { custom: true } : {}), ...(!r.kind && r.prompt ? { prompt: String(r.prompt) } : {}) };
+}
+/** The changes to routines the app may save (core.ts ROUTINE_FIELDS), and new ones (`custom`), each cleaned. "" gives a field back
+ *  to the routine's own. */
+export function routinesPatch(v: unknown): Record<string, Record<string, unknown>> {
+  const out: Record<string, Record<string, unknown>> = {}, text = (x: unknown, max: number) => (typeof x === "string" ? x.trim().slice(0, max) : undefined);
+  for (const [name, t] of Object.entries((v && typeof v === "object" ? v : {}) as Record<string, any>).slice(0, 100)) {
+    if (!/^[\w-]{1,60}$/.test(name) || !t || typeof t !== "object") continue;
+    const o: Record<string, unknown> = {};
+    for (const k of ["enabled", "custom", "deleted"]) if (typeof t[k] === "boolean") o[k] = t[k];
+    if (typeof t.every === "string" && (t.every === "" || validEvery(t.every))) o.every = t.every.trim();
+    if (typeof t.agent === "string" && (t.agent === "" || existsSync(P("agents", t.agent.replace(/[^\w-]/g, ""), "profile.md")))) o.agent = t.agent;
+    for (const [k, max] of [["title", 60], ["desc", 200], ["prompt", 12_000]] as const) if (text(t[k], max) !== undefined) o[k] = text(t[k], max);
+    out[name] = o;
+  }
+  return out;
+}
+/** How the team works, the parts of config.toml the app may set. */
+const minutes = (v: unknown, min: number, max: number) => (Number.isFinite(Number(v)) && v !== null && v !== "" ? Math.max(min, Math.min(max, Math.round(Number(v)))) : undefined);
+export const workDirs = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.map((d) => String(d).trim()).filter((d) => /^(~|\/|[A-Za-z]:[\\/])/.test(d) && d.length <= 200 && !/[\0\n]/.test(d)))].slice(0, 20) : []);
+/** A command to block, as typed ("kubectl delete") or already in Claude Code's own form. */
+export const blockedCommands = (v: unknown): string[] => (Array.isArray(v) ? [...new Set(v.map((c) => String(c).trim()).filter((c) => c && c.length <= 200 && !/[\n()]/.test(c.replace(/^\w+\((.*)\)$/, "$1"))).map((c) => (/^\w+\(.*\)$/.test(c) ? c : `Bash(${c}:*)`)))].slice(0, 50) : []);
 
 /** The Slack rules the app may set: tokens are shared keys (Settings → Slack), never settings that sync. `full` fills
  *  in the defaults for the view. */
@@ -372,7 +383,7 @@ function slackRules(v: any, full = false) {
 
 export function settingsView() {
   const cfg = loadConfig();
-  const agents = readdirSync(P("agents"), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name);
+  const agents = readdirSync(P("agents"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(P("agents", d.name, "profile.md"))).map((d) => d.name);
   return {
     current: existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {},
     effective: {
@@ -382,7 +393,10 @@ export function settingsView() {
       use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
       assistant: runWithPatch("claude", cfg.assistant),
       autonomy: cfg.autonomy?.level ?? "onboarding",
-      routines: (cfg.routine ?? []).map((r: any) => ({ name: r.name, desc: routineDesc(r), every: r.every, agent: r.agent, enabled: r.enabled !== false })),
+      routines: (cfg.routine ?? []).map(routineView),
+      language: isEnglish() ? "en" : "zh",
+      work: { timeout_minutes: Number(cfg.clis?.timeout_minutes) || 60, work_dirs: cfg.resources?.work_dirs ?? ["~/work"], judge: cfg.judge?.enabled !== false,
+        idle: { enabled: cfg.idle?.enabled === true, after_minutes: cfg.idle?.after_minutes ?? 20 }, blocked: cfg.gates?.extra ?? [] },
       max_parallel: cfg.host?.max_parallel ?? null,
       media_days: mediaDays(cfg),
       slack: { ...slackStatus(), rules: slackRules(cfg.slack ?? {}, true), manifest: SLACK_MANIFEST },
@@ -392,7 +406,7 @@ export function settingsView() {
       github: { repos: configuredPrRepos(cfg), default_merge_method: defaultMergeMethodOf(cfg) },
     },
     options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
-      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL) } },
+      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL) }, members: memberPresets() },
   };
 }
 
@@ -425,6 +439,7 @@ export function accountPrefsPatch(v: unknown): Record<string, unknown> {
 export function clisPatch(v: unknown): Record<string, unknown> {
   const x = (v && typeof v === "object" ? v : {}) as Record<string, any>, out: Record<string, unknown> = {};
   if (x.agents && typeof x.agents === "object") out.agents = x.agents;
+  if (minutes(x.timeout_minutes, 10, 600)) out.timeout_minutes = minutes(x.timeout_minutes, 10, 600);
   for (const cli of AGENT_CLIS) if (x[cli] !== undefined) out[cli] = runWithPatch(cli, x[cli]);
   if (x.members && typeof x.members === "object") out.members = Object.fromEntries(Object.entries(x.members as Record<string, any>).filter(([id]) => /^[\w-]{1,40}$/.test(id))
     .map(([id, m]) => [id, Object.fromEntries(AGENT_CLIS.filter((cli) => m?.[cli] !== undefined).map((cli) => [cli, runWithPatch(cli, m[cli])]))]));
@@ -458,6 +473,13 @@ export async function saveSettings(patch: Record<string, unknown>) {
     if (Object.keys(fleet).length) clean.fleet = fleet; else delete clean.fleet;
   }
   if ("clis" in clean) clean.clis = clisPatch(clean.clis);
+  if ("routines" in clean) clean.routines = routinesPatch(clean.routines);
+  const sub = (k: string) => (clean[k] && typeof clean[k] === "object" ? clean[k] : {}) as Record<string, unknown>;
+  if ("owner" in clean) clean.owner = sub("owner").language === "en" || sub("owner").language === "zh" ? { language: sub("owner").language } : {};
+  if ("judge" in clean) clean.judge = typeof sub("judge").enabled === "boolean" ? { enabled: sub("judge").enabled } : {};
+  if ("resources" in clean) clean.resources = Array.isArray(sub("resources").work_dirs) ? { work_dirs: workDirs(sub("resources").work_dirs) } : {};
+  if ("gates" in clean) clean.gates = Array.isArray(sub("gates").extra) ? { extra: blockedCommands(sub("gates").extra) } : {};
+  if ("idle" in clean) clean.idle = { ...(typeof sub("idle").enabled === "boolean" ? { enabled: sub("idle").enabled } : {}), ...(minutes(sub("idle").after_minutes, 5, 1440) ? { after_minutes: minutes(sub("idle").after_minutes, 5, 1440) } : {}) };
   if ("assistant" in clean) clean.assistant = runWithPatch("claude", clean.assistant);
   if ("slack" in clean) clean.slack = slackRules(clean.slack);
   if ("discord" in clean) clean.discord = discordRules(clean.discord); // rules only; the bot token is a shared key
@@ -680,6 +702,16 @@ export function listDataFiles(prefix: string, root = DATA) {
   walk(prefix);
   return out.sort((a, b) => (a.path < b.path ? -1 : 1));
 }
+/** The owner's own edit of a rule, a memory or a member (null content removes it), as the Worker's /api/files/write. */
+export function writeDataFile(b: any, root = DATA): { status: number; data: Record<string, unknown> } {
+  const w = ownerWrite(b);
+  if ("error" in w) return { status: 400, data: w };
+  const f = join(root, w.path), was = existsSync(f) ? readFileSync(f, "utf8") : null;
+  if (w.was !== undefined && w.was !== was) return { status: 409, data: { error: "changed meanwhile", content: was } };
+  if (w.content !== null) { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, w.content); }
+  else for (const p of memberFiles(w.path)) rmSync(join(root, p), { recursive: true, force: true });
+  return { status: 200, data: { ok: true, path: w.path } };
+}
 export function readDataFile(path: string, root = DATA) {
   if (!validPath(path) || !readable(path)) return null;
   try {
@@ -766,6 +798,10 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/files/list" && req.method === "GET") {
         const files = listDataFiles(url.searchParams.get("prefix") ?? "");
         return files ? json({ files }) : json({ error: "prefix not readable" }, 403);
+      }
+      if (url.pathname === "/api/files/write" && req.method === "POST") {
+        const r = await locked(async () => { const r = writeDataFile(await req.json().catch(() => null)); if (r.status === 200) await _commitPush(`owner edited ${r.data.path}`); return r; });
+        return json(r.data, r.status);
       }
       if (url.pathname === "/api/files/read" && req.method === "GET") {
         const f = readDataFile(url.searchParams.get("path") ?? "");

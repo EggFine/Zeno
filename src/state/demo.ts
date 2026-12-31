@@ -3,6 +3,7 @@
 // the device, so it serves App Store review, screenshots and UI work without anyone's real server.
 // `scripts/demo-server.ts` serves the same hub over HTTP and WebSocket for local development of the real network path.
 import { L } from "./i18n";
+import { withMemberFile } from "./roles";
 import type { Ask, HubEvent, Status, TaskInfo, SettingsView } from "./hub";
 import type { Channel } from "./channels";
 import { sortPrs, type PrActionKind, type PrItem, type PrSnapshot } from "./prs";
@@ -92,6 +93,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     docs.set("/media/demo-report.md", L(
       "# Flaky login test\n\n**Cause:** the test clicked *Sign in* before the session cookie was written, so one run in ten saw no session.\n\n**Fix:** wait for the cookie before navigating (PR #42).\n\n| Runs | Before | After |\n|---|---|---|\n| CI | 45 / 50 | 50 / 50 |\n",
       "# 登录测试不稳定\n\n**原因：**测试在 session cookie 写入前就点了「登录」，所以十次里有一次拿不到 session。\n\n**修复：**跳转前先等 cookie（PR #42）。\n\n| 运行 | 修复前 | 修复后 |\n|---|---|---|\n| CI | 45 / 50 | 50 / 50 |\n"));
+    files.set("agents/lead/profile.md", { updated: iso(60 * 90), content: L("# Lead — Plans the work and writes\n\n- Small and clear: do it yourself.\n- Several parts: split it and hand it out.\n", "# Lead (负责人) — 规划工作、负责写作\n\n- 小而明确的事，自己做完。\n- 包含几块的事，拆开分给合适的成员。\n") });
+    files.set("agents/dev/profile.md", { updated: iso(60 * 90), content: L("# Developer — Code, tests and pull requests\n\n- Work on a branch, run the tests, open a pull request.\n", "# Developer (开发) — 代码、测试和 PR\n\n- 在分支上改，跑测试，然后提 PR。\n") });
     files.set("memory/preferences.md", { updated: iso(60 * 30), content: L(
       "# Preferences\n\n- Small PRs, one change each.\n- Ask before merging anything that touches billing.\n- Reports in plain words, no raw logs.\n",
       "# 偏好\n\n- PR 要小，一个 PR 一件事。\n- 涉及计费的改动，合并前先问我。\n- 报告用大白话，不要贴原始日志。\n") });
@@ -635,15 +638,17 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       current: {},
       effective: {
         agents: [
-          { id: "lead", title: L("Lead", "负责人"), about: L("Plans the work and writes", "规划工作、负责写作"), clis: ["claude"], autonomy: "assisted" as never },
-          { id: "dev", title: L("Developer", "开发"), about: L("Code, tests and pull requests", "代码、测试和 PR"), clis: ["codex", "claude"], autonomy: "assisted" as never },
+          { id: "lead", name: L("Lead", "负责人"), title: L("Lead", "负责人"), about: L("Plans the work and writes", "规划工作、负责写作"), clis: ["claude"], autonomy: "assisted" as never },
+          { id: "dev", name: L("Developer", "开发"), title: L("Developer", "开发"), about: L("Code, tests and pull requests", "代码、测试和 PR"), clis: ["codex", "claude"], autonomy: "assisted" as never },
         ],
         autonomy: "assisted" as never,
+        language: L("en", "zh") as "en" | "zh",
+        work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [] },
         use: { claude: {}, codex: {} },
         assistant: {},
         routines: [
-          { name: "deps", desc: L("Dependency audit", "依赖检查"), every: "weekly MON 09:00", agent: "dev", enabled: true },
-          { name: "triage", desc: L("Triage new issues", "整理新 issue"), every: "2h", agent: "lead", enabled: true },
+          { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true },
+          { name: "triage", custom: true, title: L("Triage new issues", "整理新 issue"), desc: L("Labels new issues and asks for what is missing", "给新 issue 打标签，缺信息就追问"), prompt: L("Label the new issues, ask for missing details, and tell me about urgent ones.", "给新 issue 打标签，缺信息的追问，紧急的告诉我。"), every: "2h", agent: "lead", enabled: true },
         ],
         max_parallel: 3,
         media_days: 30,
@@ -703,6 +708,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       decisions: cards.filter((c) => c.open).map(({ id, kind, question, held, task }) => ({ id, kind, question, held, ...(task ? { task } : {}) })),
       hosts: [host("studio", "macos", "arm64", ["claude", "codex"], true), host("linux-box", "linux", "x64", ["claude", "codex"], false)],
       hub: { online: true, seen: iso(0) },
+      names: Object.fromEntries((settingsView?.effective.agents ?? []).filter((a) => a.custom || !["lead"].includes(a.id)).map((a) => [a.id, a.name ?? a.id])),
     };
   }
 
@@ -1004,6 +1010,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         const f = files.get(q("path"));
         return f ? ok({ path: q("path"), content: f.content, size: f.content.length, updated: f.updated, version: 1 }) : notFound;
       }
+      case "POST /api/files/write": {
+        const path = String(b.path), had = files.get(path);
+        if (b.content === null) files.delete(path); else files.set(path, { updated: iso(), content: String(b.content) });
+        settingsView = withMemberFile(settingsView, path, b.content === null ? null : String(b.content)) as SettingsView;
+        pushStatus();
+        return ok({ ok: true, path, version: had ? 2 : 1 });
+      }
+      case "POST /api/host/pair": return ok({ url: "https://zeno.example.workers.dev/#pair=DEMX2026", code: "DEMX2026", expires: Date.now() + 600_000 });
       case "GET /api/push/vapid": return { status: 503, data: { error: L("Notifications are off in the demo", "演示里没有推送通知") } };
       case "POST /api/push/subscribe": case "POST /api/push/unsubscribe": case "POST /api/push/test": return ok();
     }

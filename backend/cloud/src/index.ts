@@ -17,11 +17,12 @@
 // MCP (Claude / ChatGPT connectors): /mcp + OAuth 2.1 at /oauth/* and /.well-known/oauth-* — see mcp.ts and docs/mcp.md.
 // Every other /api/* and /media/* needs Bearer <HUB_TOKEN|session> (or ?token= for WebSocket / <img>).
 import { DurableObject } from "cloudflare:workers";
-import { b64dec, b64enc, handleFiles, handleReadFiles, initFilesSchema } from "./files";
+import { b64dec, b64enc, handleFiles, handleOwnerWrite, handleReadFiles, initFilesSchema } from "./files";
+import { withMemberFile } from "../../../src/state/roles";
 import { FREE, LEAN, SHED, TARGET, latestOnly } from "./budget";
 import { type Ask, askOf } from "./models";
 import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
-import { CODE_RE, newCode, normCode } from "./authcode";
+import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
@@ -210,6 +211,12 @@ export class Hub extends DurableObject<Env> {
   usageSaved = 0;
   /** Rows written since the counters were last persisted: a busy burst is saved before an eviction can drop it. */
   unsaved = 0;
+  /** The language the owner picked in the app; the deploy's HUB_LANG until they did. */
+  teamLang?: string;
+  language(): string {
+    const v = this.get("settings");
+    return String(v?.current?.owner?.language ?? v?.effective?.language ?? this.env.HUB_LANG ?? "zh");
+  }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     setLang(env.HUB_LANG);
@@ -395,6 +402,7 @@ export class Hub extends DurableObject<Env> {
   /** Writes only when the value changed. Hot keys (status, host_seen) are kept in memory and persisted at most every
    *  HOT_PERSIST_MS (longer when the budget is tight): losing a few minutes of them on eviction is harmless, the daemon re-sends. */
   set(k: string, v: unknown) {
+    if (k === "settings") this.teamLang = undefined; // it may name another one
     const s = JSON.stringify(v);
     if (this.mem.get(k) === s) return;
     if (!this.mem.has(k) && this.sql.exec("SELECT v FROM kv WHERE k = ?", k).toArray()[0]?.v === s) { this.mem.set(k, s); return; }
@@ -631,6 +639,24 @@ export class Hub extends DurableObject<Env> {
       if (!r.email) return json({ error: r.error }, r.status ?? 401);
       return json({ session: await this.newSession(r.email, req.headers.get("user-agent") ?? "") });
     }
+    // A device signs in with a one-time code that a machine of the owner or a device already signed in made (/api/host/pair):
+    // whoever holds the machine key or a session can do all a new session can, so this gives away nothing more.
+    if (p === "/api/auth/pair") {
+      // hashed first: from reading the pairing to using it up nothing awaits, so requests at the same moment cannot share a try
+      const code = normCode(body?.code), hash = await sha256(`pair:${code}`);
+      const c = this.get("pair") as { hash: string; expires: number; tries: number } | null;
+      const gone = () => { this.sql.exec("DELETE FROM kv WHERE k = 'pair'"); this.mem.delete("pair"); };
+      if (!c || c.expires < now) { if (c) gone(); return json({ error: L("This link has expired. Make a new one: run zeno pair on your computer, or add a device in Settings", "这个链接已失效。请重新生成：在电脑上运行 zeno pair，或在已登录设备的设置里添加设备") }, 401); }
+      if (!CODE_RE.test(code) || !sameStr(hash, c.hash)) {
+        if (c.tries + 1 >= CODE_TRIES) gone(); else this.set("pair", { ...c, tries: c.tries + 1 });
+        return json({ error: L("The pairing code is wrong", "配对码不对") }, 401);
+      }
+      gone(); // once
+      const session = await this.newSession(this.owners()[0] ?? "owner", req.headers.get("user-agent") ?? "");
+      this.alert(L("New login", "新登录"), [L("Method: pairing link", "方式：配对链接"), ...this.origin(req),
+        "", L("If this was not you: run zeno revoke-sessions on your host to sign out everything at once.", "如果不是你：在你的主机上运行 zeno revoke-sessions，立即退出所有设备。")]);
+      return json({ session });
+    }
     if (p === "/api/auth/logout") {
       const w = await this.who(req, new URL(req.url));
       if (w && w !== "machine") {
@@ -734,6 +760,7 @@ export class Hub extends DurableObject<Env> {
   });
 
   async fetch(req: Request): Promise<Response> {
+    setLang(this.teamLang ??= this.language()); // the entry above has set the deploy's own
     try { return await this.handle(req); } finally {
       this.settle(1, routeKey(req));
       const send = this.report.tick();
@@ -773,6 +800,17 @@ export class Hub extends DurableObject<Env> {
       const b = (await req.clone().json().catch(() => null)) as { changes?: { path?: string }[] } | null;
       if (b?.changes?.length && b.changes.every((c) => latestOnly(String(c.path ?? ""))))
         return Response.json({ error: "over the daily budget", retry_after: 600 }, { status: 429, headers: { "retry-after": "600" } });
+    }
+    if (p === "/api/files/write" && m === "POST") { // the owner edits a rule, a memory or a member
+      if (who === "machine") return json({ error: "forbidden" }, 403);
+      const b = await req.json().catch(() => null) as { path?: string; content?: string | null } | null;
+      const r = await handleOwnerWrite(this.sql, b);
+      if (r.ok) {
+        const view = this.get("settings");
+        if (view) { const next = withMemberFile(view, String(b!.path), b!.content ?? null); if (next !== view) this.set("settings", next); }
+        this.toInbox({ type: "files" }); // the primary pulls it now, not at its next turn
+      }
+      return r;
     }
     if (p.startsWith("/api/files/")) {
       const ownerOnly = p === "/api/files/history" || p === "/api/files/revert";
@@ -821,6 +859,11 @@ export class Hub extends DurableObject<Env> {
         return json({ ok: true, replaced: was });
       }
       return json({ error: "not found" }, 404);
+    }
+    if (p === "/api/host/pair" && m === "POST") { // `zeno pair`, or Settings on a device that is signed in; a new code replaces the last
+      const code = newCode(), expires = Date.now() + CODE_TTL;
+      this.set("pair", { hash: await sha256(`pair:${code}`), expires, tries: 0 });
+      return json({ code, url: pairLink(url.origin, code), expires });
     }
     if (p === "/api/host/login-code") { // `zeno login` on the owner's machine, when email isn't configured
       if (who !== "machine") return json({ error: "forbidden" }, 403);

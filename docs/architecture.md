@@ -82,7 +82,7 @@ Machine-local files live in `HOME_DIR` (`$ZENO_HOME`, else `~/.zeno`, falling ba
 
 ## Worker API
 
-Auth: the machine token (hosts) or an owner session from email login (clients). `?token=` is accepted only for WebSocket and media URLs.
+Auth: the machine token (hosts) or an owner session (clients), from a one-time pairing link (`zeno pair`, or Settings on a signed-in device) or email login. `?token=` is accepted only for WebSocket and media URLs.
 
 | Route | Who | Purpose |
 |---|---|---|

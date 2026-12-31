@@ -1,4 +1,5 @@
-// Agent avatars (Journey to the West cast, D-0129), keyed by agent name and id.
+// Agent avatars, keyed by agent name and id.
+import { memberLabel } from "./roles";
 const svg = (s: string) => `data:image/svg+xml,${encodeURIComponent(s)}`;
 const BY_NAME: Record<string, string> = {
   argus: svg(`<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100" viewBox="0 0 100 100"><title>argus 悟空</title><circle cx="50" cy="50" r="49" fill="#fff1cf"/><defs><clipPath id="c"><circle cx="50" cy="50" r="49"/></clipPath></defs><g clip-path="url(#c)"><g transform="translate(-15 -6) scale(1.3)"><g stroke="#2b2730" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M72 30 L72 98" stroke="#2b2730" stroke-width="6.5"/><path d="M72 30 L72 98" stroke="#d9442e" stroke-width="3.5"/><path d="M72 30v6M72 92v6" stroke="#f2c94c" stroke-width="4"/><path d="M41 62 L59 62 L63 84 L37 84Z" fill="#e0a526"/><path d="M40 64 L35 74" fill="none"/><circle cx="34.5" cy="75.5" r="2.2" fill="#f3d2a8"/><path d="M60 64 L65 74" fill="none"/><circle cx="65.5" cy="75.5" r="2.2" fill="#f3d2a8"/><circle cx="50" cy="40" r="26" fill="#a8642a"/><circle cx="23" cy="44" r="6" fill="#a8642a"/><circle cx="77" cy="44" r="6" fill="#a8642a"/><circle cx="23" cy="44" r="3" fill="#f3a7a0" stroke="none"/><circle cx="77" cy="44" r="3" fill="#f3a7a0" stroke="none"/><path d="M30 46 C30 34 38 31 44 34 Q50 37 56 34 C62 31 70 34 70 46 C70 57 62 63 50 63 C38 63 30 57 30 46Z" fill="#f3d2a8"/><path d="M26 28 Q50 18 74 28" stroke="#f2b705" stroke-width="3.5" fill="none"/><circle cx="50" cy="22" r="2.6" fill="#f2b705"/><path d="M44 16 L48 9 L50 15 L54 8 L56 16" fill="#a8642a"/><path d="M36 36 L46 39" fill="none" stroke-width="2.8"/><path d="M54 39 L64 36" fill="none" stroke-width="2.8"/><path d="M36.5 46 q4.5 -7 9 0" fill="none" stroke-width="2.8"/><circle cx="59" cy="44" r="2.8" fill="#2b2730" stroke="none"/><circle cx="58" cy="43" r="1" fill="#fff" stroke="none"/><path d="M42 48.5 Q50 50 58 47 Q55 56 47 55 Z" fill="#fff" stroke-width="2.2" stroke-linejoin="round"/><polygon points="68.0,32.5 68.9,34.8 71.3,34.9 69.4,36.5 70.1,38.8 68.0,37.5 65.9,38.8 66.6,36.5 64.7,34.9 67.1,34.8" fill="#ffd23f" stroke-width="1.2" stroke-linejoin="round"/></g></g></g></svg>`),
@@ -23,14 +24,5 @@ export function avatarOf(from: string): string | null {
   return BY_NAME[id] ?? BY_NAME[ID_TO_NAME[id] ?? ""] ?? null;
 }
 
-const ZH_BY_NAME: Record<string, string> = { argus: "悟空", atlas: "沙僧", bridge: "小白龙", daedalus: "太上老君", ferris: "八戒", hermes: "哪吒", iris: "土地公", kai: "唐僧", mimir: "红孩儿", scribe: "太白金星", sentinel: "二郎神", echo: "顺风耳", zhenyuan: "镇元子", baize: "白泽", medic: "千里眼" };
-const EN_BY_NAME: Record<string, string> = { argus: "Monkey", atlas: "Sandy", bridge: "Dragon", daedalus: "Laozi", ferris: "Pigsy", hermes: "Nezha", iris: "Tudi", kai: "Tripitaka", mimir: "Redboy", scribe: "Venus", sentinel: "Erlang", echo: "Shunfeng", zhenyuan: "Zhenyuan", baize: "Bai Ze", medic: "Qianli" };
-/** An agent's display name in the client's language ("Tripitaka@host" → "唐僧" in Chinese); other senders pass through. */
-export function agentDisplayName(from: string, zh: boolean): string {
-  const raw = from.replace(/@.*/, "");
-  const id = raw.toLowerCase();
-  // medic is the host self-repair system role (backend/src/medic.ts): no agents/ folder and no avatar, but a localized name.
-  const key = BY_NAME[id] || id === "medic" ? id : ID_TO_NAME[id];
-  if (!key) return raw;
-  return (zh ? ZH_BY_NAME : EN_BY_NAME)[key] ?? raw;
-}
+/** A sender's name on screen (roles.ts): what the member does, or the name the owner gave it. */
+export const agentDisplayName = (from: string, zh: boolean, names: Record<string, string> = {}): string => memberLabel(from, zh, names);

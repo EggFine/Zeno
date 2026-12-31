@@ -15,10 +15,11 @@ export function needsApproval(cfg: Cfg, source: string): boolean {
   const l = level(cfg);
   if (l === "autonomous") return false;
   if (l === "assisted") return /^followup/.test(source) && cfg.autonomy?.assisted_approve_followups === true;
+  // one the owner switched on or wrote in the app was approved by that. Then:
   // read-only routines ([[routine]] readonly = true, or [autonomy] auto_routines) only observe; whatever they
   // want changed comes back as followups, which are still gated
   const rn = source.match(/^routine:(.+)$/)?.[1];
-  if (rn && ((cfg.autonomy?.auto_routines ?? []).includes(rn) || (cfg.routine ?? []).some((r: any) => r.name === rn && r.readonly === true))) return false;
+  if (rn && ((cfg.autonomy?.auto_routines ?? []).includes(rn) || (cfg.routine ?? []).some((r: any) => r.name === rn && (r.readonly === true || r.by_owner === true)))) return false;
   // onboarding: everything self-generated, except the hub's own housekeeping. Match the exact source, not a prefix:
   // `routine:evolve` used to pass `routine:evolve-deep` (and `learn` would pass any `learn-*` routine), so a new
   // routine could bypass the owner's approval just by starting with one of these words.

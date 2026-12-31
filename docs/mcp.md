@@ -67,6 +67,8 @@ key) cuts the connectors off too. Refresh tokens rotate on every use.
 
 Local clients can skip OAuth and send `Authorization: Bearer <session or HUB_TOKEN>`.
 
+The sign-in page takes an email code and your authenticator's, not a pairing link: fill in `[email]` in `config.toml`, run `zeno cloud deploy`, then `zeno 2fa setup`.
+
 ## Claude
 
 - **claude.ai / Claude desktop / mobile**: Settings → Connectors → Add custom connector → URL

@@ -17,13 +17,23 @@ Zeno is a fork of [Noop](https://github.com/huacnlee/noop) by Jason Lee. If it h
 
 ## Install
 
-On an always-on macOS or Linux machine, once — it becomes the primary:
+On a computer that stays on, once: it becomes the primary.
 
 ```bash
+# macOS or Linux
 curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary
 ```
 
+```powershell
+# Windows (with Git for Windows installed)
+& ([scriptblock]::Create((irm https://zeno.eggfine.com/install.ps1))) --primary
+```
+
 You'll be asked to log in to your Cloudflare account once (the free plan is enough).
+
+At the end it prints a pairing link. Open it on your phone or paste it into the app, and that device is signed in: no email or authenticator to set up first. `zeno pair` makes another one whenever you add a device, and so does Settings → Account on a device that is signed in. A link works once, for ten minutes.
+
+To sign in by email as well, fill in `[email]` in `config.toml`, run `zeno cloud deploy`, and bind an authenticator app with `zeno 2fa setup`.
 
 ### Or deploy to Cloudflare with one click
 
@@ -42,7 +52,7 @@ curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary https://ze
 
 The button deploys the latest release. To update the Worker later, retry the latest build of the Worker in the Cloudflare dashboard, or run `bunx wrangler login` once on the primary so it redeploys the Worker on each update. Email login codes also need a sender: see [deploy/cloudflare](deploy/cloudflare/README.md#email-login-codes).
 
-On macOS, install from a terminal in your logged-in desktop session. Zeno starts at login using a launchd agent and prevents idle sleep while running. Keep the primary Mac logged in and awake; sleep, logout or closing the lid pauses scheduling and chat processing until it returns. The same `--primary` command works on both platforms.
+On macOS, install from a terminal in your logged-in desktop session. Zeno starts at login using a launchd agent and prevents idle sleep while running. Keep the primary Mac logged in and awake; sleep, logout or closing the lid pauses scheduling and chat processing until it returns. On Windows it starts when you log in, and the installer turns off sleep while plugged in.
 
 Add more machines whenever you like — they help when they're online and are never waited for:
 
@@ -55,6 +65,8 @@ curl -fsSL https://zeno.eggfine.com/install.sh | bash
 # Windows
 irm https://zeno.eggfine.com/install.ps1 | iex
 ```
+
+It asks for a pairing link: run `zeno pair` on the first computer and paste what it prints.
 
 ## Client apps
 
@@ -77,7 +89,7 @@ Run the same command again to update. Once releases are signed ([docs/releasing.
 
 ## Use
 
-Open your Zeno address on any device and sign in with a code sent to your email. On your phone, add it to the home screen and turn on notifications.
+Open the pairing link on any device. On your phone, add Zeno to the home screen and turn on notifications.
 
 Then just talk to it. When it needs you, you'll get a notification with the choices; answer right there.
 

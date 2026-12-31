@@ -49,6 +49,7 @@ describe("demo in the app", () => {
   test("the test account opens a working chat at once, without codes or any network", async () => {
     const app = await open("../App.tsx", { network: {} });
     await app.waitFor("Sign in to Zeno");
+    await app.press("id:login-email");
     await app.type("id:email", "Demo@zeno.example");
     await app.press("id:send-code");
     await app.waitFor("id:composer");
@@ -79,6 +80,7 @@ describe("demo in the app", () => {
   test("the address demo signs in with the codes it shows", async () => {
     const app = await open("../App.tsx", { network: {} });
     await app.waitFor("Sign in to Zeno");
+    await app.press("id:login-email");
     await app.clear("id:url");
     await app.type("id:url", "demo");
     await app.type("id:email", "review@example.com");

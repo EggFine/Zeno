@@ -1,6 +1,6 @@
 // Which model a member runs on and how hard it thinks (Settings → Members), and a choice the owner makes for one task.
 import { expect, test } from "bun:test";
-import { mkdirSync, rmSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { writeOp } from "../cloud/src/tools";
 import { runWithPatch, validModel } from "../cloud/src/models";
 import { loadConfig, modelLabel, P, runConfig, runWith } from "../src/core";
@@ -32,11 +32,12 @@ test("only a plain model id and a known level are taken: they end up on a comman
   expect(runWithPatch("claude", { model: "x & calc", effort: "ultra", command: ["rm"] })).toEqual({});
   expect(runWithPatch("claude", { model: "", effort: "" })).toEqual({ model: "", effort: "" }); // back to the default
   expect(clisPatch({ claude: { model: "opus", command: ["sh"], permission_mode: "x" }, timeout_minutes: 1, members: { "../x": { claude: { model: "opus" } }, lead: { claude: { effort: "max" }, sh: {} } } }))
-    .toEqual({ claude: { model: "opus" }, members: { lead: { claude: { effort: "max" } } } });
+    .toEqual({ claude: { model: "opus" }, timeout_minutes: 10, members: { lead: { claude: { effort: "max" } } } }); // one minute would end every run
 });
 
 test("a choice saved in the app is in force and shown, and can be taken back", async () => {
   mkdirSync(P("agents", "lead"), { recursive: true });
+  writeFileSync(P("agents", "lead", "profile.md"), "# Lead\n");
   try {
     await saveSettings({ clis: { members: { lead: { claude: { model: "haiku", effort: "medium" } } } }, assistant: { model: "opus" } });
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: "haiku", effort: "medium" });

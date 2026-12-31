@@ -4,6 +4,7 @@ import { plannerPins, relaxablePins } from "./pins";
 import { usageHeartbeat } from "./telemetry";
 import { type Ask, cliOf, runWithPatch } from "../cloud/src/models";
 import { LICENSES } from "../../src/state/licenses";
+import { intervalMinutes, validEvery } from "../../src/state/schedule";
 import { guestCmd } from "./guest";
 import { $ } from "bun";
 import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
@@ -60,26 +61,7 @@ const CLOCK_WARN_MS = 5 * 60_000;
 const skewText = (ms: number) => { const m = Math.round(Math.abs(ms) / 60_000); return `${ms > 0 ? "behind" : "ahead"} by ${m >= 90 ? `${(m / 60).toFixed(1)}h` : `${m}min`}`; };
 let skewWarned = 0;
 
-/** Interval schedules in minutes: "15m", "2h", "1d", "hourly"; undefined for clock schedules. */
-function intervalMinutes(every: string): number | undefined {
-  const s = every.trim();
-  if (s === "hourly") return 60;
-  const m = s.match(/^(\d+)(m|h|d)$/);
-  return m ? parseInt(m[1]) * { m: 1, h: 60, d: 1440 }[m[2] as "m" | "h" | "d"] : undefined;
-}
-
-/** True when `due` understands the schedule. An unknown one (say "1hr") is never due, so the routine would stop
- *  silently; the scheduler reports it instead. "1h" and "1d" were set from settings on 2026-11-10 and were read
- *  as clock times, which stopped issue-triage, triage-inbound and focus-check for over two weeks. */
-export function validEvery(every: string | undefined): boolean {
-  if (!every) return false;
-  if (intervalMinutes(every) !== undefined) return true;
-  const parts = every.trim().split(/\s+/);
-  const clock = /^([01]?\d|2[0-3]):[0-5]\d$/.test(parts.at(-1)!);
-  if (parts.length === 2) return clock && (parts[0] === "daily" || parts[0] === "weekdays");
-  if (parts.length === 3) return clock && parts[0] === "weekly" && /^(SUN|MON|TUE|WED|THU|FRI|SAT)/i.test(parts[1]);
-  return false;
-}
+export { validEvery };
 
 /** every: "15m" | "2h" | "1d" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM" */
 export function due(every: string, last: string | undefined, t = new Date()): boolean {
@@ -511,8 +493,8 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     if (waitProgressIsNew(answers ? { ...meta, wait_note: undefined } : meta, res)) {
       const text = `${res.summary!.trim()}\n${L("Waiting on", "等待")}: ${res.waiting_on ?? "?"}`;
       void notify(ownerWork && !meta.parent && meta.source === "owner@chat" ? text : `${meta.title}\n${text}`, cfg,
-        tellOwner ? { kind: "notice", ref: meta.id, attachments: res.attachments, from: `${agentName(agent)}@${host}` }
-          : { kind: "system", ref: meta.id, attachments: res.attachments, from: `${agentName(agent)}@${host}`, quiet: true });
+        tellOwner ? { kind: "notice", ref: meta.id, attachments: res.attachments, from: `${agent}@${host}` }
+          : { kind: "system", ref: meta.id, attachments: res.attachments, from: `${agent}@${host}`, quiet: true });
     }
     if (!sameWaitAgain(meta, res.waiting_on)) journal(host, w.kind === "human" ? L(`⏳ ${meta.id} waiting on you: ${res.waiting_on ?? ""} (no timer, continues on the event)`, `⏳ ${meta.id} 等你处理：${res.waiting_on ?? ""}（不定时唤醒，事件到达再继续）`) : w.kind === "event" ? L(`⏳ ${meta.id} waiting on ${res.waiting_on ?? ""} (wakes when its check changes, at the latest ${w.wake_at})`, `⏳ ${meta.id} 等待 ${res.waiting_on ?? ""}（检查命令变化即唤醒，最迟 ${w.wake_at}）`) : L(`⏳ ${meta.id} waiting on ${res.waiting_on ?? ""}, checking again in ${w.minutes} minutes`, `⏳ ${meta.id} 等待 ${res.waiting_on ?? ""}，${w.minutes} 分钟后再看`));
   } else if (res.status === "needs_decision") {
@@ -532,10 +514,10 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     // the owner asked for this (and it is not an internal sub-step), or wrote on it → bring back the result
     if (res.status === "done" && !answers && !res.attachments?.length && !res.followups?.length && isNoChangeRoutine(meta.source, res.summary)) {} // journal only
     else if (res.status === "done" && (tellOwner || brief))
-      void notify(meta.source === "owner@chat" ? res.summary : `${meta.title}\n${res.summary}`, cfg, { kind: "notice", ref: meta.id, attachments: res.attachments, from: `${agentName(agent)}@${host}`, brief });
+      void notify(meta.source === "owner@chat" ? res.summary : `${meta.title}\n${res.summary}`, cfg, { kind: "notice", ref: meta.id, attachments: res.attachments, from: `${agent}@${host}`, brief });
     // every other finished task (routines, follow-ups, sub-steps) → a quiet result line in the team channel, no push
     else if (res.status === "done")
-      void notify(`${meta.title}\n${res.summary}`, cfg, { kind: "system", ref: meta.id, attachments: res.attachments, from: `${agentName(agent)}@${host}`, quiet: true });
+      void notify(`${meta.title}\n${res.summary}`, cfg, { kind: "system", ref: meta.id, attachments: res.attachments, from: `${agent}@${host}`, quiet: true });
     if (res.status !== "done") void track(handleFailure(meta, body, res.summary, out, cfg, host, brief));
   }
   const sent = await _commitPush(`[${host}] ${res.status} ${meta.id}: ${meta.title}`);
@@ -1048,7 +1030,7 @@ async function handleFailure(meta: Record<string, string>, body: string, summary
   if ((!ownerCares && !brief) || cfg.notify?.on_failure === false) return; // routine/internal work: journal only; architect reviews failures
   const reason = summary.split("\n")[0].replace(/\s+/g, " ").slice(0, 140);
   await notify(L(`Could not finish "${meta.title}": ${reason}. Tell me if you want a different approach.`, `没能完成「${meta.title}」：${reason}。我会在日报里跟进；需要换个做法可以直接告诉我。`), cfg,
-    { kind: "notice", ref: meta.id, from: `${agentName(meta.agent || "lead")}@${host}`, brief });
+    { kind: "notice", ref: meta.id, from: `${meta.agent || "lead"}@${host}`, brief });
 }
 const GH_HEAVY = new Set(["dispatcher", "reviewer", "ops-watcher", "oss-triage", "release-manager"]);
 
@@ -1212,7 +1194,7 @@ const raisedDecision = (taskId: string) =>
 const ownerAsked = (m: Record<string, string>) => m.origin === "owner" || /^owner/.test(m.source ?? "");
 
 export function maybeProposeNext(cfg: Cfg, host: string, state: Record<string, string>) {
-  if (cfg.idle?.enabled === false || inQuietHours(cfg)) return;
+  if (cfg.idle?.enabled !== true || inQuietHours(cfg)) return; // the owner turns it on (Settings → How it works)
   const queued = ["inbox", "active"].flatMap((f) => list(P("tasks", f), /^T-.*\.md$/))
     .map((p) => readDoc(p).meta).filter((m) => !m.parked);
   if (queued.length || running > 0) {
@@ -1833,6 +1815,17 @@ export function ago(iso: string | undefined, nowMs = Date.now()): string {
   return s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : s < 86400 ? `${Math.round(s / 3600)}h ago` : `${Math.round(s / 86400)}d ago`;
 }
 
+/** A one-time link that signs one device in, as `zeno pair` and the installer print it; null when the server is out of reach. */
+export async function pairDevice(cfg: Cfg): Promise<string | null> {
+  const url = String(cfg.cloud?.url ?? "").replace(/\/$/, "");
+  const r = url ? await fetch(`${url}/api/host/pair`, { method: "POST", headers: { Authorization: `Bearer ${cfg.server?.token}` }, signal: AbortSignal.timeout(15_000) }).catch(() => null) : null;
+  if (!r?.ok) return null;
+  const d = (await r.json()) as { code: string; url: string };
+  const qr = Bun.which("qrencode") ? await $`qrencode -t ansiutf8 -m 2 ${d.url}`.quiet().nothrow() : null;
+  return L(`\n  Open this link on the device to sign in (once, within 10 minutes):\n\n  ${d.url}\n\n  In the app: paste the link, or enter ${url} and the code ${d.code.slice(0, 4)}-${d.code.slice(4)}\n`,
+    `\n  在要登录的设备上打开这个链接（10 分钟内有效，只能用一次）：\n\n  ${d.url}\n\n  在应用里：直接粘贴链接，或者填地址 ${url} 和配对码 ${d.code.slice(0, 4)}-${d.code.slice(4)}\n`) + (qr?.exitCode === 0 ? `\n${qr.stdout.toString()}` : "");
+}
+
 /** `zeno status`: is Zeno itself healthy on this machine (service, sync, server, resources). Work lives in `zeno tasks`. */
 async function status(cfg: Cfg, brief = false) {
   if (brief) { // what a person wants to see right after installing
@@ -1840,7 +1833,8 @@ async function status(cfg: Cfg, brief = false) {
     if (!url) return void console.log(`  ✗ ${hostName(cfg)} is not connected to your Zeno yet. Run: zeno init <zeno-url>`);
     const hosts = onlineHosts(cfg).map((h) => h.host);
     console.log(`  ✓ ${hostName(cfg)} is part of your team${hosts.length > 1 ? ` (${hosts.length} machines online)` : ""}`);
-    if (url) console.log(`\n  Open ${url}\n  and sign in with the code sent to your email.`);
+const link = isPrimary(cfg, hostName(cfg)) ? await pairDevice(cfg) : null;
+    console.log(link ?? L(`\n  Open ${url}\n  To sign a device in, run zeno pair on your primary machine.`, `\n  打开 ${url}\n  要登录一台设备，在主机上运行 zeno pair。`));
     return;
   }
   const host = hostName(cfg);
@@ -1946,7 +1940,7 @@ export function cardAge(meta: Record<string, string>, nowMs = Date.now()): strin
 
 const HELP = `Zeno — your own AI team
 
-  zeno init [<hub-url>] [--token <machine-token>]   join your hub (owner email login, or a machine token); asks for the URL if not given
+  zeno init [<pairing-link>|<url>] [--token <machine-token>]   join your Zeno (a link from zeno pair, the owner's email, or a machine token); asks if not given
   zeno init --primary         the first machine, once: deploy your own Cloudflare Worker (holds the fleet data), seed ~/.zeno/data
   zeno install                (re)write the service definition (systemd / launchd / Task Scheduler) and start it
   zeno start                  start zeno in the background (installs the service the first time)
@@ -1978,6 +1972,7 @@ const HELP = `Zeno — your own AI team
   zeno notify "text"          test Slack/Discord
   zeno licenses               Zeno's license and the notices of the third-party work it includes
   zeno security [--json]      check this Zeno deployment (2FA, sessions, OAuth clients, allow-lists) and this machine's Zeno setup
+  zeno pair                   a one-time link that signs a phone, browser, app or another computer in (no email needed)
   zeno 2fa setup              bind (or re-bind) the authenticator app every sign-in requires; zeno 2fa confirm <code>, zeno 2fa status
   zeno guest join <url> <code> | run | install | uninstall   low-trust guest worker for shared machines (no memory, no machine key)
   zeno guest invite <label> | list | assign <G-id> <T-id> | results [--ack] | revoke <G-id>   (primary side)
@@ -2089,6 +2084,11 @@ async function main() {
         if (existsSync(prof)) console.log(`${basename(p).padEnd(16)} ${readFileSync(prof, "utf8").split("\n")[0].replace(/^# /, "")}`);
       }
       return;
+    case "pair": { // sign a device in without email or 2FA: a one-time link
+      const link = await pairDevice(cfg);
+      if (!link) { process.exitCode = 1; return void console.log(L("✗ Could not make a pairing link: is this machine connected? Run zeno status", "✗ 没能生成配对链接：这台机器连上了吗？运行 zeno status 看看")); }
+      return void console.log(link);
+    }
     case "login": { // show the pending sign-in code (used when email isn't configured)
       const url = String(cfg.cloud?.url ?? "").replace(/\/$/, "");
       const r = url ? await fetch(`${url}/api/host/login-code`, { headers: { Authorization: `Bearer ${cfg.server?.token}` } }).catch(() => null) : null;

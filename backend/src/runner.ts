@@ -179,7 +179,7 @@ function rosterLine(): string {
       const first = prof.split("\n").find((l) => l.startsWith("# ")) ?? d.name;
       return `- \`${d.name}\` ${agentName(d.name)}: ${first.replace(/^# /, "")}`;
     }).join("\n")
-    + "\n- `medic` Qianli 千里眼 (system role, not routable): host self-repair — wakes when install, self-update or the daemon breaks, fixes it and opens a framework PR (backend/src/medic.ts)";
+    + "\n- `medic` (system role, not routable): host self-repair — wakes when install, self-update or the daemon breaks, fixes it and opens a framework PR (backend/src/medic.ts)";
 }
 
 /** workspace-write only covers the cwd and /tmp; agents also need project checkouts, scratch, the hub, its feed

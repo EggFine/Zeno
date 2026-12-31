@@ -122,6 +122,8 @@ export function taskConversation(task: TaskInfo, events: HubEvent[]): HubEvent[]
 }
 
 export type Status = {
+  /** Names an app cannot know: those the owner gave, and those of members that are not built in. */
+  names?: Record<string, string>;
   channels_revision?: string;
   tasks: Record<"proposed" | "inbox" | "active" | "blocked" | "failed" | "done", number>;
   active: TaskInfo[];
@@ -376,12 +378,16 @@ export type Autonomy = "onboarding" | "assisted" | "autonomous" | (string & {});
 export type SettingsView = {
   current: Record<string, unknown>;
   effective: {
-    agents: { id: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy; use?: Record<string, RunWith> }[];
+    /** `name`: what it is called; `custom`: the name the owner gave it, if any. Absent on a primary from before members had names. */
+    agents: { id: string; name?: string; custom?: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy; use?: Record<string, RunWith> }[];
     /** The model and thinking level of members with no choice of their own, by CLI, and the chat assistant's. */
     use?: Record<string, RunWith>;
     assistant?: RunWith;
     autonomy: Autonomy;
-    routines: { name: string; desc?: string; every: string; agent: string; enabled: boolean }[];
+    routines: Routine[];
+    /** The language the team writes in, and how it works; absent on an older primary. */
+    language?: "en" | "zh";
+    work?: { timeout_minutes: number; work_dirs: string[]; judge: boolean; idle: { enabled: boolean; after_minutes: number }; blocked: string[] };
     max_parallel: number | null;
     media_days?: number;
     /** Machines and their task priority (higher takes tasks first; 0 by default). */
@@ -394,9 +400,13 @@ export type SettingsView = {
     github?: { repos: string[]; default_merge_method: "squash" | "merge" | "rebase" };
   };
   /** `models`: what can be chosen, and the names of the defaults; absent on a primary from before the choice existed. */
-  options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string } };
+  options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string }; members?: MemberPreset[] };
 };
 
+/** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own. */
+export type Routine = { name: string; title?: string; desc?: string; every: string; agent: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
+/** A ready-made member the team does not have yet. */
+export type MemberPreset = { id: string; name: string; about?: string; text: string };
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, for which repository and where. */
 export type Ask = { agent?: string; model?: string; effort?: string; repo?: string; host?: string };
 /** A model and how hard it thinks; "" or absent is the default. */
@@ -459,15 +469,28 @@ export const intervalsWith = (every: string) => (INTERVALS.includes(every) ? INT
 const withSaved = <T extends { cli?: string[] }>(reported: T, saved: object | undefined): T =>
   ({ ...reported, ...saved, ...(Array.isArray(reported.cli) ? {} : { cli: undefined }) });
 
+/** The routines with what was saved over them; a new one shows, and a deleted one goes, before the primary reports back. */
+function routinesShown(list: Routine[], saved: Record<string, Partial<Routine> & { deleted?: boolean }> = {}): Routine[] {
+  const over = (t: Partial<Routine>) => Object.fromEntries(Object.entries(t).filter(([k, x]) => x !== "" && x !== undefined && k !== "deleted"));
+  const mine = Object.entries(saved).filter(([name, t]) => t.custom && t.prompt && !list.some((r) => r.name === name))
+    .map(([name, t]) => ({ name, agent: "lead", every: "1d", enabled: true, ...over(t) }) as Routine);
+  return [...list.map((r) => ({ ...r, ...over(saved[r.name] ?? {}) })), ...mine].filter((r) => !saved[r.name]?.deleted);
+}
+
 /** The settings as the page shows them: what was saved (`current`) laid over what the primary last reported
  *  (`effective`). Through the cloud a save only updates `current` until the primary reports back, so every control
  *  that reads `effective` must find its saved value here, or it snaps back after "Saved". */
 export function settingsShown(v: SettingsView): SettingsView {
   const current = (v.current ?? {}) as {
-    clis?: { agents?: Record<string, string[]>; members?: Record<string, Record<string, RunWith>>; claude?: RunWith; codex?: RunWith };
+    clis?: { agents?: Record<string, string[]>; members?: Record<string, Record<string, RunWith>>; claude?: RunWith; codex?: RunWith; timeout_minutes?: number };
     assistant?: RunWith;
     autonomy?: { agents?: Record<string, Autonomy> };
-    routines?: Record<string, { enabled?: boolean; every?: string }>;
+    routines?: Record<string, Partial<Routine> & { deleted?: boolean }>;
+    owner?: { language?: "en" | "zh" };
+    resources?: { work_dirs?: string[] };
+    judge?: { enabled?: boolean };
+    idle?: { enabled?: boolean; after_minutes?: number };
+    gates?: { extra?: string[] };
     host?: { max_parallel?: number };
     media_days?: number;
     fleet?: { host_priority?: Record<string, number>; host_tags?: Record<string, string[]> };
@@ -490,7 +513,10 @@ export function settingsShown(v: SettingsView): SettingsView {
       ...(a.use ? { use: { claude: { ...a.use.claude, ...current.clis?.members?.[a.id]?.claude }, codex: { ...a.use.codex, ...current.clis?.members?.[a.id]?.codex } } } : {}) })),
     ...(e.use ? { use: { claude: { ...e.use.claude, ...current.clis?.claude }, codex: { ...e.use.codex, ...current.clis?.codex } } } : {}),
     ...(e.assistant ? { assistant: { ...e.assistant, ...current.assistant } } : {}),
-    routines: e.routines.map((r) => ({ ...r, ...current.routines?.[r.name] })),
+    routines: routinesShown(e.routines, current.routines),
+    ...(e.language ? { language: current.owner?.language ?? e.language } : {}),
+    ...(e.work ? { work: { timeout_minutes: current.clis?.timeout_minutes ?? e.work.timeout_minutes, work_dirs: current.resources?.work_dirs ?? e.work.work_dirs, judge: current.judge?.enabled ?? e.work.judge,
+      idle: { ...e.work.idle, ...current.idle }, blocked: current.gates?.extra ?? e.work.blocked } } : {}),
     max_parallel: current.host?.max_parallel ?? e.max_parallel,
     media_days: current.media_days ?? e.media_days,
     // the cloud answers a save with the saved `current` but the previous `effective` until the primary pushes again
@@ -562,7 +588,8 @@ export const patches = {
   runWith: (who: string, cli: string, change: RunWith) =>
     who === ASSISTANT ? { assistant: change } : who === EVERYONE ? { clis: { [cli]: change } } : { clis: { members: { [who]: { [cli]: change } } } },
   autonomy: (agent: string, level: string) => ({ autonomy: { agents: { [agent]: level } } }),
-  routine: (name: string, change: { enabled?: boolean; every?: string }) => ({ routines: { [name]: change } }),
+  routine: (name: string, change: Partial<Routine> & { deleted?: boolean }) => ({ routines: { [name]: change } }),
+  language: (language: "en" | "zh") => ({ owner: { language } }),
   maxParallel: (n: number) => ({ host: { max_parallel: n } }),
   mediaDays: (days: number) => ({ media_days: days }),
   hostPriority: (host: string, priority: number) => ({ fleet: { host_priority: { [host]: priority } } }),
