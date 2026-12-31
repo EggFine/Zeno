@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { agentMergeRepos, mergePrompt, mergeRefusals, parsePrRef, pushCmd, repoFromRemote, type PrState, type WorkflowRun } from "../src/merge";
 
-const cfg = { gates: { agent_merge: ["huacnlee/omamail", "Huacnlee/Noop"] } };
+const cfg = { gates: { agent_merge: ["huacnlee/omamail", "eggfine/Zeno"] } };
 const green: PrState = {
   state: "OPEN", isDraft: false, mergeable: "MERGEABLE", reviewDecision: null, headRefOid: "abc123def",
   statusCheckRollup: [
@@ -14,7 +14,7 @@ const green: PrState = {
 describe("parsePrRef", () => {
   test("url, short form and number with repo", () => {
     expect(parsePrRef("https://github.com/huacnlee/omamail/pull/601")).toEqual({ repo: "huacnlee/omamail", number: 601 });
-    expect(parsePrRef("huacnlee/noop#525")).toEqual({ repo: "huacnlee/noop", number: 525 });
+    expect(parsePrRef("EggFine/Zeno#525")).toEqual({ repo: "eggfine/zeno", number: 525 });
     expect(parsePrRef("12", "longbridge/nsh")).toEqual({ repo: "longbridge/nsh", number: 12 });
     expect(parsePrRef("12")).toBeNull();
   });
@@ -23,7 +23,7 @@ describe("parsePrRef", () => {
 describe("mergeRefusals", () => {
   test("listed repo with green CI is allowed, case-insensitively", () => {
     expect(mergeRefusals(cfg, "huacnlee/omamail", green)).toEqual([]);
-    expect(mergeRefusals(cfg, "huacnlee/noop", green)).toEqual([]);
+    expect(mergeRefusals(cfg, "EggFine/Zeno", green)).toEqual([]);
   });
   test("unlisted repos stay with the owner", () => {
     expect(mergeRefusals(cfg, "longbridge/nsh", green)[0]).toContain("not in [gates] agent_merge");
@@ -93,16 +93,16 @@ describe("mergeRefusals", () => {
 
 test("prompt names the repos only when some are listed", () => {
   expect(mergePrompt({})).toBe("");
-  expect(mergePrompt(cfg)).toContain("noop pr merge");
-  expect(mergePrompt(cfg)).toContain("huacnlee/noop");
+  expect(mergePrompt(cfg)).toContain("zeno pr merge");
+  expect(mergePrompt(cfg)).toContain("eggfine/zeno");
 });
 
 describe("direct_push", () => {
-  const docs = { gates: { agent_merge: ["huacnlee/noop"], direct_push: ["Longbridge/nsh-docs"] } };
+  const docs = { gates: { agent_merge: ["EggFine/Zeno"], direct_push: ["Longbridge/nsh-docs"] } };
   test("direct_push repos merge without CI, others still need it", () => {
-    expect(agentMergeRepos(docs)).toEqual(["huacnlee/noop", "longbridge/nsh-docs"]);
+    expect(agentMergeRepos(docs)).toEqual(["eggfine/zeno", "longbridge/nsh-docs"]);
     expect(mergeRefusals(docs, "longbridge/nsh-docs", { ...green, statusCheckRollup: [] })).toEqual([]);
-    expect(mergeRefusals(docs, "huacnlee/noop", { ...green, statusCheckRollup: [] })[0]).toContain("no CI checks");
+    expect(mergeRefusals(docs, "EggFine/Zeno", { ...green, statusCheckRollup: [] })[0]).toContain("no CI checks");
     expect(mergeRefusals(docs, "longbridge/nsh-docs", { ...green, statusCheckRollup: [], mergeable: "CONFLICTING" })).toEqual(["PR has merge conflicts"]);
   });
   test("repoFromRemote reads https and ssh urls", () => {
@@ -112,8 +112,8 @@ describe("direct_push", () => {
     expect(repoFromRemote("https://example.com/x/y")).toBeNull();
     expect(repoFromRemote("https://evil.example/github.com/longbridge/nsh-docs")).toBeNull();
   });
-  test("noop push refuses repos outside direct_push", async () => {
-    const dir = `${require("os").tmpdir()}/noop-push-${process.pid}`;
+  test("zeno push refuses repos outside direct_push", async () => {
+    const dir = `${require("os").tmpdir()}/zeno-push-${process.pid}`;
     Bun.spawnSync(["git", "init", "-q", dir]);
     Bun.spawnSync(["git", "-C", dir, "remote", "add", "origin", "https://github.com/longbridge/nsh.git"]);
     await expect(pushCmd(docs, dir, { dryRun: true })).rejects.toThrow("not in [gates] direct_push");
@@ -123,8 +123,8 @@ describe("direct_push", () => {
     await expect(pushCmd(docs, dir, { dryRun: true })).rejects.toThrow("not in [gates] direct_push");
     require("fs").rmSync(dir, { recursive: true, force: true });
   });
-  test("prompt explains noop push for direct_push repos", () => {
-    expect(mergePrompt(docs)).toContain("noop push");
+  test("prompt explains zeno push for direct_push repos", () => {
+    expect(mergePrompt(docs)).toContain("zeno push");
     expect(mergePrompt({ gates: { direct_push: ["longbridge/nsh-docs"] } })).toContain("longbridge/nsh-docs");
   });
 });

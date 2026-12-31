@@ -142,27 +142,27 @@ test("a merge card is withdrawn once every PR it names was merged or closed afte
   expect(isOpen(slack)).toBe(true);
 });
 
-test("noop withdraw: an agent can take a card back, tells the chat, and cannot use `noop decide`", () => {
-  const home = mkdtempSync(join(tmpdir(), "noop-withdraw-"));
+test("zeno withdraw: an agent can take a card back, tells the chat, and cannot use `zeno decide`", () => {
+  const home = mkdtempSync(join(tmpdir(), "zeno-withdraw-"));
   try {
     const data = join(home, "data");
     for (const d of [...dirs, "journal"]) mkdirSync(join(data, d), { recursive: true });
     const file = (p: string) => join(data, p);
     writeDoc(file("decisions/open/D-0007.md"), { id: "D-0007", task: "T-0900", agent: "lead", question: "Merge #12?", options: "A: merge | B: wait" }, "ctx\n");
     writeDoc(file("tasks/blocked/T-0900.md"), { id: "T-0900", agent: "lead", decision: "D-0007" }, "body");
-    const noop = (...a: string[]) => {
+    const zeno = (...a: string[]) => {
       const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../src/cli.ts"), ...a], { stdout: "pipe", stderr: "pipe",
-        env: { ...process.env, NOOP_HOME: home, HUB_DATA: data, HUB_SYNC: "local", HUB_NO_MEDIC: "1", NOOP_AGENT: "reviewer" } });
+        env: { ...process.env, ZENO_HOME: home, HUB_DATA: data, HUB_SYNC: "local", HUB_NO_MEDIC: "1", ZENO_AGENT: "reviewer" } });
       return { code: r.exitCode, err: r.stderr.toString() };
     };
-    expect(noop("decide", "D-0007", "A")).toMatchObject({ code: 1, err: expect.stringContaining("only the owner answers a card") });
+    expect(zeno("decide", "D-0007", "A")).toMatchObject({ code: 1, err: expect.stringContaining("only the owner answers a card") });
     expect(existsSync(file("decisions/open/D-0007.md"))).toBe(true);
-    expect(noop("withdraw", "D-0007").code).toBe(2);
-    expect(noop("withdraw", "D-0007", "#12", "was closed")).toMatchObject({ code: 0 });
+    expect(zeno("withdraw", "D-0007").code).toBe(2);
+    expect(zeno("withdraw", "D-0007", "#12", "was closed")).toMatchObject({ code: 0 });
     expect(readDoc(file("decisions/closed/D-0007.md")).meta).toMatchObject({ withdrawn: "yes", withdrawn_by: "reviewer", answered_by: "system" });
     expect(existsSync(file("tasks/inbox/T-0900.md"))).toBe(true);
     const feed = readdirSync(join(home, "feed")).map((f) => readFileSync(join(home, "feed", f), "utf8")).join("");
     expect(JSON.parse(feed.trim())).toMatchObject({ kind: "system", ref: "D-0007", withdrawn: "#12 was closed" });
-    expect(noop("withdraw", "D-0007", "again")).toMatchObject({ code: 1, err: expect.stringContaining("already withdrawn") });
+    expect(zeno("withdraw", "D-0007", "again")).toMatchObject({ code: 1, err: expect.stringContaining("already withdrawn") });
   } finally { rmSync(home, { recursive: true, force: true }); }
 });

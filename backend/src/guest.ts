@@ -1,17 +1,17 @@
 // Guest worker client: a low-trust machine (a shared Windows test box, a public device) that runs one task at a time.
 // It stores only its own guest token (no HUB_TOKEN, no DATA mirror, no memory, no GitHub credentials of ours) in
-// NOOP_GUEST_HOME (default ~/.noop-guest). Each OS account / person on a shared machine uses its own home, so several
+// ZENO_GUEST_HOME (default ~/.zeno-guest). Each OS account / person on a shared machine uses its own home, so several
 // people's guests on one device never see each other. Tasks run in a fresh scratch folder with this machine's own
 // claude/codex login; the answer (text + `git diff`) goes back as an untrusted result the primary reviews.
-//   noop guest join <url> <code>   ·   noop guest run [--cli claude|codex] [--once]   ·   noop guest install | uninstall
-// Primary (machine key): noop guest invite <label> · noop guest list · noop guest assign <G-id> <T-id> [title] [-b body] [--repo url] · noop guest results · noop guest revoke <G-id>
+//   zeno guest join <url> <code>   ·   zeno guest run [--cli claude|codex] [--once]   ·   zeno guest install | uninstall
+// Primary (machine key): zeno guest invite <label> · zeno guest list · zeno guest assign <G-id> <T-id> [title] [-b body] [--repo url] · zeno guest results · zeno guest revoke <G-id>
 import { $ } from "bun";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { GUEST_IDLE_MS } from "../cloud/src/budget";
 
-const HOME = () => process.env.NOOP_GUEST_HOME || join(homedir(), ".noop-guest");
+const HOME = () => process.env.ZENO_GUEST_HOME || join(homedir(), ".zeno-guest");
 type GuestCfg = { url: string; id: string; token: string };
 
 export function readGuestCfg(): GuestCfg | null {
@@ -43,11 +43,11 @@ class Revoked extends Error {}
 
 async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
   const r = await call(c, "/api/guest/next"); // also the heartbeat: the Worker refreshes last_seen on every guest request
-  if (r?.status === 401) throw new Revoked("this guest was revoked or its token is invalid: run `noop guest join` again");
+  if (r?.status === 401) throw new Revoked("this guest was revoked or its token is invalid: run `zeno guest join` again");
   const t = r?.ok ? ((await r.json()) as any).task : null;
   if (!t) return false;
   console.log(`▶ ${t.id} ${t.title}`);
-  const dir = mkdtempSync(join(tmpdir(), "noop-guest-"));
+  const dir = mkdtempSync(join(tmpdir(), "zeno-guest-"));
   let ok = false, text = "", patch = "";
   try {
     let cwd = dir;
@@ -76,24 +76,24 @@ export const safe = (s: unknown) => String(s ?? "").replace(/[\u0000-\u0008\u000
 
 async function admin(cfg: any, path: string, init: RequestInit = {}) {
   const url = String(cfg.cloud?.url ?? "").replace(/\/$/, "");
-  if (!url || !cfg.server?.token) throw new Error("this machine isn't connected to a Noop cloud");
+  if (!url || !cfg.server?.token) throw new Error("this machine isn't connected to a Zeno cloud");
   const r = await fetch(url + path, { ...init, headers: { Authorization: `Bearer ${cfg.server.token}`, "Content-Type": "application/json" } });
   const b = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(`${path}: ${r.status} ${(b as any).error ?? ""}`);
   return b as any;
 }
 
-const SITE = "https://huacnlee.github.io/noop";
+const SITE = "https://zeno.eggfine.com";
 
-/** What `noop guest invite` prints: one line per OS that installs Noop and joins as this guest, no login. */
+/** What `zeno guest invite` prints: one line per OS that installs Zeno and joins as this guest, no login. */
 export function guestInvite(url: string, code: string): string {
   return [
     "", "  on the guest machine, in the account that runs it (valid 10 minutes, once):", "",
     "  Windows (PowerShell):",
-    `  $env:NOOP_GUEST = "${url} ${code}"; irm ${SITE}/install.ps1 | iex`, "",
+    `  $env:ZENO_GUEST = "${url} ${code}"; irm ${SITE}/install.ps1 | iex`, "",
     "  macOS / Linux:",
     `  curl -fsSL ${SITE}/install.sh | bash -s -- --guest ${url} ${code}`, "",
-    `  already has Noop:  noop guest join ${url} ${code}`, "",
+    `  already has Zeno:  zeno guest join ${url} ${code}`, "",
   ].join("\n");
 }
 
@@ -105,7 +105,7 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
       const url = a[0];
       // the code is read from stdin when omitted, so it never shows up in `ps` or shell history for other accounts
       const code = a[1] ?? (process.stdin.isTTY ? prompt("join code:") : (await Bun.stdin.text()).trim());
-      if (!url || !code) { process.exitCode = 1; return void console.log("usage: noop guest join <url> [code]   (code from stdin when omitted)"); }
+      if (!url || !code) { process.exitCode = 1; return void console.log("usage: zeno guest join <url> [code]   (code from stdin when omitted)"); }
       const base = url.replace(/\/$/, "");
       const r = await fetch(`${base}/api/guest/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
       const b = (await r.json().catch(() => ({}))) as any;
@@ -114,11 +114,11 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
       const f = join(HOME(), "guest.json");
       writeFileSync(f, JSON.stringify({ url: base, id: b.id, token: b.token }, null, 2));
       try { chmodSync(f, 0o600); } catch { /* Windows */ }
-      return void console.log(`joined as guest ${b.id}; run \`noop guest run\` to start taking tasks`);
+      return void console.log(`joined as guest ${b.id}; run \`zeno guest run\` to start taking tasks`);
     }
     case "run": {
       const c = readGuestCfg();
-      if (!c) return void console.log("not joined: noop guest join <url> <code>");
+      if (!c) return void console.log("not joined: zeno guest join <url> <code>");
       const cli = flag("--cli") ?? defaultCli(), once = a.includes("--once");
       console.log(`guest ${c.id} on ${c.url}, running tasks with ${cli}`);
       for (;;) {
@@ -139,7 +139,7 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
     case "uninstall": return uninstallGuestService();
     case "invite": {
       const label = a.join(" ").trim();
-      if (!label) return void console.log("usage: noop guest invite <label>");
+      if (!label) return void console.log("usage: zeno guest invite <label>");
       const cfg = loadCfg(), { code } = await admin(cfg, "/api/guests/code", { method: "POST", body: JSON.stringify({ label }) });
       return void console.log(guestInvite(String(cfg.cloud.url).replace(/\/$/, ""), code));
     }
@@ -151,7 +151,7 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
     case "assign": {
       const body = flag("-b") ?? "", repo = flag("--repo");
       const [guest, id, ...title] = a;
-      if (!guest || !id) return void console.log("usage: noop guest assign <G-id> <T-id> [title] [-b body] [--repo url]");
+      if (!guest || !id) return void console.log("usage: zeno guest assign <G-id> <T-id> [title] [-b body] [--repo url]");
       await admin(loadCfg(), "/api/guests/assign", { method: "POST", body: JSON.stringify({ guest, task: { id, title: title.join(" ") || id, body, ...(repo ? { repo } : {}) } }) });
       return void console.log(`queued ${id} for ${guest}`);
     }
@@ -162,11 +162,11 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
       return;
     }
     case "revoke": {
-      if (!a[0]) return void console.log("usage: noop guest revoke <G-id>");
+      if (!a[0]) return void console.log("usage: zeno guest revoke <G-id>");
       await admin(loadCfg(), "/api/guests/revoke", { method: "POST", body: JSON.stringify({ id: a[0] }) });
       return void console.log(`revoked ${a[0]}`);
     }
-    default: console.log("usage: noop guest join|run|install|uninstall|invite|list|assign|results|revoke");
+    default: console.log("usage: zeno guest join|run|install|uninstall|invite|list|assign|results|revoke");
   }
 }
 
@@ -175,11 +175,11 @@ function defaultCli() { return Bun.which("claude") || !Bun.which("codex") ? "cla
 
 // ------------------------------------------------------------------ guest service
 // Per OS account, like the guest home: each person's guest starts at their own login and never needs admin rights.
-const GUEST_LABEL = "dev.noop.guest";
+const GUEST_LABEL = "com.eggfine.zeno.guest";
 
-/** Run `noop guest run` in the background from now on and at every login of this account. */
+/** Run `zeno guest run` in the background from now on and at every login of this account. */
 export async function installGuestService(cliFlag?: string) {
-  if (!readGuestCfg()) { process.exitCode = 1; return void console.log("not joined: noop guest join <url> <code>"); }
+  if (!readGuestCfg()) { process.exitCode = 1; return void console.log("not joined: zeno guest join <url> <code>"); }
   const cli = cliFlag ?? defaultCli();
   if (!Bun.which(cli)) console.log(`! ${cli} is not installed: install it and log in, or the guest cannot run tasks`);
   const bun = process.execPath, entry = join(import.meta.dir, "cli.ts"), home = HOME(), log = join(home, "guest.log");
@@ -187,14 +187,14 @@ export async function installGuestService(cliFlag?: string) {
   const path = [join(homedir(), ".bun/bin"), join(homedir(), ".local/bin"), "/opt/homebrew/bin", "/usr/local/bin", "/usr/bin", "/bin"].join(":");
   mkdirSync(home, { recursive: true });
   if (process.platform === "linux") {
-    const unit = join(homedir(), ".config/systemd/user/noop-guest.service");
+    const unit = join(homedir(), ".config/systemd/user/zeno-guest.service");
     mkdirSync(join(unit, ".."), { recursive: true });
     // on-failure: a revoked guest exits 0 and stays stopped instead of asking the Worker again every few seconds
-    writeFileSync(unit, `[Unit]\nDescription=Noop guest worker\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=${args.join(" ")}\nRestart=on-failure\nRestartSec=60\nEnvironment=PATH=${path}\nEnvironment=NOOP_GUEST_HOME=${home}\nNice=5\n\n[Install]\nWantedBy=default.target\n`);
+    writeFileSync(unit, `[Unit]\nDescription=Zeno guest worker\nAfter=network-online.target\nWants=network-online.target\n\n[Service]\nExecStart=${args.join(" ")}\nRestart=on-failure\nRestartSec=60\nEnvironment=PATH=${path}\nEnvironment=ZENO_GUEST_HOME=${home}\nNice=5\n\n[Install]\nWantedBy=default.target\n`);
     await $`systemctl --user daemon-reload`.nothrow();
-    await $`systemctl --user enable --now noop-guest.service`.nothrow();
-    await $`systemctl --user restart noop-guest.service`.nothrow();
-    console.log(`✔ guest service installed: ${unit}\n  logs: journalctl --user -u noop-guest -f`);
+    await $`systemctl --user enable --now zeno-guest.service`.nothrow();
+    await $`systemctl --user restart zeno-guest.service`.nothrow();
+    console.log(`✔ guest service installed: ${unit}\n  logs: journalctl --user -u zeno-guest -f`);
   } else if (process.platform === "darwin") {
     const plist = join(homedir(), `Library/LaunchAgents/${GUEST_LABEL}.plist`);
     const x = (v: string) => v.replace(/&/g, "&amp;").replace(/</g, "&lt;");
@@ -203,7 +203,7 @@ export async function installGuestService(cliFlag?: string) {
 <plist version="1.0"><dict>
   <key>Label</key><string>${GUEST_LABEL}</string>
   <key>ProgramArguments</key><array>${args.map((v) => `<string>${x(v)}</string>`).join("")}</array>
-  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${path}</string><key>NOOP_GUEST_HOME</key><string>${x(home)}</string></dict>
+  <key>EnvironmentVariables</key><dict><key>PATH</key><string>${path}</string><key>ZENO_GUEST_HOME</key><string>${x(home)}</string></dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>ThrottleInterval</key><integer>60</integer>
@@ -220,8 +220,8 @@ export async function installGuestService(cliFlag?: string) {
     const vbs = join(home, "guest.vbs"), vb = (v: string) => `"${v.replace(/"/g, '""')}"`;
     // cmd /c strips one outer pair of quotes, so the whole command line gets its own pair
     const cmd = `cmd /c ""${bun}" "${entry}" guest run --cli ${cli} >> "${log}" 2>&1"`;
-    writeFileSync(vbs, `Set sh = CreateObject("WScript.Shell")\r\nsh.Environment("Process")("NOOP_GUEST_HOME") = ${vb(home)}\r\nsh.Run ${vb(cmd)}, 0, False\r\n`);
-    await $`reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v NoopGuest /t REG_SZ /d ${`wscript.exe "${vbs}"`} /f`.quiet().nothrow();
+    writeFileSync(vbs, `Set sh = CreateObject("WScript.Shell")\r\nsh.Environment("Process")("ZENO_GUEST_HOME") = ${vb(home)}\r\nsh.Run ${vb(cmd)}, 0, False\r\n`);
+    await $`reg add HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ZenoGuest /t REG_SZ /d ${`wscript.exe "${vbs}"`} /f`.quiet().nothrow();
     await stopWindowsGuest();
     await $`wscript.exe ${vbs}`.nothrow();
     console.log(`✔ guest service installed: starts at every login of ${userInfo().username}\n  logs: ${log}`);
@@ -230,14 +230,14 @@ export async function installGuestService(cliFlag?: string) {
 
 export async function uninstallGuestService() {
   if (process.platform === "linux") {
-    await $`systemctl --user disable --now noop-guest.service`.nothrow();
-    rmSync(join(homedir(), ".config/systemd/user/noop-guest.service"), { force: true });
+    await $`systemctl --user disable --now zeno-guest.service`.nothrow();
+    rmSync(join(homedir(), ".config/systemd/user/zeno-guest.service"), { force: true });
   } else if (process.platform === "darwin") {
     const plist = join(homedir(), `Library/LaunchAgents/${GUEST_LABEL}.plist`);
     await $`launchctl bootout gui/${process.getuid!()} ${plist}`.quiet().nothrow();
     rmSync(plist, { force: true });
   } else if (process.platform === "win32") {
-    await $`reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v NoopGuest /f`.quiet().nothrow();
+    await $`reg delete HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ZenoGuest /f`.quiet().nothrow();
     await stopWindowsGuest();
   }
   console.log("✔ guest service removed");

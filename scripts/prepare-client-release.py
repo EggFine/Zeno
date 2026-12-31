@@ -16,12 +16,10 @@ if not re.fullmatch(r'\d+\.\d+\.\d+', args.version) or args.build < 3:
     parser.error('use a stable semantic version and a build greater than the existing Store build 2')
 path = args.config
 config = json.loads(path.read_text())
-config.update(id='dev.noop.app', version=args.version, build=args.build)
-config['updater'].pop('github', None)
-config['updater']['url'] = 'https://noop.allsum.io/api/updates/direct/latest.json'
+config.update(id='com.eggfine.zeno', version=args.version, build=args.build)
 if args.channel == 'store':
-    config['id'] = 'dev.huacnlee.noop'
-    config['updater']['url'] = 'https://github.com/huacnlee/noop/releases/latest/download/store-latest.json'
+    # A store updates its own apps. The GitHub releases nsh.json names carry the direct channel only.
+    config.pop('updater', None)
     # The Mac App Store takes only sandboxed apps; the direct download stays unsandboxed.
     config.setdefault('macos', {})['entitlements'] = {
         **config['macos'].get('entitlements', {}),

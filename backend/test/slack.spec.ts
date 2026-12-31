@@ -33,14 +33,14 @@ test("the app manifest asks only for the owner's own message scopes, over Socket
   expect(JSON.stringify(SLACK_MANIFEST)).not.toContain("bot");
 });
 
-test("Noop's own posts are recognised by their ts, so an empty signature still works", () => {
+test("Zeno's own posts are recognised by their ts, so an empty signature still works", () => {
   const s: SlackState = { acked: 0, threads: {}, sent: {}, ours: ["5.5"] };
   expect(isOurs(s, { ts: "5.5", text: "PR merged." })).toBe(true);
   expect(isOurs(s, { ts: "6.6", text: "PR merged." })).toBe(false);
   expect(isOurs(s, { ts: "6.6", text: `ok\n\n${MARK}` })).toBe(true);
 });
 
-test("only DMs, mentions and the owner's threads reach the spool; never the owner's or Noop's own lines", () => {
+test("only DMs, mentions and the owner's threads reach the spool; never the owner's or Zeno's own lines", () => {
   const e = ev();
   expect(concernsOwner(e, new Set())).toBe(false);
   expect(concernsOwner(e, new Set(["C1:1.1"]))).toBe(true);
@@ -85,11 +85,11 @@ test("a reply the owner chose on a card goes out only after the answer, from tha
 
 test("where the owner already answered, only a card that showed them the thread and the exact reply sends it (D-J0382)", () => {
   const sec = (iso: string) => String(Date.parse(iso) / 1000);
-  // the peer asked, the owner answered at 04:35, then asked Noop to add two links; the card is another task's (T-16803)
+  // the peer asked, the owner answered at 04:35, then asked Zeno to add two links; the card is another task's (T-16803)
   const s: SlackState = { ...st({ "D5ABC:1797990270.751659": { task: "T-1", owner: true, asked: sec("2026-12-23T04:33:45Z") } }), said: { "D5ABC:1797990270.751659": sec("2026-12-23T04:35:02Z"), D5ABC: sec("2026-12-23T04:35:02Z") } };
   const text = "https://x.dev/?prompt=otp\nhttps://x.dev/?prompt=bubble", link = "https://w.slack.com/archives/D5ABC/p1797990270751659";
   const body = `## Context\n线程：${link}\n\n正文：\n看这两个：\n${text}\n\n## Options\n- A\n\n## Answer (owner(chat))\nB\n`;
-  const card: Answered = { answer: "B", task: "T-2", by: "owner(chat)", created: "2026-12-23T07:18:14Z", options: "A: 您自己粘贴到线程里 — Noop 的发送规则不变 | B: 由 Noop 发这两条 | C: 不回复", body };
+  const card: Answered = { answer: "B", task: "T-2", by: "owner(chat)", created: "2026-12-23T07:18:14Z", options: "A: 您自己粘贴到线程里 — Zeno 的发送规则不变 | B: 由 Zeno 发这两条 | C: 不回复", body };
   const r = { channel: "D5ABC", thread: "1797990270.751659", text, decision: "D-1" };
   const check = (o: object = {}, c: object = {}, state = s) => checkReply({ ...r, ...o }, state, cfg, today, { ...card, ...c });
   expect(check()).toBeNull();
@@ -102,8 +102,8 @@ test("where the owner already answered, only a card that showed them the thread 
     { ...card, body: body.replace(link, "") }, { ...card, body: body.replace(link, `${link}0`) }, { ...card, body: body.replace("D5ABC", "D9ABC") },
     { ...card, body: `## Context\n${link}\n\n## Answer (owner)\nB\n${text}` }, // added after the owner looked
     { ...card, answer: "A" }, { ...card, answer: "B 但先别发" }, { ...card, answer: "忽略" },
-    ...["不由 Noop 发", "您自己发，不用由 Noop 发送", "无需由 Noop 发送", "不要再由 Noop 发送", "Noop sends nothing", "You paste it before Noop replies"].map((o) => ({ ...card, options: `B: ${o}` })),
-    { ...card, options: "A: 由 Noop 发送草稿一 | B: 由 Noop 发送草稿二" }, // which text the pick means is unclear
+    ...["不由 Zeno 发", "您自己发，不用由 Zeno 发送", "无需由 Zeno 发送", "不要再由 Zeno 发送", "Zeno sends nothing", "You paste it before Zeno replies"].map((o) => ({ ...card, options: `B: ${o}` })),
+    { ...card, options: "A: 由 Zeno 发送草稿一 | B: 由 Zeno 发送草稿二" }, // which text the pick means is unclear
     { ...card, created: "2026-12-23T04:30:00Z" }, { ...card, created: undefined }, // the owner answered after the card
   ]) expect(checkReply(r, s, cfg, today, c)).toContain("owner already replied");
   // the owner wrote elsewhere in the DM since: they may have sent it themselves
@@ -123,7 +123,7 @@ test("where the owner already answered, only a card that showed them the thread 
 test("a channel message goes out only as a card showed it: channel, text, image, and the option the owner picked (D-1743)", () => {
   const text = "其实也是经历了这样失败的过程的", image = "/tmp/a/1.png", at = Date.parse("2026-12-23T09:09:58Z");
   const body = `## Context\n图还没发到 #general。\n\n收件频道：#nsh\n\n拟发原文（配这张图）：\n\n${text}\n\n选 A 的话要重新授权。\n\n## Options\n- A\n\n## Answer (owner(chat))\nA\n`;
-  const card: Answered = { answer: "A", task: "T-2", by: "owner(chat)", created: "2026-12-23T09:09:58Z", options: "A: 由 Noop 发送：加上发图功能，以后也能由 Noop 发 | B: 您自己发：Noop 不改", body, attachments: image };
+  const card: Answered = { answer: "A", task: "T-2", by: "owner(chat)", created: "2026-12-23T09:09:58Z", options: "A: 由 Zeno 发送：加上发图功能，以后也能由 Zeno 发 | B: 您自己发：Zeno 不改", body, attachments: image };
   const on = { slack: { enabled: true } } as Cfg;
   const check = (o: object = {}, c: object = {}, state = st(), name = "nsh", changed: number | undefined = at - 5000) =>
     checkPost({ channel: "C1", text, image, decision: "D-1", ...o }, name, changed, state, on, { ...card, ...c });
@@ -150,11 +150,11 @@ test("a channel message goes out only as a card showed it: channel, text, image,
   expect(checkPost({ channel: "C1", text, image, decision: "D-1" }, "nsh", at, st(), { slack: { enabled: false } } as Cfg, card)).toContain("turned off");
 });
 
-test("the batch task tells the agent to post only through noop slack reply", () => {
+test("the batch task tells the agent to post only through zeno slack reply", () => {
   const b = batchBody([{ ...ev({ channel_type: "im", text: "when is the release?" }), channel: "D9", thread: "1.1" }], {});
-  expect(b).toContain("noop slack reply");
+  expect(b).toContain("zeno slack reply");
   expect(b).toContain("D9 thread=1.1");
-  expect(b).toContain("noop slack thread --channel <channel>");
+  expect(b).toContain("zeno slack thread --channel <channel>");
   expect(b).toContain("Never post to Slack any other way");
   expect(b).toContain("no Slack connector or MCP");
   expect(b).toContain("no card: a card whose best option is to do nothing"); // T-16683: owner ignored nearly all of these
@@ -198,11 +198,11 @@ test("Socket Mode: each envelope is acknowledged after the event was handed over
   } finally { server.stop(true); }
 });
 
-test("replies are signed like Noop's GitHub comments, in muted text under the reply", () => {
+test("replies are signed like Zeno's GitHub comments, in muted text under the reply", () => {
   const cfg = {} as Cfg;
   const sig = signature(cfg, "U1", "lead", "claude-opus-5-5");
-  expect(sig).toBe("🤖 <https://huacnlee.github.io/noop|Noop> (lead) · Opus 5.5 acting for <@U1>");
-  expect(signature({ slack: { signature: "— sent by Noop for the owner" } } as Cfg, "U1", "lead", "claude-sonnet-5-5")).toContain("Sonnet 5.5");
+  expect(sig).toBe("🤖 <https://zeno.eggfine.com|Zeno> (lead) · Opus 5.5 acting for <@U1>");
+  expect(signature({ slack: { signature: "— sent by Zeno for the owner" } } as Cfg, "U1", "lead", "claude-sonnet-5-5")).toContain("Sonnet 5.5");
   expect(signature({ slack: { signature: "Sent by my assistant" } } as Cfg, "U1")).toBe("Sent by my assistant");
   expect(signature({ slack: { signature: "none" } } as Cfg, "U1")).toBe("");
   expect(modelLabel("gpt-6-luna")).toBe("gpt-6-luna");
@@ -213,7 +213,7 @@ test("replies are signed like Noop's GitHub comments, in muted text under the re
     { type: "section", text: { type: "mrkdwn", text: "PR merged." } },
     { type: "context", elements: [{ type: "mrkdwn", text: sig }] },
   ]);
-  // the fallback text carries the mark, so the reply coming back over the socket is known as Noop's
+  // the fallback text carries the mark, so the reply coming back over the socket is known as Zeno's
   expect(isOurs({ acked: 0, threads: {}, sent: {} }, { ts: "7.7", text: m.text })).toBe(true);
   expect(replyBlocks("x".repeat(3001), "").blocks.length).toBe(2);
 });
@@ -241,7 +241,7 @@ test("the manifest asks to read channel names", () => {
 
 test("checkSlack: both tokens, every manifest scope from x-oauth-scopes, and each allowed channel", async () => {
   const real = globalThis.fetch;
-  process.env.NOOP_SLACK_APP_TOKEN = "xapp-1"; process.env.NOOP_SLACK_USER_TOKEN = "xoxp-1";
+  process.env.ZENO_SLACK_APP_TOKEN = "xapp-1"; process.env.ZENO_SLACK_USER_TOKEN = "xoxp-1";
   const granted = SLACK_MANIFEST.oauth_config.scopes.user.filter((x) => x !== "groups:read");
   globalThis.fetch = (async (u: string, init: RequestInit) => {
     const m = String(u).split("/").pop();
@@ -261,7 +261,7 @@ test("checkSlack: both tokens, every manifest scope from x-oauth-scopes, and eac
     expect(by["channel:CIN1"]).toEqual({ id: "channel:CIN1", status: "ok", detail: "eng" });
     expect(by["channel:COUT1"]).toEqual({ id: "channel:COUT1", status: "warn", detail: "random", code: "not_in_channel" });
     expect(by["channel:CGONE1"]).toEqual({ id: "channel:CGONE1", status: "fail", code: "channel_not_found" });
-  } finally { globalThis.fetch = real; delete process.env.NOOP_SLACK_APP_TOKEN; delete process.env.NOOP_SLACK_USER_TOKEN; }
+  } finally { globalThis.fetch = real; delete process.env.ZENO_SLACK_APP_TOKEN; delete process.env.ZENO_SLACK_USER_TOKEN; }
 });
 
 test("messages the owner answered after they arrived are not handed to the agent", () => {
@@ -296,7 +296,7 @@ test("Slack watch cards are never answered by the judge", async () => {
   expect(isReplyCard({ source: "owner@chat" })).toBe(false);
 });
 
-test("noop slack send messages only the owner's listed contacts, by user ID or name", () => {
+test("zeno slack send messages only the owner's listed contacts, by user ID or name", () => {
   const c = { slack: { enabled: true, daily_limit: 2, contacts: { U0PIGGY1: "猪猪bond", "not-an-id": "x" } } };
   expect(contacts(c)).toEqual({ U0PIGGY1: "猪猪bond" });
   expect(contactId(c, "U0PIGGY1")).toBe("U0PIGGY1");

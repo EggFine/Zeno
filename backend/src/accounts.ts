@@ -1,7 +1,7 @@
 // Multi-account rotation for Claude Code / Codex + remote-assisted login via Slack/Discord.
 // Accounts are per machine (credentials never enter the shared data repo):
-//   ~/.noop/accounts/<cli>-<name>/   → CLAUDE_CONFIG_DIR or CODEX_HOME for that account
-//   ~/.noop/accounts/state.json      → cooldowns, auth status, pending logins
+//   ~/.zeno/accounts/<cli>-<name>/   → CLAUDE_CONFIG_DIR or CODEX_HOME for that account
+//   ~/.zeno/accounts/state.json      → cooldowns, auth status, pending logins
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -113,7 +113,7 @@ export function byPriority(list: Account[], cfg: Cfg): Account[] {
  *  CLAUDE_ACCOUNT_<NAME>_TOKEN (a `claude setup-token` subscription token), or
  *  CLAUDE_ACCOUNT_<NAME>_API_KEY with an optional CLAUDE_ACCOUNT_<NAME>_BASE_URL (an API key, at a gateway or not). */
 export const NAMED = /^CLAUDE_ACCOUNT_([A-Z0-9]+(?:_[A-Z0-9]+)*?)_(TOKEN|API_KEY|BASE_URL)(?:_([2-9]|[1-9]\d))?$/;
-/** A shared credential by name. One account holds one API key and one host. Noop 1.2.11 could store extra ones as
+/** A shared credential by name. One account holds one API key and one host. Zeno 1.2.11 could store extra ones as
  *  numbered siblings (NAME_2, NAME_3 …), and an account may still have only those (its first one deleted): the
  *  lowest-numbered one stands in until the owner saves the account again in Settings, which tidies them up. */
 export function sharedValue(shared: Record<string, string>, name: string): string {
@@ -137,8 +137,8 @@ export function namedAccounts(shared: Record<string, string> = cachedSecrets()):
 export function namedEnv(a: Account, shared: Record<string, string> = cachedSecrets()): Record<string, string> {
   const v = (k: string) => sharedValue(shared, `CLAUDE_ACCOUNT_${a.shared}_${k}`);
   return a.auth === "api"
-    ? { NOOP_CLAUDE_AUTH: "api", ANTHROPIC_API_KEY: v("API_KEY"), ANTHROPIC_BASE_URL: v("BASE_URL"), ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "" }
-    : { NOOP_CLAUDE_AUTH: "oauth", CLAUDE_CODE_OAUTH_TOKEN: v("TOKEN"), ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" };
+    ? { ZENO_CLAUDE_AUTH: "api", ANTHROPIC_API_KEY: v("API_KEY"), ANTHROPIC_BASE_URL: v("BASE_URL"), ANTHROPIC_AUTH_TOKEN: "", CLAUDE_CODE_OAUTH_TOKEN: "" }
+    : { ZENO_CLAUDE_AUTH: "oauth", CLAUDE_CODE_OAUTH_TOKEN: v("TOKEN"), ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" };
 }
 
 function baseAccounts(cfg: Cfg, cli: string): Account[] {
@@ -154,7 +154,7 @@ function baseAccounts(cfg: Cfg, cli: string): Account[] {
   return [primary];
 }
 
-/** Claude API credentials, in order: the team's shared keys set once in Noop's Settings → Keys (every machine), then
+/** Claude API credentials, in order: the team's shared keys set once in Zeno's Settings → Keys (every machine), then
  *  this machine's ~/.claude/settings.json, where underscore-prefixed entries are the owner's parked fallback.
  *  A shared key always comes with its own base URL (or none): a machine's gateway URL never pairs with a shared key. */
 export const CLAUDE_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
@@ -177,7 +177,7 @@ export function claudeOAuthToken(a: Account, shared: Record<string, string> = ca
 
 /** Override user-level API auth without rewriting settings or putting secrets in argv. */
 export function claudeAuthArgs(env: Record<string, string | undefined>): string[] {
-  return env.NOOP_CLAUDE_AUTH === "oauth" ? ["--settings", JSON.stringify({ apiKeyHelper: "", env: {
+  return env.ZENO_CLAUDE_AUTH === "oauth" ? ["--settings", JSON.stringify({ apiKeyHelper: "", env: {
     ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "",
   } })] : [];
 }
@@ -260,7 +260,7 @@ export function sharedKeyId(a: Account, shared: Record<string, string> = cachedS
 export function usable(a: Account): boolean {
   const all = load();
   const s = all.accounts[key(a)] ?? {};
-  // Before the first fetch every shared key looks removed: each restart (and each `noop` command) dropped the limits,
+  // Before the first fetch every shared key looks removed: each restart (and each `zeno` command) dropped the limits,
   // and the next batch of tasks spent three minutes per account finding out again (T-17686).
   if (secretsLoaded() && (s.needs_login || s.cooldown_until) && (s.key ?? "") !== sharedKeyId(a)) {
     // A subscription parked for login before the owner shared a setup-token in Settings → Keys stayed parked for good:
@@ -337,9 +337,9 @@ export async function onAccounts<T>(cfg: Cfg, cli: string, attempt: (a: Account)
 export function accountEnv(a: Account): Record<string, string> {
   if (a.shared) return namedEnv(a);
   const env: Record<string, string> = {};
-  if (a.auth === "oauth") Object.assign(env, { NOOP_CLAUDE_AUTH: "oauth", ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" });
-  if (a.auth === "api") Object.assign(env, claudeApiEnv(a.default ? undefined : a.dir), { NOOP_CLAUDE_AUTH: "api", CLAUDE_CODE_OAUTH_TOKEN: "" });
-  // setup-token is saved in Noop's account state, including the default account.
+  if (a.auth === "oauth") Object.assign(env, { ZENO_CLAUDE_AUTH: "oauth", ANTHROPIC_API_KEY: "", ANTHROPIC_AUTH_TOKEN: "", ANTHROPIC_BASE_URL: "" });
+  if (a.auth === "api") Object.assign(env, claudeApiEnv(a.default ? undefined : a.dir), { ZENO_CLAUDE_AUTH: "api", CLAUDE_CODE_OAUTH_TOKEN: "" });
+  // setup-token is saved in Zeno's account state, including the default account.
   if (a.cli === "claude" && a.auth !== "api") {
     const tok = claudeOAuthToken(a);
     if (tok) env.CLAUDE_CODE_OAUTH_TOKEN = tok;

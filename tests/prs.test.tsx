@@ -125,11 +125,11 @@ describe("Pull Requests workspace in the app", () => {
     expect(zoomAfter.y).toBe(zoomBefore.y);
     await app.press("id:pr-detail-zoom");
     await app.waitFor("id:prs-list-column");
-    if (process.env.NOOP_SHOT) {
-      await app.screenshot(`${process.env.NOOP_SHOT}/prs-dark.png`);
+    if (process.env.ZENO_SHOT) {
+      await app.screenshot(`${process.env.ZENO_SHOT}/prs-dark.png`);
       await app.keyboard.press("mod+shift+l");
       await app.wait(250);
-      await app.screenshot(`${process.env.NOOP_SHOT}/prs-light.png`);
+      await app.screenshot(`${process.env.ZENO_SHOT}/prs-light.png`);
       await app.keyboard.press("mod+shift+l");
       await app.wait(200);
     }
@@ -141,7 +141,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-chat-pane");
     await app.waitFor("text:/Double check Android 16 edge-to-edge padding/");
 
-    // Details tab holds linked Noop tasks, private reports, and CI; open linked task directly
+    // Details tab holds linked Zeno tasks, private reports, and CI; open linked task directly
     await app.press("id:pr-tab-details");
     await app.waitFor("id:pr-linked-task-T-0116");
     await app.press("id:pr-linked-task-T-0116");
@@ -181,7 +181,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:prs-filter-changes");
     await app.waitFor("id:pr-row-longbridge-nsh-8559");
     await app.waitFor("id:pr-row-pushed-8559");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/prs-changes.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/prs-changes.png`);
     await app.press("id:pr-row-longbridge-nsh-8559");
     await app.waitFor("id:pr-ask-review-btn");
     expect(app.shows("id:pr-merge-btn")).toBe(false);
@@ -230,7 +230,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-merge-note");
     expect(app.shows("id:pr-resolve-conflict-btn")).toBe(false);
     expect(app.shows("Merging on GitHub…")).toBe(false);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/pr-merging.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/pr-merging.png`);
     await app.press("id:pr-more-btn");
     await app.waitFor("id:pr-cancel-merge-item");
     await app.press("id:pr-cancel-merge-item");
@@ -246,7 +246,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:prs-page");
     const taskId = () => app.texts("id:pr-active-task-id")[0];
-    const shot = async (name: string) => { if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/${name}.png`); };
+    const shot = async (name: string) => { if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/${name}.png`); };
 
     // a review already under way, started elsewhere
     await app.press("id:prs-filter-pending");
@@ -274,7 +274,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.wait(50);
     expect(taskId()).toBe(first);
     await shot("conflict-after-dark");
-    if (process.env.NOOP_SHOT) {
+    if (process.env.ZENO_SHOT) {
       await app.keyboard.press("mod+shift+l");
       await app.wait(250);
       await shot("conflict-after-light");
@@ -307,7 +307,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:sidebar-prs");
     await app.waitFor("id:pr-row-longbridge-nsh-8625");
     await app.press("id:pr-row-longbridge-nsh-8625");
-    const shot = async (name: string) => { if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/${name}.png`); };
+    const shot = async (name: string) => { if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/${name}.png`); };
     const requestChanges = async (why: string) => {
       await app.press("id:pr-more-btn");
       await app.waitFor("id:pr-override-btn");
@@ -675,7 +675,7 @@ describe("Pull requests under a message", () => {
     await app.waitFor("text:Making the changes…");
     await app.press("Back to Channel");
     await app.waitFor("text:Agent on the changes");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/fixing-row.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/fixing-row.png`);
   });
 
   test("a merge that asks for no approval says so; keys do not answer a card from under the confirmation", async () => {

@@ -265,7 +265,7 @@ function cleanupSteps(cfg: Cfg, busyRepos: Set<string>): Step[] {
         for (const f of readdirSync(t)) {
           const p = join(t, f);
           // never touch live sockets/session dirs (tmux, ssh-agent, Claude scratchpads, X) and don't follow symlinks
-          if (/^(tmux-|ssh-|claude-|\.X|\.ICE|systemd-|agent-hub|noop)/.test(f)) continue;
+          if (/^(tmux-|ssh-|claude-|\.X|\.ICE|systemd-|agent-hub|zeno)/.test(f)) continue;
           try { const st = lstatSync(p); if (!st.isFile() && !st.isDirectory()) continue;
             if (st.uid === process.getuid?.() && ageDays(p) > 3) n += await rm(p); } catch {}
         }
@@ -293,7 +293,7 @@ function cleanupSteps(cfg: Cfg, busyRepos: Set<string>): Step[] {
 }
 
 // ------------------------------------------------------------------ agent scratch checkouts / worktrees
-// Agents put one checkout or `git worktree` per task under ~/.noop/work (formerly ~/.agent-hub/work); nothing ever removed them, so a busy
+// Agents put one checkout or `git worktree` per task under ~/.zeno/work (formerly ~/.agent-hub/work); nothing ever removed them, so a busy
 // host collected 1000+ directories. Everything named after a closed task goes once it has idled for
 // resources.scratch_closed_task_days (default 1). Commits no remote has and uncommitted edits are first saved as a git
 // bundle in <home>/scratch-archive (`archiveWork`); a dir that cannot be saved stays. Dirs without a task id are kept
@@ -567,7 +567,7 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
  *  ignored) on top of HEAD, if any, without touching its index, branches or files. Null when nothing differs. */
 async function snapshot(dir: string): Promise<string | null> {
   const index = resolve(dir, (await $`git -C ${dir} rev-parse --git-path index`.quiet()).stdout.toString().trim());
-  const at = mkdtempSync(join(tmpdir(), "noop-snapshot-")), tmp = join(at, "index"); // not in .git: that would count as use
+  const at = mkdtempSync(join(tmpdir(), "zeno-snapshot-")), tmp = join(at, "index"); // not in .git: that would count as use
   const env = { ...process.env, GIT_INDEX_FILE: tmp, GIT_NO_LAZY_FETCH: "1" };
   const born = (await $`git -C ${dir} rev-parse --verify --quiet HEAD`.quiet().nothrow()).exitCode === 0;
   try {
@@ -585,7 +585,7 @@ async function snapshot(dir: string): Promise<string | null> {
     const tree = (await $`git -C ${dir} write-tree`.env(env).quiet()).stdout.toString().trim();
     const before = born ? (await $`git -C ${dir} rev-parse ${"HEAD^{tree}"}`.quiet()).stdout.toString().trim() : EMPTY_TREE;
     if (tree === before) return null;
-    return (await $`git -C ${dir} -c user.name=Noop -c user.email=noop@localhost commit-tree ${tree} ${born ? ["-p", "HEAD"] : []} -m ${"Uncommitted work"}`.env(env).quiet()).stdout.toString().trim();
+    return (await $`git -C ${dir} -c user.name=Zeno -c user.email=zeno@localhost commit-tree ${tree} ${born ? ["-p", "HEAD"] : []} -m ${"Uncommitted work"}`.env(env).quiet()).stdout.toString().trim();
   } finally { rmSync(at, { recursive: true, force: true }); }
 }
 
@@ -639,7 +639,7 @@ export async function archiveWork(dir: string, to = scratchArchive(), prHeads: P
         if (Number(kb?.[1] ?? 0) * 1024 > ARCHIVE_MAX) throw new Error(`${c} is too big to keep`);
       }
       const name = relative(dirname(dir), c).replace(/[^\w.-]+/g, "_").slice(-150);
-      const temp = loose.map((_, i) => `refs/noop/uncommitted-${i}-${Bun.hash(c).toString(36)}`); // a bundle only takes named refs
+      const temp = loose.map((_, i) => `refs/zeno/uncommitted-${i}-${Bun.hash(c).toString(36)}`); // a bundle only takes named refs
       mkdirSync(to, { recursive: true });
       // time and path hash: two repos never share a file
       const file = join(to, `${new Date().toISOString().slice(0, 19).replaceAll(":", "")}-${Bun.hash(c).toString(36).slice(0, 6)}-${name}.bundle`);
@@ -702,10 +702,10 @@ function namedByOpenTask(name: string, open: Set<string>): boolean {
   }));
 }
 
-/** Scratch roots: resources.scratch_dirs, default the workspace root ~/.noop/work plus the old ~/.agent-hub/work.
+/** Scratch roots: resources.scratch_dirs, default the workspace root ~/.zeno/work plus the old ~/.agent-hub/work.
  *  ~/work is the owner's and is never reaped. */
 const scratchRoots = (cfg: Cfg): string[] =>
-  (cfg.resources?.scratch_dirs ?? [cfg.resources?.workspace_dir ?? "~/.noop/work", "~/.agent-hub/work"]).map((d: string) => d.replace(/^~/, homedir())).filter(existsSync);
+  (cfg.resources?.scratch_dirs ?? [cfg.resources?.workspace_dir ?? "~/.zeno/work", "~/.agent-hub/work"]).map((d: string) => d.replace(/^~/, homedir())).filter(existsSync);
 
 let lastScratchReap = 0;
 /** Dirs of the current reap pass not judged yet, and what the pass did so far. */
@@ -767,7 +767,7 @@ let lastCleanup = 0;
 // machine: an in-memory value restarted at "never alerted" after every self-update restart, so a host that stays
 // below the threshold paged the owner once per restart (48 restarts and 74 disk alerts in about a day on one host;
 // the daemon log shows a self-update restart followed by one more alert every time).
-// The path follows the machine-local home ($NOOP_HOME, else the legacy ~/.agent-hub), not a hardcoded ~/.noop that
+// The path follows the machine-local home ($ZENO_HOME, else the legacy ~/.agent-hub), not a hardcoded ~/.zeno that
 // may not exist on such an install — resolved per call, so it matches HOME_DIR and stays testable.
 export const alertStatePath = () => join(homeDir(), "disk-alert.json");
 /** The persisted last low-disk alert; a missing or corrupt file means "never alerted". */

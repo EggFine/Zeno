@@ -132,7 +132,7 @@ test("diskAlertDue alerts once, then only after 6h or another 5GB drop", () => {
 });
 
 test("the disk alert debounce survives a daemon restart", () => {
-  const dir = mkdtempSync(join(tmpdir(), "noop-disk-alert-"));
+  const dir = mkdtempSync(join(tmpdir(), "zeno-disk-alert-"));
   const p = join(dir, "disk-alert.json");
   try {
     expect(readAlertState(p).at).toBe(0); // no file yet: never alerted
@@ -147,21 +147,21 @@ test("the disk alert debounce survives a daemon restart", () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-// The bug a reviewer caught on the first version of this fix: the state path was hardcoded to ~/.noop, which may
-// not exist on a $NOOP_HOME or legacy ~/.agent-hub install (and two NOOP_HOMEs would share one file), so the write
+// The bug a reviewer caught on the first version of this fix: the state path was hardcoded to ~/.zeno, which may
+// not exist on a $ZENO_HOME or legacy ~/.agent-hub install (and two ZENO_HOMEs would share one file), so the write
 // failed silently and every restart alerted again — the very bug the fix targets.
-test("the disk alert state follows the machine-local home, not a hardcoded ~/.noop", () => {
-  const prev = process.env.NOOP_HOME;
-  const home = mkdtempSync(join(tmpdir(), "noop-home-"));
+test("the disk alert state follows the machine-local home, not a hardcoded ~/.zeno", () => {
+  const prev = process.env.ZENO_HOME;
+  const home = mkdtempSync(join(tmpdir(), "zeno-home-"));
   try {
-    process.env.NOOP_HOME = home;
+    process.env.ZENO_HOME = home;
     expect(alertStatePath()).toBe(join(home, "disk-alert.json"));
     const alerted = { at: 1_800_000_000_000, freeGB: 20 };
     writeAlertState(alerted); // no explicit path: must land under the machine-local home
     expect(existsSync(join(home, "disk-alert.json"))).toBe(true);
     expect(readAlertState()).toEqual(alerted);
   } finally {
-    if (prev === undefined) delete process.env.NOOP_HOME; else process.env.NOOP_HOME = prev;
+    if (prev === undefined) delete process.env.ZENO_HOME; else process.env.ZENO_HOME = prev;
     rmSync(home, { recursive: true, force: true });
   }
 });
@@ -180,7 +180,7 @@ test("taskIdsInName finds the task a scratch dir was made for", () => {
   expect(taskIdsInName("gf-10648")).toEqual(["T-10648"]);
   expect(taskIdsInName("nsh-T-H0057")).toEqual(["T-H0057"]);
   expect(taskIdsInName("allsum-nsh-T10105")).toEqual(["T-10105"]);
-  expect(taskIdsInName("noop")).toEqual([]);
+  expect(taskIdsInName("zeno")).toEqual([]);
   expect(taskIdsInName("notes-2026-12-30")).toEqual([]);
   expect(taskIdsInName("app-T-10829-12-30")).toEqual(["T-10829"]);
   expect(taskIdsInName("T-H0320-2026-12-30.log")).toEqual(["T-H0320"]);
@@ -190,7 +190,7 @@ test("taskIdsInName finds the task a scratch dir was made for", () => {
 test("judgeScratch keeps open-task, busy, recent and unpushed dirs and removes the rest", async () => {
   const { judgeScratch } = require("../src/resources");
   const base = { open: new Set(["T-10866"]), busy: new Set<string>(), minIdleDays: 7, closedIdleDays: 1, hasWork: async () => false, closed: (id: string) => id !== "T-8080" };
-  expect(await judgeScratch("/w/noop-T-10866", { ...base, idleDays: 30 })).toBe("keep-open-task");
+  expect(await judgeScratch("/w/zeno-T-10866", { ...base, idleDays: 30 })).toBe("keep-open-task");
   expect(await judgeScratch("/w/nsh", { ...base, busy: new Set(["/w/nsh/sub"]), idleDays: 30 })).toBe("keep-busy");
   expect(await judgeScratch("/w/t10500-x", { ...base, idleDays: 0.5 })).toBe("keep-recent");
   expect(await judgeScratch("/w/t10500-x", { ...base, idleDays: 2, treeIdleDays: () => 2 })).toBe("remove");
@@ -252,7 +252,7 @@ function closeTasks(...ids: string[]) {
 test("reapScratch removes a closed task's dirs and archives the work no remote has", async () => {
   const { reapScratch, scratchArchive } = require("../src/resources");
   const { readdirSync } = require("node:fs");
-  const root = mkdtempSync(join(tmpdir(), "noop-scratch-"));
+  const root = mkdtempSync(join(tmpdir(), "zeno-scratch-"));
   rmSync(scratchArchive(), { recursive: true, force: true });
   try {
     closeTasks("T-10500", "T-10501", "T-10502");
@@ -281,7 +281,7 @@ test("reapScratch removes a closed task's dirs and archives the work no remote h
     const back = join(root, "back");
     await git(root, "clone", "-q", origin, back);
     await git(back, "fetch", "-q", join(scratchArchive(), saved[0]), "refs/*:refs/restored/*");
-    const restored = async (i: number) => (await git(back, "for-each-ref", "--format=%(refname)", `refs/restored/noop/uncommitted-${i}-*`)).stdout.toString().trim();
+    const restored = async (i: number) => (await git(back, "for-each-ref", "--format=%(refname)", `refs/restored/zeno/uncommitted-${i}-*`)).stdout.toString().trim();
     const show = async (ref: string) => (await git(back, "show", ref)).stdout.toString();
     expect(await show("refs/restored/heads/fix:a.txt")).toBe("committed\n");
     expect(await show(`${await restored(0)}:a.txt`)).toBe("edited\n");
@@ -293,7 +293,7 @@ test("reapScratch removes a closed task's dirs and archives the work no remote h
 test("reapScratch keeps what an open task owns, names or has a worktree of, and what cannot be archived", async () => {
   const { reapScratch, scratchArchive } = require("../src/resources");
   const { P, writeDoc } = require("../src/core");
-  const root = mkdtempSync(join(tmpdir(), "noop-scratch-")), work = join(root, "work");
+  const root = mkdtempSync(join(tmpdir(), "zeno-scratch-")), work = join(root, "work");
   const task = P("tasks", "waiting", "T-10600.md");
   mkdirSync(P("tasks", "waiting"), { recursive: true });
   writeDoc(task, { id: "T-10600", title: "open" }, "Reuse the build in T-10601-build.\n");
@@ -332,7 +332,7 @@ test("archiveWork saves nested repos of every kind, each restorable, or throws a
   const { archiveWork } = require("../src/resources");
   const { readdirSync } = require("node:fs");
   const { $ } = require("bun");
-  const root = mkdtempSync(join(tmpdir(), "noop-scratch-")), to = join(root, "archive"), none = async () => [];
+  const root = mkdtempSync(join(tmpdir(), "zeno-scratch-")), to = join(root, "archive"), none = async () => [];
   try {
     const { dir: seed, origin, git } = await scratchRepo(root, "seed");
     const wrap = join(root, "work", "my wrap"); // a space must not end up in a ref name
@@ -400,7 +400,7 @@ test("archiveWork saves nested repos of every kind, each restorable, or throws a
 test("archiveWork bundles a shallow checkout on top of the commit it was cut at", async () => {
   const { archiveWork, usedElsewhere } = require("../src/resources");
   const { $ } = require("bun");
-  const root = mkdtempSync(join(tmpdir(), "noop-scratch-")), work = join(root, "work");
+  const root = mkdtempSync(join(tmpdir(), "zeno-scratch-")), work = join(root, "work");
   try {
     const { dir: seed, origin, git } = await scratchRepo(root, "seed");
     await git(seed, "checkout", "-q", "-b", "pr");
@@ -435,7 +435,7 @@ test("archiveWork bundles a shallow checkout on top of the commit it was cut at"
 test("gitWork leaves a clone's files untouched, and trusts a submodule on its recorded commit", async () => {
   const { gitWork } = require("../src/resources");
   const { statSync } = require("node:fs");
-  const root = mkdtempSync(join(tmpdir(), "noop-scratch-"));
+  const root = mkdtempSync(join(tmpdir(), "zeno-scratch-"));
   try {
     const { dir, origin, git } = await scratchRepo(root, "app");
     utimesSync(join(dir, "a.txt"), new Date(), new Date()); // stat differs from the index: a plain status would rewrite it
@@ -463,7 +463,7 @@ test("gitWork leaves a clone's files untouched, and trusts a submodule on its re
 
 test("reapScratch spreads a pass over ticks by its time budget and reports the totals once", async () => {
   const { reapScratch } = require("../src/resources");
-  const root = mkdtempSync(join(tmpdir(), "noop-reap-budget-"));
+  const root = mkdtempSync(join(tmpdir(), "zeno-reap-budget-"));
   const old = new Date(Date.now() - 30 * 86400e3);
   try {
     for (const n of ["a.log", "b.log", "c.log"]) { writeFileSync(join(root, n), "x"); utimesSync(join(root, n), old, old); }
@@ -482,7 +482,7 @@ test("reapScratch spreads a pass over ticks by its time budget and reports the t
 test("gitWork reaps checkouts that only ever moved HEAD, such as reviews of a pull or merge request head", async () => {
   const { gitWork } = require("../src/resources");
   const { $ } = require("bun");
-  const root = mkdtempSync(join(tmpdir(), "noop-review-"));
+  const root = mkdtempSync(join(tmpdir(), "zeno-review-"));
   try {
     const remote = join(root, "remote.git"), author = join(root, "author");
     const g = (dir: string, ...a: string[]) => $`git -C ${dir} -c user.name=t -c user.email=t@t -c commit.gpgSign=false ${a}`.quiet();
@@ -595,7 +595,7 @@ test("gitWork only trusts heads FETCH_HEAD lists as fetched from a configured re
   expect(fetchUrl("ssh://git@host:22/a/b.git")).toBe("ssh://host:22/a/b");
   expect(fetchUrl("/srv/repos/a.git")).toBe("/srv/repos/a");
   const { $ } = require("bun");
-  const root = mkdtempSync(join(tmpdir(), "noop-fetched-"));
+  const root = mkdtempSync(join(tmpdir(), "zeno-fetched-"));
   try {
     const remote = join(root, "remote.git"), author = join(root, "author"), other = join(root, "other.git");
     const g = (dir: string, ...a: string[]) => $`git -C ${dir} -c user.name=t -c user.email=t@t -c commit.gpgSign=false ${a}`.quiet();
@@ -621,7 +621,7 @@ test("gitWork only trusts heads FETCH_HEAD lists as fetched from a configured re
 test("gitWork treats broken worktrees as files and merged or closed PR branches as pushed", async () => {
   const { gitWork, brokenWorktree } = require("../src/resources");
   const { $ } = require("bun");
-  const root = mkdtempSync(join(tmpdir(), "noop-gitwork-"));
+  const root = mkdtempSync(join(tmpdir(), "zeno-gitwork-"));
   try {
     const remote = join(root, "remote.git"), clone = join(root, "clone");
     await $`git init -q --bare --initial-branch=main ${remote}`.quiet(); // runners differ on the default branch; clones must check main out

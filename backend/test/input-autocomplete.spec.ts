@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 // On macOS 26 the system AutoFill (Passwords app, verification codes) offers itself on any focused text field in Chrome
 // unless the page says what the field holds. Without `autoComplete` nsh's web runtime writes no `autocomplete`
-// attribute, so every Noop field (the composer, a channel name, a task title) showed "Open Passwords App". Each text
+// attribute, so every Zeno field (the composer, a channel name, a task title) showed "Open Passwords App". Each text
 // field states its kind: `"off"` for ordinary text, `"email"` / `"one-time-code"` / `"url"` where autofill helps.
 
 const APP = join(import.meta.dir, "../..");

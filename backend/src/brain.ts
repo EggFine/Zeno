@@ -1,6 +1,6 @@
 // Chat brain: the owner's main channel, ChatGPT-style. Every owner message that isn't a bare decision answer ("D-0012 A")
 // goes to a fast model (Claude Haiku via the local `claude` CLI, on the primary daemon) that runs a short agent loop over
-// noop's own tools (backend/cloud/src/tools.ts — the same tools the MCP server offers): it can answer directly, look things up,
+// zeno's own tools (backend/cloud/src/tools.ts — the same tools the MCP server offers): it can answer directly, look things up,
 // create/amend/cancel/reprioritise/reassign tasks, answer decisions and write memory. No canned replies: when it has
 // nothing useful to say it posts nothing.
 //
@@ -310,7 +310,7 @@ export class FallbackModel implements Model {
 const BRAIN_TOOLS = toolsFor("brain");
 const MAX_ROUNDS = 4;
 
-export const systemPrompt = () => `You are Noop: the front of the owner's AI agent team, answering in the team chat channel the way a sharp
+export const systemPrompt = () => `You are Zeno: the front of the owner's AI agent team, answering in the team chat channel the way a sharp
 chief of staff would in a chat app. The owner (${loadConfig().owner?.name ?? "the owner"}, CEO) writes tersely, usually in ${L("English", "Chinese")}.
 
 You act through tools. Each turn, answer with exactly ONE JSON object and nothing else:
@@ -322,7 +322,7 @@ How to decide:
   reply "" — you get their results next turn and answer then. A PR or issue: always github_status (plus search_journal
   for the fleet's part) before answering; never create a task just to look up a state you can read yourself.
   Answer with the state itself (merged/open, waiting on whom, what blocks it). Never talk about your own lookup:
-  no ${L(`"Noop has no record of …", "all I know is …", "I sent someone to check"`, `"Noop 里没有…的记录", "我只知道…", "已派人去查"`)}. If the tools really return nothing, say so in one sentence.
+  no ${L(`"Zeno has no record of …", "all I know is …", "I sent someone to check"`, `"Zeno 里没有…的记录", "我只知道…", "已派人去查"`)}. If the tools really return nothing, say so in one sentence.
 - Real work (code, PR review, release prep, investigation, anything that takes more than a minute): create_task with a
   clear title and the owner's request in details (quote it; add the context that the agent needs, e.g. which PR/repo,
   and "follows" when it continues or corrects a task from the channel). Agents do the work; you never claim to do it.
@@ -333,7 +333,7 @@ How to decide:
   routine run) about X is open is that task's next step — amend it. create_task refuses a likely duplicate and names it.
 - ${L(`"remember / always do this / note this"`, `"记住/以后都这样/记下来"`)} or a standing rule for how the fleet should work: remember it (pick the file that fits;
   agents/<name>/memory.md when it only concerns one agent's kind of work). If it also asks for work, do both.
-- A complaint or change request about a product (Noop, NSH, ...) is work, not a rule: create_task only, never remember it.
+- A complaint or change request about a product (Zeno, NSH, ...) is work, not a rule: create_task only, never remember it.
   Read it together with the owner's previous messages: one in a series of product changes belongs to that series. When
   you cannot tell, do not remember; say what you took it as, so the owner can correct you.
 - A memory is wrong, outdated or should go (${L(`"delete that one", "that is wrong"`, `"删掉那条", "记错了"`)}): find it with read_memory (query), then edit_memory; only when the
@@ -514,7 +514,7 @@ export function duplicate(st: ToolStore, op: WriteOp): string | undefined {
 export const isAck = (text: string) =>
   /^(ok|okay|k|thx|thanks|thank you|got it|cool|nice|好|好的|好滴|嗯|嗯嗯|哦|行|可以|收到|知道了|谢谢|多谢|辛苦了?|👍|🙏)?[\s!！。.~～,，]*$/i.test(text.trim());
 
-/** Latency log (one JSON line per message): ~/.noop/brain.jsonl, local to this machine. */
+/** Latency log (one JSON line per message): ~/.zeno/brain.jsonl, local to this machine. */
 /** The chat model cannot answer (CLI missing or logged out, quota, timeout), so nothing can tell what a message is about.
  *  It is not guessed from recency ("the task the team spoke about last"): that silently reopened finished cards the message
  *  had nothing to do with. A reply to a task, or a message written on a task's page, goes to that task, as the owner chose

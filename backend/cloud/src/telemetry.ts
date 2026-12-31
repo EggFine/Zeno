@@ -1,18 +1,18 @@
-// The Worker's daily usage report to the author's NsMetry instance (site `noop`, path `/worker`).
+// The Worker's optional daily usage report to an NsMetry instance of your own (site `zeno`, path `/worker`).
 //
-// The primary redeploys this Worker on every Noop update, while the apps update only when their users do: the Worker
+// The primary redeploys this Worker on every Zeno update, while the apps update only when their users do: the Worker
 // reports which clients are in use even when the apps are old (and older apps send nothing themselves).
 // One event a day, counts only: machines online, owner logins active in the last 24 hours by platform (from the
 // login's User-Agent), and MCP connectors. Never an email, address, session, host name, task or message.
-// Off with `[telemetry] enabled = false` (or NOOP_TELEMETRY=0 / DO_NOT_TRACK=1 on the deploying machine), which
-// `noop cloud deploy` turns into HUB_TELEMETRY=off.
+// Off by default. `[telemetry] url` in config.toml turns it on: `zeno cloud deploy` hands the address over as
+// HUB_TELEMETRY, or "off" without one (or with ZENO_TELEMETRY=0 / DO_NOT_TRACK=1 on the deploying machine).
 //
 // Budget (backend/cloud/src/budget.ts): one outbound fetch a day (a subrequest, not a request to this account), one indexed
 // kv read per object wake, and one kv row written a day (plus the install id, once).
-export const NSMETRY_URL = "https://nsmetry.huacnlee-account.workers.dev/api/events/batch";
-const SITE = "noop";
+const SITE = "zeno";
 
-export const telemetryOn = (v: string | undefined) => !/^(0|false|off|no)$/i.test(v ?? "");
+/** The address HUB_TELEMETRY names, or null when the report is off. */
+export const telemetryUrl = (v: string | undefined) => (/^https:\/\//.test(v ?? "") ? v! : null);
 
 export const PLATFORMS = ["ios", "android", "macos", "windows", "linux", "web", "other"] as const;
 type Platform = (typeof PLATFORMS)[number];
@@ -39,7 +39,7 @@ export function workerReport(build: string, userId: string, seen: Seen, now = Da
   }
   return {
     site: SITE,
-    events: [{ name: "heartbeat", url: "/worker", ts: Math.floor(now / 1000), user_id: userId, app_version: build, ua: `Noop/${build} (Cloudflare Workers)`, props }],
+    events: [{ name: "heartbeat", url: "/worker", ts: Math.floor(now / 1000), user_id: userId, app_version: build, ua: `Zeno/${build} (Cloudflare Workers)`, props }],
   };
 }
 

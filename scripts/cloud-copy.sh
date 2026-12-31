@@ -1,5 +1,5 @@
 #!/bin/bash
-# usage: copy.sh SRC DST TOKEN  — copy every table of the noop hub DO from SRC to DST
+# usage: copy.sh SRC DST TOKEN  — copy every table of the zeno hub DO from SRC to DST
 set -uo pipefail
 S=$1 D=$2 TOK=$3; H="Authorization: Bearer $TOK"; tmp=$(mktemp -d); chmod 700 $tmp
 curl -sf "$S/api/host/export" -H "$H" > $tmp/t.json

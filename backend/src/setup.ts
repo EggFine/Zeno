@@ -43,7 +43,7 @@ async function joinViaLogin(url: string, host: string): Promise<string | null> {
   if (!v.ok || !v.json?.session) { console.error(`verification failed (${v.status}): ${v.json?.error ?? ""}`); return null; }
   const j = await post("/api/host/join", { host }, v.json.session);
   await post("/api/auth/logout", {}, v.json.session); // the session was only needed to mint the machine token
-  if (!j.ok || !j.json?.token) { console.error(`join failed (${j.status}): ${j.json?.error ?? ""}; or use: noop init ${url} --token <machine-token>`); return null; }
+  if (!j.ok || !j.json?.token) { console.error(`join failed (${j.status}): ${j.json?.error ?? ""}; or use: zeno init ${url} --token <machine-token>`); return null; }
   return String(j.json.token);
 }
 
@@ -58,8 +58,8 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
   const joined = readHubToml().cloud?.url;
   const primaryHere = existsSync(P("config.toml")) && new RegExp(`^\\s*primary\\s*=\\s*"${me}"`, "m").test(readFileSync(P("config.toml"), "utf8"));
   if (!opts.primary && !primaryHere) {
-    const url = (opts.worker || joined || (prompt("your noop URL (e.g. https://noop.example.com; set up the first machine with --primary):") ?? "")).trim().replace(/\/$/, "");
-    if (!url) { console.error("no noop URL: run init <noop-url>, or init --primary on the machine that hosts it"); process.exitCode = 1; return; }
+    const url = (opts.worker || joined || (prompt("your zeno URL (e.g. https://zeno.example.com; set up the first machine with --primary):") ?? "")).trim().replace(/\/$/, "");
+    if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 1; return; }
     const token = opts.token ?? (url === joined ? readHubToml().server?.token : undefined) ?? await joinViaLogin(url, me);
     if (!token) { process.exitCode = 1; return; }
     writeHubToml({ cloud: { url }, server: { token } });
@@ -89,7 +89,7 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
   seedTemplates();
   const cfgPath = P("config.toml");
   let cfg = readFileSync(cfgPath, "utf8");
-  if (adopt) { // record it in the shared config too, as `noop cloud deploy` does
+  if (adopt) { // record it in the shared config too, as `zeno cloud deploy` does
     const block = `[cloud]\nurl = "${adopt.cloud.url}"\nname = "${adopt.cloud.name}"\n`;
     cfg = /^\[cloud\]/m.test(cfg) ? cfg.replace(/^\[cloud\][^\[]*/m, `${block}\n`) : `${cfg.trimEnd()}\n\n${block}`;
     writeFileSync(cfgPath, cfg);
@@ -100,7 +100,7 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     writeFileSync(cfgPath, cfg);
     console.log(`this host (${me}) is the fleet primary`);
   }
-  // the machine token is the Worker's HUB_TOKEN; it stays machine-local (noop.toml), not in the shared data
+  // the machine token is the Worker's HUB_TOKEN; it stays machine-local (zeno.toml), not in the shared data
   if (!readHubToml().server?.token && !loadConfig().server?.token) writeHubToml({ server: { token: crypto.randomUUID().replace(/-/g, "") } });
   writeLocalConfig(me);
   const c = loadConfig();
@@ -114,12 +114,12 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
 }
 
 /** The [cloud] settings for a Worker someone already deployed (the Deploy to Cloudflare button), or null with the
- *  reason printed. The Worker name is the first label of a workers.dev address; a custom domain keeps "noop". */
+ *  reason printed. The Worker name is the first label of a workers.dev address; a custom domain keeps "zeno". */
 export function adoptedWorker(worker: string, token?: string): { cloud: { url: string; name: string }; token: string } | null {
   const url = worker.trim().replace(/\/$/, "");
-  if (!/^https?:\/\/[^/\s]+$/.test(url)) { console.error(`not a Worker address: ${worker} (e.g. https://noop.<you>.workers.dev)`); return null; }
+  if (!/^https?:\/\/[^/\s]+$/.test(url)) { console.error(`not a Worker address: ${worker} (e.g. https://zeno.<you>.workers.dev)`); return null; }
   if (!token?.trim()) { console.error("--token is required: the HUB_TOKEN you entered when deploying the Worker"); return null; }
-  const name = url.match(/^https:\/\/([a-z0-9-]+)\.[a-z0-9-]+\.workers\.dev$/i)?.[1] ?? "noop";
+  const name = url.match(/^https:\/\/([a-z0-9-]+)\.[a-z0-9-]+\.workers\.dev$/i)?.[1] ?? "zeno";
   return { cloud: { url, name }, token: token.trim() };
 }
 
@@ -222,7 +222,7 @@ function hostLoad(cfg: Cfg): string {
 }
 
 /** Move the checkout at `dir` to `target`, whatever is in the way. Uncommitted edits (staged or not) are saved as a
- *  patch under `backupDir`; commits that `target` lacks stay reachable on a `noop/local-<sha>` branch; then
+ *  patch under `backupDir`; commits that `target` lacks stay reachable on a `zeno/local-<sha>` branch; then
  *  `switchTo` (when set) is checked out and reset hard to `target`. `note` says what was set aside, empty when nothing. */
 export async function forceToUpstream(dir: string, switchTo: string | null, target: string, backupDir: string): Promise<{ ok: boolean; note: string; from: string; error?: string }> {
   const g = (...a: string[]) => $`git ${a}`.cwd(dir).quiet().nothrow();
@@ -243,7 +243,7 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   if (switchTo && branch !== switchTo) {
     if (branch === "HEAD") {
       if ((await g("merge-base", "--is-ancestor", "HEAD", target)).exitCode !== 0) {
-        const keep = `noop/local-${(await g("rev-parse", "--short=7", "HEAD")).stdout.toString().trim()}`;
+        const keep = `zeno/local-${(await g("rev-parse", "--short=7", "HEAD")).stdout.toString().trim()}`;
         const existing = (await g("rev-parse", "--verify", "-q", `refs/heads/${keep}`)).stdout.toString().trim();
         if (existing !== head && (await g("branch", keep, "HEAD")).exitCode !== 0)
           return { ok: false, note: notes.join("; "), from: head, error: `could not save detached HEAD on ${keep}` };
@@ -257,7 +257,7 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   }
   if ((await g("cherry", target, "HEAD")).stdout.toString().split("\n").some((l) => l.startsWith("+"))) {
     // local commits upstream lacks (a history rewrite already contains them as new shas, `cherry` sees through it)
-    const keep = `noop/local-${(await g("rev-parse", "--short=7", "HEAD")).stdout.toString().trim()}`;
+    const keep = `zeno/local-${(await g("rev-parse", "--short=7", "HEAD")).stdout.toString().trim()}`;
     await g("branch", "-f", keep, "HEAD");
     notes.push(`kept local commits on branch ${keep}`);
   }
@@ -311,7 +311,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   // (-s also prevents system sleep on AC); caffeinate releases its assertions and preserves the test exit code.
   const testCmd = process.platform === "darwin" ? ["/usr/bin/caffeinate", "-is", "bun", "test"] : ["bun", "test"];
   await quiet();
-  // Registered like an agent, so a `noop bench` measurement that starts meanwhile pauses the suite too
+  // Registered like an agent, so a `zeno bench` measurement that starts meanwhile pauses the suite too
   let suite = 0;
   const test = await runWithDeadline(testCmd, CODE, SUITE_DEADLINE_MS, (pid) => { suite = pid; try { registerAgent("self-update", pid); } catch {} }, () => !!leaseHeld());
   try { unregisterAgent("self-update", suite); } catch {}
@@ -332,7 +332,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
       // (2026-12-02: a Mac with 600 MB of swap left took 20 min over the budget simulation's 2; each attempt woke
       // the medic, which only confirmed the load). Tell the owner, who can free the machine, and retry later.
       const what = test.timedOut ? `the test suite did not finish within ${SUITE_DEADLINE_MS / 60_000} min and was stopped` : test.paused ? "a benchmark measurement paused the test suite" : `${timedOut} test${timedOut === 1 ? "" : "s"} timed out`;
-      try { journal(hostName(cfg), `⏳ self-update to ${up.slice(0, 7)} deferred — ${what} ${hostLoad(cfg)}, which measures this machine, not the release. Retrying in ${TIMEOUT_RETRY_MS / 3600_000} h, or run \`noop update\` once the machine is free.`); } catch {}
+      try { journal(hostName(cfg), `⏳ self-update to ${up.slice(0, 7)} deferred — ${what} ${hostLoad(cfg)}, which measures this machine, not the release. Retrying in ${TIMEOUT_RETRY_MS / 3600_000} h, or run \`zeno update\` once the machine is free.`); } catch {}
       return false;
     }
     const { medic } = await import("./medic");
@@ -357,8 +357,8 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
 
 // ------------------------------------------------------------------ service install
 /** Machines installed before the rename keep their service name. */
-export const SERVICE = existsSync(join(homedir(), ".config/systemd/user/agent-hub.service")) || existsSync(join(homedir(), "Library/LaunchAgents/com.agent-hub.daemon.plist")) ? "agent-hub" : "noop";
-const LABEL = SERVICE === "agent-hub" ? "com.agent-hub.daemon" : "dev.noop.daemon";
+export const SERVICE = existsSync(join(homedir(), ".config/systemd/user/agent-hub.service")) || existsSync(join(homedir(), "Library/LaunchAgents/com.agent-hub.daemon.plist")) ? "agent-hub" : "zeno";
+const LABEL = SERVICE === "agent-hub" ? "com.agent-hub.daemon" : "com.eggfine.zeno.daemon";
 const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&apos;");
 
 /** The Windows Scheduled Task, as Task Scheduler XML.
@@ -366,11 +366,11 @@ const xml = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;"
  *    sharing it). Closing it ended the daemon and every running agent at once (exit 0xC000013A, 2026-11-27).
  *    A headless conhost gives the same console without a window; the task stays in the logon session, so GUI work
  *    still has a desktop. Output goes to logs/daemon.log, as on macOS.
- *  - Kept alive: nothing restarted the daemon after `noop restart`, a self-update or a crash (launchd has KeepAlive,
+ *  - Kept alive: nothing restarted the daemon after `zeno restart`, a self-update or a crash (launchd has KeepAlive,
  *    systemd Restart=always). A time trigger from the install on repeats every minute and IgnoreNew drops the repeat
  *    while it runs. A repeat on the logon trigger only begins at the next logon: installed in a running session, the
- *    daemon exited by `noop restart` stayed down (2026-11-27). The logon trigger starts it at logon.
- *    `noop stop` disables the task so the repeat does not bring it back.
+ *    daemon exited by `zeno restart` stayed down (2026-11-27). The logon trigger starts it at logon.
+ *    `zeno stop` disables the task so the repeat does not bring it back.
  *  - No battery or 72-hour limits (schtasks' defaults). */
 export function winTaskXml(user: string, bun: string, cli: string, log: string, windir = "C:\\Windows", now = new Date()): string {
   const run = `--headless cmd.exe /d /c ""${bun}" "${cli}" start --foreground >> "${log}" 2>&1"`;
@@ -378,7 +378,7 @@ export function winTaskXml(user: string, bun: string, cli: string, log: string, 
   const start = `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}T${p(now.getHours())}:${p(now.getMinutes())}:00`; // local time
   return `<?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
-  <RegistrationInfo><Description>Noop fleet daemon</Description></RegistrationInfo>
+  <RegistrationInfo><Description>Zeno fleet daemon</Description></RegistrationInfo>
   <Triggers>
     <LogonTrigger>
       <Enabled>true</Enabled>
@@ -441,7 +441,7 @@ export async function install() {
     const unit = join(homedir(), `.config/systemd/user/${SERVICE}.service`);
     mkdirSync(join(unit, ".."), { recursive: true });
     writeFileSync(unit, `[Unit]
-Description=Noop fleet daemon
+Description=Zeno fleet daemon
 After=network-online.target
 Wants=network-online.target
 
@@ -478,7 +478,7 @@ WantedBy=default.target
     const log = join(DATA, "logs", "daemon.log");
     mkdirSync(join(DATA, "logs"), { recursive: true });
     const user = process.env.USERDOMAIN ? `${process.env.USERDOMAIN}\\${process.env.USERNAME}` : process.env.USERNAME ?? "";
-    const file = join(HOME_DIR, "noop-task.xml");
+    const file = join(HOME_DIR, "zeno-task.xml");
     mkdirSync(HOME_DIR, { recursive: true });
     writeFileSync(file, Buffer.from(`﻿${winTaskXml(user, bun, cli, log, process.env.SystemRoot ?? process.env.windir)}`, "utf16le")); // schtasks reads UTF-16
     const r = await $`schtasks /Create /F /TN ${SERVICE} /XML ${file}`.nothrow();
@@ -488,9 +488,9 @@ WantedBy=default.target
   }
 }
 
-// ------------------------------------------------------------------ service control (noop start / stop / status)
+// ------------------------------------------------------------------ service control (zeno start / stop / status)
 export type ServiceManager = "launchd" | "systemd" | "schtasks";
-/** What the OS service manager says about Noop on this machine. */
+/** What the OS service manager says about Zeno on this machine. */
 export type ServiceState = { manager: ServiceManager | null; installed: boolean; running: boolean; pid?: number; since?: string; lastExit?: string; logs?: string };
 
 /** `launchctl print gui/<uid>/<label>`: only the job's own (one-tab) lines; nested endpoints print their own `state`. */
@@ -534,12 +534,12 @@ export async function serviceState(): Promise<ServiceState> {
   return { manager: null, installed: false, running: false };
 }
 
-/** `noop start`: install the service the first time, otherwise (re)start it. Returns false when it could not. */
+/** `zeno start`: install the service the first time, otherwise (re)start it. Returns false when it could not. */
 export async function startService(): Promise<boolean> {
   const st = await serviceState();
-  if (!st.manager) { console.log("No service manager here (systemd / launchd / Task Scheduler). Run it in this terminal instead: noop start --foreground"); return false; }
+  if (!st.manager) { console.log("No service manager here (systemd / launchd / Task Scheduler). Run it in this terminal instead: zeno start --foreground"); return false; }
   if (!st.installed) { await install(); return (await serviceState()).running || process.platform === "win32"; }
-  if (st.running) { console.log(`✓ noop is already running${st.pid ? ` (pid ${st.pid})` : ""}. To pick up new code: noop restart`); return true; }
+  if (st.running) { console.log(`✓ zeno is already running${st.pid ? ` (pid ${st.pid})` : ""}. To pick up new code: zeno restart`); return true; }
   if (st.manager === "launchd") {
     const loaded = (await $`launchctl print ${macTarget()}`.quiet().nothrow()).exitCode === 0;
     const r = loaded ? await $`launchctl kickstart ${macTarget()}`.quiet().nothrow() : await $`launchctl bootstrap gui/${process.getuid!()} ${macPlist()}`.quiet().nothrow();
@@ -548,28 +548,28 @@ export async function startService(): Promise<boolean> {
     const r = await $`systemctl --user start ${SERVICE}.service`.quiet().nothrow();
     if (r.exitCode !== 0) { console.log(`✗ systemctl failed: ${r.stderr.toString().trim()}`); return false; }
   } else {
-    await $`schtasks /Change /TN ${SERVICE} /ENABLE`.quiet().nothrow(); // `noop stop` disabled it
+    await $`schtasks /Change /TN ${SERVICE} /ENABLE`.quiet().nothrow(); // `zeno stop` disabled it
     const r = await $`schtasks /Run /TN ${SERVICE}`.quiet().nothrow();
     if (r.exitCode !== 0) { console.log(`✗ schtasks failed: ${r.stderr.toString().trim()}`); return false; }
   }
   const now = await serviceState();
-  console.log(now.running || st.manager === "schtasks" ? `✓ noop started${now.pid ? ` (pid ${now.pid})` : ""}` : `✗ noop did not stay up; see ${st.logs ?? "the service logs"}`);
+  console.log(now.running || st.manager === "schtasks" ? `✓ zeno started${now.pid ? ` (pid ${now.pid})` : ""}` : `✗ zeno did not stay up; see ${st.logs ?? "the service logs"}`);
   return now.running || st.manager === "schtasks";
 }
 
-/** `noop stop`: stop the service until the next `noop start` (or login/boot). Running tasks finish first. */
+/** `zeno stop`: stop the service until the next `zeno start` (or login/boot). Running tasks finish first. */
 export async function stopService(): Promise<boolean> {
   const st = await serviceState();
-  if (!st.installed) { console.log("noop is not installed as a service; nothing to stop"); return true; }
-  // the task's one-minute repeat would start the daemon again; disabled, it stays stopped until `noop start` or `noop install`
+  if (!st.installed) { console.log("zeno is not installed as a service; nothing to stop"); return true; }
+  // the task's one-minute repeat would start the daemon again; disabled, it stays stopped until `zeno start` or `zeno install`
   if (st.manager === "schtasks") await $`schtasks /Change /TN ${SERVICE} /DISABLE`.quiet().nothrow();
-  if (!st.running) { console.log("✓ noop is not running"); return true; }
-  console.log("stopping noop: running tasks finish first, this can take a while…");
+  if (!st.running) { console.log("✓ zeno is not running"); return true; }
+  console.log("stopping zeno: running tasks finish first, this can take a while…");
   // launchd and systemd send SIGTERM, which the daemon answers by draining (ExitTimeOut / TimeoutStopSec allow 90 min)
   const r = st.manager === "launchd" ? await $`launchctl bootout ${macTarget()}`.quiet().nothrow()
     : st.manager === "systemd" ? await $`systemctl --user stop ${SERVICE}.service`.quiet().nothrow()
     : await $`schtasks /End /TN ${SERVICE}`.quiet().nothrow();
-  if (r.exitCode !== 0) { console.log(`✗ could not stop noop: ${r.stderr.toString().trim()}`); return false; }
-  console.log("✓ noop stopped. Start it again with: noop start");
+  if (r.exitCode !== 0) { console.log(`✗ could not stop zeno: ${r.stderr.toString().trim()}`); return false; }
+  console.log("✓ zeno stopped. Start it again with: zeno start");
   return true;
 }

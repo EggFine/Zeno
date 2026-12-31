@@ -1,4 +1,4 @@
-// noop: the demo server. Signing in as the test account (demo@noop.dev), or entering "demo" as the server address, talks to this
+// zeno: the demo server. Signing in as the test account (demo@zeno.example), or entering "demo" as the server address, talks to this
 // in-memory hub instead of a Worker: a small simulated team with a fleet, tasks, cards, channels and files. Nothing leaves
 // the device, so it serves App Store review, screenshots and UI work without anyone's real server.
 // `scripts/demo-server.ts` serves the same hub over HTTP and WebSocket for local development of the real network path.
@@ -10,7 +10,7 @@ import { sortPrs, type PrActionKind, type PrItem, type PrSnapshot } from "./prs"
 /** normalizeUrl("demo"): the address that selects the demo. */
 export const DEMO_URL = "http://demo";
 export const DEMO_TOKEN = "demo";
-export const DEMO_EMAIL = "demo@noop.dev";
+export const DEMO_EMAIL = "demo@zeno.example";
 /** The demo accepts any codes; these are the ones the sign-in page and the review notes suggest. */
 export const DEMO_CODE = "DEMO2026";
 export const DEMO_TOTP = "000000";
@@ -464,10 +464,10 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         involvesMe: true,
       },
       {
-        id: "huacnlee/noop#748",
-        repo: "huacnlee/noop",
+        id: "EggFine/Zeno#748",
+        repo: "EggFine/Zeno",
         number: 748,
-        url: "https://github.com/huacnlee/noop/pull/748",
+        url: "https://github.com/EggFine/Zeno/pull/748",
         title: "scheduler: Prefer idle Apple Silicon hosts for Xcode packaging tasks",
         body: "Weights host selection toward idle Apple Silicon machines when a task requires `xcode` or `ios`, reducing queue wait times.",
         excerpt: "Prefers idle Apple Silicon hosts when dispatching `xcode` / `ios` packaging tasks.",
@@ -648,7 +648,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         slack: {
           state: "connected", team: "Acme", user: L("you", "你"), received: 6, replied: 2, waiting: 0,
           rules: { enabled: true, channels: ["C0123ABCD"], daily_limit: 10, signature: "", cli: [] },
-          manifest: { display_information: { name: "Noop" } },
+          manifest: { display_information: { name: "Zeno" } },
         },
         discord: {
           state: "connected", bot: "acme-bot", app: "1100000000000000000", received: 12, replied: 3, waiting: 0, permissions: "274877991936",
@@ -691,7 +691,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       accounts: clis.map((cli) => ({ cli, name: "default", state: "ok" as const })),
       running: active.filter((t) => t.host === name).map((t) => ({ id: t.id, title: t.title, agent: t.agent, started: t.started, activity: t.activity })),
       recent: tasks.filter((t) => t.host === name && t.state === "done").slice(0, 3).map((t) => ({ id: t.id, title: t.title, state: "done", finished: t.finished })),
-      rev: "e2ddc14b7f0c3d9a8e6f5b4c3d2e1f0a9b8c7d6e", rev_url: "https://github.com/huacnlee/noop",
+      rev: "e2ddc14b7f0c3d9a8e6f5b4c3d2e1f0a9b8c7d6e", rev_url: "https://github.com/EggFine/Zeno",
     });
     return {
       tasks: { proposed: 0, inbox: count("inbox"), active: count("active"), blocked: 0, failed: 0, done: count("done") + 40 },
@@ -753,7 +753,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       return later(1200, () => say({ from: "lead@studio", kind: "notice", ref: owner.ref, thread: true, text: L("Noted, I'll take that into account for this task.", "好的，这个任务里我会照这个来。") }));
     }
     if (/^(hi|hello|hey|你好|嗨|在吗)/i.test(text)) {
-      return later(900, () => say({ from: "hub", kind: "notice", ...(owner.channel ? { channel: owner.channel } : {}), text: L("Hi! This is the Noop demo. Ask the team for anything, for example \"check the website for broken links\", and watch it work.", "你好！这是 Noop 演示。随便交代一件事，比如「检查一下网站有没有死链」，看看团队怎么干活。") }));
+      return later(900, () => say({ from: "hub", kind: "notice", ...(owner.channel ? { channel: owner.channel } : {}), text: L("Hi! This is the Zeno demo. Ask the team for anything, for example \"check the website for broken links\", and watch it work.", "你好！这是 Zeno 演示。随便交代一件事，比如「检查一下网站有没有死链」，看看团队怎么干活。") }));
     }
     const title = text.split("\n")[0].replace(/[。.!！?？]+$/, "").slice(0, 60);
     later(1000, () => {

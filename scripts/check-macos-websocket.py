@@ -26,11 +26,11 @@ def check(package, work):
 import {{ mount, Text }} from "nsh";
 mount(() => <Text>WebSocket check</Text>);
 const ws = new WebSocket("wss://127.0.0.1:{port}/");
-ws.onclose = () => console.log("NOOP_TLS_CLOSE_OK");
+ws.onclose = () => console.log("ZENO_TLS_CLOSE_OK");
 """)
         (work / "nsh.json").write_text(json.dumps({
             "name": "WebSocket check",
-            "id": "dev.noop.websocket-check",
+            "id": "com.eggfine.zeno.websocket-check",
             "capabilities": {"network": {"hosts": ["127.0.0.1"]}},
         }))
         subprocess.run(["nsh", "build", str(entry), "-o", str(contents / "Resources/nsh")], cwd=work, check=True)
@@ -48,7 +48,7 @@ ws.onclose = () => console.log("NOOP_TLS_CLOSE_OK");
                         raise RuntimeError("The packaged runner did not start a TLS handshake")
                 # Closing the peer mid-handshake must return control to JavaScript.
                 for _ in range(150):
-                    if "NOOP_TLS_CLOSE_OK" in log.read_text(errors="replace"):
+                    if "ZENO_TLS_CLOSE_OK" in log.read_text(errors="replace"):
                         return
                     time.sleep(0.1)
                 raise RuntimeError("The WebSocket close event never reached JavaScript")

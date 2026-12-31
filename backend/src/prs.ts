@@ -111,7 +111,7 @@ async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok
           headers: {
             Authorization: `Bearer ${token}`,
             "Content-Type": "application/json",
-            "User-Agent": "noop-prs",
+            "User-Agent": "zeno-prs",
           },
           body: JSON.stringify({ query }),
           signal: AbortSignal.timeout(15_000),
@@ -307,7 +307,7 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
     const saysApi = (l: string) => API_CHANGE_RE.test(l);
     const saysSlower = (l: string) => PERF_REGRESSION_RE.test(l.replace(PERF_HARMLESS_RE, ""));
     const shown = (l?: string) => l?.replace(/^-\s*/, "").trim().slice(0, 140);
-    const fixed = lines.some((l) => l.startsWith("- check: ")); // written by `noop pr review`: fixed lines, no guessing from words
+    const fixed = lines.some((l) => l.startsWith("- check: ")); // written by `zeno pr review`: fixed lines, no guessing from words
     if (fixed) {
       const api = lines.find((l) => l.startsWith("- Public API: ")), lost = lines.find((l) => /^- perf: .* · slower\b/.test(l));
       if (api) { risks.apiChange = true; risks.apiSummary = shown(api); }
@@ -486,7 +486,7 @@ export function normalizeCi(rollup: any): PrItem["ci"] {
   return { state, total, passed, failed, pending, checks };
 }
 
-/** Latest meaningful review or Noop verdict comment from GitHub. */
+/** Latest meaningful review or Zeno verdict comment from GitHub. */
 function pickLatestReview(node: any): PrReviewComment | undefined {
   const candidates: PrReviewComment[] = [];
   for (const r of node.reviews?.nodes ?? []) {
@@ -499,7 +499,7 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
   for (const c of node.comments?.nodes ?? []) {
     const body = String(c?.body ?? "").trim();
     if (!body) continue;
-    // Include Noop verdict comments (start with ✅ / ❌ / 💡)
+    // Include Zeno verdict comments (start with ✅ / ❌ / 💡)
     if (/^[✅❌💡]/.test(body)) {
       const state = body.startsWith("✅") ? "APPROVED_COMMENT" : body.startsWith("❌") ? "CHANGES_REQUESTED_COMMENT" : "DECISION_COMMENT";
       candidates.push({ author: String(c.author?.login ?? ""), state, body: body.slice(0, 1200), at: String(c.createdAt ?? "") });
@@ -1320,7 +1320,7 @@ export function withdrawMergeCardsForPr(repo: string, number: number): string[] 
       writeDoc(
         P("decisions", "closed", `${meta.id}.md`),
         { ...meta, answer: `merged from PRs (${target})`, answered_by: "owner", answered: now() },
-        `${body}\n## Answer (owner)\nMerged ${target} directly from Noop Pull Requests.\n`,
+        `${body}\n## Answer (owner)\nMerged ${target} directly from Zeno Pull Requests.\n`,
       );
       unlinkSync(p);
       closed.push(meta.id);
@@ -1539,7 +1539,7 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     const unsure = entry.unsure ?? 0;
     if (change === "unknown" && unsure < 4) return later(entry, "merging", L("Checking the new commits", "正在核对新提交"), undefined, { unsure: unsure + 1 });
     if (change === "unknown") {
-      return hold(entry, L("New commits were pushed and Noop could not check what they change. Look at them, then merge again.", "有新提交推送上来，Noop 无法核对它们改了什么，请看过后再点一次合并。"), hooks);
+      return hold(entry, L("New commits were pushed and Zeno could not check what they change. Look at them, then merge again.", "有新提交推送上来，Zeno 无法核对它们改了什么，请看过后再点一次合并。"), hooks);
     }
     if (change === "new-work") {
       return hold(entry, L("New commits were pushed after you pressed Merge. Look at them, then merge again.", "你点合并之后又有新的改动推送上来，请看过后再点一次合并。"), hooks);
@@ -1706,7 +1706,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
   const day = now().slice(0, 10);
   const shortSha = live.headRefOid.slice(0, 10);
   const verdictLine = targetStatus === "approved" ? "✅ Approved" : "❌ Request Changes";
-  const entryText = `\n## ${day} · owner override · head ${shortSha} · ${verdictLine}\n- ${reason || (targetStatus === "approved" ? "Approved by owner from Noop." : "Owner flipped status to Request Changes from Noop.")}\n`;
+  const entryText = `\n## ${day} · owner override · head ${shortSha} · ${verdictLine}\n- ${reason || (targetStatus === "approved" ? "Approved by owner from Zeno." : "Owner flipped status to Request Changes from Zeno.")}\n`;
   try {
     const fp = ledgerPath(repo, number);
     mkdirSync(P("reviews"), { recursive: true });
@@ -1923,7 +1923,7 @@ export async function dispatchPrAction(cfg: Cfg, input: DispatchPrActionInput): 
 /** The owner's own words to an agent about a PR: they go to the one that is on it, and only it reads them. */
 const inOwnerWords = (action: PrActionKind) => action === "custom" || action === "fix_review" || action === "write_review";
 /** How a Request Changes reaches the PR's author. */
-const TELL_AUTHOR = `Tell the author what has to change, in one signed comment on the PR (skip what a comment there already covers). The owner's words are a private note to you: never quote, translate or paraphrase them line by line, and do not mention the owner's chat, Noop or internal notes. Check each point against the diff, then write it as a reviewer would: what is wrong, where (\`file:line\`), why, and what would settle it, politely and in English unless the PR's discussion is in another language. The same goes for whatever the owner adds to this task later. If the owner has approved the PR meanwhile, stop.`;
+const TELL_AUTHOR = `Tell the author what has to change, in one signed comment on the PR (skip what a comment there already covers). The owner's words are a private note to you: never quote, translate or paraphrase them line by line, and do not mention the owner's chat, Zeno or internal notes. Check each point against the diff, then write it as a reviewer would: what is wrong, where (\`file:line\`), why, and what would settle it, politely and in English unless the PR's discussion is in another language. The same goes for whatever the owner adds to this task later. If the owner has approved the PR meanwhile, stop.`;
 
 type DispatchResult = { ok: true; taskId: string; reused?: boolean; message: string } | { ok: false; error: string };
 
@@ -2024,7 +2024,7 @@ ${preflightSection}
 3. Resolve only the conflicting hunks while preserving both the PR's intent and \`${baseRef}\`'s newer changes; regenerate lockfiles/snapshots if needed.
 4. Run targeted build + tests for the affected crates/modules, then push normally to \`${headRepo}\` branch \`${headRef || "<head>"}\` and leave one short signed comment listing the resolved files.
 5. ${autoMerge
-  ? `The owner has asked to merge ${prId}; Noop merges it as soon as you hand over the commit. DO NOT merge it yourself and do not wait for CI. Put adjustments the merge needs into the merge commit itself (amend it before pushing): any other commit stops the merge. Return \`done\` with \`merge-head: <full 40-character SHA you pushed>\` at the end of the summary's first line (if the branch needed no change, its current head). Leave it out if the PR should not be merged, and say why. If \`${baseRef}\` moves on meanwhile, Noop deals with it.`
+  ? `The owner has asked to merge ${prId}; Zeno merges it as soon as you hand over the commit. DO NOT merge it yourself and do not wait for CI. Put adjustments the merge needs into the merge commit itself (amend it before pushing): any other commit stops the merge. Return \`done\` with \`merge-head: <full 40-character SHA you pushed>\` at the end of the summary's first line (if the branch needed no change, its current head). Leave it out if the PR should not be merged, and say why. If \`${baseRef}\` moves on meanwhile, Zeno deals with it.`
   : `After pushing, DO NOT finish yet: return \`waiting\` with \`wait_kind: "event"\`, \`wait_reason: "person"\` and a zero-token \`wait_check\` (\`gh pr view ${number} -R ${repo} --json state,mergeable\`) so this task automatically re-merges \`${baseRef}\` if another conflict appears before merge, and exits cleanly once the PR is MERGED or CLOSED.`}
 6. If a conflict requires a product or public API decision, stop and ask via \`needs_decision\`.${note ? `\n\n## Owner note\n${note}` : ""}`;
   } else if (action === "followup_stale") {

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 test.skipIf(process.platform === "win32")("quickAsk injects shared Claude OAuth token via onAccounts", () => {
-  const bin = mkdtempSync(join(tmpdir(), "noop-bin-"));
+  const bin = mkdtempSync(join(tmpdir(), "zeno-bin-"));
   const claude = join(bin, "claude");
   writeFileSync(claude, `#!/bin/sh
 cat >/dev/null
@@ -43,7 +43,7 @@ fi
 }, 120_000); // The child imports the whole CLI; 20 s was too short under self-update load.
 
 test.skipIf(process.platform === "win32")("ask (judge) falls back to another installed CLI when the configured CLI hits quota", () => {
-  const bin = mkdtempSync(join(tmpdir(), "noop-bin-"));
+  const bin = mkdtempSync(join(tmpdir(), "zeno-bin-"));
   const codex = join(bin, "codex");
   const claude = join(bin, "claude");
   writeFileSync(codex, `#!/bin/sh
@@ -86,7 +86,7 @@ printf '\`\`\`json\\n{"verdict":"hold","answer":"A","reason":"fallback claude ra
 }, 120_000); // The child imports the whole CLI; 20 s was too short under self-update load.
 
 test.skipIf(process.platform === "win32")("inbox planning waits out cooldowns across ticks while a one-shot judge can still try", () => {
-  const bin = mkdtempSync(join(tmpdir(), "noop-bin-"));
+  const bin = mkdtempSync(join(tmpdir(), "zeno-bin-"));
   try {
     for (const cli of ["claude", "codex"]) {
       writeFileSync(join(bin, cli), `#!/bin/sh

@@ -30,8 +30,8 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # The NSH release Noop is packaged with: the repository variable NSH_VERSION (`v0.12.0`, `nightly`, or a commit to
-  # build from source), so switching needs no commit: `gh variable set NSH_VERSION -R huacnlee/noop -b v0.12.0`.
+  # The NSH release Zeno is packaged with: the repository variable NSH_VERSION (`v0.12.0`, `nightly`, or a commit to
+  # build from source), so switching needs no commit: `gh variable set NSH_VERSION -R EggFine/Zeno -b v0.12.0`.
   # A release tag reuses that release's prebuilt CLI and runtimes, so a release does not compile NSH.
   # Every job resolves it the same way, so all client runtimes and the OTA package share one commit.
   NSH_REF: ${{ vars.NSH_VERSION || 'nightly' }}
@@ -47,15 +47,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: linux, os: ubuntu-24.04, asset: noop-linux-x86_64.tar.gz, installer: install-client.sh }
-          - { target: windows, os: windows-latest, asset: noop-windows-x86_64.zip, installer: install-client.ps1 }
+          - { target: linux, os: ubuntu-24.04, asset: zeno-linux-x86_64.tar.gz, installer: install-client.sh }
+          - { target: windows, os: windows-latest, asset: zeno-windows-x86_64.zip, installer: install-client.ps1 }
           # The Microsoft Store build (Store channel): an unsigned MSIX, signed by the Store; uploaded with `nsh publish windows`.
-          - { target: windows, os: windows-latest, asset: noop-windows-store-x86_64.msix, channel: store }
-          - { target: macos, os: macos-15, asset: noop-macos-arm64.zip, installer: install-client.sh }
-          - { target: ios, os: xcode-27, asset: noop-ios-unsigned.ipa }
-          - { target: ios, os: xcode-27, asset: noop-ios-store-unsigned.ipa, channel: store }
-          - { target: android, os: ubuntu-24.04, asset: noop-android.apk }
-          - { target: web, os: ubuntu-24.04, asset: noop-web.tar.gz }
+          - { target: windows, os: windows-latest, asset: zeno-windows-store-x86_64.msix, channel: store }
+          - { target: macos, os: macos-15, asset: zeno-macos-arm64.zip, installer: install-client.sh }
+          - { target: ios, os: xcode-27, asset: zeno-ios-unsigned.ipa }
+          - { target: ios, os: xcode-27, asset: zeno-ios-store-unsigned.ipa, channel: store }
+          - { target: android, os: ubuntu-24.04, asset: zeno-android.apk }
+          - { target: web, os: ubuntu-24.04, asset: zeno-web.tar.gz }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -98,7 +98,7 @@ jobs:
           fi
           if [ "$TARGET" = web ]; then
             scripts/build-web.sh "${args[@]}"
-            tar -czf "release/$ASSET" -C dist/web/noop .
+            tar -czf "release/$ASSET" -C dist/web/zeno .
             ls -l release
             exit 0
           fi
@@ -107,18 +107,18 @@ jobs:
           [ "$TARGET" != macos ] || args+=(--sign -)
           nsh package --target "$TARGET" -o "$out" "${args[@]}"
           case "$TARGET" in
-            linux) mv "$out/Noop.tar.gz" "release/$ASSET"; mv "$out"/Noop-*.tar.gz release/ ;;
+            linux) mv "$out/Zeno.tar.gz" "release/$ASSET"; mv "$out"/Zeno-*.tar.gz release/ ;;
             windows)
-              if [ "$CHANNEL" = store ]; then mv "$out/Noop.msix" "release/$ASSET"
-              else mv "$out/Noop.zip" "release/$ASSET"; mv "$out"/Noop-*.zip release/; fi ;;
-            macos) ditto -c -k --keepParent "$out/Noop.app" "release/$ASSET"; mv "$out"/Noop-*.tar.gz release/ ;;
+              if [ "$CHANNEL" = store ]; then mv "$out/Zeno.msix" "release/$ASSET"
+              else mv "$out/Zeno.zip" "release/$ASSET"; mv "$out"/Zeno-*.zip release/; fi ;;
+            macos) ditto -c -k --keepParent "$out/Zeno.app" "release/$ASSET"; mv "$out"/Zeno-*.tar.gz release/ ;;
             ios)
-              executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$out/Noop.app/Info.plist")
-              bash scripts/check-ios-sdk.sh "$out/Noop.app/$executable"
+              executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$out/Zeno.app/Info.plist")
+              bash scripts/check-ios-sdk.sh "$out/Zeno.app/$executable"
               # Unsigned: sign it with your own Apple ID to install it (Sideloadly, AltStore).
-              mkdir "$out/Payload" && mv "$out/Noop.app" "$out/Payload/"
+              mkdir "$out/Payload" && mv "$out/Zeno.app" "$out/Payload/"
               (cd "$out" && zip -qry - Payload) > "release/$ASSET" ;;
-            android) mv "$out/Noop.apk" "release/$ASSET" ;;
+            android) mv "$out/Zeno.apk" "release/$ASSET" ;;
           esac
           ls -l release
 
@@ -127,7 +127,7 @@ jobs:
         env:
           ASSET: ${{ matrix.asset }}
         run: |
-          app="$RUNNER_TEMP/verify/Noop.app"
+          app="$RUNNER_TEMP/verify/Zeno.app"
           ditto -x -k "release/$ASSET" "$RUNNER_TEMP/verify"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           lipo "$app/Contents/MacOS/$executable" -verify_arch arm64
@@ -146,19 +146,19 @@ jobs:
           server=$!
           trap 'kill "$server" 2> /dev/null || true' EXIT
           sleep 2
-          export NOOP_CLIENT_BASE_URL=http://127.0.0.1:8765
+          export ZENO_CLIENT_BASE_URL=http://127.0.0.1:8765
           case "$RUNNER_OS" in
             Windows)
               powershell -NoProfile -ExecutionPolicy Bypass -File "$INSTALLER"
-              test -f "$LOCALAPPDATA/Programs/Noop/Noop.exe" ;;
+              test -f "$LOCALAPPDATA/Programs/Zeno/Zeno.exe" ;;
             macOS)
               bash "$INSTALLER"
-              codesign --verify --deep --strict /Applications/Noop.app ;;
+              codesign --verify --deep --strict /Applications/Zeno.app ;;
             Linux)
               bash "$INSTALLER"
-              test -x "$HOME/.local/share/noop-client/Noop"
-              test -x "$HOME/.local/bin/noop-client"
-              grep -q "^Exec=$HOME/.local/share/noop-client/Noop" "$HOME/.local/share/applications/dev.noop.app.desktop" ;;
+              test -x "$HOME/.local/share/zeno-client/Zeno"
+              test -x "$HOME/.local/bin/zeno-client"
+              grep -q "^Exec=$HOME/.local/share/zeno-client/Zeno" "$HOME/.local/share/applications/com.eggfine.zeno.desktop" ;;
           esac
           rm release/sha256sums
 
@@ -174,10 +174,10 @@ jobs:
           mkdir -p release-intel
           # Name the processor: without --arch the CLI packages for the machine it runs on (arm64).
           nsh package --target macos --arch x86_64 --sign - -o "$out" "${args[@]}"
-          ditto -c -k --keepParent "$out/Noop.app" release-intel/noop-macos-x86_64.zip
-          mv "$out"/Noop-*-macos-x86_64.tar.gz release-intel/
-          app="$RUNNER_TEMP/verify-x86_64/Noop.app"
-          ditto -x -k release-intel/noop-macos-x86_64.zip "$RUNNER_TEMP/verify-x86_64"
+          ditto -c -k --keepParent "$out/Zeno.app" release-intel/zeno-macos-x86_64.zip
+          mv "$out"/Zeno-*-macos-x86_64.tar.gz release-intel/
+          app="$RUNNER_TEMP/verify-x86_64/Zeno.app"
+          ditto -x -k release-intel/zeno-macos-x86_64.zip "$RUNNER_TEMP/verify-x86_64"
           executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app/Contents/Info.plist")
           # Report every Mach-O and the signature so a failed check says which file is wrong.
           find "$app/Contents/MacOS" -type f -exec file {} +
@@ -188,7 +188,7 @@ jobs:
         if: matrix.target == 'macos'
         uses: actions/upload-artifact@v4
         with:
-          name: noop-macos-x86_64.zip
+          name: zeno-macos-x86_64.zip
           path: release-intel/
           if-no-files-found: error
           compression-level: 0
@@ -215,7 +215,7 @@ jobs:
         with:
           path: release
           merge-multiple: true
-      # Release file names are lowercase on every project (nsh names its OTA archives after the app, Noop-<version>-...).
+      # Release file names are lowercase on every project (nsh names its OTA archives after the app, Zeno-<version>-...).
       - name: Lowercase asset names
         run: |
           cd release
@@ -235,17 +235,22 @@ jobs:
             gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" -f tag_name="$GITHUB_REF_NAME" --jq .body > "$notes"
           fi
           cat "$notes"
+      # Needs the owner's own keys (docs/releasing.md): the secrets NSH_PACKAGE_KEY and NSH_PACKAGE_CERT here, and
+      # updater.publicKey and updater.packages.roots in nsh.json.
       # OTA: the app's code as a package signed with the release key (certified by the root whose public key is in
       # nsh.json). Installed apps on every platform, iOS and Android included, run it from their next launch when
       # its build is newer than theirs and their NSH runtime is new enough; otherwise they take the whole app below.
       # It has this run's build number, as the apps packaged above do, so only older installs pick it up.
-      - name: Sign OTA packages and write channel manifests
+      - name: Sign the OTA package and write the update manifest
         env:
           NSH_PACKAGE_KEY: ${{ secrets.NSH_PACKAGE_KEY }}
           NSH_PACKAGE_CERT: ${{ secrets.NSH_PACKAGE_CERT }}
           IOS_UPDATE_URL: ${{ vars.IOS_UPDATE_URL }}
-          NSH_STORE_PACKAGE_CERT: ${{ secrets.NSH_STORE_PACKAGE_CERT }}
         run: |
+          if [ -z "$NSH_PACKAGE_KEY" ] || [ -z "$NSH_PACKAGE_CERT" ] || ! grep -q '"publicKey"' nsh.json; then
+            echo "::error::a release needs your own signing keys: see docs/releasing.md"
+            exit 1
+          fi
           version="${GITHUB_REF_NAME#v}"
           printf 'export const CLIENT_VERSION = "%s";\n' "$version" > src/state/version.ts
           keys="$RUNNER_TEMP/keys"
@@ -253,19 +258,7 @@ jobs:
           (umask 077 && mkdir -p "$keys" && printf '%s\n' "$NSH_PACKAGE_KEY" > "$keys/release.secret")
           printf '%s\n' "$NSH_PACKAGE_CERT" > "$keys/release.cert"
           (nsh publish --key "$keys/release.secret" --cert "$keys/release.cert" \
-            --build "$GITHUB_RUN_NUMBER" --app-version "$version" -o "$GITHUB_WORKSPACE/release/noop-$version.nshpkg")
-          # The Store bundle ID needs its own root-certified package certificate.
-          test -n "$NSH_STORE_PACKAGE_CERT" || { echo "NSH_STORE_PACKAGE_CERT is required" >&2; exit 1; }
-          printf '%s\n' "$NSH_STORE_PACKAGE_CERT" > "$keys/store.cert"
-          python3 scripts/prepare-client-release.py --version "$version" --build "$GITHUB_RUN_NUMBER" --channel store
-          (nsh publish --key "$keys/release.secret" --cert "$keys/store.cert" \
-            --build "$GITHUB_RUN_NUMBER" --app-version "$version" -o "$GITHUB_WORKSPACE/release/noop-store-$version.nshpkg")
-          nsh update-manifest --entry . --out "$RUNNER_TEMP/store-manifest" \
-            --package "release/noop-store-$version.nshpkg" --key "$keys/release.secret" \
-            --link "ios=https://apps.apple.com/app/id6835723652"
-          mv "$RUNNER_TEMP/store-manifest/latest.json" release/store-latest.json
-          # NSH resolves the detached signature as latest.json.sig next to any manifest URL.
-          mv "$RUNNER_TEMP/store-manifest/latest.json.sig" release/latest.json.sig
+            --build "$GITHUB_RUN_NUMBER" --app-version "$version" -o "$GITHUB_WORKSPACE/release/zeno-$version.nshpkg")
           python3 scripts/prepare-client-release.py --version "$version" --build "$GITHUB_RUN_NUMBER" --channel direct
 
           # iOS offers a shell update only after a real App Store / TestFlight destination is configured.
@@ -276,13 +269,15 @@ jobs:
               *) echo "IOS_UPDATE_URL must be an App Store or TestFlight HTTPS URL" >&2; exit 1 ;;
             esac
           fi
-          nsh update-manifest release/noop-"$version"-*.tar.gz release/noop-"$version"-*.zip --entry . --out "$RUNNER_TEMP/direct-manifest" --key "$RUNNER_TEMP/keys/release.secret" \
+          nsh update-manifest release/zeno-"$version"-*.tar.gz release/zeno-"$version"-*.zip --entry . --out "$RUNNER_TEMP/direct-manifest" --key "$RUNNER_TEMP/keys/release.secret" \
             --notes "$RUNNER_TEMP/notes.md" \
-            --package release/noop-"$version".nshpkg \
-            --link "android=https://github.com/$GITHUB_REPOSITORY/releases/latest/download/noop-android.apk" "${links[@]}"
-          mv "$RUNNER_TEMP/direct-manifest/latest.json" release/direct-latest.json
-          mv "$RUNNER_TEMP/direct-manifest/latest.json.sig" release/direct-latest.json.sig
-          cp release/store-latest.json release/latest.json
+            --package release/zeno-"$version".nshpkg \
+            --link "android=https://github.com/$GITHUB_REPOSITORY/releases/latest/download/zeno-android.apk" "${links[@]}"
+          # Installed apps read latest.json and latest.json.sig; a Worker's /api/updates/direct serves the direct- names.
+          mv "$RUNNER_TEMP/direct-manifest/latest.json" release/latest.json
+          mv "$RUNNER_TEMP/direct-manifest/latest.json.sig" release/latest.json.sig
+          cp release/latest.json release/direct-latest.json
+          cp release/latest.json.sig release/direct-latest.json.sig
       - name: Publish the release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -294,5 +289,5 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" * --clobber
           else
-            gh release create "$GITHUB_REF_NAME" * --verify-tag --generate-notes --title "Noop $GITHUB_REF_NAME"
+            gh release create "$GITHUB_REF_NAME" * --verify-tag --generate-notes --title "Zeno $GITHUB_REF_NAME"
           fi

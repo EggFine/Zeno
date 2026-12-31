@@ -4,14 +4,14 @@
  * Calm, editorial, non-technical layout inspired by Noob's executive decision sheets and Nex's refined precision:
  * - Left column: serene PR list with a compact single-row segmented filter, on-demand search toggle, clean 2-line rows,
  *   and unmistakable high-contrast green `Approved` / red `Request Changes` pills (derived strictly from authoritative
- *   GitHub reviews + trusted local Noop `reviews/` ledger — never spoofable labels).
+ *   GitHub reviews + trusted local Zeno `reviews/` ledger — never spoofable labels).
  * - Right column: generous editorial decision sheet:
  *   1. Human header (author, repo#number, clean title, authoritative verdict).
  *   2. Exception-only risk callout (Public API change or Performance regression — silent when clean).
- *   3. Private Noop internal review conclusion as clean readable prose (never boxed like a log console).
+ *   3. Private Zeno internal review conclusion as clean readable prose (never boxed like a log console).
  *   4. Compact collapsible PR summary, below that conclusion.
  *   5. One crisp inset-grouped Evidence card linking GitHub PR (with branch/diff stats tucked quietly here),
- *      linked Noop Tasks, private Markdown reports, open decision card, and quiet collapsed CI details.
+ *      linked Zeno Tasks, private Markdown reports, open decision card, and quiet collapsed CI details.
  *   6. Concise "How we got here" timeline.
  *   7. Balanced single-row bottom action bar with numbered shortcuts (`1 / 2 / 3`) that never wraps.
  */
@@ -343,8 +343,8 @@ const DESC_SLACK = 72;
 /** The preview's last lines fade out over this many points instead of being cut through. */
 const DESC_FADE = 72;
 
-const LAST_REPO_KEY = "noop.prs.lastRepo";
-const LAST_FILTER_KEY = "noop.prs.lastFilter";
+const LAST_REPO_KEY = "zeno.prs.lastRepo";
+const LAST_FILTER_KEY = "zeno.prs.lastFilter";
 const VALID_FILTERS = new Set<PrFilter>(["ready", "merging", "conflicts", "changes", "pending"]);
 let rememberedRepo = "";
 let rememberedFilter: PrFilter = "ready";
@@ -1169,7 +1169,7 @@ export function PrsPage(props: {
           >
             <Icon name="git-merge" size={13} weight={2.2} tint={colors.up} />
             <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 14 : 12.5, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>
-              {L("Noop is merging", "Noop 正在合并")}
+              {L("Zeno is merging", "Zeno 正在合并")}
             </Text>
             <Text style={{ fontSize: 12, color: colors.muted, fontVariant: ["tabular-nums"] }}>{String(counts().merging)}</Text>
           </View>
@@ -1315,7 +1315,7 @@ export function PrsPage(props: {
       const p = pr();
       const round = p.ledger?.round ? L(` · Round ${p.ledger.round}`, ` · 第 ${p.ledger.round} 轮`) : "";
       if (p.reviewSource === "owner") return L("Set by you", "由你改判");
-      if (p.reviewSource === "ledger") return L(`Reviewed by Noop${round}`, `Noop 内部评审${round}`);
+      if (p.reviewSource === "ledger") return L(`Reviewed by Zeno${round}`, `Zeno 内部评审${round}`);
       if (p.reviewSource === "github") return L(`Reviewed on GitHub${round}`, `GitHub 评审${round}`);
       return L("Awaiting review", "待评审");
     };
@@ -2506,7 +2506,7 @@ export function PrsPage(props: {
                         testID={`pr-private-report-${r().name}`}
                         icon="document"
                         title={r().name}
-                        subtitle={r().subtitle?.startsWith("reviews/") ? L("Private internal review notes", "Noop 私有内部评审记录") : r().subtitle}
+                        subtitle={r().subtitle?.startsWith("reviews/") ? L("Private internal review notes", "Zeno 私有内部评审记录") : r().subtitle}
                         onPress={() => openPrivateReport(r())}
                       />
                     )}
@@ -2554,7 +2554,7 @@ export function PrsPage(props: {
 
                 <If when={hasPrivateContent()}>
                   <Text style={{ fontSize: 12, color: colors.faint, paddingHorizontal: 4 }}>
-                    {L("Internal review notes stay private in Noop and are never posted to GitHub.", "内部 Review 报告仅在 Noop 内可见，不会对外发布到 GitHub。")}
+                    {L("Internal review notes stay private in Zeno and are never posted to GitHub.", "内部 Review 报告仅在 Zeno 内可见，不会对外发布到 GitHub。")}
                   </Text>
                 </If>
               </View>
@@ -2627,7 +2627,7 @@ export function PrsPage(props: {
           }}
         />
 
-        {/* Floating Noop Adaptive Liquid Glass Composer (identical feel to Main Chat & TaskDetail) */}
+        {/* Floating Zeno Adaptive Liquid Glass Composer (identical feel to Main Chat & TaskDetail) */}
         <View
           onLayout={({ bounds }) => composerHeight.set(bounds.size.height)}
           style={{

@@ -1,12 +1,12 @@
-// `noop status` reports the service itself, read from the OS service manager; these parse what each one prints.
+// `zeno status` reports the service itself, read from the OS service manager; these parse what each one prints.
 import { expect, test } from "bun:test";
 import { parseLaunchctl, parseSchtasks, parseSystemctl } from "../src/setup";
 import { ago } from "../src/cli";
 
 test("launchd: the job's own state and pid, not its nested endpoints'", () => {
-  const out = "gui/501/dev.noop.daemon = {\n\tactive count = 1\n\tstate = running\n\truns = 13\n\tpid = 94085\n\tlast exit code = 0\n\tendpoints = {\n\t\tstate = active\n\t}\n}";
+  const out = "gui/501/com.eggfine.zeno.daemon = {\n\tactive count = 1\n\tstate = running\n\truns = 13\n\tpid = 94085\n\tlast exit code = 0\n\tendpoints = {\n\t\tstate = active\n\t}\n}";
   expect(parseLaunchctl(out)).toEqual({ running: true, pid: 94085, lastExit: "0" });
-  expect(parseLaunchctl("gui/501/dev.noop.daemon = {\n\tstate = not running\n\tlast exit code = 1\n\tendpoints = {\n\t\tstate = running\n\t}\n}"))
+  expect(parseLaunchctl("gui/501/com.eggfine.zeno.daemon = {\n\tstate = not running\n\tlast exit code = 1\n\tendpoints = {\n\t\tstate = running\n\t}\n}"))
     .toEqual({ running: false, pid: undefined, lastExit: "1" });
 });
 
@@ -18,8 +18,8 @@ test("systemd: loaded/active with its main pid and start time", () => {
 });
 
 test("Task Scheduler: Running vs Ready", () => {
-  expect(parseSchtasks("TaskName:      \\noop\nStatus:        Running\nLast Result:   267009\n")).toEqual({ running: true, lastExit: "267009" });
-  expect(parseSchtasks("TaskName:      \\noop\nStatus:        Ready\nLast Result:   0\n").running).toBe(false);
+  expect(parseSchtasks("TaskName:      \\zeno\nStatus:        Running\nLast Result:   267009\n")).toEqual({ running: true, lastExit: "267009" });
+  expect(parseSchtasks("TaskName:      \\zeno\nStatus:        Ready\nLast Result:   0\n").running).toBe(false);
 });
 
 test("ago() rounds to the largest useful unit", () => {

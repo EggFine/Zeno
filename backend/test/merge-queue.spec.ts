@@ -7,7 +7,7 @@ import { P, list, readDoc, writeDoc } from "../src/core";
 import { classifyRefusal, headChange, mergeEntries, mergeEntry } from "../src/merge-queue";
 import { dispatchPrAction, getPrSnapshot, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
 
-const work = mkdtempSync(join(tmpdir(), "noop-mq-")); // a checkout of the repo, for its place only: git is faked below
+const work = mkdtempSync(join(tmpdir(), "zeno-mq-")); // a checkout of the repo, for its place only: git is faked below
 Bun.spawnSync(["git", "init", "-q", join(work, "nsh")]);
 Bun.spawnSync(["git", "-C", join(work, "nsh"), "remote", "add", "origin", "https://github.com/longbridge/nsh.git"]);
 afterAll(() => rmSync(work, { recursive: true, force: true }));
@@ -459,7 +459,7 @@ describe("what changed since the owner looked, with real git", () => {
   const check = async (approved: string) => { const head = await sha(); await run(["push", "-qf", "origin", "main", `HEAD:refs/pull/1/head`]); return headChange((a) => run(a), 1, "main", approved, head); };
   let approved = "";
   beforeEach(async () => {
-    dir = mkdtempSync(join(tmpdir(), "noop-head-")); work = join(dir, "work"); mkdirSync(work);
+    dir = mkdtempSync(join(tmpdir(), "zeno-head-")); work = join(dir, "work"); mkdirSync(work);
     await run(["init", "-q", "--bare", join(dir, "origin.git")], dir);
     await run(["init", "-q", "-b", "main"]); await run(["remote", "add", "origin", join(dir, "origin.git")]);
     await commit("a", "1\n"); await run(["checkout", "-qb", "pr"]); approved = await commit("b", "pr\n");

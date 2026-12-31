@@ -389,8 +389,8 @@ test("macOS host online + wait_check unrunnable on the primary: hand back to the
 
 import { trackedPrs } from "../src/supervisor";
 test("trackedPrs reads PR urls from spec and repo #N from title, not from run logs", () => {
-  const body = "PR: https://github.com/huacnlee/noop/pull/182 (branch x)\n\n## Run 2026\nsee https://github.com/longbridge/nsh/pull/9";
-  expect(trackedPrs({ title: "Noop #182：验收并合并", repo: "huacnlee/noop" }, body)).toEqual(["huacnlee/noop#182"]);
+  const body = "PR: https://github.com/EggFine/Zeno/pull/182 (branch x)\n\n## Run 2026\nsee https://github.com/longbridge/nsh/pull/9";
+  expect(trackedPrs({ title: "Zeno #182：验收并合并", repo: "EggFine/Zeno" }, body)).toEqual(["EggFine/Zeno#182"]);
   expect(trackedPrs({ title: "NSH #1846：放大后变糊" }, "no pr yet")).toEqual([]);
 });
 
@@ -412,7 +412,7 @@ test("merged PRs wake a task once for acceptance checks; waiting again afterward
   const inbox = P("tasks", "inbox", `${id}.md`);
   const done = P("tasks", "done", `${id}.md`);
   try {
-    writeDoc(waiting, { id, title: "Verify screenshot", waiting_on: "Need screenshot", wait_kind: "human", created: new Date(NOW).toISOString() }, "PR: https://github.com/huacnlee/noop/pull/182");
+    writeDoc(waiting, { id, title: "Verify screenshot", waiting_on: "Need screenshot", wait_kind: "human", created: new Date(NOW).toISOString() }, "PR: https://github.com/EggFine/Zeno/pull/182");
     supervise({}, "test", NOW, () => "OPEN", () => false);
     expect(existsSync(waiting)).toBe(true);
     supervise({}, "test", NOW, () => "MERGED", () => false);

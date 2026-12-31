@@ -1,5 +1,5 @@
 import "./test-isolation";
-// noop core — shared files as the world (stigmergy; synced via the owner's Worker, backend/src/sync.ts), task queue, agent runner, journal, memory.
+// zeno core — shared files as the world (stigmergy; synced via the owner's Worker, backend/src/sync.ts), task queue, agent runner, journal, memory.
 import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
@@ -11,21 +11,21 @@ import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 
 /** Framework code (this repo, self-updating). */
-/** The Noop checkout (the repository root). */
+/** The Zeno checkout (the repository root). */
 export const CODE = resolve(import.meta.dir, "../..");
-/** Machine-local home: $NOOP_HOME, else ~/.noop if it exists, else ~/.noop (older installs) if it exists, else ~/.noop. */
+/** Machine-local home: $ZENO_HOME, else ~/.zeno, else an existing ~/.agent-hub (the name before Noop). */
 export function homeDir(): string {
-  if (process.env.NOOP_HOME) return resolve(process.env.NOOP_HOME.replace(/^~/, homedir()));
-  for (const d of [".noop", ".agent-hub"]) if (existsSync(join(homedir(), d))) return join(homedir(), d);
-  return join(homedir(), ".noop");
+  if (process.env.ZENO_HOME) return resolve(process.env.ZENO_HOME.replace(/^~/, homedir()));
+  for (const d of [".zeno", ".agent-hub"]) if (existsSync(join(homedir(), d))) return join(homedir(), d);
+  return join(homedir(), ".zeno");
 }
 export const HOME_DIR = homeDir();
 /** Fleet state: local mirror of the files shared by all machines through the owner's Worker (tasks, journal, decisions, agents, memory, config). */
 export const DATA = resolve((process.env.HUB_DATA || join(HOME_DIR, "data")).replace(/^~/, homedir()));
 export const ROOT = DATA;
 export const P = (...p: string[]) => join(DATA, ...p);
-// sync state (noop.toml, sync.json) lives in HOME_DIR; a custom HUB_DATA (tests, extra mirrors) keeps its own next to it
-sync.setSyncData(DATA, process.env.HUB_DATA && !process.env.NOOP_HOME ? dirname(DATA) : HOME_DIR);
+// sync state (zeno.toml, sync.json) lives in HOME_DIR; a custom HUB_DATA (tests, extra mirrors) keeps its own next to it
+sync.setSyncData(DATA, process.env.HUB_DATA && !process.env.ZENO_HOME ? dirname(DATA) : HOME_DIR);
 
 // ------------------------------------------------------------------ config
 export type Cfg = Record<string, any>;
@@ -43,7 +43,7 @@ export const L = (en: string, zh: string): string => (isEnglish() ? en : zh);
 
 export function loadConfig(): Cfg {
   const read = (f: string) => (existsSync(P(f)) ? Bun.TOML.parse(readFileSync(P(f), "utf8")) : {});
-  // noop.toml = machine-local bootstrap (Worker url + machine token), outside DATA because DATA itself comes from the Worker
+  // zeno.toml = machine-local bootstrap (Worker url + machine token), outside DATA because DATA itself comes from the Worker
   // settings.json = changes made from the UI (shared via the data repo), applied over config.toml; config.local.toml wins last
   const ui = existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {};
   const local = read("config.local.toml") as Cfg;
@@ -400,7 +400,7 @@ export function unshim(cmd: string[], platform: string = process.platform, find:
 
 /** Which CLI runs a task, strongest first:
  *  0. a Slack/Discord task: the order in Settings → Slack / Discord, when one is set;
- *  1. a CLI pinned on the task itself (`noop add --cli …`, a routine's `cli`): the owner naming one for this task;
+ *  1. a CLI pinned on the task itself (`zeno add --cli …`, a routine's `cli`): the owner naming one for this task;
  *  2. the owner's per-member config (Settings → Members → `clis.agents`): policy for that agent, not a suggestion;
  *  3. `cli_hint`, what the planner (an AI call, see planInbox) suggested for this task — a hint, so it may not
  *     override policy. It used to be written into `cli`, which made every planned task look owner-pinned;
@@ -446,7 +446,7 @@ export function cliHintPatch(meta: Record<string, string>, per: unknown, suggest
   return { cli_hint: hint };
 }
 
-/** The agent CLIs Noop can run tasks with; the default is Claude, then Codex. */
+/** The agent CLIs Zeno can run tasks with; the default is Claude, then Codex. */
 export const AGENT_CLIS = ["claude", "codex"];
 /** The known agent CLIs in a list, in its order, each once. */
 export const cliOrder = (v: unknown): string[] => Array.isArray(v) ? [...new Set(v.map((c) => String(c).trim()))].filter((c) => AGENT_CLIS.includes(c)) : [];
@@ -482,7 +482,7 @@ export type HostBeat = { host: string; caps: string[]; seen: string; busy: numbe
   /** Tags this machine should have but leaves out of `caps` for now, each with the reason. */ paused?: Record<string, string>;
   /** When each paused tag was paused, in the server's time like `seen`; older heartbeats omit it. */ paused_since?: Record<string, string>;
   /** True when this host has disabled task execution; older heartbeats omit it. */ worker_disabled?: boolean;
-  /** The noop code this host runs: its commit and that commit's page. */ rev?: string; rev_url?: string;
+  /** The zeno code this host runs: its commit and that commit's page. */ rev?: string; rev_url?: string;
   /** Its private IPv4 address on the local network; absent when none can be found. */ lan?: string;
   /** How this host is doing with the owner's latest "update every machine". */ update?: UpdateState;
   /** Per running task: when its agent last showed a sign of life and what it was doing. */ activity?: Record<string, Activity>;
@@ -661,7 +661,7 @@ function yieldHeavy(meta: Record<string, string>, cfg: Cfg, myLoad: number, heav
  *  queue, it waits behind the others like any task.
  *  A task that requires `bench` is NOT exclusive any more (T-15718): it held the host for its whole run while it mostly
  *  read code and built, and every Linux/Windows-VM task queued behind it. Bench tasks run one at a time per host
- *  (`benchSlots` allows more) beside ordinary tasks, and isolate each measurement with `noop bench -- <cmd>`
+ *  (`benchSlots` allows more) beside ordinary tasks, and isolate each measurement with `zeno bench -- <cmd>`
  *  (backend/src/bench.ts), which pauses the other agents for that command only, so measurements never overlap (T-13698). */
 export const isExclusive = (meta: Record<string, string>): boolean => meta.weight === "exclusive";
 
@@ -675,7 +675,7 @@ export const benchTasks = (host: string, ids?: Set<string>): string[] =>
 export const benchRunning = (host: string, ids?: Set<string>): string | null => benchTasks(host, ids)[0] ?? null;
 
 /** How many bench tasks may run side by side here: `[host] bench_tasks` in config.local.toml, one unless the machine says
- *  otherwise. Measurements stay serial whatever the number: `noop bench` has one lease per host and pauses every other
+ *  otherwise. Measurements stay serial whatever the number: `zeno bench` has one lease per host and pauses every other
  *  agent, another bench task included. */
 export const benchSlots = (cfg: Cfg): number => Math.max(1, Math.floor(Number(cfg.host?.bench_tasks) || 1));
 
@@ -940,7 +940,7 @@ export function precedents(n = 30): string {
  *  on every comment an instance posts before its owner edits [owner] github. */
 const TEMPLATE_GITHUB = "your-github";
 
-/** The Claude model Noop runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Noop
+/** The Claude model Zeno runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Zeno
  *  update moves every install that did not pin a model; the template leaves it unset for that reason. */
 export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-6";
 
@@ -955,7 +955,7 @@ export function modelLabel(model?: string): string {
 export function signature(agent: string, host: string, cfg: Cfg, model?: string) {
   const gh = (cfg.owner?.github ?? "").trim().replace(/^@/, "");
   const who = gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "its owner"; // no login → no mention at all
-  return `🤖 [Noop](https://huacnlee.github.io/noop) (${agent}) · ${modelLabel(model)} acting for ${who}`;
+  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}) · ${modelLabel(model)} acting for ${who}`;
 }
 
 export function agentName(agent: string): string {

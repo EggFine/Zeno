@@ -1,5 +1,5 @@
 /**
- * Noop's design tokens: the one place for sizes, the corner-radius ladder, spacing, type and the floating glass.
+ * Zeno's design tokens: the one place for sizes, the corner-radius ladder, spacing, type and the floating glass.
  * Colors live in `theme.ts` (from `theme.json`); components in `controls.tsx` read only these.
  */
 import type { TextStyle, ViewStyle } from "nsh";

@@ -11,7 +11,7 @@ test("a service installed before backend/ still starts the CLI", () => {
   const help = (entry: string) => Bun.spawnSync([process.execPath, join(CODE, entry), "help"], { env: process.env, stdout: "pipe", stderr: "pipe" });
   const old = help("src/cli.ts");
   expect(old.exitCode).toBe(0);
-  expect(old.stdout.toString()).toContain("noop");
+  expect(old.stdout.toString()).toContain("zeno");
   expect(old.stdout.toString()).toBe(help("backend/src/cli.ts").stdout.toString());
 });
 
@@ -28,7 +28,7 @@ test("a daemon from before backend/ can finish its update", () => {
 
   const read = (dir: string) => Bun.TOML.parse(readFileSync(join(CODE, dir, "wrangler.toml"), "utf8")) as any;
   const old = read("cloud"), current = read("backend/cloud");
-  expect(old.assets.directory).toBe("../app/dist/web/noop");
+  expect(old.assets.directory).toBe("../app/dist/web/zeno");
   old.assets.directory = current.assets.directory;
   expect(old).toEqual(current);
 });

@@ -1,39 +1,44 @@
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { expect, test } from '@playwright/test';
 
-const site = 'https://huacnlee.github.io/noop';
+const site = 'https://zeno.eggfine.com';
+const repo = 'https://github.com/EggFine/Zeno';
+const latest = `${repo}/releases/latest/download`;
 const primaryCommand = `curl -fsSL ${site}/install.sh | bash -s -- --primary`;
+const background = (page: import('@playwright/test').Page) => page.evaluate(() => getComputedStyle(document.documentElement).backgroundColor);
+const white = 'rgb(255, 255, 255)', black = 'rgb(15, 16, 17)';
 
 test('English and Chinese routes keep correct links, language and metadata', async ({ page }) => {
   const errors: string[] = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto('./');
-  await expect(page.locator('h1')).toHaveText('Your day can be a no-op.');
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://huacnlee.github.io/noop/');
-  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/noop/icon.png');
-  expect((await page.request.get('/noop/icon.png')).ok()).toBe(true);
-  await expect(page.getByRole('link', { name: 'Download on the App Store for iPhone' })).toHaveAttribute('href', 'https://apps.apple.com/app/id6835723652');
-  await expect(page.getByRole('link', { name: 'Download the APK for Android' })).toHaveAttribute('href', 'https://github.com/huacnlee/noop/releases/latest/download/noop-android.apk');
-  await expect(page.getByRole('link', { name: /Mac App Store/ })).toHaveAttribute('href', 'https://apps.apple.com/app/id6835723652?platform=mac');
-  await expect(page.locator('#desktop-download')).toHaveAttribute('href', /noop-(macos-arm64\.zip|windows-x86_64\.zip|linux-x86_64\.tar\.gz)$/);
-  for (const [name, file] of [['Windows', 'noop-windows-x86_64.zip'], ['Linux', 'noop-linux-x86_64.tar.gz']]) {
-    await expect(page.locator('.get-app-note').getByRole('link', { name, exact: true })).toHaveAttribute('href', `https://github.com/huacnlee/noop/releases/latest/download/${file}`);
-  }
+  await expect(page.locator('h1')).toHaveText('Your day, handled.');
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${site}/`);
+  await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/icon.png');
+  await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', `${site}/og.png`);
+  for (const file of ['icon.png', 'og.png']) expect((await page.request.get(`/${file}`)).ok()).toBe(true);
+  await expect(page.getByRole('link', { name: 'Download the IPA for iPhone' })).toHaveAttribute('href', `${latest}/zeno-ios-unsigned.ipa`);
+  await expect(page.getByRole('link', { name: 'Download the APK for Android' })).toHaveAttribute('href', `${latest}/zeno-android.apk`);
+  await expect(page.locator('#desktop-download')).toHaveAttribute('href', /zeno-(macos-arm64\.zip|windows-x86_64\.zip|linux-x86_64\.tar\.gz)$/);
+  await expect(page.locator('.get-app-note a')).toHaveCount(2); // the two systems the button does not name
   await expect(page.getByRole('link', { name: 'Native Shell' })).toHaveAttribute('href', 'https://nsh.dev');
+  // Zeno is on no app store, and the page loads nothing from anyone else.
+  await expect(page.getByRole('link', { name: /App Store/ })).toHaveCount(0);
+  expect(await page.evaluate(() => performance.getEntriesByType('resource').filter(entry => new URL(entry.name).origin !== location.origin).length)).toBe(0);
 
-  await page.locator('#language-toggle').click();
-  await page.getByRole('menuitemradio', { name: '简体中文' }).click();
+  await page.getByRole('link', { name: '切换到简体中文' }).click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
-  await expect(page.locator('h1')).toHaveText('你的一天，可以是 no-op');
-  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', 'https://huacnlee.github.io/noop/zh-CN/');
-  await expect(page.getByRole('link', { name: 'GitHub', exact: true })).toHaveAttribute('href', 'https://github.com/huacnlee/noop');
+  await expect(page.locator('h1')).toHaveText('你的一天， 交给它们');
+  await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${site}/zh-CN/`);
   await expect(page.locator('#command-first-0')).toHaveText(primaryCommand);
+  await page.getByRole('link', { name: 'Switch to English' }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   expect(errors).toEqual([]);
 });
 
 test('published installers are the repository installers', async ({ page }) => {
   for (const file of ['install.sh', 'install.ps1', 'install-client.sh', 'install-client.ps1']) {
-    const response = await page.request.get(`/noop/${file}`);
+    const response = await page.request.get(`/${file}`);
     expect(response.ok()).toBe(true);
     const body = await response.text();
     expect(body).toBe(readFileSync(new URL(`../../${file}`, import.meta.url), 'utf8'));
@@ -42,108 +47,85 @@ test('published installers are the repository installers', async ({ page }) => {
   }
 });
 
-test('screenshot loads at its declared size', async ({ page }) => {
-  await page.goto('./');
-  const image = page.locator('.app-screenshot img');
-  await image.scrollIntoViewIfNeeded();
-  await expect.poll(() => image.evaluate((element: HTMLImageElement) => [element.naturalWidth, element.naturalHeight])).toEqual([2000, 1390]);
-});
-
-test('gallery images load and link to full size', async ({ page }) => {
-  await page.goto('./');
-  const images = page.locator('.gallery img');
-  await expect(images).toHaveCount(5);
-  for (const image of await images.all()) {
-    await image.scrollIntoViewIfNeeded();
-    await expect.poll(() => image.evaluate((element: HTMLImageElement) => element.naturalWidth)).toBe(2000);
-  }
-  await expect(page.locator('.gallery a').first()).toHaveAttribute('href', '/noop/screenshot-task.png');
-});
-
-test('related projects link to the other projects in both languages', async ({ page }) => {
-  for (const [route, name] of [['./', 'More projects'], ['./zh-CN/', '更多项目']]) {
+test('every page links to the source and names its license', async ({ page }) => {
+  for (const route of ['./', './zh-CN/', './privacy/']) {
     await page.goto(route);
-    const related = page.getByRole('region', { name });
-    await expect(related.getByRole('link', { name: 'Disktree' })).toHaveAttribute('href', 'https://huacnlee.github.io/disktree/');
-    await expect(related.getByRole('link', { name: 'Omasend' })).toHaveAttribute('href', 'https://huacnlee.github.io/omasend/');
-    await expect(related.getByRole('link', { name: 'Omamail' })).toHaveAttribute('href', 'https://huacnlee.github.io/omamail/');
-    await expect(related.getByRole('link', { name: 'huacnlee/cargo' })).toHaveAttribute('href', 'https://huacnlee.github.io/cargo/');
-    await expect(related.getByRole('link', { name: 'omarchy-mihoro' })).toHaveAttribute('href', 'https://github.com/huacnlee/omarchy-mihoro');
-    await expect(related.getByRole('link', { name: 'omarchy-which-key' })).toHaveAttribute('href', 'https://github.com/huacnlee/omarchy-which-key');
-    await expect(related.locator('li p')).toHaveCount(6);
+    const footer = page.locator('footer');
+    await expect(footer).toContainText('© 2026 EggFine');
+    await expect(footer.getByRole('link', { name: /Source|源码/ })).toHaveAttribute('href', repo);
+    await expect(footer.getByRole('link', { name: 'AGPL-3.0' })).toHaveAttribute('href', `${repo}/blob/main/LICENSE`);
+    await expect(footer.getByRole('link', { name: /Privacy|隐私/ })).toHaveAttribute('href', '/privacy/');
+  }
+  expect(readFileSync(new URL('../../LICENSE', import.meta.url), 'utf8')).toContain('GNU AFFERO GENERAL PUBLIC LICENSE');
+});
+
+test('links into the repository point at files that exist', async ({ page }) => {
+  for (const route of ['./', './zh-CN/']) {
+    await page.goto(route);
+    const paths = await page.locator(`a[href^="${repo}/blob/main/"], a[href^="${repo}/tree/main/"]`).evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname.split('/main/')[1]!));
+    expect(paths.length).toBeGreaterThan(5);
+    for (const path of paths) expect(existsSync(new URL(`../../${path}`, import.meta.url)), path).toBe(true);
   }
 });
 
-test('light and dark toggle follows system then persists across reload and language navigation', async ({ page }) => {
+test('the theme follows the system until it is chosen, and again once the choice matches it', async ({ page }) => {
+  const toggle = () => page.getByRole('button', { name: /Dark mode|深色模式/ });
   await page.emulateMedia({ colorScheme: 'light' });
   await page.goto('./');
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await expect(page.getByRole('button', { name: 'Dark mode' })).toHaveAttribute('aria-pressed', 'false');
+  expect(await background(page)).toBe(white);
+  await expect(toggle()).toHaveAttribute('aria-pressed', 'false');
   await page.emulateMedia({ colorScheme: 'dark' });
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
-  await page.getByRole('button', { name: 'Dark mode' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect.poll(() => background(page)).toBe(black);
+  await expect(toggle()).toHaveAttribute('aria-pressed', 'true');
+  await toggle().click();
+  await expect.poll(() => background(page)).toBe(white);
   await page.reload();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await page.locator('#language-toggle').click();
-  await page.getByRole('menuitemradio', { name: '简体中文' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
-  await page.getByRole('button', { name: '深色模式' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  expect(await background(page)).toBe(white);
+  await page.getByRole('link', { name: '切换到简体中文' }).click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  expect(await background(page)).toBe(white);
+  await toggle().click();
+  await expect.poll(() => background(page)).toBe(black);
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(() => background(page)).toBe(white);
 });
 
-test('language menu handles keyboard selection, escape and outside click', async ({ page }) => {
+test('without scripts the page follows the system and shows the first command', async ({ browser }) => {
+  const context = await browser.newContext({ javaScriptEnabled: false, colorScheme: 'dark', baseURL: 'http://127.0.0.1:4327/' });
+  const page = await context.newPage();
   await page.goto('./');
-  await page.getByRole('button', { name: 'Language' }).focus();
-  await page.keyboard.press('ArrowDown');
-  await expect(page.getByRole('menuitemradio', { name: 'English' })).toBeFocused();
-  await expect(page.getByRole('menuitemradio', { name: 'English' })).toHaveAttribute('aria-checked', 'true');
-  await page.keyboard.press('End');
-  await expect(page.getByRole('menuitemradio', { name: '简体中文' })).toBeFocused();
-  await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Language' })).toBeFocused();
-  await expect(page.getByRole('menu')).toHaveCount(0);
-  await page.getByRole('button', { name: 'Language' }).click();
-  await page.locator('h1').click();
-  await expect(page.getByRole('menu')).toHaveCount(0);
+  await expect(page.locator('html')).toHaveCSS('background-color', black);
+  await expect(page.locator('#command-first-0')).toBeVisible();
+  await context.close();
 });
 
 test('tabs switch with mouse and keyboard and copy the chosen command', async ({ page, context }) => {
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
   await page.goto('./');
-  const first = page.getByRole('tab', { name: 'First machine', exact: true });
-  const client = page.getByRole('tab', { name: 'Client app', exact: true });
-  await expect(first).toHaveAttribute('aria-selected', 'true');
-  await expect(page.getByRole('tabpanel')).toHaveCount(1);
-  await first.focus();
+  const tab = (name: string) => page.getByRole('tab', { name, exact: true });
+  const panel = page.getByRole('tabpanel');
+  const copied = async (id: string) => { await page.locator(`[data-copy="${id}"]`).click(); return page.evaluate(() => navigator.clipboard.readText()); };
+  await expect(tab('First machine')).toHaveAttribute('aria-selected', 'true');
+  await expect(panel).toHaveCount(1);
+  expect(await copied('command-first-0')).toBe(primaryCommand);
+  await tab('First machine').focus();
   await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('tab', { name: 'One-click deploy', exact: true })).toBeFocused();
-  await expect(page.getByRole('tabpanel').getByRole('link', { name: 'Deploy to Cloudflare' })).toHaveAttribute('href', 'https://deploy.workers.cloudflare.com/?url=https://github.com/huacnlee/noop/tree/main/deploy/cloudflare');
-  await page.locator('[data-copy="command-cloudflare-0"]').click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`curl -fsSL ${site}/install.sh | bash -s -- --primary https://noop.<you>.workers.dev --token <HUB_TOKEN>`);
-  await page.keyboard.press('Tab');
-  await page.getByRole('tab', { name: 'One-click deploy', exact: true }).focus();
-  await page.keyboard.press('ArrowRight');
-  await expect(page.getByRole('tab', { name: 'More machines', exact: true })).toBeFocused();
-  await expect(page.getByRole('tabpanel')).toHaveAttribute('id', 'panel-more');
-  await page.locator('[data-copy="command-more-1"]').click();
+  await expect(tab('One-click deploy')).toBeFocused();
+  await expect(panel.getByRole('link', { name: 'Deploy to Cloudflare' })).toHaveAttribute('href', `https://deploy.workers.cloudflare.com/?url=${repo}/tree/main/deploy/cloudflare`);
+  expect(await copied('command-cloudflare-0')).toBe(`${primaryCommand} https://zeno.<you>.workers.dev --token <HUB_TOKEN>`);
+  await tab('More machines').click();
+  await expect(panel).toHaveAttribute('id', 'panel-more');
+  expect(await copied('command-more-1')).toBe(`irm ${site}/install.ps1 | iex`);
   await expect(page.getByRole('status')).toHaveText('Copied');
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`irm ${site}/install.ps1 | iex`);
-  await page.keyboard.press('Tab');
-  await page.getByRole('tab', { name: 'More machines', exact: true }).focus();
+  await tab('More machines').focus();
   await page.keyboard.press('End');
-  await expect(client).toBeFocused();
-  await expect(page.getByRole('tabpanel').getByRole('link', { name: /App Store/ })).toHaveAttribute('href', 'https://apps.apple.com/app/id6835723652');
-  await expect(page.getByRole('tabpanel').getByRole('link', { name: /Android/ })).toHaveAttribute('href', 'https://github.com/huacnlee/noop/releases/latest/download/noop-android.apk');
-  await expect(page.getByRole('tabpanel').getByRole('link', { name: /iOS/ })).toHaveAttribute('href', 'https://github.com/huacnlee/noop/releases/latest/download/noop-ios-unsigned.ipa');
-  await page.locator('[data-copy="command-client-0"]').click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(`curl -fsSL ${site}/install-client.sh | bash`);
-  await page.keyboard.press('Tab');
-  await client.focus();
+  await expect(tab('Client app')).toBeFocused();
+  await expect(panel.getByRole('link', { name: /Android/ })).toHaveAttribute('href', `${latest}/zeno-android.apk`);
+  await expect(panel.getByRole('link', { name: /iOS/ })).toHaveAttribute('href', `${latest}/zeno-ios-unsigned.ipa`);
+  expect(await copied('command-client-0')).toBe(`curl -fsSL ${site}/install-client.sh | bash`);
+  await tab('Client app').focus();
   await page.keyboard.press('ArrowRight');
-  await expect(first).toBeFocused();
-  await page.locator('[data-copy="command-first-0"]').click();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(primaryCommand);
+  await expect(tab('First machine')).toBeFocused();
 });
 
 for (const [width, height] of [[360, 640], [1440, 900]]) {
@@ -159,18 +141,26 @@ for (const [width, height] of [[360, 640], [1440, 900]]) {
   });
 }
 
-for (const width of [360, 768, 1440]) {
+for (const width of [320, 360, 768, 1440]) {
   test(`layout fits ${width}px and reduced motion retains content`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    for (const route of ['./', './zh-CN/']) {
+    for (const route of ['./', './zh-CN/', './privacy/']) {
       await page.goto(route);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await expect(page.locator('h1')).toBeVisible();
-      if (width > 680) await expect(page.locator('.decision-replied')).toHaveCSS('opacity', '1');
     }
   });
 }
+
+test('each bar is half the one before, and the last is still there', async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.goto('./');
+  const heights = await page.locator('.halves i').evaluateAll(bars => bars.map(bar => bar.getBoundingClientRect().height));
+  expect(heights).toHaveLength(9);
+  for (let i = 1; i < 8; i++) expect(heights[i]! / heights[i - 1]!).toBeCloseTo(0.5, 1);
+  expect(heights[8]!).toBeGreaterThan(1);
+});
 
 test('keyboard reaches skip link and download buttons', async ({ page }) => {
   await page.goto('./');
@@ -180,12 +170,12 @@ test('keyboard reaches skip link and download buttons', async ({ page }) => {
   await page.keyboard.press('Tab');
   await expect(page.locator('#desktop-download')).toBeFocused();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('link', { name: 'Download on the App Store for iPhone' })).toBeFocused();
+  await expect(page.getByRole('link', { name: 'Download the IPA for iPhone' })).toBeFocused();
 });
 
 for (const [device, userAgent, store] of [['iPhone', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148', 'ios'], ['Android', 'Mozilla/5.0 (Linux; Android 15; Pixel 9) AppleWebKit/537.36 Chrome/130 Mobile Safari/537.36', 'android']]) {
-  test(`${device} hides the desktop download and highlights its store`, async ({ browser }) => {
-    const context = await browser.newContext({ userAgent, viewport: { width: 390, height: 844 }, baseURL: 'http://127.0.0.1:4327/noop/' });
+  test(`${device} hides the desktop download and leads with its own`, async ({ browser }) => {
+    const context = await browser.newContext({ userAgent, viewport: { width: 390, height: 844 }, baseURL: 'http://127.0.0.1:4327/' });
     const page = await context.newPage();
     await page.goto('./');
     await expect(page.locator('#desktop-download')).toBeHidden();
@@ -196,29 +186,5 @@ for (const [device, userAgent, store] of [['iPhone', 'Mozilla/5.0 (iPhone; CPU i
 
 test('Chinese headings have no trailing full stop', async ({ page }) => {
   await page.goto('./zh-CN/');
-  for (const text of await page.locator('h1, h2, h3, .eyebrow').allTextContents()) {
-    expect(text.trim()).not.toMatch(/。/);
-  }
-});
-
-test('every page asks for sponsorship with a visible button', async ({ page }) => {
-  await page.setViewportSize({ width: 1280, height: 800 });
-  for (const [route, text, nav, button] of [['./', 'If this helps you, please sponsor me.', 'Sponsor me', 'Sponsor on GitHub'], ['./zh-CN/', '如果这个项目帮到了你，请赞助我。', '赞助作者', '在 GitHub 上赞助']]) {
-    await page.goto(route);
-    await expect(page.locator('.sponsor p')).toHaveText(text);
-    await expect(page.locator('.sponsor .sponsor-button')).toHaveText(button);
-    await expect(page.locator('nav .sponsor-button')).toHaveText(nav);
-    await expect(page.locator('nav .sponsor-button')).toBeVisible();
-    for (const link of await page.locator('.sponsor-button').all()) {
-      await expect(link).toHaveAttribute('href', 'https://github.com/sponsors/huacnlee');
-      await expect(link).toHaveAttribute('target', '_blank');
-    }
-  }
-});
-
-test('the sponsor card follows install and stays on phones', async ({ page }) => {
-  await page.setViewportSize({ width: 360, height: 640 });
-  await page.goto('./');
-  await expect(page.locator('#install + .sponsor')).toBeVisible();
-  await expect(page.locator('nav .sponsor-button')).toBeHidden();
+  for (const text of await page.locator('h1, h2, h3').allTextContents()) expect(text.trim()).not.toMatch(/。/);
 });

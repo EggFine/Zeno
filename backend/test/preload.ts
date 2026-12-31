@@ -1,4 +1,4 @@
-// Runs before every test file: point the hub at a throwaway home/data dir so no test can touch a real ~/.noop or ~/.agent-hub.
+// Runs before every test file: point the hub at a throwaway home/data dir so no test can touch a real ~/.zeno or ~/.agent-hub.
 import { setDefaultTimeout } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,19 +20,19 @@ import { join } from "node:path";
 const DEFAULT_TIMEOUT = 60_000;
 setDefaultTimeout(DEFAULT_TIMEOUT);
 Bun.plugin({
-  name: "noop-test-timeout",
+  name: "zeno-test-timeout",
   setup(build) {
     build.onLoad({ filter: /\.(test|spec)\.[jt]sx?$/ }, async ({ path }) => ({
-      contents: `import { setDefaultTimeout as __noopTimeout } from "bun:test"; __noopTimeout(${DEFAULT_TIMEOUT}); ${await Bun.file(path).text()}`,
+      contents: `import { setDefaultTimeout as __zenoTimeout } from "bun:test"; __zenoTimeout(${DEFAULT_TIMEOUT}); ${await Bun.file(path).text()}`,
       loader: path.endsWith("x") ? "tsx" : path.endsWith(".ts") ? "ts" : "js",
     }));
   },
 });
 
 const W = mkdtempSync(join(tmpdir(), "hub-test-"));
-process.env.NOOP_HOME = join(W, "home");
+process.env.ZENO_HOME = join(W, "home");
 process.env.HUB_DATA = join(W, "data");
 process.env.HUB_SYNC = "local";
 
 // Core and sync refuse test imports unless this isolation setup ran first.
-(globalThis as any)[Symbol.for("noop.test.isolated")] = true;
+(globalThis as any)[Symbol.for("zeno.test.isolated")] = true;

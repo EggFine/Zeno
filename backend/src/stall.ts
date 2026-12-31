@@ -24,7 +24,7 @@ export function suspendedMs(lastTick: number, now: number, tickMs: number): numb
   return gap > tickMs * 3 ? gap - tickMs : 0;
 }
 
-/** When this host last woke from sleep. A closed MacBook on battery sleeps whatever Noop holds against it, and wakes for a
+/** When this host last woke from sleep. A closed MacBook on battery sleeps whatever Zeno holds against it, and wakes for a
  *  few minutes about once an hour to do maintenance. Tasks claimed in such a wake went straight back to sleep with it, and
  *  no other machine could take them meanwhile (huacnlee-macbook, 2026-12-26 21:46 to 2026-12-27 02:40: 9 starts, 0 results).
  *  So a machine that has just woken starts queued work only once it has stayed awake for a while. */

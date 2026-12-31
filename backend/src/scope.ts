@@ -1,4 +1,4 @@
-// One systemd scope per agent run (Linux). Without it every agent and its compilers live in noop.service, and when the
+// One systemd scope per agent run (Linux). Without it every agent and its compilers live in zeno.service, and when the
 // machine runs short of memory systemd-oomd kills that whole unit: the daemon and every running task with it
 // (2026-12-23: seven kills in a day on huacnlee-omarchy-lb, 51 runs started over). With a scope of its own, only the
 // run that puts the most pressure on memory is killed, and the daemon requeues that one task.
@@ -15,9 +15,9 @@ const OOM = "--property=OOMPolicy=continue";
 
 let enabled = false;
 
-/** Units of this install and data folder only: a second Noop on the machine, or one started on a scratch HUB_DATA by an
- *  agent that works on Noop, must never stop this one's agents. */
-export const scopePrefix = (home = `${homeDir()}\n${DATA}`) => `noop-agent-${createHash("sha1").update(home).digest("hex").slice(0, 8)}-`;
+/** Units of this install and data folder only: a second Zeno on the machine, or one started on a scratch HUB_DATA by an
+ *  agent that works on Zeno, must never stop this one's agents. */
+export const scopePrefix = (home = `${homeDir()}\n${DATA}`) => `zeno-agent-${createHash("sha1").update(home).digest("hex").slice(0, 8)}-`;
 
 /** The command that runs `cmd` in its own scope. systemd-run execs it, so pid, stdin, stdout and exit code stay the agent's. */
 export const scopeCommand = (cmd: string[], id: string, home?: string): string[] =>

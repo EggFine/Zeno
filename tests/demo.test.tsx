@@ -6,7 +6,7 @@ describe("demo server", () => {
     expect(isDemo("http://demo")).toBe(true);
     expect(isDemo("demo")).toBe(true);
     expect(isDemo("https://demo.example.com")).toBe(false);
-    expect(isDemo("https://noop.acme.workers.dev")).toBe(false);
+    expect(isDemo("https://zeno.acme.workers.dev")).toBe(false);
   });
 
   test("signs in with any code and a message becomes a finished task", async () => {
@@ -48,18 +48,18 @@ describe("demo server", () => {
 describe("demo in the app", () => {
   test("the test account opens a working chat at once, without codes or any network", async () => {
     const app = await open("../App.tsx", { network: {} });
-    await app.waitFor("Sign in to Noop");
-    await app.type("id:email", "Demo@noop.dev");
+    await app.waitFor("Sign in to Zeno");
+    await app.type("id:email", "Demo@zeno.dev");
     await app.press("id:send-code");
     await app.waitFor("id:composer");
     await app.waitFor("text:/Merge PR #42/");
     expect(app.storage()["hub.url"]).toBe("http://demo");
-    expect(app.storage()["hub.email"]).toBe("demo@noop.dev");
+    expect(app.storage()["hub.email"]).toBe("demo@zeno.example");
   });
 
   for (const [platform, dark, light] of [["macos", "#ffffff0d", "#00000008"], ["linux", "#14181fff", "#f4f6f8ff"]] as const) {
     test(`${platform}: a decision card ${platform === "macos" ? "is a wash over the see-through pane" : "keeps the theme's card color"}`, async () => {
-      const app = await open("../App.tsx", { platform, width: 1200, height: 800, network: {}, storage: { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@noop.dev" } });
+      const app = await open("../App.tsx", { platform, width: 1200, height: 800, network: {}, storage: { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@zeno.example" } });
       await app.waitFor("id:ask-card-D-0041");
       for (const [scheme, card] of [["dark", dark], ["light", light]] as const) {
         await app.setColorScheme(scheme);
@@ -78,7 +78,7 @@ describe("demo in the app", () => {
 
   test("the address demo signs in with the codes it shows", async () => {
     const app = await open("../App.tsx", { network: {} });
-    await app.waitFor("Sign in to Noop");
+    await app.waitFor("Sign in to Zeno");
     await app.clear("id:url");
     await app.type("id:url", "demo");
     await app.type("id:email", "review@example.com");
@@ -90,7 +90,7 @@ describe("demo in the app", () => {
   });
 
   test("an iPad upright shows the PR list or one PR, and both side by side once turned", async () => {
-    const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@noop.dev", "hub.notifyAsked": "1" };
+    const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@zeno.example", "hub.notifyAsked": "1" };
     const app = await open("../App.tsx", { network: {}, storage, width: 744, height: 1133, platform: "ios" });
     await app.waitFor("id:composer");
     await app.press("id:sidebar-prs");
@@ -133,7 +133,7 @@ describe("demo in the app", () => {
   });
 
   test("in a narrow desktop window the PR shortcuts leave a task opened from a PR alone", async () => {
-    const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@noop.dev", "hub.notifyAsked": "1" };
+    const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@zeno.example", "hub.notifyAsked": "1" };
     const app = await open("../App.tsx", { network: {}, storage, width: 860, height: 800, platform: "macos" });
     await app.waitFor("id:composer");
     await app.press("id:sidebar-prs");

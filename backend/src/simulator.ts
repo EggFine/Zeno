@@ -5,7 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { HOME_DIR } from "./core";
 
-const STATE = () => join(HOME_DIR, "simulator.json"); // on disk, so a restarted daemon and `noop status` know the last answer
+const STATE = () => join(HOME_DIR, "simulator.json"); // on disk, so a restarted daemon and `zeno status` know the last answer
 const EVERY_MS = 10 * 60_000;
 
 function state(): { fault?: string; /** When they stopped answering (this machine's clock). */ since?: string } {

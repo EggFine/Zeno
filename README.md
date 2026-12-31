@@ -1,35 +1,35 @@
-# Noop
+# Zeno
 
-Your own AI team, so your day can be a no-op.
+Your own AI team. Your day, handled.
 
-[Website](https://huacnlee.github.io/noop/) · [Download the app](https://github.com/huacnlee/noop/releases) · [Install](#install)
+[Website](https://zeno.eggfine.com/) · [Download the app](https://github.com/EggFine/Zeno/releases) · [Install](#install)
 
-<img width="2000" height="1390" alt="The Noop app: the team channel with agent updates, beside lists of tasks" src="website/public/screenshot.png" />
+<img width="1152" alt="Illustration of the Zeno app: the team reports on a release and asks one question with three options" src="website/public/app.png" />
 
-Noop runs a small team of Claude Code and Codex agents on your own computers. They do your daily work, decide what they can based on how you've decided before, and only ask you when something really needs you — with a short list of options you answer in one tap.
+Zeno runs a small team of Claude Code and Codex agents on your own computers. They do your daily work, decide what they can based on how you've decided before, and only ask you when something really needs you — with a short list of options you answer in one tap.
 
 - **Works for you, not with you** — give it a goal in one sentence; it breaks the work down, runs it in parallel and comes back with results.
 - **Learns how you decide** — starts cautious, asks more early on, and takes over more as it proves it decides like you.
 - **Quiet** — no noise, no raw errors. You hear about results and decisions, nothing else.
-- **Yours** — runs on your machines and your own free Cloudflare account. No shared service, no one else's server; the only outside calls are anonymous usage statistics ([details](#usage-statistics)).
+- **Yours** — runs on your machines and your own free Cloudflare account. No shared service, no one else's server, and no usage statistics unless you turn them on ([details](#usage-statistics)).
 
-**If this helps you, please [sponsor me](https://github.com/sponsors/huacnlee).**
+Zeno is a fork of [Noop](https://github.com/huacnlee/noop) by Jason Lee. If it helps you, please [sponsor its author](https://github.com/sponsors/huacnlee).
 
 ## Install
 
 On an always-on macOS or Linux machine, once — it becomes the primary:
 
 ```bash
-curl -fsSL https://huacnlee.github.io/noop/install.sh | bash -s -- --primary
+curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary
 ```
 
 You'll be asked to log in to your Cloudflare account once (the free plan is enough).
 
 ### Or deploy to Cloudflare with one click
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/huacnlee/noop/tree/main/deploy/cloudflare)
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/EggFine/Zeno/tree/main/deploy/cloudflare)
 
-Prefer the Cloudflare dashboard to logging in from a terminal (for example on a headless server)? The button copies a small template to your GitHub and deploys the Noop Worker, with the web client, to your own account. When it asks, enter:
+Prefer the Cloudflare dashboard to logging in from a terminal (for example on a headless server)? The button copies a small template to your GitHub and deploys the Zeno Worker, with the web client, to your own account. When it asks, enter:
 
 - `HUB_TOKEN`: a long random string, for example from `openssl rand -hex 32`. Keep it, the primary needs it.
 - `HUB_OWNER_EMAIL`: your email address. Only this address can sign in.
@@ -37,76 +37,87 @@ Prefer the Cloudflare dashboard to logging in from a terminal (for example on a 
 Then connect the primary with your Worker address and that token:
 
 ```bash
-curl -fsSL https://huacnlee.github.io/noop/install.sh | bash -s -- --primary https://noop.<you>.workers.dev --token <HUB_TOKEN>
+curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary https://zeno.<you>.workers.dev --token <HUB_TOKEN>
 ```
 
 The button deploys the latest release. To update the Worker later, retry the latest build of the Worker in the Cloudflare dashboard, or run `bunx wrangler login` once on the primary so it redeploys the Worker on each update. Email login codes also need a sender: see [deploy/cloudflare](deploy/cloudflare/README.md#email-login-codes).
 
-On macOS, install from a terminal in your logged-in desktop session. Noop starts at login using a launchd agent and prevents idle sleep while running. Keep the primary Mac logged in and awake; sleep, logout or closing the lid pauses scheduling and chat processing until it returns. The same `--primary` command works on both platforms.
+On macOS, install from a terminal in your logged-in desktop session. Zeno starts at login using a launchd agent and prevents idle sleep while running. Keep the primary Mac logged in and awake; sleep, logout or closing the lid pauses scheduling and chat processing until it returns. The same `--primary` command works on both platforms.
 
 Add more machines whenever you like — they help when they're online and are never waited for:
 
 ```bash
 # macOS or Linux
-curl -fsSL https://huacnlee.github.io/noop/install.sh | bash
+curl -fsSL https://zeno.eggfine.com/install.sh | bash
 ```
 
 ```powershell
 # Windows
-irm https://huacnlee.github.io/noop/install.ps1 | iex
+irm https://zeno.eggfine.com/install.ps1 | iex
 ```
 
 ## Client apps
 
-The Noop app talks to your Noop from any device. It is optional: your Noop address also works in a browser.
+The Zeno app talks to your Zeno from any device. It is optional: your Zeno address also works in a browser.
 
 ```bash
 # macOS (Apple silicon, macOS 14+) and Linux (x86_64, GTK 4.14+, such as Ubuntu 24.04)
-curl -fsSL https://huacnlee.github.io/noop/install-client.sh | bash
+curl -fsSL https://zeno.eggfine.com/install-client.sh | bash
 ```
 
 ```powershell
 # Windows
-irm https://huacnlee.github.io/noop/install-client.ps1 | iex
+irm https://zeno.eggfine.com/install-client.ps1 | iex
 ```
 
-From v0.1.5 the desktop apps update themselves: when a new version has downloaded, the sidebar offers a restart. Earlier versions update by running the same command again.
+Run the same command again to update. Once releases are signed ([docs/releasing.md](docs/releasing.md)), the desktop apps update themselves: when a new version has downloaded, the sidebar offers a restart.
 
-- **Android** (9+): download [noop-android.apk](https://github.com/huacnlee/noop/releases/latest/download/noop-android.apk) on your phone and open it.
-- **iOS** (15+): [noop-ios-unsigned.ipa](https://github.com/huacnlee/noop/releases/latest/download/noop-ios-unsigned.ipa) is not signed, so sign and install it with your own Apple ID using a tool such as Sideloadly or AltStore.
+- **Android** (9+): download [zeno-android.apk](https://github.com/EggFine/Zeno/releases/latest/download/zeno-android.apk) on your phone and open it.
+- **iOS** (15+): [zeno-ios-unsigned.ipa](https://github.com/EggFine/Zeno/releases/latest/download/zeno-ios-unsigned.ipa) is not signed, so sign and install it with your own Apple ID using a tool such as Sideloadly or AltStore.
 
 ## Use
 
-Open your Noop address on any device and sign in with a code sent to your email. On your phone, add it to the home screen and turn on notifications.
+Open your Zeno address on any device and sign in with a code sent to your email. On your phone, add it to the home screen and turn on notifications.
 
 Then just talk to it. When it needs you, you'll get a notification with the choices; answer right there.
 
 ## Usage statistics
 
-Noop counts usage with the author's own [NsMetry](https://github.com/huacnlee/nsmetry) instance on Cloudflare (no cookies, no fingerprinting, no IP address kept):
-
-- The apps send the name of each screen opened (`/chat`, `/task`, `/settings`, ...), the app version, the OS and a random install ID, in batches. No email, Noop URL, task, channel, message or file name.
-- The primary machine sends one heartbeat a day with the Noop build date, the OS family and a random install ID.
-- Your Noop Worker sends one report a day with the Noop build date, a random install ID and counts only: machines online, devices signed in during the last day per platform (iOS, Android, macOS, Windows, Linux, web) and MCP connectors. It is redeployed with every Noop update, so it also covers apps that are not updated.
-- The website counts page views.
-
-The daemon heartbeat and the Worker report can be turned off with any of these (the Worker picks it up at its next deploy, `noop cloud deploy`):
+Off by default: the apps, the daemon, your Worker and the website send none. To count your own machines and devices, name an [NsMetry](https://github.com/huacnlee/nsmetry) instance you run (the Worker picks it up at its next deploy, `zeno cloud deploy`):
 
 ```toml
 # config.toml
 [telemetry]
-enabled = false
+url = "https://nsmetry.<you>.workers.dev/api/events/batch"
 ```
 
-```sh
-export NOOP_TELEMETRY=0   # or DO_NOT_TRACK=1
+- The primary machine then sends one heartbeat a day with the Zeno build date, the OS family and a random install ID.
+- Your Zeno Worker sends one report a day with the Zeno build date, a random install ID and counts only: machines online, devices signed in during the last day per platform (iOS, Android, macOS, Windows, Linux, web) and MCP connectors.
+
+`enabled = false` there, `ZENO_TELEMETRY=0` or `DO_NOT_TRACK=1` turn it off again. The apps have a setting of their own at build time, `ENDPOINT` in `src/state/analytics.ts`.
+
+## Coming from Noop
+
+Zeno has its own names (`~/.zeno`, the `zeno` command, `ZENO_*` variables) and reads nothing of Noop's. To bring a machine's Noop data over, stop Noop and run this before installing Zeno. Without `--apply` it only shows what it would do; Noop's own folder is never changed.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/EggFine/Zeno/main/scripts/migrate-from-noop.ts -o migrate-from-noop.ts
+noop stop
+bun migrate-from-noop.ts          # look first
+bun migrate-from-noop.ts --apply
 ```
+
+Your Worker keeps its address and data: after installing Zeno on the primary, `zeno cloud deploy` updates it in place. Move every machine of the team, as a machine still on Noop keeps updating itself from Noop's repository. The Zeno app is a new app to your devices, so sign in once more.
 
 ## License
 
-MIT
+[GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`), © 2026 EggFine. If you change Zeno and let others use it over a network, you must offer them your version's source.
+
+Zeno is derived from [Noop](https://github.com/huacnlee/noop), © 2026 Jason Lee, whose code stays available under the [MIT License](LICENSE-MIT). Its notice and those of other third-party parts are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## More projects
+
+From the author of Noop:
 
 - [Disktree](https://huacnlee.github.io/disktree/) — A native disk-space explorer for macOS and Linux. See what fills your disk as a nested treemap, and review every path before removing anything.
 - [Omasend](https://huacnlee.github.io/omasend/) — A native LocalSend client. Share files, folders, screenshots, and text over your local network, with no account or cloud upload.

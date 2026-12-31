@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { type Cfg, P, list, readDoc, HOME_DIR } from "./core";
 import { feed } from "./server";
 
-/** Owner's interactions inside noop since `since`: chat instructions + decisions (incl. overrides of the judge). */
+/** Owner's interactions inside zeno since `since`: chat instructions + decisions (incl. overrides of the judge). */
 function hubInteractions(since: string): string {
   const out: string[] = [];
   for (const e of feed(since, 2000)) if (e.kind === "owner") out.push(`- [${e.ts.slice(0, 16)} hub-chat${e.ref ? " ↳" + e.ref : ""}] ${redact(e.text)}`);
@@ -49,7 +49,7 @@ export function redact(s: string): string {
 }
 
 // ---------------------------------------------------------------- filters
-const FLEET_PROMPT = /^You are \*\*[^*]+\*\*, a permanent member|You are the owner's JUDGE|^\[SYSTEM NOTIFICATION|^You place tasks for an AI agent fleet|^You are the Noop MEDIC/;
+const FLEET_PROMPT = /^You are \*\*[^*]+\*\*, a permanent member|You are the owner's JUDGE|^\[SYSTEM NOTIFICATION|^You place tasks for an AI agent fleet|^You are the Zeno MEDIC/;
 const INJECTED = /^(<environment_context>|<user_instructions>|# AGENTS\.md|<permissions instructions>|<local-command|<command-name>|<command-message>|<task-notification>|<bash-|<agent-message|Caveat:|\[Request interrupted|This session is being continued|<artifact-content-authored-by-others|<turn_aborted>|<external_codex_apps_open_page|The following is the Codex agent history)/;
 
 function clean(text: string): string {
@@ -162,7 +162,7 @@ export function collect(cfg: Cfg, opts: { full?: boolean; maxChars?: number } = 
   }
   if (body.length > max) body = body.slice(-max); // keep the most recent
   const file = join(OUT, `digest-${new Date().toISOString().slice(0, 16).replace(/[:T]/g, "-")}.md`);
-  const hubPart = hub ? `\n\n## Noop (decisions & chat — how the owner judges the fleet's questions)\n${hub}\n` : "";
+  const hubPart = hub ? `\n\n## Zeno (decisions & chat — how the owner judges the fleet's questions)\n${hub}\n` : "";
   writeFileSync(file, `# Owner's own words from ${sessions} sessions (${turns.length} turns, redacted)\n${hubPart}${body}\n`, { mode: 0o600 });
   return { file, turns: turns.length, sessions };
 }
@@ -180,7 +180,7 @@ Distill durable, actionable knowledge — how the owner works, judges and decide
 4. memory/projects.md / memory/release-cadence.md / memory/owner.md — correct facts (repos, cadences, tools, people roles) the digest reveals.
 5. agents/<id>/memory.md — role-specific lessons (e.g. reviewer: what the owner checks in PRs; maintainer: build/test habits).
 
-6. From the Noop section: for each agent/decision category, how often did the owner pick the recommendation, override the
+6. From the Zeno section: for each agent/decision category, how often did the owner pick the recommendation, override the
    judge, or reject proposals? Record per-category rules in memory/principles.md so the judge can decide them next time, and note in
    your summary which agents look ready for more autonomy (the architect proposes graduation; you never change config).
 

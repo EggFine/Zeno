@@ -185,7 +185,7 @@ test("metrics say which code produced them, and when that code is behind or dirt
   expect(m.code?.dirty_files).toBeGreaterThanOrEqual(0);
 
   // throwaway repo: one commit on main, origin/main one ahead, one uncommitted edit
-  const dir = join(tmpdir(), `noop-code-${process.pid}`);
+  const dir = join(tmpdir(), `zeno-code-${process.pid}`);
   rmSync(dir, { recursive: true, force: true });
   mkdirSync(dir, { recursive: true });
   const g = (...a: string[]) => Bun.spawnSync(["git", "-C", dir, ...a], { stdout: "pipe", stderr: "ignore" });

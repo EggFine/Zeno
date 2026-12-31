@@ -1,6 +1,6 @@
 // The application menu: macOS's menu bar (on Windows it is each window's bar, hidden here with the title bar; on Linux
 // only its shortcuts work). It follows NSH's standard layout: the app menu, Edit, View, Go, Window and Help, with the
-// platform's roles for the system's own items. Noop picks its language itself (./i18n), so the roles carry its labels.
+// platform's roles for the system's own items. Zeno picks its language itself (./i18n), so the roles carry its labels.
 import { effect } from "nsh";
 import { isAvailable as hasWindow, Menu, type MenuItem } from "nsh/desktop";
 import { L } from "./i18n";
@@ -37,8 +37,8 @@ export type MenuApp = {
   open: (url: string) => void;
 };
 
-export const HOMEPAGE = "https://huacnlee.github.io/noop/";
-export const ISSUES = "https://github.com/huacnlee/noop/issues";
+export const HOMEPAGE = "https://zeno.eggfine.com/";
+export const ISSUES = "https://github.com/EggFine/Zeno/issues";
 
 /** The application menu for `chat` (null while signed out). Shortcuts the chat page binds with `keymap` are listed with
  * the same keystroke and `when`, so the menu shows them and the page's binding, which comes first, keeps running them. */
@@ -48,18 +48,18 @@ export function appMenu(chat: MenuChat | null, app: MenuApp): MenuItem[] {
   const sep = { type: "separator" } as const;
   const items: (MenuItem | false)[] = [
     {
-      label: "Noop",
+      label: "Zeno",
       submenu: [
-        { role: "about", label: L("About Noop", "关于 Noop") },
+        { role: "about", label: L("About Zeno", "关于 Zeno") },
         sep,
         { label: L("Settings…", "设置…"), shortcut: "mod+,", disabled: off, onSelect: () => chat?.settings() },
         { label: L("Check for Updates…", "检查更新…"), onSelect: app.checkForUpdates },
         sep,
-        { role: "hide", label: L("Hide Noop", "隐藏 Noop") },
+        { role: "hide", label: L("Hide Zeno", "隐藏 Zeno") },
         { role: "hideOthers", label: L("Hide Others", "隐藏其他") },
         { role: "showAll", label: L("Show All", "全部显示") },
         sep,
-        { role: "quit", label: L("Quit Noop", "退出 Noop") },
+        { role: "quit", label: L("Quit Zeno", "退出 Zeno") },
       ],
     },
     {
@@ -135,7 +135,7 @@ export function appMenu(chat: MenuChat | null, app: MenuApp): MenuItem[] {
       submenu: [
         { label: L("Keyboard Shortcuts", "快捷键一览"), shortcut: "shift+/", when: "notEditing", disabled: off, onSelect: () => chat?.shortcuts() },
         sep,
-        { label: L("Noop Website", "Noop 官网"), onSelect: () => app.open(HOMEPAGE) },
+        { label: L("Zeno Website", "Zeno 官网"), onSelect: () => app.open(HOMEPAGE) },
         { label: L("Report an Issue…", "反馈问题…"), onSelect: () => app.open(ISSUES) },
       ],
     },

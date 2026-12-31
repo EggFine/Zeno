@@ -35,7 +35,7 @@ const status = {
     os: "linux", arch: "x64", lan: "192.168.1.20", clis: ["claude"], accounts: [{ cli: "claude", name: "default", state: "ok" }],
     running: [{ id: "T-0007", title: "截图检查 gallery", agent: "dev", started: ts(50) }],
     recent: [{ id: "T-0005", title: "修复登录页", state: "done", finished: ts(30) }],
-    rev: "c1cc0851234567890abcdef1234567890abcdef0", rev_url: "https://github.com/acme/noop/commit/c1cc0851234567890abcdef1234567890abcdef0",
+    rev: "c1cc0851234567890abcdef1234567890abcdef0", rev_url: "https://github.com/acme/zeno/commit/c1cc0851234567890abcdef1234567890abcdef0",
   }],
 };
 
@@ -84,7 +84,7 @@ describe("login", () => {
   test("email and authenticator codes log in and keep the session", async () => {
     const log = newLog();
     const app = await open("./App.tsx", { network: { ...hub([]), ...auth(log) } });
-    await app.waitFor("Sign in to Noop");
+    await app.waitFor("Sign in to Zeno");
     await app.clear("id:url");
     await app.type("id:url", "hub.test:8787/");
     await app.type("id:email", "ceo@example.com");
@@ -108,7 +108,7 @@ describe("login", () => {
       storage: { "hub.email": "ceo@example.com" },
       network: { ...hub([]), ...auth(log) },
     });
-    await app.waitFor("Sign in to Noop");
+    await app.waitFor("Sign in to Zeno");
     expect(app.shows("id:url")).toBe(false);
     expect(app.value("id:email")).toBe("ceo@example.com");
     await app.submit("id:email");
@@ -175,17 +175,17 @@ describe("login", () => {
     await app.press("id:settings");
     await app.press("id:settings-tab-account");
     await app.press("id:logout");
-    await app.waitFor("Sign in to Noop");
+    await app.waitFor("Sign in to Zeno");
     expect(log.logouts).toBe(1);
     expect(app.storage()["hub.token"]).toBe(undefined);
   });
   test("the server address, email and IPs show as **** until the one privacy switch shows them", async () => {
     const app = await open("./App.tsx", {
-      storage: { ...STORAGE, "hub.url": "https://noop.example.io", "hub.email": "ceo@example.com" }, width: 1200, height: 800, platform: "macos",
+      storage: { ...STORAGE, "hub.url": "https://zeno.example.io", "hub.email": "ceo@example.com" }, width: 1200, height: 800, platform: "macos",
       network: {
-        ...Object.fromEntries(Object.entries(hub([])).map(([k, v]) => [k.replace(URL, "https://noop.example.io"), v])),
-        "GET https://noop.example.io/api/settings": { status: 500 },
-        "GET https://noop.example.io/api/allow-ips": { body: { entries: [{ value: "203.0.113.7", mine: true }], on: true, ip: "203.0.113.7", machines: [], pending: null } },
+        ...Object.fromEntries(Object.entries(hub([])).map(([k, v]) => [k.replace(URL, "https://zeno.example.io"), v])),
+        "GET https://zeno.example.io/api/settings": { status: 500 },
+        "GET https://zeno.example.io/api/allow-ips": { body: { entries: [{ value: "203.0.113.7", mine: true }], on: true, ip: "203.0.113.7", machines: [], pending: null } },
       },
     });
     await app.press("id:user-menu");
@@ -199,8 +199,8 @@ describe("login", () => {
     expect(app.shows("203.0")).toBe(false);
     expect(app.count("text:****")).toBeGreaterThanOrEqual(3); // sidebar tile, account row, allow-list row
     await app.press("id:show-private");
-    await app.waitFor("text:noop.example.io");
-    expect(app.count("text:noop.example.io")).toBe(2);
+    await app.waitFor("text:zeno.example.io");
+    expect(app.count("text:zeno.example.io")).toBe(2);
     expect(app.shows("text:203.0.113.7")).toBe(true);
     expect(app.storage()["hub.showPrivate"]).toBe("1");
     await app.press("id:show-private");
@@ -613,7 +613,7 @@ describe("channel", () => {
     expect(app.shows("text:手机上也正常，截图附上")).toBe(true);
     // task header stays cleanly anchored at the top of the page (never drops into empty space)
     expect(app.layout("id:task-head")!.y).toBeLessThan(180);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-page.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-page.png`);
     await app.type("id:task-composer", "再看下 iPad");
     await app.press("id:task-send");
     expect(app.value("id:task-composer")).toBe(""); // reads as sent before the hub answers
@@ -632,7 +632,7 @@ describe("channel", () => {
     await app.press("text:截图检查 gallery");
     await app.waitFor("text:只有一句话的任务");
     expect(app.layout("id:task-head")!.y).toBeLessThan(180);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-short.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-short.png`);
   });
 
   test("a running task shows its agent's plan as a checklist", async () => {
@@ -655,7 +655,7 @@ describe("channel", () => {
     expect(app.shows("text:· 2 of 5 done")).toBe(true);
     expect(app.shows("text:Building the plan checklist")).toBe(true);
     expect(app.shows("text:Open the PR")).toBe(true);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-plan.png`).catch(() => {});
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-plan.png`).catch(() => {});
   });
 
   test("a task page labels its conversation and folds the activity log behind a counted section head", async () => {
@@ -669,10 +669,10 @@ describe("channel", () => {
     await app.waitFor("id:task-activity-toggle");
     expect(app.shows("id:task-talk-head")).toBe(true);
     expect(app.shows("text:Opened the PR")).toBe(false);
-    await app.screenshot("/tmp/noop-frame.png").catch(() => {}); // a frame must land before the press registers
+    await app.screenshot("/tmp/zeno-frame.png").catch(() => {}); // a frame must land before the press registers
     await app.press("id:task-activity-toggle");
     await app.waitFor("text:Opened the PR");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-sections.png`).catch(() => {});
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-sections.png`).catch(() => {});
   });
 
   test("a task page lists its reports and files under Outputs, newest first, and opens a report in the reader", async () => {
@@ -697,8 +697,8 @@ describe("channel", () => {
     // a report sent again (uploaded anew) lists once, at its newest place
     expect(at("first-pass")).toBeLessThan(at("final-review"));
     expect(at("final-review")).toBeLessThan(at("build.log"));
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-outputs.png`).catch(() => {});
-    await app.screenshot("/tmp/noop-frame.png").catch(() => {}); // a frame must land before the press registers
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-outputs.png`).catch(() => {});
+    await app.screenshot("/tmp/zeno-frame.png").catch(() => {}); // a frame must land before the press registers
     await app.press("id:task-output >> nth=0");
     await app.waitUntil(() => app.shows("text:All checks pass."));
   });
@@ -714,8 +714,8 @@ describe("channel", () => {
       app.setColorScheme(scheme);
       await app.waitFor("id:task-ref-T-0005");
       expect(app.shows("text:· Needs your decision")).toBe(true);
-      if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-ref-${scheme}.png`).catch(() => {});
-      await app.screenshot("/tmp/noop-frame.png").catch(() => {}); // a frame must land before the press registers
+      if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-ref-${scheme}.png`).catch(() => {});
+      await app.screenshot("/tmp/zeno-frame.png").catch(() => {}); // a frame must land before the press registers
       await app.press("id:task-ref-T-0005");
       await app.waitFor("id:task-head");
     }
@@ -742,7 +742,7 @@ describe("channel", () => {
       await app.waitFor("text:/D-0101 · A: Merge now/");
       await app.waitFor("text:/D-0102 · Needs your decision/");
       await app.waitFor("id:task-result");
-      if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-decisions-${scheme}.png`).catch(() => {});
+      if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-decisions-${scheme}.png`).catch(() => {});
     }
   });
 
@@ -1180,7 +1180,7 @@ describe("channel", () => {
       await app.waitFor("Fix ScrollView blank space after a taller window");
       await app.waitFor("text:/Opened PR #5771/");
       await app.waitFor("Needs your decision");
-      if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-history-${scheme}.png`);
+      if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-history-${scheme}.png`);
     }
   });
 
@@ -1206,14 +1206,14 @@ describe("channel", () => {
       await app.waitFor("Release NsVim v0.2.7");
       // a frame has to land before the trigger takes a press in the headless window; a capture waits for one
       // without --target there is no platform to draw, and no frame to wait for either
-      await app.screenshot(`${process.env.NOOP_SHOT ?? "/tmp"}/task-filter-closed-${scheme}.png`).catch(() => {});
+      await app.screenshot(`${process.env.ZENO_SHOT ?? "/tmp"}/task-filter-closed-${scheme}.png`).catch(() => {});
       await app.press("id:task-filter");
       await app.waitFor("id:task-filter-done");
       await app.press("id:task-filter-done");
       await app.waitFor("id:task-filter-count");
       expect(app.shows("Release NsVim v0.2.7")).toBe(false);
       expect(app.shows("Measure Spotish sidebar frames")).toBe(true);
-      if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/task-filter-done-${scheme}.png`);
+      if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-filter-done-${scheme}.png`);
       await app.press("id:task-filter-clear");
       await app.waitFor("Release NsVim v0.2.7");
       // the same menu orders the list: newest created first
@@ -1284,7 +1284,7 @@ describe("channel", () => {
         runningPackage: null,
         checkForPackage: () => { calls.push("package-check"); return { version: "0.3.19", build: 19 }; },
         downloadPackage: () => { calls.push("package-download"); },
-        checkForUpdate: () => { calls.push("shell-check"); return { version: "0.3.19", url: "https://example.com/noop.zip", canInstall: true, shell: false }; },
+        checkForUpdate: () => { calls.push("shell-check"); return { version: "0.3.19", url: "https://example.com/zeno.zip", canInstall: true, shell: false }; },
         downloadUpdate: () => { downloads++; },
         installAndRestart: () => { calls.push("install"); },
         promptForUpdate: (options: unknown) => { prompts.push(options); },
@@ -1751,7 +1751,7 @@ describe("images", () => {
     await app.waitUntil(() => app.shows("text:T-9170 Push notifications"));
     expect(app.shows("id:task-chip-T-9170")).toBe(false);
     expect(app.shows("text:100%")).toBe(true);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/report-dialog.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/report-dialog.png`);
     // a single report: no list or switcher in the dialog
     expect(app.shows("id:doc-list")).toBe(false);
     expect(app.shows("id:doc-older")).toBe(false);
@@ -1762,7 +1762,7 @@ describe("images", () => {
     await app.waitUntil(() => app.shows("text:88%"));
     await app.press("id:doc-expand");
     await app.waitFor("label:Restore reader");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/report-dialog-maximized.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/report-dialog-maximized.png`);
     await app.keyboard.press("Shift+Escape");
     await app.waitFor("label:Maximize reader");
     await app.press("id:doc-close");
@@ -1825,7 +1825,7 @@ describe("images", () => {
     expect(app.count("id:doc-list-item")).toBe(3);
     await app.waitFor("label:Alpha body");
     expect(app.shows("text:alpha.md")).toBe(false);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/reports-page.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/reports-page.png`);
     await app.press("id:doc-list-item >> nth=1");
     await app.waitUntil(() => app.shows("text:Alpha body"));
     await app.press("id:doc-older");
@@ -1889,7 +1889,7 @@ describe("images", () => {
     await app.waitFor("id:doc-dialog");
     await app.waitUntil(() => app.shows("text:Intro"));
     expect(Math.round(app.layout("text:widest")!.x - cell - app.layout("text:Intro")!.x)).toBe(-60);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/reports-wide-table.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/reports-wide-table.png`);
   });
 
   test("the Reports page says so when there are none", async () => {
@@ -2766,12 +2766,12 @@ describe("notifications", () => {
     expect(app.shows("id:other-D-0702")).toBe(false);
     expect(app.shows("id:ignore-D-0702")).toBe(false);
     expect(app.shows("id:other-D-0001")).toBe(true); // the open card is untouched
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/withdrawn-chat.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/withdrawn-chat.png`);
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:withdrawn-D-0701"); // only the task's older messages carry this one
     expect(app.shows("id:withdrawn-D-0702")).toBe(true);
     expect(app.shows("text:D-0701 · Withdrawn")).toBe(true);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/withdrawn-task.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/withdrawn-task.png`);
   });
 
   test("mark a message unread, the channel's unread count, and mark all as read", async () => {
@@ -2815,7 +2815,7 @@ describe("notifications", () => {
     await app.press("id:settings-section-account");
     app.onDialog((d) => (d.title === "Sign out?" ? "Sign out" : null));
     await app.press("id:logout");
-    await app.waitFor("Sign in to Noop");
+    await app.waitFor("Sign in to Zeno");
     expect(app.dialogs()[0].title).toBe("Sign out?");
     expect(log.unsubs).toEqual([{ endpoint: "https://push.test/e1" }]);
   });
@@ -3030,7 +3030,7 @@ describe("phones", () => {
     await app.press("id:settings-section-account");
     app.onDialog((d) => d.title === "Sign out?" ? "Sign out" : null);
     await app.press("id:logout");
-    await app.waitFor("Sign in to Noop");
+    await app.waitFor("Sign in to Zeno");
     expect(log.logouts).toBe(1);
   });
 
@@ -3496,7 +3496,7 @@ describe("commands", () => {
     await app.waitFor("id:account-peek-gw");
     expect(app.shows("text:sk-ant-api03-AbCd••••wxyz")).toBe(true);
     expect(asked[0]).toEqual(["CLAUDE_ACCOUNT_GW_API_KEY"]);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/account-peek.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/account-peek.png`);
     await app.press("id:account-gw");
     await app.waitFor("id:account-keys");
     // stored values come back as labels: the host in full, the key masked until shown
@@ -3514,7 +3514,7 @@ describe("commands", () => {
     // Edit turns the key into a field showing the full stored value, not dots
     await app.press("id:account-cred-claude_account_gw_api_key-edit");
     expect(app.value("id:account-cred-claude_account_gw_api_key-input")).toBe("sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-wxyz");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/account-key-edit.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/account-key-edit.png`);
     // Edit turns the host into a field holding its old value
     await app.press("id:account-cred-claude_account_gw_base_url-edit");
     expect(app.value("id:account-cred-claude_account_gw_base_url-input")).toBe("https://a.example.com");
@@ -3527,7 +3527,7 @@ describe("commands", () => {
     // an untouched editor writes no credential
     await app.press("id:account-gw");
     await app.waitFor("text:https://a2.example.com");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/one-key-editor.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/one-key-editor.png`);
     await app.press("id:account-save");
     await app.waitUntil(() => app.count("id:account-editor") === 0);
     expect(sent.length).toBe(1);
@@ -3700,13 +3700,13 @@ describe("commands", () => {
     await app.waitUntil(() => puts.some((p) => p.claude_accounts?.huacnlee_apply?.enabled === false));
     expect(puts.find((p) => p.claude_accounts?.huacnlee_apply?.enabled === false).claude_accounts.huacnlee_apply.enabled).toBe(false);
     await app.waitFor("id:account-status-huacnlee_apply-paused");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/accounts.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/accounts.png`);
   });
 
-  test("settings connects Slack: turn it on, paste the two tokens, and set what Noop may answer", async () => {
+  test("settings connects Slack: turn it on, paste the two tokens, and set what Zeno may answer", async () => {
     const puts: any[] = [], sent: any[] = [];
     let keys: { name: string; updated: string }[] = [];
-    const manifest = { display_information: { name: "Noop" }, settings: { socket_mode_enabled: true } };
+    const manifest = { display_information: { name: "Zeno" }, settings: { socket_mode_enabled: true } };
     let slack = { state: "off", received: 0, replied: 0, waiting: 0, names: { C0456EFGH: "eng-release" } as Record<string, string>, rules: { enabled: false, channels: [] as string[], daily_limit: 10, signature: "" }, manifest };
     const view = () => ({ current: {}, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, slack }, options: { clis: [], autonomy: [] } });
     const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
@@ -3782,13 +3782,13 @@ describe("commands", () => {
     await app.press("id:slack-check-run");
     await app.waitFor("text:2 of 5 checks need attention");
     await app.waitFor("id:slack-check-item-scope:channels:read");
-    await app.waitFor("text:You are not in this channel: Noop only sees conversations you are in");
+    await app.waitFor("text:You are not in this channel: Zeno only sees conversations you are in");
     await app.press("id:slack-check-summary");
     await app.waitUntil(() => app.count("id:slack-check-item-scope:channels:read") === 0);
     await app.press("id:slack-check-summary");
     await app.waitFor("id:slack-check-item-app_token");
-    // the signature: Noop's own by default, previewed as the muted line under a reply
-    await app.waitFor("text:🤖 Noop (lead) · Opus 5.6 acting for @you");
+    // the signature: Zeno's own by default, previewed as the muted line under a reply
+    await app.waitFor("text:🤖 Zeno (lead) · Opus 5.6 acting for @you");
     await app.type("id:slack-signature", "Sent by my assistant");
     await app.waitFor("text:Sent by my assistant");
     await app.press("id:slack-save");
@@ -3828,7 +3828,7 @@ describe("commands", () => {
     await app.waitFor("text:Waiting for the bot token");
     await app.waitFor("id:discord-step-intent");
     await app.waitFor("id:discord-no-servers");
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/discord-setup.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/discord-setup.png`);
     await app.press("id:discord-key-set");
     await app.waitFor("id:secret-editor");
     await app.type("id:secret-value", "MTIz.bot.token");
@@ -3837,13 +3837,13 @@ describe("commands", () => {
     expect(sent[0]).toEqual({ name: "DISCORD_BOT_TOKEN", value: "MTIz.bot.token" });
     expect(app.shows("text:MTIz.bot.token")).toBe(false);
     // the primary connects: the bot's servers and channels appear (the next settings answer carries them)
-    discord = { ...discord, state: "connected", bot: "noop-bot", app: "123", received: 4, replied: 1,
+    discord = { ...discord, state: "connected", bot: "zeno-bot", app: "123", received: 4, replied: 1,
       guilds: [{ id: G, name: "NSH Community", channels: [{ id: HELP, name: "help" }, { id: FORUM, name: "questions", forum: true }, { id: "2200000000000000003", name: "general" }] }] };
     await app.press("id:discord-limit-menu");
     await app.press("id:discord-limit-0");
     await app.waitUntil(() => puts.length === 2);
     expect(puts[1]).toEqual({ discord: { daily_limit: 0 } });
-    await app.waitFor("text:@noop-bot · 1 server");
+    await app.waitFor("text:@zeno-bot · 1 server");
     await app.press(`id:discord-add-${G}`);
     await app.press(`id:discord-add-${HELP}`);
     await app.waitUntil(() => puts.length === 3);
@@ -3853,7 +3853,7 @@ describe("commands", () => {
     await app.waitUntil(() => puts.length === 4);
     expect(puts[3].discord.guilds[0].channels).toEqual([HELP, FORUM]);
     await app.waitFor(`id:discord-channel-${FORUM}`);
-    if (process.env.NOOP_SHOT) await app.screenshot(`${process.env.NOOP_SHOT}/discord-connected.png`);
+    if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/discord-connected.png`);
     await app.press(`id:discord-channel-remove-${HELP}`);
     await app.waitUntil(() => puts.length === 5);
     expect(puts[4].discord.guilds[0].channels).toEqual([FORUM]);
@@ -3924,7 +3924,7 @@ describe("commands", () => {
     test(`${platform}: the phone settings open Discord, with its state on the index`, async () => {
       const puts: any[] = [];
       const G = "1100000000000000001", HELP = "2200000000000000001";
-      const discord = { state: "connected", bot: "noop-bot", app: "123", received: 4, replied: 1, waiting: 0, permissions: "274877991936",
+      const discord = { state: "connected", bot: "zeno-bot", app: "123", received: 4, replied: 1, waiting: 0, permissions: "274877991936",
         guilds: [{ id: G, name: "NSH Community", channels: [{ id: HELP, name: "help" }, { id: "2200000000000000002", name: "general" }] }],
         rules: { enabled: true, guilds: [{ id: G, name: "NSH Community", channels: [HELP] }], daily_limit: 20, signature: "" } };
       const view = { current: {}, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, discord }, options: { clis: [], autonomy: [] } };
@@ -3939,7 +3939,7 @@ describe("commands", () => {
       await app.waitFor("id:settings-section-discord >> text:Connected");
       await app.press("id:settings-section-discord");
       await app.waitFor("id:phone-settings-discord >> id:discord-status");
-      await app.waitFor("text:@noop-bot · 1 server");
+      await app.waitFor("text:@zeno-bot · 1 server");
       await app.waitFor(`id:discord-channel-${HELP}`);
       await app.press("id:discord-enabled");
       await app.waitUntil(() => puts.length === 1);

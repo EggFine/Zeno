@@ -1,6 +1,6 @@
-# Noop design rules
+# Zeno design rules
 
-How Noop's desktop client looks and why. `src/ui/README.md` covers the component layer (which control to use, the
+How Zeno's desktop client looks and why. `src/ui/README.md` covers the component layer (which control to use, the
 radius ladder, states); this file covers the window, its materials and transparency, and the details that keep them
 legible. When a change here and the code disagree, fix one of them in the same change.
 
@@ -123,10 +123,11 @@ legible. When a change here and the code disagree, fix one of them in the same c
 
 ## Sidebar header
 
-- The mark is the app icon's shaded ribbon (the infinity loop) without its dark tile: `assets/logo/logo-dark.png` and
-  `assets/logo/logo-light.png` (with `@2x` / `@3x`), cut from `assets/icon/icon-desktop.png`. Never redraw it as a flat outline.
-- Dark appearance: the icon's own cream and teal. Light appearance: the cream band turns to ink with its shading kept,
-  the teal stays, so it holds up on a light background.
+- The mark is the app icon's flat ring (a Möbius band, its one turn drawn as a white line) without its white tile:
+  `assets/logo/logo-dark.png` and `assets/logo/logo-light.png` (with `@2x` / `@3x`). `assets/icon/icon.svg` is the vector
+  source: pure white and near-black (`#0f1011`), with no shadow, shading or border.
+- Dark appearance: a white ring. Light appearance: a black one. At this size and in the tray the white line is about twice
+  as wide as in the icon, or it closes up.
 - 18 pt next to the 14 pt name. It is centred on the rows' icon column, and the name starts where the rows' labels do.
   Check alignment on a screenshot: measure the edges rather than judging by eye.
 

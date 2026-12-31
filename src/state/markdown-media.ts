@@ -6,7 +6,7 @@ import { isVideo } from "./hub";
 export const loadable = (src: string) => /^(https?|data|blob|file):/i.test(src);
 
 /** The name of the document node that is a video; its `src` attribute is the URL. */
-export const VIDEO = "noop-video";
+export const VIDEO = "zeno-video";
 
 /** An uploaded file of GitHub's, which carries no extension. */
 const GITHUB_ASSET = /^https:\/\/github\.com\/user-attachments\/assets\/[\w-]+$/i;

@@ -1,12 +1,12 @@
 // The web client the primary and the Worker serve comes from the latest release, not from git: machines
-// have no nsh to build it. It lands in dist/web/noop, which `scripts/build-web.sh` writes in development.
+// have no nsh to build it. It lands in dist/web/zeno, which `scripts/build-web.sh` writes in development.
 import { $ } from "bun";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "fs";
 import { join } from "path";
 
-const ASSET = "noop-web.tar.gz";
+const ASSET = "zeno-web.tar.gz";
 const WEB_DIR = join(import.meta.dir, "../..", "dist", "web");
-const LATEST = "https://github.com/huacnlee/noop/releases/latest/download";
+const LATEST = "https://github.com/EggFine/Zeno/releases/latest/download";
 
 const fetched = async (url: string, seconds: number) => {
   const res = await fetch(url, { signal: AbortSignal.timeout(seconds * 1000) });
@@ -19,8 +19,8 @@ const fetched = async (url: string, seconds: number) => {
  * (one with no record of a release) stays. Returns whether a client is in place: a failed download keeps the
  * one there, so this never throws or leaves less than it found.
  */
-export async function ensureWebClient(dir = WEB_DIR, base = process.env.NOOP_CLIENT_BASE_URL ?? LATEST): Promise<boolean> {
-  const client = join(dir, "noop");
+export async function ensureWebClient(dir = WEB_DIR, base = process.env.ZENO_CLIENT_BASE_URL ?? LATEST): Promise<boolean> {
+  const client = join(dir, "zeno");
   const record = join(dir, ".release"); // beside the client: the Worker uploads everything inside it
   const present = () => existsSync(join(client, "index.html"));
   if (present() && !existsSync(record)) return true;
@@ -33,11 +33,11 @@ export async function ensureWebClient(dir = WEB_DIR, base = process.env.NOOP_CLI
     const bytes = await (await fetched(`${base}/${ASSET}`, 180)).arrayBuffer();
     const actual = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
     if (actual !== expected) throw new Error(`${ASSET}: checksum ${actual}, expected ${expected}`);
-    const out = join(work, "noop");
+    const out = join(work, "zeno");
     mkdirSync(out, { recursive: true });
     writeFileSync(join(work, ASSET), new Uint8Array(bytes));
     // Run inside work with relative names: tar on Windows reads an absolute "C:\..." path as a remote host.
-    const tar = await $`tar -xzf ${ASSET} -C noop`.cwd(work).quiet().nothrow();
+    const tar = await $`tar -xzf ${ASSET} -C zeno`.cwd(work).quiet().nothrow();
     if (tar.exitCode !== 0 || !existsSync(join(out, "index.html"))) throw new Error(`${ASSET}: not a web client`);
     rmSync(client, { recursive: true, force: true });
     renameSync(out, client);

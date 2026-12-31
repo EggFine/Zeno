@@ -1,4 +1,4 @@
-// noop: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
+// zeno: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
 import { L } from "./i18n";
 import { isWaiting } from "./badge";
 
@@ -477,12 +477,12 @@ export type SlackView = {
   rules: SlackRules;
   manifest: unknown;
 };
-/** The page on api.slack.com that creates the Noop app from its manifest, filled in. */
+/** The page on api.slack.com that creates the Zeno app from its manifest, filled in. */
 export const slackCreateUrl = (manifest: unknown) => `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(manifest))}`;
 /** Channel IDs typed by the owner ("C0123ABCD, C0456" or links to them) → the IDs. */
 export const slackChannels = (text: string): string[] => [...new Set((text.toUpperCase().match(/\b[CGD](?=[A-Z0-9]*\d)[A-Z0-9]{6,14}\b/g) ?? []))];
-/** How Noop's default signature reads in Slack (backend/src/slack.ts `signature`), for the settings preview. */
-export const slackSignature = (user?: string) => `🤖 Noop (lead) · Opus 5.6 acting for @${user || "you"}`;
+/** How Zeno's default signature reads in Slack (backend/src/slack.ts `signature`), for the settings preview. */
+export const slackSignature = (user?: string) => `🤖 Zeno (lead) · Opus 5.6 acting for @${user || "you"}`;
 
 export type DiscordGuildRule = { id: string; name?: string; channels: string[] };
 export type DiscordRules = { enabled: boolean; guilds: DiscordGuildRule[]; daily_limit: number; signature: string; keywords?: string[]; cli?: string[] };
@@ -506,7 +506,7 @@ export function toggleDiscordChannel(guilds: DiscordGuildRule[], guild: { id: st
   g.channels = on ? [...new Set([...g.channels, channel])] : g.channels.filter((c) => c !== channel);
   return list.filter((x) => x.channels.length);
 }
-export const discordSignature = () => "🤖 Noop · Opus 5.6 acting for the maintainers";
+export const discordSignature = () => "🤖 Zeno · Opus 5.6 acting for the maintainers";
 
 export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),

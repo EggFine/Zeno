@@ -14,7 +14,7 @@ describe("ensureWebClient", () => {
   let root: string, dir: string, assets: Record<string, Uint8Array | string>, requests: string[];
   let server: ReturnType<typeof Bun.serve>;
   const base = () => `http://127.0.0.1:${server.port}`;
-  const index = () => readFileSync(join(dir, "noop", "index.html"), "utf8");
+  const index = () => readFileSync(join(dir, "zeno", "index.html"), "utf8");
 
   /** Publishes a release whose client's index.html says `text`. */
   async function release(text: string, sum?: string) {
@@ -26,12 +26,12 @@ describe("ensureWebClient", () => {
     // Run from root with relative names: tar on Windows reads an absolute "C:\..." path as a remote host.
     await $`tar -czf ${name} -C ${`src-${text}`} .`.cwd(root).quiet();
     const bytes = new Uint8Array(await Bun.file(tarball).arrayBuffer());
-    assets["noop-web.tar.gz"] = bytes;
-    assets.sha256sums = `${sum ?? new Bun.CryptoHasher("sha256").update(bytes).digest("hex")}  noop-web.tar.gz\n`;
+    assets["zeno-web.tar.gz"] = bytes;
+    assets.sha256sums = `${sum ?? new Bun.CryptoHasher("sha256").update(bytes).digest("hex")}  zeno-web.tar.gz\n`;
   }
 
   beforeEach(() => {
-    root = mkdtempSync(join(tmpdir(), "noop-web-"));
+    root = mkdtempSync(join(tmpdir(), "zeno-web-"));
     dir = join(root, "web");
     mkdirSync(dir);
     assets = {};
@@ -57,7 +57,7 @@ describe("ensureWebClient", () => {
     await release("one");
     expect(await ensureWebClient(dir, base())).toBe(true);
     expect(index()).toBe("one");
-    expect(readdirSync(dir).sort()).toEqual([".release", "noop"]);
+    expect(readdirSync(dir).sort()).toEqual([".release", "zeno"]);
   }, TAR);
 
   test("does not download what it already has", async () => {
@@ -94,7 +94,7 @@ describe("ensureWebClient", () => {
 
   test("reports no client when there is none and no release has one", async () => {
     expect(await ensureWebClient(dir, base())).toBe(false);
-    expect(existsSync(join(dir, "noop"))).toBe(false);
+    expect(existsSync(join(dir, "zeno"))).toBe(false);
   });
 
   test("an archive without a client replaces nothing", async () => {
@@ -106,15 +106,15 @@ describe("ensureWebClient", () => {
     const tarball = join(root, "empty.tar.gz");
     await $`tar -czf empty.tar.gz -C empty .`.cwd(root).quiet();
     const bytes = new Uint8Array(await Bun.file(tarball).arrayBuffer());
-    assets["noop-web.tar.gz"] = bytes;
-    assets.sha256sums = `${new Bun.CryptoHasher("sha256").update(bytes).digest("hex")}  noop-web.tar.gz\n`;
+    assets["zeno-web.tar.gz"] = bytes;
+    assets.sha256sums = `${new Bun.CryptoHasher("sha256").update(bytes).digest("hex")}  zeno-web.tar.gz\n`;
     expect(await ensureWebClient(dir, base())).toBe(true);
     expect(index()).toBe("one");
   }, TAR);
 
   test("leaves a locally built client alone", async () => {
-    mkdirSync(join(dir, "noop"));
-    writeFileSync(join(dir, "noop", "index.html"), "local");
+    mkdirSync(join(dir, "zeno"));
+    writeFileSync(join(dir, "zeno", "index.html"), "local");
     await release("one");
     expect(await ensureWebClient(dir, base())).toBe(true);
     expect(index()).toBe("local");

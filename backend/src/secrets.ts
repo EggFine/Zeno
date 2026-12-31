@@ -1,6 +1,6 @@
 // This machine's side of the team's shared secrets (backend/cloud/src/secrets.ts has the why).
 // With a Worker: values come from GET /api/secrets/values (machine key only). Without one: a 0600 file in HOME_DIR,
-// beside noop.toml and outside the synced data. Values live in this process's memory and are handed only to the
+// beside zeno.toml and outside the synced data. Values live in this process's memory and are handed only to the
 // agent runs whose MCP servers name them.
 import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

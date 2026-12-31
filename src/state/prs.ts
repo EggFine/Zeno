@@ -16,10 +16,10 @@ export type PrActionKind =
   | "cancel_merge"
   | "custom";
 
-/** The owner pressed Merge and the PR is not merged yet. Noop keeps at it by itself, except in `held`. */
+/** The owner pressed Merge and the PR is not merged yet. Zeno keeps at it by itself, except in `held`. */
 export type PrMergeRequest = {
   /** merging: trying now or again shortly. waiting: GitHub does not allow it yet. resolving: an agent is on the conflicts.
-   *  held: Noop stopped, the owner has to look and press Merge again. */
+   *  held: Zeno stopped, the owner has to look and press Merge again. */
   state: "merging" | "waiting" | "resolving" | "held";
   note: string;
   at: string;
@@ -71,7 +71,7 @@ export type PrLinkedTask = {
   /** What it does for the PR; absent when nobody can tell. */
   action?: PrActionKind;
   updatedAt?: string;
-  /** Latest private run conclusion (internal to Noop, not posted externally). */
+  /** Latest private run conclusion (internal to Zeno, not posted externally). */
   summary?: string;
   step?: string;
 };
@@ -129,7 +129,7 @@ export type PrItem = {
   mergeable: "MERGEABLE" | "CONFLICTING" | "UNKNOWN";
   mergeStateStatus?: string;
   allowedMethods: PrMergeMethod[];
-  /** Authoritative review status from real GitHub reviews + trusted local Noop ledger (never from spoofable labels). */
+  /** Authoritative review status from real GitHub reviews + trusted local Zeno ledger (never from spoofable labels). */
   reviewStatus: PrReviewStatus;
   reviewSource: PrReviewSource;
   /** True when the latest review in ledger/GitHub was for an older commit SHA. */
@@ -141,7 +141,7 @@ export type PrItem = {
   staleRcDays: number;
   risks: PrRiskFlags;
   ledger?: PrLedgerEntry;
-  /** Full internal review rounds from `reviews/<owner>__<repo>#<n>.md` (newest first, private to Noop). */
+  /** Full internal review rounds from `reviews/<owner>__<repo>#<n>.md` (newest first, private to Zeno). */
   ledgerRounds?: PrLedgerEntry[];
   /** Relative data-repo path to the full internal ledger file, e.g. `reviews/longbridge__nsh#8625.md`. */
   ledgerPath?: string;
@@ -160,11 +160,11 @@ export type PrItem = {
     checks: PrCheck[];
   };
   activeTask?: PrLinkedTask;
-  /** All related Noop tasks (active + recent completed/failed review & fix runs), newest first. */
+  /** All related Zeno tasks (active + recent completed/failed review & fix runs), newest first. */
   linkedTasks?: PrLinkedTask[];
-  /** Private internal reports & review docs (`reports/...md`, `/media/...md`, `reviews/...md`) directly readable in Noop. */
+  /** Private internal reports & review docs (`reports/...md`, `/media/...md`, `reviews/...md`) directly readable in Zeno. */
   privateReports?: PrPrivateReport[];
-  /** Chronological summary of how Noop reviewed, verified or fixed this PR ("经过"). */
+  /** Chronological summary of how Zeno reviewed, verified or fixed this PR ("经过"). */
   story?: PrStoryItem[];
   decisionId?: string;
   involvesMe: boolean;
@@ -198,7 +198,7 @@ export type PrFilter = "ready" | "merging" | "conflicts" | "changes" | "pending"
 
 export const STALE_RC_DAYS = 7;
 
-/** The owner already pressed Merge and Noop is taking care of the rest: nothing to do here. */
+/** The owner already pressed Merge and Zeno is taking care of the rest: nothing to do here. */
 export function isPrMergeRequested(pr: PrItem): boolean {
   return !!pr.merge && pr.merge.state !== "held";
 }

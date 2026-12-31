@@ -1,14 +1,14 @@
 import "./test-isolation";
-// Data sync: ~/.noop/data is a local working mirror of the fleet files stored in the owner's own
+// Data sync: ~/.zeno/data is a local working mirror of the fleet files stored in the owner's own
 // Cloudflare Worker (backend/cloud/src/files.ts). Agents and code keep reading/writing plain files; this module
 //   pull()        applies remote changes since the last seen rev (remote wins for paths changed on both sides,
 //                 except pure appends on both sides, which are merged so journals/memory don't lose lines),
 //   commitPush()  sends local changes (vs. the recorded hashes) through the compare-and-swap commit API;
 //                 a 409 means someone else changed one of our base versions → pull, and return false if we lost,
 //   revertLocal() / resetToUpstream() discard local edits.
-// Machine-local state next to DATA: noop.toml (cloud url + machine token), sync.json (rev + per-path version/hash),
+// Machine-local state next to DATA: zeno.toml (cloud url + machine token), sync.json (rev + per-path version/hash),
 // sync-base/ (content of each path as last synced; used to revert and to merge appends), sync.lock (cross-process).
-// Modes: remote (noop.toml has [cloud] url + [server] token) · HUB_SYNC=local (no remote; commits are no-ops) ·
+// Modes: remote (zeno.toml has [cloud] url + [server] token) · HUB_SYNC=local (no remote; commits are no-ops) ·
 //        HUB_SYNC_FAKE=<sqlite file> (offline tests: the real Worker module over bun:sqlite, in-process).
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -25,7 +25,7 @@ let dataDir = "", homeDir = "";
 export function setSyncData(dir: string, home = dirname(dir)) { dataDir = dir; homeDir = home; transport = undefined; }
 const D = () => dataDir;
 const HOME = () => homeDir;
-export const hubTomlPath = () => process.env.HUB_CONF || join(HOME(), "noop.toml");
+export const hubTomlPath = () => process.env.HUB_CONF || join(HOME(), "zeno.toml");
 const STATE = () => join(HOME(), "sync.json");
 const BASE = () => join(HOME(), "sync-base");
 const LOCK = () => join(HOME(), "sync.lock");
@@ -33,16 +33,16 @@ const LOCK = () => join(HOME(), "sync.lock");
 export const syncBaseDir = () => BASE();
 export const snapshotDir = () => join(HOME(), "memory-snapshots");
 
-// ------------------------------------------------------------------ machine-local bootstrap config (noop.toml)
+// ------------------------------------------------------------------ machine-local bootstrap config (zeno.toml)
 export function readHubToml(): Record<string, any> {
   try { return existsSync(hubTomlPath()) ? Bun.TOML.parse(readFileSync(hubTomlPath(), "utf8")) as any : {}; } catch { return {}; }
 }
-/** Merge sections into noop.toml (string values only). */
+/** Merge sections into zeno.toml (string values only). */
 export function writeHubToml(patch: Record<string, Record<string, string>>) {
   const cur = readHubToml();
   for (const [s, kv] of Object.entries(patch)) cur[s] = { ...(cur[s] ?? {}), ...kv };
   const q = (v: unknown) => JSON.stringify(String(v));
-  const text = "# machine-local Noop bootstrap (never synced): your Worker URL + this machine's token\n" +
+  const text = "# machine-local Zeno bootstrap (never synced): your Worker URL + this machine's token\n" +
     Object.entries(cur).map(([s, kv]) => `[${s}]\n${Object.entries(kv as object).map(([k, v]) => `${k} = ${q(v)}`).join("\n")}\n`).join("\n");
   mkdirSync(dirname(hubTomlPath()), { recursive: true });
   writeFileSync(hubTomlPath(), text);
@@ -78,7 +78,7 @@ function httpTransport(url: string, token: string): Transport {
       const sentAt = Date.now();
       const r = await fetch(base + path, {
         method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Noop-Host": process.env.HUB_HOST || machineName() }, signal: AbortSignal.timeout(60_000),
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeno-Host": process.env.HUB_HOST || machineName() }, signal: AbortSignal.timeout(60_000),
       });
       noteServerDate(r.headers.get("date"), sentAt, Date.now());
       return { status: r.status, json: await r.json().catch(() => ({})) };

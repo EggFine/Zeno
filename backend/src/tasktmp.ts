@@ -1,7 +1,7 @@
 // A temp folder of its own for each task (Linux). /tmp there is usually a tmpfs of half the memory with a per-user quota
 // of 80%, shared by every agent, and nothing empties it: on 2026-12-24 it was full on huacnlee-omarchy-lb (5 GB of it
 // Bun's compile cache of the website builds), and every agent lost its commands' output and could not compile.
-// ~/.noop/tmp/<task id> is on the home disk, survives the waits of a task, and goes once the task closes.
+// ~/.zeno/tmp/<task id> is on the home disk, survives the waits of a task, and goes once the task closes.
 import { createHash } from "node:crypto";
 import { mkdirSync, readdirSync, renameSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { DATA, homeDir } from "./core";
 
 /** Short on purpose: agents' tools make Unix sockets below it, and a socket path holds 107 bytes at most.
- *  A Noop on another data folder has its own root, so it never removes the folders of this one's running tasks. */
+ *  A Zeno on another data folder has its own root, so it never removes the folders of this one's running tasks. */
 export const taskTmpRoot = (home = homeDir(), data = DATA): string =>
   join(home, data === join(home, "data") ? "tmp" : `tmp-${createHash("sha1").update(data).digest("hex").slice(0, 6)}`);
 

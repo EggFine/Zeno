@@ -1,0 +1,9 @@
+// The website on Cloudflare: static files only, whose requests are free and take nothing from the Workers budget.
+// Keep the name: "zeno" is the hub's Worker (backend/cloud/wrangler.toml), and deploying this over it would replace it.
+{
+  "name": "zeno-website",
+  "compatibility_date": "2026-10-01",
+  "assets": { "directory": "./dist" },
+  // `wrangler preview`, which Cloudflare runs for every branch but the production one, needs this block, empty or not.
+  "previews": {}
+}

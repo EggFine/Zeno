@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Noop installer (Linux / macOS)
-#   a machine (the default; joins your Noop):  curl -fsSL https://huacnlee.github.io/noop/install.sh | bash -s -- [<noop-url>]
-#   the first machine, once (the primary):     curl -fsSL https://huacnlee.github.io/noop/install.sh | bash -s -- --primary
-#   a guest on a shared machine:               curl -fsSL https://huacnlee.github.io/noop/install.sh | bash -s -- --guest <noop-url> <code>
-#                                              (the line `noop guest invite <label>` prints; no login, no machine key)
+# Zeno installer (Linux / macOS)
+#   a machine (the default; joins your Zeno):  curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- [<zeno-url>]
+#   the first machine, once (the primary):     curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary
+#   a guest on a shared machine:               curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --guest <zeno-url> <code>
+#                                              (the line `zeno guest invite <label>` prints; no login, no machine key)
 set -euo pipefail
 
-HOME_DIR="${NOOP_HOME:-$([ -d "$HOME/.agent-hub" ] && [ ! -d "$HOME/.noop" ] && echo "$HOME/.agent-hub" || echo "$HOME/.noop")}"
+HOME_DIR="${ZENO_HOME:-$([ -d "$HOME/.agent-hub" ] && [ ! -d "$HOME/.zeno" ] && echo "$HOME/.agent-hub" || echo "$HOME/.zeno")}"
 APP="$HOME_DIR/app"
-REPO="https://github.com/huacnlee/noop.git"
+REPO="https://github.com/EggFine/Zeno.git"
 LOG="$HOME_DIR/install.log"
 mkdir -p "$HOME_DIR" && : > "$LOG"
 
@@ -23,12 +23,12 @@ on_fail() {
   if command -v bun >/dev/null && [ -f "$APP/backend/src/cli.ts" ]; then
     bun "$APP/backend/src/cli.ts" fix "install.sh failed. Log: $LOG. Finish the installation by rerunning: $0 $*" || true
   elif command -v claude >/dev/null; then
-    claude -p "Noop install.sh failed on $(uname -a). Read $LOG, fix the cause, then rerun the installer." --permission-mode acceptEdits || true
+    claude -p "Zeno install.sh failed on $(uname -a). Read $LOG, fix the cause, then rerun the installer." --permission-mode acceptEdits || true
   fi
 }
 trap on_fail ERR
 
-printf "\n%sNoop%s — your own AI team\n\n" "$B" "$N"
+printf "\n%sZeno%s — your own AI team\n\n" "$B" "$N"
 
 # Run git, not just look it up: without the Command Line Tools, macOS has a /usr/bin/git that only fails.
 step "git";  run git --version || {
@@ -36,7 +36,7 @@ step "git";  run git --version || {
   printf "%s✗%s %s\n" "$R" "$N" "$hint"; exit 1
 }; ok
 step "bun";  if ! command -v bun >/dev/null; then run bash -c "curl -fsSL https://bun.sh/install | bash"; export PATH="$HOME/.bun/bin:$PATH"; else run bun upgrade; fi; ok "$(bun --version)"
-step "Noop"
+step "Zeno"
 # Rerunning updates the checkout: local edits (a medic's hotfix) are stashed, not lost, and a global
 # pull.rebase=true must not turn the fast-forward into a rebase that refuses a dirty tree.
 if [ -d "$APP/.git" ]; then
@@ -45,17 +45,17 @@ if [ -d "$APP/.git" ]; then
 else run git clone -q "$REPO" "$APP"; fi
 (cd "$APP" && run bun install --frozen-lockfile)
 mkdir -p "$HOME/.local/bin"
-ln -sf "$APP/bin/noop" "$HOME/.local/bin/noop"; ln -sf "$APP/bin/noop" "$HOME/.local/bin/hub"
+ln -sf "$APP/bin/zeno" "$HOME/.local/bin/zeno"; ln -sf "$APP/bin/zeno" "$HOME/.local/bin/hub"
 ok "$(git -C "$APP" rev-parse --short HEAD)"
 
 if [ "${1:-}" = "--guest" ]; then
   # A guest gets its own revocable token and nothing else: no init, no owner login, no fleet data, no service.
-  [ $# -eq 3 ] || { printf "%s✗%s usage: install.sh --guest <noop-url> <code>\n" "$R" "$N"; exit 1; }
+  [ $# -eq 3 ] || { printf "%s✗%s usage: install.sh --guest <zeno-url> <code>\n" "$R" "$N"; exit 1; }
   have=(); for c in claude codex; do command -v "$c" >/dev/null && have+=("$c"); done
   step "AI tools"; if [ ${#have[@]} -gt 0 ]; then ok "${have[*]}"; else warn "install claude (or codex) and log in; the guest runs tasks with this account's own login"; fi
-  step "guest"; run "$APP/bin/noop" guest join "$2" "$3"; ok
-  step "background service"; run "$APP/bin/noop" guest install; ok
-  printf "\n  The guest now runs in the background and at every login (stop it with: noop guest uninstall).\n\n"
+  step "guest"; run "$APP/bin/zeno" guest join "$2" "$3"; ok
+  step "background service"; run "$APP/bin/zeno" guest install; ok
+  printf "\n  The guest now runs in the background and at every login (stop it with: zeno guest uninstall).\n\n"
   exit 0
 fi
 
@@ -64,11 +64,11 @@ for c in claude codex gh; do command -v "$c" >/dev/null || missing+=("$c"); done
 step "AI tools"; if [ ${#missing[@]} -eq 0 ]; then ok "claude, codex, gh"; else warn "missing: ${missing[*]} (install and log in for full capability)"; fi
 echo
 
-export NOOP_HOME="$HOME_DIR"
+export ZENO_HOME="$HOME_DIR"
 # interactive: email code (joining) or Cloudflare login (--primary); the questions read the terminal, not the piped script
-if [ -r /dev/tty ]; then "$APP/bin/noop" init "$@" </dev/tty; else "$APP/bin/noop" init "$@"; fi
-step "background service"; run "$APP/bin/noop" install; ok
+if [ -r /dev/tty ]; then "$APP/bin/zeno" init "$@" </dev/tty; else "$APP/bin/zeno" init "$@"; fi
+step "background service"; run "$APP/bin/zeno" install; ok
 echo
-"$APP/bin/noop" status --brief || true
-case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) printf "\n  %sAdd ~/.local/bin to your PATH to use the noop command.%s\n" "$D" "$N";; esac
+"$APP/bin/zeno" status --brief || true
+case ":$PATH:" in *":$HOME/.local/bin:"*) ;; *) printf "\n  %sAdd ~/.local/bin to your PATH to use the zeno command.%s\n" "$D" "$N";; esac
 echo

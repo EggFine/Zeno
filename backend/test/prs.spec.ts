@@ -30,7 +30,7 @@ let savedReviews = new Map<string, string>();
 
 beforeEach(() => {
   resetPrCacheForTest();
-  tmp = mkdtempSync(join(tmpdir(), "noop-prs-test-"));
+  tmp = mkdtempSync(join(tmpdir(), "zeno-prs-test-"));
   mkdirSync(P("tasks", "inbox"), { recursive: true });
   mkdirSync(P("tasks", "active"), { recursive: true });
   mkdirSync(P("tasks", "waiting"), { recursive: true });

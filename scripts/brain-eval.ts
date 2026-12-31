@@ -22,10 +22,10 @@ for (const a of ["lead", "reviewer", "release-manager", "rust-maintainer", "ops-
 }
 const task = (state: string, id: string, title: string, meta: Record<string, string> = {}, body = "") =>
   put(`tasks/${state}/${id}.md`, `---\nid: ${id}\ntitle: ${title}\n${Object.entries(meta).map(([k, v]) => `${k}: ${v}`).join("\n")}\n---\n${body || title}\n`);
-task("active", "T-0203", "noop: chat brain = fast-model agent over noop's MCP tools", { agent: "lead", claimed_by: "huacnlee-omarchy-lb", repo: "huacnlee/noop", priority: "high" });
-task("active", "T-0204", "noop app: voice input stop button on iOS", { agent: "lead", claimed_by: "macbook", repo: "huacnlee/noop" });
+task("active", "T-0203", "zeno: chat brain = fast-model agent over zeno's MCP tools", { agent: "lead", claimed_by: "huacnlee-omarchy-lb", repo: "EggFine/Zeno", priority: "high" });
+task("active", "T-0204", "zeno app: voice input stop button on iOS", { agent: "lead", claimed_by: "macbook", repo: "EggFine/Zeno" });
 task("inbox", "T-0207", "Review nsh#831 (Select focus ring)", { agent: "reviewer", repo: "longbridge/nsh", priority: "normal" });
-task("done", "T-0186", "noop: router writes the chat acknowledgement", { agent: "lead", repo: "huacnlee/noop" }, "Done: the router model writes a one-line ack.");
+task("done", "T-0186", "zeno: router writes the chat acknowledgement", { agent: "lead", repo: "EggFine/Zeno" }, "Done: the router model writes a one-line ack.");
 task("done", "T-0198", "gpui-kit v0.9.0 release notes", { agent: "release-manager", repo: "longbridge/gpui-kit" });
 put("decisions/open/D-0030.md", "---\nid: D-0030\ntask: T-0205\nquestion: 合并 nsh #830（iOS keyboard sync）吗？\nrecommendation: A\noptions: A: 合并 — 已在 iOS/Android 验证 | B: 先不合并 — 等 Android 再测\n---\n## Context\nreviewer 验证通过。\n");
 put("journal/2026-11-03.md", "- 09:10 [huacnlee-omarchy-lb] ▶️ T-0203 started\n- 09:40 [macbook] ▶️ T-0204 started\n- 08:00 [huacnlee-omarchy-lb] ✅ T-0198 done: release notes published\n");

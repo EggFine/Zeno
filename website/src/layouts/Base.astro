@@ -1,0 +1,96 @@
+---
+import '../styles/global.css';
+import { copy } from '../lib/copy';
+import Mark from './Mark.astro';
+interface Props { language: 'en' | 'zh-CN'; title: string; description: string; path: string; translated?: boolean }
+const { language, title, description, path, translated = false } = Astro.props;
+const t = copy[language];
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+const asset = (file: string) => `${base}/${file}`;
+const url = (file: string) => new URL(asset(file), Astro.site);
+const repo = 'https://github.com/EggFine/Zeno';
+const home = asset(language === 'en' ? '' : 'zh-CN/');
+const other = language === 'en' ? { href: asset('zh-CN/'), lang: 'zh-CN' } : { href: asset(''), lang: 'en' };
+---
+<!doctype html>
+<html lang={language}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <script is:inline>
+      // An explicit choice, applied before the first paint; without one (or without scripts) the page follows the system.
+      try { document.querySelector('meta[name="color-scheme"]').content = localStorage.getItem('zeno-mode') || 'light dark'; } catch {}
+    </script>
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#ffffff" />
+    <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1011" />
+    <link rel="canonical" href={url(path)} />
+    {translated && <>
+      <link rel="alternate" hreflang="en" href={url('')} />
+      <link rel="alternate" hreflang="zh-CN" href={url('zh-CN/')} />
+      <link rel="alternate" hreflang="x-default" href={url('')} />
+    </>}
+    <link rel="icon" type="image/png" href={asset('icon.png')} />
+    <link rel="apple-touch-icon" href={asset('icon.png')} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:type" content="website" />
+    <meta property="og:url" content={url(path)} />
+    <meta property="og:image" content={url('og.png')} />
+    <meta name="twitter:card" content="summary_large_image" />
+  </head>
+  <body>
+    <a class="skip" href="#main">{t.skip}</a>
+    <header><div class="shell nav-row">
+      <a href={home} class="brand" aria-label="Zeno"><Mark small class="brand-mark" />Zeno</a>
+      <nav aria-label={t.nav}>
+        <a class="nav-link nav-section" href={`${home}#how`}>{t.links.how}</a>
+        <a class="nav-link nav-section" href={`${home}#install`}>{t.links.install}</a>
+        <a class="nav-link nav-section" href={repo}>GitHub</a>
+        {translated && <a class="nav-link" id="language" href={other.href} lang={other.lang} hreflang={other.lang} aria-label={t.otherLabel}>{t.other}</a>}
+        <button id="theme-toggle" type="button" aria-label={t.darkMode} title={t.darkMode} aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor"/></svg></button>
+      </nav>
+    </div></header>
+    <main id="main"><slot /></main>
+    <footer><div class="shell">
+      <p class="footer-brand"><Mark small class="brand-mark" />Zeno</p>
+      <ul>
+        <li><a href={repo}>{t.footer.source}</a></li>
+        <li><a href={`${repo}#readme`}>README</a></li>
+        <li><a href={asset('privacy/')}>{t.footer.privacy}</a></li>
+        <li><a href={`${repo}/blob/main/LICENSE`}>AGPL-3.0</a></li>
+      </ul>
+      <p class="credit">© 2026 EggFine<br />{t.footer.built} <a href="https://nsh.dev">Native Shell</a></p>
+    </div></footer>
+    <script>
+      const scheme = document.querySelector<HTMLMetaElement>('meta[name="color-scheme"]')!;
+      const systemDark = matchMedia('(prefers-color-scheme: dark)');
+      const toggle = document.querySelector<HTMLButtonElement>('#theme-toggle');
+      const isDark = () => scheme.content === 'dark' || (scheme.content !== 'light' && systemDark.matches);
+      function show() {
+        toggle?.setAttribute('aria-pressed', String(isDark()));
+        const pinned = scheme.content !== 'light dark';
+        document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]').forEach(meta => {
+          meta.content = (pinned ? isDark() : meta.media.includes('dark')) ? '#0f1011' : '#ffffff';
+        });
+      }
+      toggle?.addEventListener('click', () => {
+        const dark = !isDark();
+        // Back to what the system says: forget the choice, so the page follows the system again.
+        const choice = dark === systemDark.matches ? null : dark ? 'dark' : 'light';
+        try { choice ? localStorage.setItem('zeno-mode', choice) : localStorage.removeItem('zeno-mode'); } catch {}
+        scheme.content = choice ?? 'light dark';
+        show();
+      });
+      systemDark.addEventListener('change', show);
+      window.addEventListener('storage', event => {
+        if (event.key !== 'zeno-mode') return;
+        scheme.content = event.newValue || 'light dark';
+        show();
+      });
+      show();
+    </script>
+  </body>
+</html>

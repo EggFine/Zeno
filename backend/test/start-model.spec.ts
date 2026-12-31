@@ -13,7 +13,7 @@ test("startModel reads the explicit flag, else Codex's config default", () => {
   expect(startModel("claude", ["claude", "-p"])).toBeUndefined();
 });
 
-test("an unset Claude model runs Noop's default, which the template no longer pins", async () => {
+test("an unset Claude model runs Zeno's default, which the template no longer pins", async () => {
   const { cliCommand } = await import("../src/runner");
   const { DEFAULT_CLAUDE_MODEL } = await import("../src/core");
   const cmd = cliCommand("claude", {} as never);

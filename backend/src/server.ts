@@ -61,7 +61,7 @@ export type Event = {
 };
 
 export const MEDIA = join(DATA, "..", "media");
-const NSH_WEB = join(import.meta.dir, "../..", "dist", "web", "noop"); // built NSH web client
+const NSH_WEB = join(import.meta.dir, "../..", "dist", "web", "zeno"); // built NSH web client
 const FEED_DIR = join(DATA, "..", "feed"); // primary-local (next to the data repo), append-only JSONL per day
 /** `status`: the client asked for dashboard frames (?v=2), as the web client always does. */
 type Sock = ServerWebSocket<{ status?: boolean }>;
@@ -102,7 +102,7 @@ let answerCame: (() => void) | null = null;
 /** Called after every queued answer, so the daemon can handle it now instead of at its next tick. */
 export const onAnswer = (fn: () => void) => { answerCame = fn; };
 const enqueue = (r: Inbound) => { queue([...pendingInbound(), r]); answerCame?.(); };
-/** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through noop's tools. `reply`: the task
+/** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through zeno's tools. `reply`: the task
  * whose message the owner replied to ("T-0125"), or whose page they wrote on; `answered`: the decision the owner answered
  * moments ago (the message may change that answer); `sentAt`: when the owner sent it (for latency). */
 type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string }) => Promise<void>;
@@ -355,7 +355,7 @@ function slackRules(v: any, full = false) {
   else if (full) o.channels = [];
   if (Number.isFinite(Number(v?.daily_limit)) && v?.daily_limit !== undefined) o.daily_limit = Math.max(0, Math.min(50, Math.round(Number(v.daily_limit))));
   else if (full) o.daily_limit = 10;
-  // empty = Noop's own signature (backend/src/slack.ts `signature`); the old default mark reads as empty
+  // empty = Zeno's own signature (backend/src/slack.ts `signature`); the old default mark reads as empty
   if (typeof v?.signature === "string") o.signature = v.signature === OLD_MARK ? "" : v.signature.slice(0, 120);
   else if (full) o.signature = "";
   if (v?.cli !== undefined || full) o.cli = watchClis(v?.cli);
@@ -555,8 +555,8 @@ export function withAttachments(text: string, files: string[], missing = 0): str
 }
 const PASTED_MAX = 60_000;
 
-/** A saved attachment as any machine's text names it: <home>/.noop/attachments/<message>/<media id>. */
-const ATTACHMENT = /(?<![\w.\-\/~])(?:~|(?:\/[\w.\-]+)+)\/\.(?:noop|agent-hub)\/attachments\/([\w\-][\w.\-]*)\/(\w(?:[\w.\-]*\w)?)(?![\w.\-]*\/)/g;
+/** A saved attachment as any machine's text names it: <home>/.zeno/attachments/<message>/<media id>. */
+const ATTACHMENT = /(?<![\w.\-\/~])(?:~|(?:\/[\w.\-]+)+)\/\.(?:zeno|agent-hub)\/attachments\/([\w\-][\w.\-]*)\/(\w(?:[\w.\-]*\w)?)(?![\w.\-]*\/)/g;
 
 /** A task's text for the agent on this machine. The owner's attachments are saved on the primary, so the ones missing here
  *  are downloaded, and their paths become this machine's. One that cannot be had is said in the text; it never stops the task.

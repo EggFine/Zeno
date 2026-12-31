@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { DailyReport, platformOf, telemetryOn, workerReport } from "../cloud/src/telemetry";
+import { DailyReport, platformOf, telemetryUrl, workerReport } from "../cloud/src/telemetry";
 
 const ID = "0b5f1c9e-3f0a-4a57-9d55-6c1f3a2b7e10";
 
@@ -8,16 +8,16 @@ test("the Worker's report is one /worker event with counts only", () => {
     machines: 3,
     sessions: [
       { ua: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 Safari/605.1.15", scope: "owner" },
-      { ua: "Noop/1.0.8 (iPhone; iOS 27.1; Mobile)", scope: "owner" },
+      { ua: "Zeno/1.0.8 (iPhone; iOS 27.1; Mobile)", scope: "owner" },
       { ua: "nsh (Android 16)", scope: null },
       { ua: "mcp:claude", scope: null },
       { ua: "Claude-User", scope: "mcp" },
     ],
   }, 1_795_000_000_000);
-  expect(b.site).toBe("noop");
+  expect(b.site).toBe("zeno");
   expect(b.events).toHaveLength(1);
   const [e] = b.events;
-  expect(e).toMatchObject({ name: "heartbeat", url: "/worker", ts: 1_795_000_000, user_id: ID, app_version: "2026-11-26", ua: "Noop/2026-11-26 (Cloudflare Workers)" });
+  expect(e).toMatchObject({ name: "heartbeat", url: "/worker", ts: 1_795_000_000, user_id: ID, app_version: "2026-11-26", ua: "Zeno/2026-11-26 (Cloudflare Workers)" });
   expect(e!.props).toEqual({ machines: 3, mcp: 2, web: 1, ios: 1, android: 1, macos: 0, windows: 0, linux: 0, other: 0 });
   // NsMetry: at most 10 flat props, and no bot / monitor / preview / scanner in the UA
   expect(Object.keys(e!.props).length).toBeLessThanOrEqual(10);
@@ -26,17 +26,15 @@ test("the Worker's report is one /worker event with counts only", () => {
 
 test("platforms come from the login's User-Agent", () => {
   expect(platformOf("Mozilla/5.0 (iPhone; CPU iPhone OS 18_1 like Mac OS X)")).toBe("web");
-  expect(platformOf("Noop/1.0 (macOS 15.1)")).toBe("macos");
-  expect(platformOf("Noop/1.0 (Windows NT 10.0)")).toBe("windows");
-  expect(platformOf("Noop/1.0 (Linux)")).toBe("linux");
+  expect(platformOf("Zeno/1.0 (macOS 15.1)")).toBe("macos");
+  expect(platformOf("Zeno/1.0 (Windows NT 10.0)")).toBe("windows");
+  expect(platformOf("Zeno/1.0 (Linux)")).toBe("linux");
   expect(platformOf("")).toBe("other");
 });
 
-test("HUB_TELEMETRY=off turns the report off; unset is on", () => {
-  expect(telemetryOn(undefined)).toBe(true);
-  expect(telemetryOn("on")).toBe(true);
-  expect(telemetryOn("off")).toBe(false);
-  expect(telemetryOn("0")).toBe(false);
+test("the report goes only to an address in HUB_TELEMETRY; unset is off", () => {
+  for (const v of [undefined, "", "on", "off", "0"]) expect(telemetryUrl(v)).toBeNull();
+  expect(telemetryUrl("https://stats.example.com/api/events/batch")).toBe("https://stats.example.com/api/events/batch");
 });
 
 function harness(statuses: number[], enabled = true) {

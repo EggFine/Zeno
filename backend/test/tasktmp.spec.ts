@@ -22,8 +22,8 @@ test("a Linux task gets a private temp folder of its own; elsewhere the system's
   expect(taskTmpEnv("T-1", "linux", join(root, "file"))).toEqual({}); // cannot be made: run with the default
 });
 
-test("a Noop on another data folder has another root", () => {
-  const home = join("/h", ".noop"); // join: Windows paths have backslashes
+test("a Zeno on another data folder has another root", () => {
+  const home = join("/h", ".zeno"); // join: Windows paths have backslashes
   expect(taskTmpRoot(home, join(home, "data"))).toBe(join(home, "tmp"));
   const other = taskTmpRoot(home, join("/x", "data"));
   expect(dirname(other)).toBe(home);
@@ -54,7 +54,7 @@ test.skipIf(process.platform !== "linux")("a wait_check sees the $TMPDIR of the 
   expect(await runWaitCheck("test -f $TMPDIR/build.done", undefined, "T-10")).toBe(1);
 });
 
-test("the prompt names $TMPDIR only where Noop sets it", () => {
+test("the prompt names $TMPDIR only where Zeno sets it", () => {
   expect(workspaceNote({ id: "T-8" }, "/h/data", "linux")).toContain("Temporary files go in $TMPDIR");
   expect(workspaceNote({ id: "T-8" }, "/h/data", "darwin")).not.toContain("TMPDIR");
 });

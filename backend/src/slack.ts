@@ -1,8 +1,8 @@
-// Optional Slack watch, modelled on openvigil (github.com/genkin-he/openvigil), built into Noop: nothing to install.
+// Optional Slack watch, modelled on openvigil (github.com/genkin-he/openvigil), built into Zeno: nothing to install.
 //
 // No AI runs while Slack is quiet. The primary holds one Socket Mode websocket to Slack (official, push, no public URL)
 // and writes the messages that concern the owner to a local spool; only then does it hand them to the one standing
-// Slack task. The agent never talks to Slack itself: it reads threads with `noop slack thread` and asks `noop slack reply`,
+// Slack task. The agent never talks to Slack itself: it reads threads with `zeno slack thread` and asks `zeno slack reply`,
 // and the rules in `checkReply` decide in code whether that reply may go out.
 //
 // Everything is set up from the app (Settings → Slack): the owner creates a Slack app from the manifest the app opens
@@ -11,9 +11,9 @@
 // owner). The rules live in settings.json (`slack`): enabled, channels, daily_limit, signature, contacts. The primary picks up
 // changes by itself within a minute, and reports its connection in the settings view (`effective.slack`).
 // Posts never go through a Slack connector of Claude/Codex (the official Slack MCP appends its own footer to every
-// message); `noop slack reply` sends the text as given, with the signature under it as muted text.
+// message); `zeno slack reply` sends the text as given, with the signature under it as muted text.
 //
-// noop.toml / config.toml [slack] and NOOP_SLACK_APP_TOKEN / NOOP_SLACK_USER_TOKEN still work for headless setups.
+// zeno.toml / config.toml [slack] and ZENO_SLACK_APP_TOKEN / ZENO_SLACK_USER_TOKEN still work for headless setups.
 
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
@@ -22,13 +22,13 @@ import { cachedSecrets, sharedSecrets } from "./secrets";
 
 export type SlackEvent = { channel: string; ts: string; thread: string; user: string; dm: boolean; mention: boolean; self: boolean; text: string };
 
-/** The link in every default signature, which tells Noop's replies apart from the owner's own messages. */
-export const MARK = "<https://huacnlee.github.io/noop|Noop>";
+/** The link in every default signature, which tells Zeno's replies apart from the owner's own messages. */
+export const MARK = "<https://zeno.eggfine.com|Zeno>";
 /** The default signature of earlier versions: still recognised in old threads, and read as "use the default". */
-export const OLD_MARK = "— sent by Noop for the owner";
+export const OLD_MARK = "— sent by Zeno for the owner";
 const marked = (text: string) => text.includes(MARK) || text.includes(OLD_MARK);
 
-/** The signature under Noop's replies, the line Noop signs its GitHub comments with: "🤖 Noop (lead) · Opus 5.5 acting
+/** The signature under Zeno's replies, the line Zeno signs its GitHub comments with: "🤖 Zeno (lead) · Opus 5.5 acting
  *  for @owner", the owner as a Slack mention. A signature set in Settings → Slack replaces it. */
 export function signature(cfg: Cfg, self: string, agent = "lead", model?: string): string {
   const own = cfg.slack?.signature?.trim();
@@ -46,13 +46,13 @@ export function replyBlocks(text: string, sig: string): { text: string; blocks: 
   return { text: sig ? `${body}\n\n${sig}` : body, blocks };
 }
 
-/** Whether a message is one Noop posted: it posts as the owner, so its own ts list (and the default mark) tell. */
+/** Whether a message is one Zeno posted: it posts as the owner, so its own ts list (and the default mark) tell. */
 export const isOurs = (s: SlackState, m: { ts: string; text: string }) => (s.ours ?? []).includes(m.ts) || marked(m.text);
 
 /** What reaches the owner: DMs, @mentions, and new messages in threads the owner already spoke in. Never the owner's
- *  own messages, never Noop's. */
+ *  own messages, never Zeno's. */
 export function concernsOwner(e: SlackEvent, ownerThreads: Set<string>): boolean {
-  if (e.self || marked(e.text)) return false; // Noop's replies are the owner's messages too (self)
+  if (e.self || marked(e.text)) return false; // Zeno's replies are the owner's messages too (self)
   return e.dm || e.mention || ownerThreads.has(key(e));
 }
 
@@ -66,15 +66,15 @@ const STATE = () => join(slackDir(), "state.json");
 export type SlackState = {
   /** lines of the spool already handed to a task */
   acked: number;
-  /** threads seen per key: the task that took them, and whether Noop already replied */
+  /** threads seen per key: the task that took them, and whether Zeno already replied */
   threads: Record<string, { task?: string; replied?: string; owner?: boolean; asked?: string }>;
   /** automatic replies per day, "YYYY-MM-DD" → count */
   sent: Record<string, number>;
   task?: string;
-  /** messages that reached the spool, and replies Noop sent (automatic or chosen on a card), per day */
+  /** messages that reached the spool, and replies Zeno sent (automatic or chosen on a card), per day */
   received?: Record<string, number>;
   replies?: Record<string, number>;
-  /** ts of the messages Noop posted (as the owner), so they are never taken for the owner's own replies */
+  /** ts of the messages Zeno posted (as the owner), so they are never taken for the owner's own replies */
   ours?: string[];
   /** latest ts the owner spoke, per thread key and per DM channel: messages before it are already handled */
   said?: Record<string, string>;
@@ -113,9 +113,9 @@ export function writeState(s: SlackState) {
 }
 
 const LOCK_STALE_MS = 5_000, LOCK_DENIED_MS = 2_000;
-/** One read-change-write of the state at a time. The listener (daemon) and `noop slack reply|send` (an agent's process)
+/** One read-change-write of the state at a time. The listener (daemon) and `zeno slack reply|send` (an agent's process)
  *  both write it, and Slack echoes a reply to the listener at the very moment the reply is recorded: without the lock one
- *  overwrote the other, and Noop forgot it had replied. `fn` gets the state as it is now and must not wait on anything. */
+ *  overwrote the other, and Zeno forgot it had replied. `fn` gets the state as it is now and must not wait on anything. */
 export function updateState<T>(fn: (s: SlackState) => T): T {
   mkdirSync(slackDir(), { recursive: true });
   const lock = join(slackDir(), "state.lock");
@@ -232,23 +232,23 @@ export async function learnNames(user: string, e: Pick<SlackEvent, "channel" | "
 }
 
 export function batchBody(events: SlackEvent[], cfg: Cfg): string {
-  return `New Slack messages that concern the owner (the listener already filtered out the owner's and Noop's own messages):
+  return `New Slack messages that concern the owner (the listener already filtered out the owner's and Zeno's own messages):
 
 ${rows(events).join("\n")}
 
 In your summary name people and channels as listed above (the name, or the channel's #name), never by bare Slack IDs; keep the IDs only in commands.
 
-Read each thread with \`noop slack thread --channel <channel> --thread <thread>\` (read-only). Never post to Slack any other way (no Slack connector or MCP — it appends its own footer —, no slackctl, no API calls): every reply goes through \`noop slack reply\`, which checks it in code and refuses what is not allowed.
+Read each thread with \`zeno slack thread --channel <channel> --thread <thread>\` (read-only). Never post to Slack any other way (no Slack connector or MCP — it appends its own footer —, no slackctl, no API calls): every reply goes through \`zeno slack reply\`, which checks it in code and refuses what is not allowed.
 
 For each thread decide:
 - Nothing to do (FYI, chatter, already answered by the owner) → skip it.
-- Answerable from facts you checked (state of a PR, issue, release, task, CI run; where a document is) or covered by an owner precedent in decisions/closed or memory, with no commitment on the owner's behalf → \`noop slack reply --channel <c> --thread <t> --kind fact|precedent --evidence "<link or D-/T- id you checked>" --text "<reply in the thread's language>"\`.
+- Answerable from facts you checked (state of a PR, issue, release, task, CI run; where a document is) or covered by an owner precedent in decisions/closed or memory, with no commitment on the owner's behalf → \`zeno slack reply --channel <c> --thread <t> --kind fact|precedent --evidence "<link or D-/T- id you checked>" --text "<reply in the thread's language>"\`.
 - Only the owner can act and you have no reply worth sending for them (your recommendation would be "do not reply") → no card: a card whose best option is to do nothing is only noise. Say it in one line of the summary that starts with "需要老板处理：" (that wording makes sure it is delivered): who asks, what they need, by when.
-- Anything else (approval, opinion, date, money, access, people, anything you are unsure about) → return needs_decision for the most important one: who asked, link, what they need, the facts you checked, your analysis. Options "A: <drafted reply>" (recommended), "B: <alternative>" if real, "C: 不回复，我自己处理". When resumed with the answer, send it with \`noop slack reply --channel <c> --thread <t> --decision <D-id> --text "<chosen reply or the owner's wording>"\`; for C send nothing.
+- Anything else (approval, opinion, date, money, access, people, anything you are unsure about) → return needs_decision for the most important one: who asked, link, what they need, the facts you checked, your analysis. Options "A: <drafted reply>" (recommended), "B: <alternative>" if real, "C: 不回复，我自己处理". When resumed with the answer, send it with \`zeno slack reply --channel <c> --thread <t> --decision <D-id> --text "<chosen reply or the owner's wording>"\`; for C send nothing.
 
-When the owner tells you in the chat to reply to someone (an "Owner follow-up" on this task), send it like any other reply; a person in the owner's Slack contacts can also get it with \`noop slack send --to <name> --text "…"\`. Refused because the owner already replied there → one card, and after the answer \`noop slack reply … --decision <D-id>\` sends it: ${CARD_FORM}.
+When the owner tells you in the chat to reply to someone (an "Owner follow-up" on this task), send it like any other reply; a person in the owner's Slack contacts can also get it with \`zeno slack send --to <name> --text "…"\`. Refused because the owner already replied there → one card, and after the answer \`zeno slack reply … --decision <D-id>\` sends it: ${CARD_FORM}.
 
-If \`noop slack reply\` refuses, do not work around it: put the thread on a card instead. Return done with one line, e.g. "Slack: 4 messages, 1 answered, 3 skipped".`;
+If \`zeno slack reply\` refuses, do not work around it: put the thread on a card instead. Return done with one line, e.g. "Slack: 4 messages, 1 answered, 3 skipped".`;
 }
 
 // ------------------------------------------------------------------ the code gate for replies
@@ -294,13 +294,13 @@ export function cardRefusal(id: string, d: Answered | undefined, task: string | 
   return null;
 }
 
-const OPTION_FORM = `option A, the only one that sends, starts with "由 Noop 发送" or "Noop sends it"`;
+const OPTION_FORM = `option A, the only one that sends, starts with "由 Zeno 发送" or "Zeno sends it"`;
 const CARD_FORM = `the summary holds the thread's link (…/archives/<channel>/p<thread without the dot>) and the exact reply as a paragraph of its own, and ${OPTION_FORM}`;
 const POST_FORM = `the summary has the line "收件频道：#<name>" or "Channel: #<name>" and the exact text as a paragraph of its own, the image is the card's only attachment, and ${OPTION_FORM}`;
-/** An option that has Noop send: "A: 由 Noop 发送…", "B: Noop sends it…"; never "不用由 Noop 发送" or "before Noop replies". */
-const SENDS_RE = /(?:^[A-Z]:|[，。；,;])\s*[^不别无免勿没，。；,;]{0,6}由\s*Noop\s*(?:代?发|回复)|^[A-Z]:\s*Noop (?:sends|posts|replies)\b(?! no)/i;
+/** An option that has Zeno send: "A: 由 Zeno 发送…", "B: Zeno sends it…"; never "不用由 Zeno 发送" or "before Zeno replies". */
+const SENDS_RE = /(?:^[A-Z]:|[，。；,;])\s*[^不别无免勿没，。；,;]{0,6}由\s*Zeno\s*(?:代?发|回复)|^[A-Z]:\s*Zeno (?:sends|posts|replies)\b(?! no)/i;
 
-/** Whether the owner picked, with its bare letter (extra words may change it), the card's one option that has Noop send. */
+/** Whether the owner picked, with its bare letter (extra words may change it), the card's one option that has Zeno send. */
 function pickedSend(d: Answered | undefined): boolean {
   const pick = d?.answer?.trim().match(/^([A-Z])$/i)?.[1]?.toUpperCase();
   const sending = (d?.options ?? "").split(" | ").map((o) => o.trim()).filter((o) => SENDS_RE.test(o));
@@ -315,7 +315,7 @@ function showsText(lines: string[], text: string): boolean {
 }
 
 /** Whether an answered card shows the owner exactly what goes out: the link of this thread, the whole reply, and one
- *  option that has Noop send it, which the owner picked. */
+ *  option that has Zeno send it, which the owner picked. */
 export function cardShows(r: ReplyReq, d: Answered | undefined): boolean {
   const lines = shownLines(d);
   return pickedSend(d) && new RegExp(`/archives/${r.channel}/p${r.thread.replace(".", "")}(?!\\d)`).test(lines.join("\n")) && showsText(lines, r.text);
@@ -331,9 +331,9 @@ function askedAfterOwner(r: ReplyReq, s: SlackState, d: Answered | undefined): b
 /** Returns why the reply may not be sent, or null when it may. Pure, so the rules are tested directly. */
 export function checkReply(r: ReplyReq, s: SlackState, cfg: Cfg, today: string, decision?: Answered): string | null {
   const t = s.threads[`${r.channel}:${r.thread}`];
-  if (!t) return "this thread did not come in through the Slack listener; Noop only replies where it was asked";
+  if (!t) return "this thread did not come in through the Slack listener; Zeno only replies where it was asked";
   if (t.replied?.startsWith(SENDING)) return "another run is sending a reply in this thread; try again in two minutes if it is not there";
-  if (t.replied) return `Noop already replied in this thread (${t.replied}); one reply per thread`;
+  if (t.replied) return `Zeno already replied in this thread (${t.replied}); one reply per thread`;
   // the owner may still want something added where they answered: only a card that showed them this very reply says so (D-J0382)
   const shown = !!r.decision && cardShows(r, decision) && askedAfterOwner(r, s, decision);
   if (ownerAnswered(`${r.channel}:${r.thread}`, s) && !shown)
@@ -353,7 +353,7 @@ export function checkReply(r: ReplyReq, s: SlackState, cfg: Cfg, today: string, 
 
 export type SendReq = { to: string; text: string };
 
-/** The people Noop may message first, from `[slack] contacts` (settings.json or config.toml): Slack user ID → a name
+/** The people Zeno may message first, from `[slack] contacts` (settings.json or config.toml): Slack user ID → a name
  *  the owner knows them by. The owner adds someone here; an agent cannot widen it from a task. */
 export function contacts(cfg: Cfg): Record<string, string> {
   const c = cfg.slack?.contacts;
@@ -374,7 +374,7 @@ export function contactId(cfg: Cfg, to: string): string | null {
  *  directly. The same rules as an automatic reply: no commitment for the owner, and the daily limit. */
 export function checkSend(r: SendReq, s: SlackState, cfg: Cfg, today: string): string | null {
   if (!slackOn(cfg.slack)) return "Slack is turned off in Settings → Slack";
-  if (!contactId(cfg, r.to)) return `${r.to} is not in [slack] contacts; Noop only messages the people the owner listed there`;
+  if (!contactId(cfg, r.to)) return `${r.to} is not in [slack] contacts; Zeno only messages the people the owner listed there`;
   if (!r.text.trim()) return "empty message";
   const m = r.text.match(COMMIT_RE);
   if (m) return `the message commits the owner ("${m[0]}"); put it on a card`;
@@ -415,7 +415,7 @@ const API = "https://slack.com/api";
 export const APP_KEY = "SLACK_APP_TOKEN", USER_KEY = "SLACK_USER_TOKEN";
 
 export function slackTokens(cfg: Cfg, keys: Record<string, string> = cachedSecrets()): { app?: string; user?: string } {
-  return { app: process.env.NOOP_SLACK_APP_TOKEN || keys[APP_KEY] || cfg.slack?.app_token, user: process.env.NOOP_SLACK_USER_TOKEN || keys[USER_KEY] || cfg.slack?.user_token };
+  return { app: process.env.ZENO_SLACK_APP_TOKEN || keys[APP_KEY] || cfg.slack?.app_token, user: process.env.ZENO_SLACK_USER_TOKEN || keys[USER_KEY] || cfg.slack?.user_token };
 }
 
 /** One Web API call, form-encoded (every method accepts that; read methods do not take JSON). */
@@ -441,7 +441,7 @@ function client(cfg: Cfg) {
   };
 }
 
-/** `noop slack thread`: read-only, for the agent deciding what to do. */
+/** `zeno slack thread`: read-only, for the agent deciding what to do. */
 export async function threadCmd(cfg: Cfg, channel: string, thread: string): Promise<string> {
   await sharedSecrets(cfg);
   const msgs = await client(cfg).thread(channel, thread);
@@ -453,7 +453,7 @@ export async function threadCmd(cfg: Cfg, channel: string, thread: string): Prom
 
 /** `replied` while the post is on its way: "sending:<ms>". One older than this was cut off (killed, network). */
 const SENDING = "sending:", SENDING_STALE_MS = 120_000;
-/** Records Noop's own post. Slack may have echoed it to the listener before its ts was known here, and it posts as the
+/** Records Zeno's own post. Slack may have echoed it to the listener before its ts was known here, and it posts as the
  *  owner: what the listener then noted as the owner speaking goes back to what it was `before`. */
 export function posted(s: SlackState, ts: string, before: SlackState) {
   s.ours = [...(s.ours ?? []), ts].slice(-500);
@@ -469,13 +469,13 @@ export function posted(s: SlackState, ts: string, before: SlackState) {
  *  the errors Slack says can come after part of the work was done. */
 const notPosted = (e: unknown) => /^slack (?:chat\.postMessage|files\.completeUploadExternal): (?!internal_error|fatal_error|service_unavailable|request_timeout|\d)/.test(String((e as Error)?.message));
 
-/** `noop slack reply`: the only way an agent posts to Slack. */
+/** `zeno slack reply`: the only way an agent posts to Slack. */
 export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string): Promise<string> {
   await sharedSecrets(cfg);
   const k = `${r.channel}:${r.thread}`;
   const today = new Date().toISOString().slice(0, 10);
   const decision = answeredCard(r.decision);
-  // re-read the thread right before sending: if the owner answered meanwhile, Noop stays quiet
+  // re-read the thread right before sending: if the owner answered meanwhile, Zeno stays quiet
   const c = client(cfg);
   const self = await c.self();
   const msgs = readState().threads[k] ? await c.thread(r.channel, r.thread) : [];
@@ -500,8 +500,8 @@ export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string): Promise<str
   });
   if (why) { journal(host, `🚫 Slack reply refused in ${k}: ${why}`); throw new Error(`refused: ${why}`); }
   // the run that calls this is told its agent and model (runAgent), so the signature names them as on GitHub
-  const ts = await c.send(r.channel, replyBlocks(r.text, signature(cfg, self, process.env.NOOP_AGENT || "lead", process.env.NOOP_MODEL)), r.thread).catch((e) => {
-    // a reply that may be there keeps the thread closed to Noop
+  const ts = await c.send(r.channel, replyBlocks(r.text, signature(cfg, self, process.env.ZENO_AGENT || "lead", process.env.ZENO_MODEL)), r.thread).catch((e) => {
+    // a reply that may be there keeps the thread closed to Zeno
     if (notPosted(e)) updateState((s) => { if (s.threads[k]?.replied === sending) delete s.threads[k]!.replied; });
     throw e;
   });
@@ -516,7 +516,7 @@ export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string): Promise<str
   return ts;
 }
 
-/** `noop slack send --to`: a new DM to one of the owner's contacts (release news to the person who posts it, …). Signed
+/** `zeno slack send --to`: a new DM to one of the owner's contacts (release news to the person who posts it, …). Signed
  *  like a reply. */
 export async function sendCmd(cfg: Cfg, r: SendReq, host: string): Promise<string> {
   await sharedSecrets(cfg);
@@ -530,7 +530,7 @@ export async function sendCmd(cfg: Cfg, r: SendReq, host: string): Promise<strin
   const before = updateState((now) => structuredClone(now)); // unwritable state fails here, before the post: an unrecorded post would be sent again on retry
   // a user ID as the channel posts in the owner's DM with that person, opening it if needed (chat:write is enough;
   // conversations.open would need im:write, which tokens made from older manifests lack)
-  const ts = await c.send(id, replyBlocks(r.text, signature(cfg, self, process.env.NOOP_AGENT || "lead", process.env.NOOP_MODEL)));
+  const ts = await c.send(id, replyBlocks(r.text, signature(cfg, self, process.env.ZENO_AGENT || "lead", process.env.ZENO_MODEL)));
   updateState((now) => {
     posted(now, ts, before);
     now.sent[today] = (now.sent[today] ?? 0) + 1;
@@ -553,7 +553,7 @@ async function upload(user: string, bytes: Uint8Array<ArrayBuffer>, filename: st
   return u.file_id;
 }
 
-/** `noop slack send --channel`: a new message in a channel, with an image or not, only as an owner's card showed it.
+/** `zeno slack send --channel`: a new message in a channel, with an image or not, only as an owner's card showed it.
  *  Returns its ts, or "" when Slack took it but does not list it yet. */
 export async function postCmd(cfg: Cfg, r: PostReq, host: string, every = 1000): Promise<string> {
   // spent cards and the threads the listener follows are kept on the primary only
@@ -570,7 +570,7 @@ export async function postCmd(cfg: Cfg, r: PostReq, host: string, every = 1000):
     return no;
   });
   if (why) { journal(host, `🚫 Slack message to #${room.name ?? r.channel} refused: ${why}`); throw new Error(`refused: ${why}`); }
-  const m = replyBlocks(r.text, signature(cfg, self, process.env.NOOP_AGENT || "lead", process.env.NOOP_MODEL));
+  const m = replyBlocks(r.text, signature(cfg, self, process.env.ZENO_AGENT || "lead", process.env.ZENO_MODEL));
   let ts = "", publishing = false;
   try {
     const file = r.image ? await upload(user, new Uint8Array(readFileSync(r.image)), `image${extname(r.image).toLowerCase()}`) : "";
@@ -643,7 +643,7 @@ export type SlackStatus = {
   names?: Record<string, string>;
   /** the last Check from Settings (`checkSlack`), kept until the next one */
   check?: SlackCheck;
-  /** today's messages that reached Noop, replies sent, and messages waiting for the next batch */
+  /** today's messages that reached Zeno, replies sent, and messages waiting for the next batch */
   received: number; replied: number; waiting: number;
 };
 let live: Omit<SlackStatus, "received" | "replied" | "waiting" | "names" | "check"> = { state: "off" };
@@ -804,7 +804,7 @@ export function superviseSlack(host: string, hub: (fn: () => void) => Promise<un
 /** Opens the "create app" page on api.slack.com with this manifest filled in: socket mode, the owner's own scopes and
  *  message events, and no bot user. */
 export const SLACK_MANIFEST = {
-  display_information: { name: "Noop", description: "Brings Slack messages that need you to your Noop team" },
+  display_information: { name: "Zeno", description: "Brings Slack messages that need you to your Zeno team" },
   oauth_config: { scopes: { user: ["channels:history", "groups:history", "im:history", "mpim:history", "chat:write", "files:write", "channels:read", "groups:read", "users:read"] } },
   settings: {
     event_subscriptions: { user_events: ["message.channels", "message.groups", "message.im", "message.mpim"] },

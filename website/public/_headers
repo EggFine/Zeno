@@ -1,0 +1,5 @@
+# Cloudflare: the installers are read by `irm | iex` and in the browser, so they are text.
+/*.ps1
+  Content-Type: text/plain; charset=utf-8
+/*.sh
+  Content-Type: text/plain; charset=utf-8

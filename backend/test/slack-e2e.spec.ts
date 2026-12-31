@@ -84,8 +84,8 @@ beforeAll(async () => {
     }
     return Response.json({ ok: false, error: "unknown_method" });
   }) as typeof fetch;
-  process.env.NOOP_SLACK_APP_TOKEN = "xapp-test";
-  process.env.NOOP_SLACK_USER_TOKEN = "xoxp-test";
+  process.env.ZENO_SLACK_APP_TOKEN = "xapp-test";
+  process.env.ZENO_SLACK_USER_TOKEN = "xoxp-test";
   mkdirSync(P("journal"), { recursive: true });
   writeFileSync(P("settings.json"), JSON.stringify({ slack: { enabled: true, channels: ["C1"], daily_limit: 5 } }));
   // a minute tick, as in the daemon: messages must still reach the task within seconds (T-12884)
@@ -96,8 +96,8 @@ afterAll(() => {
   stop?.();
   server?.stop(true);
   globalThis.fetch = realFetch;
-  delete process.env.NOOP_SLACK_APP_TOKEN;
-  delete process.env.NOOP_SLACK_USER_TOKEN;
+  delete process.env.ZENO_SLACK_APP_TOKEN;
+  delete process.env.ZENO_SLACK_USER_TOKEN;
 });
 
 test("Slack end to end: connected, DM and @ become one task, one fact reply per thread, silent where the owner answered", async () => {
@@ -122,15 +122,15 @@ test("Slack end to end: connected, DM and @ become one task, one fact reply per 
   await replyCmd({ slack: { channels: ["C1"], daily_limit: 5 } }, { channel: "D9", thread: dm, kind: "fact", evidence: "https://github.com/o/r/pull/12", text: "PR #12 was merged this morning." }, "test-host");
   expect(posted).toHaveLength(1);
   expect(posted[0]!.text).toContain("PR #12 was merged this morning.");
-  expect(posted[0]!.text).toContain("huacnlee.github.io/noop|Noop>");
+  expect(posted[0]!.text).toContain("zeno.eggfine.com|Zeno>");
   expect(posted[0]!.text).toContain("acting for <@U1>");
   await expect(replyCmd({ slack: { channels: ["C1"], daily_limit: 5 } }, { channel: "D9", thread: dm, kind: "fact", evidence: "#12", text: "Also: CI is green." }, "test-host")).rejects.toThrow("one reply per thread");
-  // Noop's own post, echoed back as the owner's message, is not taken for the owner speaking, nor spooled again
+  // Zeno's own post, echoed back as the owner's message, is not taken for the owner speaking, nor spooled again
   await Bun.sleep(300);
   expect(readState().threads[`D9:${dm}`]?.owner).toBeFalsy();
   expect(slackStatus().received).toBe(2);
 
-  // 4) the owner answers the @mention thread themselves → Noop does not post there
+  // 4) the owner answers the @mention thread themselves → Zeno does not post there
   push({ channel: "C1", channel_type: "channel", thread_ts: at, user: OWNER, text: "It's in docs/release.md" });
   await until(() => readState().threads[`C1:${at}`]?.owner === true);
   await expect(replyCmd({ slack: { channels: ["C1"], daily_limit: 5 } }, { channel: "C1", thread: at, kind: "fact", evidence: "https://github.com/o/r/blob/main/docs/release.md", text: "See docs/release.md." }, "test-host")).rejects.toThrow("owner already replied");
@@ -153,7 +153,7 @@ test("a card that showed the exact reply sends it where the owner already answer
   push({ channel: "D7", channel_type: "im", thread_ts: at, user: OWNER, text: "https://a.dev" });
   await until(() => readState().threads[`D7:${at}`]?.owner === true);
   mkdirSync(P("decisions", "closed"), { recursive: true });
-  writeFileSync(P("decisions", "closed", "D-9901.md"), `---\nid: D-9901\ntask: T-9901\ncreated: ${new Date().toISOString()}\noptions: A: 由 Noop 发送 | B: 我自己发\nanswer: A\nanswered_by: owner(chat)\n---\n## Context\nhttps://w.slack.com/archives/D7/p${at.replace(".", "")}\n\nhttps://b.dev/?p=1\n\n## Answer (owner(chat))\nA\n`);
+  writeFileSync(P("decisions", "closed", "D-9901.md"), `---\nid: D-9901\ntask: T-9901\ncreated: ${new Date().toISOString()}\noptions: A: 由 Zeno 发送 | B: 我自己发\nanswer: A\nanswered_by: owner(chat)\n---\n## Context\nhttps://w.slack.com/archives/D7/p${at.replace(".", "")}\n\nhttps://b.dev/?p=1\n\n## Answer (owner(chat))\nA\n`);
   const r = { channel: "D7", thread: at, text: "https://b.dev/?p=1" }, before = posted.length;
   await expect(replyCmd(cfg, { ...r, kind: "fact", evidence: "https://b.dev" }, "test-host")).rejects.toThrow("owner already replied");
   await expect(replyCmd(cfg, { ...r, text: "https://c.dev", decision: "D-9901" }, "test-host")).rejects.toThrow("owner already replied");
@@ -164,8 +164,8 @@ test("a card that showed the exact reply sends it where the owner already answer
   expect(posted).toHaveLength(before + 1);
 });
 
-test("Noop's own post, echoed before its ts is known, is recorded as Noop's, not as the owner speaking", async () => {
-  // a signature of the owner's own: nothing in the text tells the echo is Noop's
+test("Zeno's own post, echoed before its ts is known, is recorded as Zeno's, not as the owner speaking", async () => {
+  // a signature of the owner's own: nothing in the text tells the echo is Zeno's
   const cfg = { slack: { channels: ["C1"], daily_limit: 50, signature: "🤖 for the owner" } };
   const at = push({ channel: "D6", channel_type: "im", user: PEER, text: "Is #20 merged?" });
   await until(() => !!readState().threads[`D6:${at}`]);
@@ -224,7 +224,7 @@ test("later messages go to the same Slack task instead of a new one each time", 
   expect(body).toContain("title: Slack：1 条消息待看");
 });
 
-test("noop slack send opens a DM with a listed contact and posts once, signed; anyone else is refused", async () => {
+test("zeno slack send opens a DM with a listed contact and posts once, signed; anyone else is refused", async () => {
   const cfg = { slack: { enabled: true, channels: ["C1"], daily_limit: 50, contacts: { U0PIGGY1: "猪猪bond" } } };
   const before = posted.length;
   const ts = await sendCmd(cfg, { to: "猪猪bond", text: "NSH 0.9.0 is being packaged: crates.io is out, macOS builds are running." }, "test-host");
@@ -239,12 +239,12 @@ test("noop slack send opens a DM with a listed contact and posts once, signed; a
   expect(posted).toHaveLength(before + 1);
 });
 
-test("noop slack send --channel posts the image and text of the owner's card once, and answers under it reach Noop", async () => {
+test("zeno slack send --channel posts the image and text of the owner's card once, and answers under it reach Zeno", async () => {
   const cfg = { fleet: { primary: "test-host" }, slack: { enabled: true, channels: ["C1"], daily_limit: 5 } };
   const image = join(slackDir(), "design.PNG"), text = "其实也是经历了这样失败的过程的";
   writeFileSync(image, "0123456789");
   mkdirSync(P("decisions", "closed"), { recursive: true });
-  const card = (id: string, attachments = `attachments: ${image}\n`) => writeFileSync(P("decisions", "closed", `${id}.md`), `---\nid: ${id}\ntask: T-9902\ncreated: ${new Date().toISOString()}\noptions: A: 由 Noop 发送 | B: 我自己发\n${attachments}answer: A\nanswered_by: owner(chat)\n---\n## Context\n收件频道：#nsh\n\n${text}\n\n## Answer (owner(chat))\nA\n`);
+  const card = (id: string, attachments = `attachments: ${image}\n`) => writeFileSync(P("decisions", "closed", `${id}.md`), `---\nid: ${id}\ntask: T-9902\ncreated: ${new Date().toISOString()}\noptions: A: 由 Zeno 发送 | B: 我自己发\n${attachments}answer: A\nanswered_by: owner(chat)\n---\n## Context\n收件频道：#nsh\n\n${text}\n\n## Answer (owner(chat))\nA\n`);
   card("D-9902");
   const r = { channel: "C5", text, image, decision: "D-9902" };
   const spent = () => (readState().cards ?? []).includes("D-9902");

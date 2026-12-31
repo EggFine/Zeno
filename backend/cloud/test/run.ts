@@ -46,7 +46,7 @@ check("400 on traversal", r.status === 400);
 // ---- hosts racing to claim the same task (real host code: core.claim over HTTP)
 const W = mkdtempSync(join(tmpdir(), "hub-race-"));
 const HOSTS = ["h1", "h2", "h3"];
-for (const h of HOSTS) { mkdirSync(join(W, h, "data"), { recursive: true }); writeFileSync(join(W, h, "noop.toml"), `[cloud]\nurl = "${BASE}"\n[server]\ntoken = "test"\n`); }
+for (const h of HOSTS) { mkdirSync(join(W, h, "data"), { recursive: true }); writeFileSync(join(W, h, "zeno.toml"), `[cloud]\nurl = "${BASE}"\n[server]\ntoken = "test"\n`); }
 for (let round = 1; round <= 5; round++) {
   const id = `T-${run}-${round}`;
   await api("/api/files/commit", { msg: "task", changes: [{ path: `tasks/inbox/${id}.md`, base_version: 0, content: b64(`---\nid: ${id}\ntitle: race ${round}\n---\nbody\n`) }] });

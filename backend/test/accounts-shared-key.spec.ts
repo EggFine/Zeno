@@ -59,7 +59,7 @@ test("a restart keeps a limit: shared keys not fetched yet are unknown, not chan
   const api = { cli: "claude", name: "shared-sub", dir: "", auth: "api" as const };
   await share({ ANTHROPIC_API_KEY: "k1" });
   park({ cooldown_until: new Date(Date.now() + 3600_000).toISOString(), key: sharedKeyId(api) });
-  _resetSecretCache(); // a new process: the daemon after an update, or any `noop` command
+  _resetSecretCache(); // a new process: the daemon after an update, or any `zeno` command
   expect(usable(api)).toBe(false);
   await sharedSecrets(cfg, (async () => new Response("", { status: 503 })) as any); // the hub does not answer
   expect(usable(api)).toBe(false);

@@ -1,4 +1,4 @@
-// `noop pr review <PR url> <form.json>`: one command posts a review, writes its ledger entry and sets the label.
+// `zeno pr review <PR url> <form.json>`: one command posts a review, writes its ledger entry and sets the label.
 //
 // The reviewer fills in a form instead of free text, so code can compare it with the pull request: free text left the bad news
 // out or worded it so that no rule could find it. `reviewProblems` lists every reason an approval would be refused. For now
@@ -9,7 +9,7 @@
 // What stops a post is a broken form: unreadable JSON, a field of the wrong type, or a text that opens with another verdict
 // than the form's.
 //
-// `noop pr carry <PR url>...` keeps a ✅ when nothing but the default branch was merged into the pull request since (`[review] carry`).
+// `zeno pr carry <PR url>...` keeps a ✅ when nothing but the default branch was merged into the pull request since (`[review] carry`).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type Cfg, P, ROOT, hostName, now, readDoc, signature } from "./core";
@@ -270,7 +270,7 @@ async function toolTier(tool: string, number: number, head: string, run: typeof 
 export async function prReviewCmd(cfg: Cfg, ref: string, formFile: string, o: { repo?: string; task?: string; dryRun?: boolean }, deps: Deps = {}): Promise<string> {
   const gh = deps.gh ?? defaultGh, run = deps.run ?? runBounded;
   const target = parsePrRef(ref, o.repo);
-  if (!target) throw new Error("usage: noop pr review <PR url | owner/repo#N> <form.json> --task <T-id> [--dry-run]");
+  if (!target) throw new Error("usage: zeno pr review <PR url | owner/repo#N> <form.json> --task <T-id> [--dry-run]");
   const { repo, number } = target, label = `${repo}#${number}`;
   const task = o.task?.trim() ?? "";
   if (!/^T-[A-Z]?\d+$/.test(task)) throw new Error("--task <T-id> is needed: the ledger names the task of a review");
@@ -280,7 +280,7 @@ export async function prReviewCmd(cfg: Cfg, ref: string, formFile: string, o: { 
   if (view.code !== 0) throw new Error(`gh pr view ${label} failed: ${(view.err || view.out).trim()}`);
   const pr = JSON.parse(view.out) as { headRefOid: string; author?: { login?: string }; body?: string };
   const author = (pr.author?.login ?? "").toLowerCase();
-  const agent = process.env.NOOP_AGENT || "reviewer";
+  const agent = process.env.ZENO_AGENT || "reviewer";
 
   const file = ledgerPath(repo, number);
   const ledger = existsSync(file) ? readFileSync(file, "utf8") : "";
@@ -309,7 +309,7 @@ export async function prReviewCmd(cfg: Cfg, ref: string, formFile: string, o: { 
   // GitHub refuses a formal review on one's own pull request, and some authors decide on theirs: those get a comment
   const own = author === String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase();
   const formal = !own && (form.verdict === "approve" ? cfg.review?.approve === true : (form.verdict === "request_changes" && !facts.ownCall));
-  const full = /^🤖 \[Noop\]\(/m.test(text) ? text : `${text}\n\n${signature(agent, hostName(cfg), cfg, process.env.NOOP_MODEL)}`;
+  const full = /^🤖 \[Zeno\]\(/m.test(text) ? text : `${text}\n\n${signature(agent, hostName(cfg), cfg, process.env.ZENO_MODEL)}`;
   // pinned to the reviewed commit: a push during the review is not approved with it
   const posted = formal
     ? await gh(["api", `repos/${repo}/pulls/${number}/reviews`, "-f", `commit_id=${form.head}`, "-f", `event=${form.verdict === "approve" ? "APPROVE" : "REQUEST_CHANGES"}`, "-f", `body=${full}`, "--jq", ".html_url"])
@@ -367,7 +367,7 @@ export function carriedEntry(ledger: string, head: string, date: string): string
   const lines = body.filter((l) => l.trim() && !l.startsWith("- carried: "));
   const from = title.match(/\bhead\s+([0-9a-f]{7,40})\b/i)?.[1] ?? "?";
   const chain = body.filter((l) => l.startsWith("- carried: "));
-  return `\n## ${date} · noop pr carry · head ${head} · ✅ kept from ${from.slice(0, 10)}\n${[...lines, ...chain, `- carried: only the default branch was merged in, without a conflict; not reviewed again. Entry before: ${line(title)}`].join("\n")}\n`;
+  return `\n## ${date} · zeno pr carry · head ${head} · ✅ kept from ${from.slice(0, 10)}\n${[...lines, ...chain, `- carried: only the default branch was merged in, without a conflict; not reviewed again. Entry before: ${line(title)}`].join("\n")}\n`;
 }
 
 type CarryDeps = Deps & { compare?: (repo: string, number: number, baseRef: string, approved: string, head: string) => Promise<HeadChange> };
@@ -377,7 +377,7 @@ type CarryDeps = Deps & { compare?: (repo: string, number: number, baseRef: stri
 export async function prCarryCmd(cfg: Cfg, ref: string, o: { repo?: string; dryRun?: boolean }, deps: CarryDeps = {}): Promise<{ ok: boolean; text: string }> {
   const gh = deps.gh ?? defaultGh, run = deps.run ?? runBounded;
   const target = parsePrRef(ref, o.repo);
-  if (!target) throw new Error("usage: noop pr carry <PR url | owner/repo#N>... [--dry-run]");
+  if (!target) throw new Error("usage: zeno pr carry <PR url | owner/repo#N>... [--dry-run]");
   const { repo, number } = target, label = `${repo}#${number}`;
   const no = (why: string) => ({ ok: false, text: `${label}: review it, ${why}` });
   if (!list(cfg.review?.carry).includes(repo.toLowerCase())) return no("the repo is not in [review] carry");

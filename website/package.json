@@ -1,10 +1,13 @@
 {
-  "name": "noop-website",
+  "name": "zeno-website",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "dev": "bun --bun astro dev --host 127.0.0.1",
     "build": "bun --bun astro check && bun --bun astro build",
+    "build:cloudflare": "bun run build",
+    "deploy": "bun run build:cloudflare && bunx wrangler deploy",
     "preview": "bun --bun astro preview --host 127.0.0.1",
     "test": "bun --bun x playwright test"
   },

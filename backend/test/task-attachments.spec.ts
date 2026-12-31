@@ -7,11 +7,11 @@ import { localAttachments, withAttachments } from "../src/server";
 // The owner's images are saved on the primary; a task that runs on another machine gets its own copy of each.
 const KEY = "168a432f-82d7-436c-bdae-d68225413ac3";
 const SHOT = "1798602886821-942c11a8-image.png", NOTES = "1798602886999-0c11a8ff-_____2026-12-12_113456.md";
-const REMOTE = `/home/jason/.noop/attachments/${KEY}`;
+const REMOTE = `/home/jason/.zeno/attachments/${KEY}`;
 let root = "", asked: string[] = [];
 const served = async (p: string) => { asked.push(p); return new TextEncoder().encode(`bytes of ${p}`); };
 const gone = async (p: string) => { asked.push(p); return null; };
-beforeEach(() => { root = mkdtempSync(join(tmpdir(), "noop-task-att-")); asked = []; });
+beforeEach(() => { root = mkdtempSync(join(tmpdir(), "zeno-task-att-")); asked = []; });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 test("another machine downloads each attachment once and reads its own path, wherever the text names it", async () => {
@@ -45,9 +45,9 @@ test("a download that fails is said in the text, and the others still arrive", a
 
 test("a path outside the attachments directory is left alone", async () => {
   const body = [
-    "/home/jason/.ssh/id_ed25519", `/home/jason/shots/${KEY}/${SHOT}`, `/home/jason/.noop/data/reports/${SHOT}`,
-    `${REMOTE}/../../noop.toml`, `/home/jason/.noop/attachments/../${SHOT}`, `${REMOTE}/${SHOT}/more`, REMOTE,
-    `/home/jason/.noop/attachments/${SHOT}`, `https://example.com/.noop/attachments/${KEY}/${SHOT}`, `${REMOTE}/a..b.png`,
+    "/home/jason/.ssh/id_ed25519", `/home/jason/shots/${KEY}/${SHOT}`, `/home/jason/.zeno/data/reports/${SHOT}`,
+    `${REMOTE}/../../zeno.toml`, `/home/jason/.zeno/attachments/../${SHOT}`, `${REMOTE}/${SHOT}/more`, REMOTE,
+    `/home/jason/.zeno/attachments/${SHOT}`, `https://example.com/.zeno/attachments/${KEY}/${SHOT}`, `${REMOTE}/a..b.png`,
   ].join("\n");
   expect(await localAttachments(body, served, root)).toBe(body);
   expect(asked).toEqual([]);
@@ -109,7 +109,7 @@ test("a task on a worker starts with local copies, its file keeps the primary's 
     process.exit(0);
   `;
   const child = Bun.spawn([process.execPath, "-e", script], { cwd: resolve(import.meta.dir, ".."), stdout: "pipe", stderr: "pipe",
-    env: { ...process.env, NOOP_HOME: join(root, "home"), HUB_DATA: join(root, "home", "data"), HUB_SYNC: "local" } });
+    env: { ...process.env, ZENO_HOME: join(root, "home"), HUB_DATA: join(root, "home", "data"), HUB_SYNC: "local" } });
   const [out, err] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text()]);
   expect(await child.exited, out + err).toBe(0);
   expect(out + err).not.toContain("s3cret-token");

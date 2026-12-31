@@ -160,7 +160,7 @@ test("OTA downloads first and keeps its restart; the shell waits for a press, re
 });
 
 test("Android and iOS shell links open only on request, without native download or install", async () => {
-  for (const url of ["https://example.com/noop.apk", "https://apps.apple.com/app/id123"]) {
+  for (const url of ["https://example.com/zeno.apk", "https://apps.apple.com/app/id123"]) {
     const t = setup({ ...update, url, canInstall: false, shell: true });
     t.api.open = async (target) => { t.calls.push(target); };
     await t.updates.check();
@@ -224,7 +224,7 @@ test("on a phone a shell the app cannot install is never a store link in the sid
 
 test("the owner's case: OTA ready while a newer shell exists restarts into the OTA, and check now says it is downloaded", async () => {
   const t = withPackages({ version: "1.2.9", build: 168 });
-  t.api.check = async () => ({ version: "1.2.9", url: "https://example.com/noop.tar.gz", canInstall: true, shell: false });
+  t.api.check = async () => ({ version: "1.2.9", url: "https://example.com/zeno.tar.gz", canInstall: true, shell: false });
   expect(await t.updates.checkNow()).toBe("ready");
   expect(t.last()).toEqual({ kind: "ready", version: "1.2.9", package: true });
   expect(t.shell()).toMatchObject({ version: "1.2.9", phase: "available" });

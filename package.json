@@ -1,9 +1,10 @@
 {
-  "name": "noop",
+  "name": "zeno",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "bin": {
-    "noop": "backend/src/cli.ts",
+    "zeno": "backend/src/cli.ts",
     "hub": "backend/src/cli.ts"
   },
   "scripts": {

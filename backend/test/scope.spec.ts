@@ -23,7 +23,7 @@ test.skipIf(!Bun.which("systemd-run"))("the daemon ends agents left by a killed 
 test("a scope belongs to one install and its name is a valid unit name", () => {
   expect(scopePrefix("/a")).not.toBe(scopePrefix("/b"));
   const unit = scopeCommand(["x"], "T-1/é 2", "/a").find((a) => a.startsWith("--unit="))!;
-  expect(unit).toMatch(/^--unit=noop-agent-[0-9a-f]{8}-[\w-]+$/);
+  expect(unit).toMatch(/^--unit=zeno-agent-[0-9a-f]{8}-[\w-]+$/);
 });
 
 // The real thing, where a user manager runs (a developer's machine; CI containers have none)

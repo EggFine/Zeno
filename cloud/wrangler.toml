@@ -1,7 +1,7 @@
 # The Worker is backend/cloud (deploy that one). A daemon from before backend/ existed deploys from this folder once more
 # while it updates itself, so this file stays complete: the same Worker (backend/test/old-paths.spec.ts), built through
 # src/index.ts here, with the web client where that daemon downloads it.
-name = "noop"
+name = "zeno"
 main = "src/index.ts"
 compatibility_date = "2026-10-01"
 workers_dev = true
@@ -12,7 +12,7 @@ workers_dev = true
 
 [assets]
 binding = "ASSETS"
-directory = "../app/dist/web/noop"
+directory = "../app/dist/web/zeno"
 not_found_handling = "single-page-application"
 run_worker_first = ["/*.wasm", "/*.js", "/*.mjs", "/*.css", "/api/*", "/media/*", "/mcp", "/oauth/*", "/.well-known/*"]
 
@@ -25,6 +25,6 @@ tag = "v1"
 new_sqlite_classes = ["Hub"]
 
 # Login codes by email without SMTP: turn on Email Routing for one of your domains and verify the owner address,
-# then set HUB_MAIL_FROM (an address on that domain). `noop cloud deploy` does this from [email].
+# then set HUB_MAIL_FROM (an address on that domain). `zeno cloud deploy` does this from [email].
 [[send_email]]
 name = "EMAIL"

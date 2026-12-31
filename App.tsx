@@ -1,4 +1,4 @@
-// noop chat client: one TSX app for the web (served by the hub), macOS, Linux and phones.
+// zeno chat client: one TSX app for the web (served by the hub), macOS, Linux and phones.
 // Design: the NSH gallery's (~/work/nsh/examples/gallery): its theme tokens (theme.json is the
 // gallery's), its shared UI layer (nsh-gallery-ui: palette, icons, tooltips, scroll bars), its
 // sidebar + toolbar layout; sized up for reading a chat all day (16 pt text, 40 pt controls).
@@ -53,6 +53,7 @@ import { checkForPackage, checkForUpdate, downloadPackage, downloadUpdate, insta
 // shellInfo through the namespace: runtimes older than it lack the export, and a missing named import would fail to link
 import * as nshUpdater from "nsh/updater";
 import { CLIENT_VERSION } from "./src/state/version";
+import { LICENSES } from "./src/state/licenses";
 import { chatScreen, nsmetry } from "./src/state/analytics";
 import { useNsMetry, useScreenTracking } from "nsmetry";
 
@@ -3276,10 +3277,10 @@ function Sidebar(props: {
         // the floating panel starts below the window's top: its row stays centered on the title bar, level with the window controls
         style={{ height: props.chrome ? size.bar - sidebarInset : size.bar, paddingBottom: props.chrome ? sidebarInset : 0, flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: (props.chrome && hasWindow ? Math.max(0, titleBar().left - sidebarInset) : 0) + 18, paddingRight: 10 }}
       >
-        {/* The app icon's shaded ribbon 8 without its dark tile: cream over a dark appearance, ink over a light one. It sits
-            in the rows' icon column, and the name starts where their labels do. */}
+        {/* The app icon's ring without its white tile: white over a dark appearance, black over a light one. It sits in the
+            rows' icon column, and the name starts where their labels do. */}
         <Image src={isDark() ? logoDark : logoLight} accessibilityLabel="" style={{ width: 18, height: 18, marginLeft: 2, marginRight: -2 }} />
-        <Text style={{ flex: 1, fontSize: props.chrome && desktopChrome ? 14 : 16, fontWeight: "600", color: colors.text }}>Noop</Text>
+        <Text style={{ flex: 1, fontSize: props.chrome && desktopChrome ? 14 : 16, fontWeight: "600", color: colors.text }}>Zeno</Text>
         <If when={props.onClose}>
           <IconButton icon="close" label={L("Close menu", "收起菜单")} onPress={() => props.onClose?.()} />
         </If>
@@ -3943,7 +3944,7 @@ const Group = SettingsGroup;
 
 /** In an installed app (no page host) NSH shows the system's notifications; they appear while the app runs. */
 const systemNotifications = () => !host.available();
-/** The notifications this run showed, by id, to take them back. Ones without an event to open start with `noop:`. */
+/** The notifications this run showed, by id, to take them back. Ones without an event to open start with `zeno:`. */
 const showing = new Set<string>();
 const closeNotification = (id: string) => {
   if (!showing.delete(id)) return;
@@ -3996,7 +3997,7 @@ function createPush(hub: Hub, success: (message: string) => void) {
     run(async () => {
       if (systemNotifications()) {
         const permission = await Notifications.requestPermission();
-        if (permission === "denied") throw new Error(L("Notifications are blocked. Allow Noop in System Settings, then come back and turn them on.", "通知被拦截了：请在系统设置里允许 Noop 发通知，再回来开启"));
+        if (permission === "denied") throw new Error(L("Notifications are blocked. Allow Zeno in System Settings, then come back and turn them on.", "通知被拦截了：请在系统设置里允许 Zeno 发通知，再回来开启"));
         if (permission !== "granted") throw new Error(L("Notifications aren’t on", "没有开启通知"));
         await Storage.removeItem(KEYS.notifyOff);
         return L("On. Decisions that need you appear as system notifications.", "已开启：需要你决定的事会发到系统通知");
@@ -4007,7 +4008,7 @@ function createPush(hub: Hub, success: (message: string) => void) {
       if (typeof key !== "string" || !key) throw new Error(L("The server hasn’t set up push yet, so it can’t be turned on", "服务器还没有配置推送，暂时无法开启"));
       const r = await hostCall<{ permission: string; subscription: unknown; device?: string }>("pushEnable", { publicKey: key });
       if (!r) throw new Error(L("Web push isn’t supported here", "这个环境不支持网页推送"));
-      if (r.permission === "denied") throw new Error(L("Notifications are blocked. Allow Noop in your browser or system settings, then come back and turn them on.", "通知被拦截了：请在浏览器或系统设置里允许 Noop 发通知，再回来开启"));
+      if (r.permission === "denied") throw new Error(L("Notifications are blocked. Allow Zeno in your browser or system settings, then come back and turn them on.", "通知被拦截了：请在浏览器或系统设置里允许 Zeno 发通知，再回来开启"));
       if (r.permission !== "granted" || !r.subscription) throw new Error(L("Notifications aren’t on", "没有开启通知"));
       const s = await hub.api("POST", "/api/push/subscribe", { subscription: r.subscription, device_label: r.device ?? untracked(info)?.device ?? L("Device", "设备") });
       if (!s.ok) throw new Error(L(`Subscription failed (${s.status || "can’t reach the server"})`, `订阅失败（${s.status || "连不上服务器"}）`));
@@ -4027,8 +4028,8 @@ function createPush(hub: Hub, success: (message: string) => void) {
   const test = () =>
     run(async () => {
       if (systemNotifications()) {
-        showing.add("noop:test");
-        if (!(await Notifications.show({ id: "noop:test", title: "Noop", body: L("Test notification: system notifications are working.", "测试通知：系统通知已开通。"), silent: true }))) throw new Error(L("The system didn’t accept the notification", "系统没有接收这条通知"));
+        showing.add("zeno:test");
+        if (!(await Notifications.show({ id: "zeno:test", title: "Zeno", body: L("Test notification: system notifications are working.", "测试通知：系统通知已开通。"), silent: true }))) throw new Error(L("The system didn’t accept the notification", "系统没有接收这条通知"));
         return L("Test notification sent", "测试通知已发出");
       }
       const r = await hub.api("POST", "/api/push/test");
@@ -4066,7 +4067,7 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
     <View style={{ gap: 22 }}>
       <Group
         title={L("This device", "本设备通知")}
-        hint={systemNotifications() ? L("While Noop is running, decisions that need you appear as system notifications. Click one to jump to it.", "Noop 运行时，需要你拍板的事会发系统通知，点开直接到这一条。") : L("Decisions that need you are pushed to your phone. You can pick an option right from the notification.", "需要你拍板的事推送到手机；通知上可以直接选择选项。")}
+        hint={systemNotifications() ? L("While Zeno is running, decisions that need you appear as system notifications. Click one to jump to it.", "Zeno 运行时，需要你拍板的事会发系统通知，点开直接到这一条。") : L("Decisions that need you are pushed to your phone. You can pick an option right from the notification.", "需要你拍板的事推送到手机；通知上可以直接选择选项。")}
       >
         <SettingsItem first style={{ gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -4088,11 +4089,11 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
           <If when={push.needsHomeScreen()}>
             <View style={{ gap: 8, padding: 12, borderRadius: 8, backgroundColor: colors.inset }}>
               <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}</Text>
-              <Steps steps={[L("In Safari, tap the Share button at the bottom", "在 Safari 里点底部的「分享」按钮"), L("Choose “Add to Home Screen”, then tap “Add”", "选「添加到主屏幕」，再点「添加」"), L("Open Noop from the Home Screen, sign in, and tap “Turn on notifications” here", "从主屏幕打开 Noop，登录后回到这里点「开启通知」")]} />
+              <Steps steps={[L("In Safari, tap the Share button at the bottom", "在 Safari 里点底部的「分享」按钮"), L("Choose “Add to Home Screen”, then tap “Add”", "选「添加到主屏幕」，再点「添加」"), L("Open Zeno from the Home Screen, sign in, and tap “Turn on notifications” here", "从主屏幕打开 Zeno，登录后回到这里点「开启通知」")]} />
             </View>
           </If>
           <If when={push.info()?.permission === "denied" && !push.needsHomeScreen()}>
-            <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>{systemNotifications() ? L("Allow Noop in System Settings → Notifications, then come back and turn them on.", "在系统设置 → 通知里允许 Noop，再回来开启。") : L("Allow Noop in the browser’s site settings (or System Settings → Notifications), then reload and turn them on.", "在浏览器的网站设置（或系统设置 → 通知）里允许 Noop，然后刷新页面再开启。")}</Text>
+            <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>{systemNotifications() ? L("Allow Zeno in System Settings → Notifications, then come back and turn them on.", "在系统设置 → 通知里允许 Zeno，再回来开启。") : L("Allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn them on.", "在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。")}</Text>
           </If>
           <If when={push.note()}>
             <Text testID="push-note" style={{ fontSize: 12, lineHeight: 17, color: colors.danger }}>{push.note()}</Text>
@@ -4336,6 +4337,7 @@ const SETTINGS_TABS = () => [
   ["storage", L("Storage", "存储"), "photos"],
   ["version", L("Version", "版本"), "package"],
   ["rules", L("Rules & memory", "规则与记忆"), "scroll"],
+  ["licenses", L("Open source licenses", "开源许可"), "document"],
   ["account", L("Account", "账号与连接"), "user"],
 ] as const;
 type SettingsTab = ReturnType<typeof SETTINGS_TABS>[number][0];
@@ -4343,11 +4345,11 @@ type SettingsTab = ReturnType<typeof SETTINGS_TABS>[number][0];
 /** Each section's icon tile color, as the system's Settings colors its sections. */
 const TAB_TILE: Record<SettingsTab | "general", TileColor> = {
   notify: "red", members: "purple", routines: "orange", parallel: "teal", commands: "gray", mcp: "indigo",
-  claude: "clay", slack: "blue", discord: "indigo", github: "gray", storage: "pink", version: "green", rules: "brown", account: "blue", general: "blue",
+  claude: "clay", slack: "blue", discord: "indigo", github: "gray", storage: "pink", version: "green", rules: "brown", licenses: "gray", account: "blue", general: "blue",
 };
 
 /** The sidebar's groups of sections (the account sits above them, as the connection card). */
-const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "parallel"], ["commands", "mcp", "claude", "slack", "discord", "github"], ["storage", "version", "rules"]];
+const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "parallel"], ["commands", "mcp", "claude", "slack", "discord", "github"], ["storage", "version", "rules", "licenses"]];
 
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
@@ -4364,6 +4366,7 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   storage: "images media retention 图片 保留 媒体",
   version: "update upgrade machines code 更新 升级 代码",
   rules: "memory preferences decisions 记忆 偏好 决策",
+  licenses: "legal copyright notices third party mit apache 法律 版权 声明 第三方",
   account: "sign out logout server connection language ip allow privacy hide show email 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱",
 };
 
@@ -4776,6 +4779,11 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               />
             </Group>
             </If>
+            <If when={on("licenses")}>
+            <Group title={L("Open source licenses", "开源许可")} hint={LICENSES_HINT()}>
+              <LicenseRows />
+            </Group>
+            </If>
             <If when={on("account")}>
             <Group title={L("Language", "界面语言")}>
               <SettingsRow
@@ -4831,7 +4839,7 @@ function notifyModel(push: Push, view: () => SettingsView | null, save: (patch: 
   const state = () => {
     const i = push.info();
     if (!i) return systemNotifications() ? L("System notifications aren’t available here (open the hub’s web page in a phone browser to get push)", "这个环境还不能发系统通知（可以在手机浏览器打开 hub 的网页接收推送）") : L("Web push isn’t supported here (open the hub’s web page in a phone browser)", "这个环境不支持网页推送（请用手机浏览器打开 hub 的网页）");
-    if (push.needsHomeScreen()) return L("On iPhone, add Noop to the Home Screen first", "iPhone 需要先把 Noop 添加到主屏幕");
+    if (push.needsHomeScreen()) return L("On iPhone, add Zeno to the Home Screen first", "iPhone 需要先把 Zeno 添加到主屏幕");
     if (!i.supported) return L("This browser doesn’t support web push", "这个浏览器不支持网页推送");
     if (i.permission === "denied") return systemNotifications() ? L("Blocked by the system", "通知被系统拦截了") : L("Blocked by the browser", "通知被浏览器拦截了");
     return i.subscribed ? L("On", "已开启") : L("Off", "未开启");
@@ -5109,10 +5117,10 @@ type AccountRow = { pref: string; cli: "claude" | "codex"; kind: "oauth" | "api"
 /** Named Claude accounts, each stored as shared keys CLAUDE_ACCOUNT_<NAME>_TOKEN, or _API_KEY with an optional
  *  _BASE_URL (backend/src/accounts.ts namedAccounts). Every machine can use them; the machine page picks one or Auto. */
 const ACCOUNT_KEY = /^CLAUDE_ACCOUNT_([A-Z0-9]+(?:_[A-Z0-9]+)*?)_(TOKEN|API_KEY|BASE_URL)(?:_([2-9]|[1-9]\d))?$/;
-/** The team API account's key and host, plus numbered extras Noop 1.2.11 could store (ANTHROPIC_API_KEY_2 …). */
+/** The team API account's key and host, plus numbered extras Zeno 1.2.11 could store (ANTHROPIC_API_KEY_2 …). */
 const TEAM_API_KEY = /^ANTHROPIC_(API_KEY|BASE_URL)(?:_([2-9]|[1-9]\d))?$/;
 /** A secret and its numbered siblings (NAME, NAME_2 …), in use order. An account holds one API key and one host;
- *  Noop 1.2.11 could store extra ones as numbered siblings, which the first one stands for until the account is saved. */
+ *  Zeno 1.2.11 could store extra ones as numbered siblings, which the first one stands for until the account is saved. */
 const numberedNames = (all: { name: string }[], base: string) =>
   all.flatMap((k) => { const m = k.name.match(new RegExp(`^${base}(?:_([2-9]|[1-9]\\d))?$`)); return m ? [{ name: k.name, n: m[1] ? +m[1] : 1 }] : []; })
     .sort((a, b) => a.n - b.n);
@@ -5269,7 +5277,7 @@ function AccountRows(props: { settings: Settings }) {
     editing.set(pref);
     note.set(st.error());
   };
-  /** Leave one stored value under the plain name and delete the numbered extras Noop 1.2.11 could add: the one in use
+  /** Leave one stored value under the plain name and delete the numbered extras Zeno 1.2.11 could add: the one in use
    *  (the plain name, else the lowest number) stays, the others go. Without the revealed value nothing is moved. */
   const tidy = async (plain: string) => {
     const stored = numberedNames(st.secrets() ?? [], plain), extra = stored.filter((x) => x.name !== plain);
@@ -5469,8 +5477,8 @@ const SECRETS_HINT = () => L(
 );
 
 const ALLOW_HINT = () => L(
-  "Only these networks can open Noop (the app, the web page and the machines). Edit, then Save: the primary updates the server within a minute. A range such as 1.2.3.0/24 covers a whole network; phones on mobile data often change IPv6 addresses, so add their /64.",
-  "只有这些网络能打开 Noop（客户端、网页和各台机器）。编辑后点保存，主控机会在一分钟内更新线上。可以写网段，如 1.2.3.0/24；手机流量的 IPv6 地址常变，写它的 /64 网段。",
+  "Only these networks can open Zeno (the app, the web page and the machines). Edit, then Save: the primary updates the server within a minute. A range such as 1.2.3.0/24 covers a whole network; phones on mobile data often change IPv6 addresses, so add their /64.",
+  "只有这些网络能打开 Zeno（客户端、网页和各台机器）。编辑后点保存，主控机会在一分钟内更新线上。可以写网段，如 1.2.3.0/24；手机流量的 IPv6 地址常变，写它的 /64 网段。",
 );
 
 type AllowView = { entries: { value: string; mine: boolean }[]; on: boolean; ip: string; machines: string[]; pending: { value: string; at: number; error?: string } | null };
@@ -5874,7 +5882,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
     const u = appUpdate();
     const v = checked() === "shell" ? (u.kind === "link" ? u.version : shellUpdate()?.version ?? "") : u.kind === "none" ? "" : u.version;
     switch (checked()) {
-      case "ready": return phone ? L(`${v} is downloaded. Reopen Noop to use it.`, `${v} 已下载，重新打开 Noop 即可使用。`) : L(`${v} is downloaded. Restart from the sidebar to use it.`, `${v} 已下载，在侧边栏点重启即可更新。`);
+      case "ready": return phone ? L(`${v} is downloaded. Reopen Zeno to use it.`, `${v} 已下载，重新打开 Zeno 即可使用。`) : L(`${v} is downloaded. Restart from the sidebar to use it.`, `${v} 已下载，在侧边栏点重启即可更新。`);
       case "shell": return L(`The code is up to date. A new app shell ${v} is available below.`, `代码已是最新；有新外壳 ${v}，可在下方更新。`);
       case "latest": return L("You’re up to date.", "已是最新版本。");
       case "failed": return L("Couldn’t check for updates. Check your network and try again.", "检查更新失败，请检查网络后重试。");
@@ -5927,6 +5935,33 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
         testID="update-fleet"
       />
     </>
+  );
+}
+
+const LICENSES_HINT = () => L("Zeno is open source; its code is at github.com/EggFine/Zeno. It includes the work of others listed here. Select one to read its license.", "Zeno 是开源软件，源码在 github.com/EggFine/Zeno。它包含下列第三方作品，点按可查看许可全文。");
+
+/** Settings → Open source licenses: the notices that have to travel with every copy (scripts/licenses.ts), one open at a time. */
+function LicenseRows() {
+  const open = signal("");
+  return (
+    <Each of={LICENSES} key={(l) => l.name}>
+      {(l, i) => (
+        <>
+          <SetRow
+            first={i() === 0}
+            label={l().name}
+            detail={l().by}
+            value={l().license}
+            chevron
+            onPress={() => open.set(open() === l().name ? "" : l().name)}
+            testID={`license-${i()}`}
+          />
+          <If when={open() === l().name}>
+            <Text selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14, fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text>
+          </If>
+        </>
+      )}
+    </Each>
   );
 }
 
@@ -6052,7 +6087,7 @@ const slackShort = (v: SlackView | undefined) => v ? SLACK_STATE(v).label : unde
 const SLACK_LIMITS = [0, 5, 10, 20];
 const slackLimitLabel = (n: number) => n === 0 ? L("Never, ask me", "不代答，全部问我") : L(`${n} replies`, `${n} 条`);
 
-/** The channels Noop may answer in: DMs first (always), one row per channel with Remove, then Add. Each change saves. */
+/** The channels Zeno may answer in: DMs first (always), one row per channel with Remove, then Add. Each change saves. */
 function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (list: string[]) => Promise<boolean> }) {
   const adding = signal(false), entry = signal(""), note = signal(""), busy = signal(false);
   const parsed = () => slackChannels(entry());
@@ -6123,7 +6158,7 @@ function slackCheckLine(it: SlackCheckItem, names?: Record<string, string>): { t
     : L("Missing: add it under OAuth & Permissions → User Token Scopes, then Reinstall to Workspace", "缺少：在 OAuth & Permissions → User Token Scopes 添加，再点 Reinstall to Workspace") };
   if (kind === "channel") return { title: `#${it.detail ?? names?.[arg] ?? arg}`, mono: !(it.detail ?? names?.[arg]), text:
     it.status === "ok" ? L("Readable, and you are in it", "可读取，你在频道里")
-    : it.code === "not_in_channel" ? L("You are not in this channel: Noop only sees conversations you are in", "你不在这个频道里：Noop 只能看到你所在的对话")
+    : it.code === "not_in_channel" ? L("You are not in this channel: Zeno only sees conversations you are in", "你不在这个频道里：Zeno 只能看到你所在的对话")
     : it.code === "channel_not_found" ? L("Not found, or a private channel you are not in", "找不到频道，或是你不在其中的私有频道")
     : it.code === "missing_scope" ? L("Needs channels:read and groups:read to be read", "需要 channels:read 和 groups:read 才能读取")
     : slackError(it.code) };
@@ -6148,7 +6183,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     const r = await props.hub.api("POST", "/api/slack/check");
     if (!r.ok) {
       checking.set(false);
-      note.set(r.status === 404 ? L("The server runs an older Noop: update all machines to check", "服务端的 Noop 版本较旧：更新所有机器后才能检查")
+      note.set(r.status === 404 ? L("The server runs an older Zeno: update all machines to check", "服务端的 Zeno 版本较旧：更新所有机器后才能检查")
         : L(`Could not start the check (${r.status || "offline"})`, `无法开始检查（${r.status || "离线"}）`));
       return;
     }
@@ -6225,8 +6260,8 @@ const discordError = (code?: string) =>
 const DISCORD_LIMITS = [0, 10, 20, 50];
 const DISCORD_PORTAL = "https://discord.com/developers/applications";
 
-/** Settings → Discord: connect a bot of your own in four steps, pick the channels Noop watches, and the reply rules.
- *  Like Settings → Slack, but Noop speaks as its own bot to a community, not as the owner. */
+/** Settings → Discord: connect a bot of your own in four steps, pick the channels Zeno watches, and the reply rules.
+ *  Like Settings → Slack, but Zeno speaks as its own bot to a community, not as the owner. */
 function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const { view, save } = props.settings;
   const draft = props.settings.drafts.repo;
@@ -6293,7 +6328,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
         </Each>
       </Wrap>
 
-      <Wrap title={L("Pull Requests", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Noop.", "在 Noop 中直接合并已通过 PR 时的默认合并方式。")}>
+      <Wrap title={L("Pull Requests", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Zeno.", "在 Zeno 中直接合并已通过 PR 时的默认合并方式。")}>
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <Text style={{ fontSize: 13.5, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
           <Segmented<"squash" | "merge" | "rebase">
@@ -6339,15 +6374,15 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
   const chName = (g: { channels: { id: string; name: string }[] }, id: string) => g.channels.find((c) => c.id === id)?.name ?? id;
   const steps = () => [
     { id: "create", title: L("1. Create an application and its bot", "1. 创建应用和 Bot"), hint: L("Developer Portal → New Application, then the Bot page", "Developer Portal → New Application，然后进入 Bot 页"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
-    { id: "intent", title: L("2. Turn on Message Content Intent", "2. 开启 Message Content Intent"), hint: L("Bot page → Privileged Gateway Intents. Without it Noop cannot read questions", "Bot 页 → Privileged Gateway Intents，不开就读不到消息内容"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
+    { id: "intent", title: L("2. Turn on Message Content Intent", "2. 开启 Message Content Intent"), hint: L("Bot page → Privileged Gateway Intents. Without it Zeno cannot read questions", "Bot 页 → Privileged Gateway Intents，不开就读不到消息内容"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
   ];
   return (
-    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Noop: update it to use Discord.", "主控机的 Noop 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主控机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
           <W title="Discord" hint={L(
-            "Noop joins your community servers as a bot. It reads the channels you pick, answers technical questions with a cited source, and sends you a daily digest of topics, feedback, open questions and likely bugs. No AI runs while the channels are quiet.",
-            "Noop 以 Bot 身份加入你的社区服务器，只读取你选定的频道：技术问题附上出处直接解答，每天给你一份汇总，包括讨论话题、反馈、未回答的问题和可能的 Bug。频道没有新消息时不运行 AI。",
+            "Zeno joins your community servers as a bot. It reads the channels you pick, answers technical questions with a cited source, and sends you a daily digest of topics, feedback, open questions and likely bugs. No AI runs while the channels are quiet.",
+            "Zeno 以 Bot 身份加入你的社区服务器，只读取你选定的频道：技术问题附上出处直接解答，每天给你一份汇总，包括讨论话题、反馈、未回答的问题和可能的 Bug。频道没有新消息时不运行 AI。",
           )}>
             <SettingsItem first testID="discord-status" style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -6372,7 +6407,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
               hint={L("For answers and the daily digest", "用于解答和每日汇总")} />
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
-            "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your machines; Noop never shows it again.",
+            "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your machines; Zeno never shows it again.",
             "在你自己的开发者账号下建一个 Bot，只加入你邀请它的服务器。权限只要查看频道、读取消息历史、发送消息和在子区发送消息。令牌加密保存，只给你的机器使用，保存后不再显示。",
           )}>
             <Each of={steps()} key={(s) => s.id}>
@@ -6404,9 +6439,9 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             </SettingsItem>
             <SecretEditor settings={st} />
           </W>
-          <W title={L("Channels Noop watches", "关注的频道")} hint={L(
-            "Messages in these channels, their threads and forum posts reach Noop. Pick help, questions and feedback channels; leave out chatter.",
-            "这些频道及其子区、论坛帖子里的消息会交给 Noop。建议选帮助、提问、反馈类频道，闲聊频道不要选。",
+          <W title={L("Channels Zeno watches", "关注的频道")} hint={L(
+            "Messages in these channels, their threads and forum posts reach Zeno. Pick help, questions and feedback channels; leave out chatter.",
+            "这些频道及其子区、论坛帖子里的消息会交给 Zeno。建议选帮助、提问、反馈类频道，闲聊频道不要选。",
           )}>
             <If when={servers().length} else={<SettingsItem first testID="discord-no-servers"><Text style={{ fontSize: 13.5, color: colors.faint }}>{L("No servers yet. Connect the bot and invite it (step 4); its servers show up here.", "还没有服务器。连上 Bot 并邀请它（第 4 步）后，服务器会出现在这里。")}</Text></SettingsItem>}>
               <Each of={servers()} key={(g) => g.id}>
@@ -6438,8 +6473,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             </If>
           </W>
           <W title={L("Answers", "解答")} hint={L(
-            "Noop answers only technical questions, with a link to the docs, issue or code it checked, once per message, never to bots. It never talks about the roadmap, release dates, promises, business or people; those go to your daily digest. These rules are enforced in code.",
-            "Noop 只解答技术问题，并附上它查过的文档、issue 或代码链接；每条消息最多答一次，不回复 Bot。路线图、发布时间、承诺、商务和人事一律不答，留在每日汇总里给你。这些规则由程序强制执行。",
+            "Zeno answers only technical questions, with a link to the docs, issue or code it checked, once per message, never to bots. It never talks about the roadmap, release dates, promises, business or people; those go to your daily digest. These rules are enforced in code.",
+            "Zeno 只解答技术问题，并附上它查过的文档、issue 或代码链接；每条消息最多答一次，不回复 Bot。路线图、发布时间、承诺、商务和人事一律不答，留在每日汇总里给你。这些规则由程序强制执行。",
           )}>
             <SettingsItem first testID="discord-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -6462,7 +6497,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                 onChange={signature.set}
                 onSubmit={saveSignature}
                 placeholder={discordSignature()}
-                hint={L("Always shown, so people know the answer comes from an AI. Empty: Noop's own signature.", "始终附上，让社区知道回答来自 AI。留空则用 Noop 的默认署名。")}
+                hint={L("Always shown, so people know the answer comes from an AI. Empty: Zeno's own signature.", "始终附上，让社区知道回答来自 AI。留空则用 Zeno 的默认署名。")}
                 testID="discord-signature"
               />
               <If when={signature() !== undefined}>
@@ -6490,7 +6525,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
   );
 }
 
-/** Settings → Slack: turn it on, connect the workspace in three steps, and set what Noop may answer by itself.
+/** Settings → Slack: turn it on, connect the workspace in three steps, and set what Zeno may answer by itself.
  *  `Wrap` is the page's section (Group on wide pages, Section on phones). */
 function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings;
@@ -6507,12 +6542,12 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   const saveSignature = () => void saveDraft(signature, (v) => save(patches.slack({ signature: v })));
   const create = () => { const m = sv()?.manifest; if (m) void openUrl(slackCreateUrl(m)).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器"))); };
   return (
-    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Noop: update it to use Slack.", "主控机的 Noop 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主控机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
           <W title="Slack" hint={L(
-            "Noop watches your DMs, @mentions and threads you replied in. It answers facts it can check by itself and brings everything else to you as a decision with a drafted reply. No AI runs while Slack is quiet.",
-            "Noop 关注你的私信、@你的消息和你回复过的讨论串。能查证的事实它直接代答，其余的整理成决策卡，附上建议回复交给你选。Slack 没有新消息时不运行 AI。",
+            "Zeno watches your DMs, @mentions and threads you replied in. It answers facts it can check by itself and brings everything else to you as a decision with a drafted reply. No AI runs while Slack is quiet.",
+            "Zeno 关注你的私信、@你的消息和你回复过的讨论串。能查证的事实它直接代答，其余的整理成决策卡，附上建议回复交给你选。Slack 没有新消息时不运行 AI。",
           )}>
             <SettingsItem first testID="slack-status" style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -6541,8 +6576,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
             </If>
           </W>
           <W title={L("Connect your workspace", "连接工作区")} hint={L(
-            "A Slack app of your own, created from Noop's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your machines; Noop never shows them again.",
-            "用 Noop 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的机器使用，保存后不再显示。",
+            "A Slack app of your own, created from Zeno's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your machines; Zeno never shows them again.",
+            "用 Zeno 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的机器使用，保存后不再显示。",
           )}>
             <SettingsItem first testID="slack-step-create" onPress={create} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -6567,7 +6602,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
             <SecretEditor settings={st} />
           </W>
           <W title={L("Automatic replies", "自动代答")} hint={L(
-            "Noop answers by itself only with facts it checked or decisions you already made, never agreeing, promising, naming dates or money for you, once per thread, and not after you replied. These rules are enforced in code. Everything else waits for you.",
+            "Zeno answers by itself only with facts it checked or decisions you already made, never agreeing, promising, naming dates or money for you, once per thread, and not after you replied. These rules are enforced in code. Everything else waits for you.",
             "只有查证过的事实或你已有的决策先例才会代答；不替你同意、承诺，不提日期和金额；每个讨论串最多一次，你回复过就不再代答。这些规则由程序强制执行，其余一律等你决定。",
           )}>
             <SettingsItem first testID="slack-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -6586,8 +6621,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
             </SettingsItem>
           </W>
           <W title={L("Where it may answer", "允许代答的地方")} hint={L(
-            "DMs are always allowed. Add the channels where Noop may also answer for you; anywhere else it only brings you a decision.",
-            "私信始终允许。再添加允许 Noop 代答的频道；其他地方只整理成决策卡交给你。",
+            "DMs are always allowed. Add the channels where Zeno may also answer for you; anywhere else it only brings you a decision.",
+            "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成决策卡交给你。",
           )}>
             <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))} />
           </W>
@@ -6599,7 +6634,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
                 onChange={signature.set}
                 onSubmit={saveSignature}
                 placeholder={slackSignature(v().user)}
-                hint={L("Shown in grey under every reply Noop sends for you. Empty: Noop's own signature, as on its GitHub comments.", "以灰色小字附在 Noop 代你发出的每条回复下面。留空则用 Noop 的默认署名，和 GitHub 回复的署名一致。")}
+                hint={L("Shown in grey under every reply Zeno sends for you. Empty: Zeno's own signature, as on its GitHub comments.", "以灰色小字附在 Zeno 代你发出的每条回复下面。留空则用 Zeno 的默认署名，和 GitHub 回复的署名一致。")}
                 testID="slack-signature"
               />
               <View testID="slack-signature-preview" style={{ gap: 4, paddingLeft: 10, borderLeftWidth: 3, borderColor: colors.border }}>
@@ -6745,6 +6780,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
         {row("storage", true, () => view() ? L(`${mediaDaysOf(view())} days`, `${mediaDaysOf(view())} 天`) : undefined)}
         {row("version", false)}
         {row("rules", false)}
+        {row("licenses", false)}
       </Section>
     </Grouped>
   );
@@ -6877,6 +6913,11 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           <VersionRows hub={props.hub} onMachine={(host) => props.onOpen({ name: "host", host })} />
         </Section>
       </If>
+      <If when={is("licenses")}>
+        <Section hint={LICENSES_HINT()}>
+          <LicenseRows />
+        </Section>
+      </If>
       <If when={is("account")}>
         <Section hint={L("You stay signed in on this device and reconnect automatically next time.", "登录状态保存在这台设备上，下次打开自动连接。")}>
           <SetRow
@@ -6923,12 +6964,12 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
       <If when={push.needsHomeScreen()}>
         <Section title={L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}>
           <View style={{ padding: 16 }}>
-            <Steps steps={[L("In Safari, tap the Share button at the bottom", "在 Safari 里点底部的「分享」按钮"), L("Choose “Add to Home Screen”, then tap “Add”", "选「添加到主屏幕」，再点「添加」"), L("Open Noop from the Home Screen, sign in, and tap “Turn on notifications” here", "从主屏幕打开 Noop，登录后回到这里点「开启通知」")]} />
+            <Steps steps={[L("In Safari, tap the Share button at the bottom", "在 Safari 里点底部的「分享」按钮"), L("Choose “Add to Home Screen”, then tap “Add”", "选「添加到主屏幕」，再点「添加」"), L("Open Zeno from the Home Screen, sign in, and tap “Turn on notifications” here", "从主屏幕打开 Zeno，登录后回到这里点「开启通知」")]} />
           </View>
         </Section>
       </If>
       <If when={push.info()?.permission === "denied" && !push.needsHomeScreen()}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L(`${notify.state()}: allow Noop in the browser’s site settings (or System Settings → Notifications), then reload and turn it on.`, `${notify.state()}：在浏览器的网站设置（或系统设置 → 通知）里允许 Noop，然后刷新页面再开启。`)}</Text>
+        <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L(`${notify.state()}: allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn it on.`, `${notify.state()}：在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。`)}</Text>
       </If>
       <If when={view()}>
         <Section title={L("What to push", "推送哪些")}>
@@ -8065,7 +8106,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   if (systemNotifications()) {
     // A press can start the app; before the timeline loads the effect above opens it.
     cleanup(Notifications.on("press", ({ id }) => {
-      if (id.startsWith("noop:")) return;
+      if (id.startsWith("zeno:")) return;
       if (untracked(hub.loaded)) setTimeout(() => pick(id), 50);
       else openRef = id;
     }));
@@ -8094,9 +8135,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         for (const e of fresh.slice(-5)) {
           const note = notificationFor(e, { ...prefs, lang: lang() });
           if (!note) continue;
-          const id = e.ref ?? `noop:${e.kind}`;
+          const id = e.ref ?? `zeno:${e.kind}`;
           showing.add(id);
-          void Notifications.show({ id, ...note, silent: true }); // Noop is quiet: the notification alone, no sound
+          void Notifications.show({ id, ...note, silent: true }); // Zeno is quiet: the notification alone, no sound
         }
       });
     });
@@ -8469,8 +8510,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               <If when={hub.conn() === "blocked"}>
                 <View style={{ gap: 6, paddingHorizontal: 14, paddingVertical: 10, ...noticeGlass(radius.inset) }}>
                   <Text style={{ fontSize: 14, color: colors.danger }}>
-                    {L(`This device's public IP ${hub.blockedIp()} isn't on the Worker's allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect (or on the host); Noop reconnects by itself.`,
-                      `这台设备的出口 IP ${hub.blockedIp()} 不在允许名单（HUB_ALLOW_IPS）里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Noop 会自动重连。`)}
+                    {L(`This device's public IP ${hub.blockedIp()} isn't on the Worker's allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect (or on the host); Zeno reconnects by itself.`,
+                      `这台设备的出口 IP ${hub.blockedIp()} 不在允许名单（HUB_ALLOW_IPS）里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Zeno 会自动重连。`)}
                   </Text>
                   <View style={{ flexDirection: "row" }}>
                     <Button label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(hub.blockedIp())} />
@@ -8496,7 +8537,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 >
                   <If when={hub.conn() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
                   <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
-                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : L("Lost connection to Noop. Reconnecting…", "与 Noop 的连接断开了，正在自动重连…")}
+                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : L("Lost connection to Zeno. Reconnecting…", "与 Zeno 的连接断开了，正在自动重连…")}
                   </Text>
                   <If when={hub.conn() === "unauthorized"}>
                     <Button size="sm" label={L("Sign in again", "重新登录")} variant="danger" onPress={props.onConnection} />
@@ -9376,7 +9417,7 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
   const editUrl = signal(!props.served);
   const email = signal(props.email);
   const code = signal("");
-  const totp = signal(""); // the authenticator app's 6 digits: every sign-in needs it (bound on the host: noop 2fa setup)
+  const totp = signal(""); // the authenticator app's 6 digits: every sign-in needs it (bound on the host: zeno 2fa setup)
   const step = signal<"email" | "code">("email");
   const error = signal(props.notice ?? "");
   const busy = signal(false);
@@ -9386,7 +9427,7 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
   const server = () => normalizeUrl(url());
   const unreachable = () => L(`Can’t reach ${server()}. Check the address and your network.`, `连不上服务器 ${server()}，请检查地址和网络`);
 
-  const viaCli = signal(false); // email not set up yet: the code is shown by `noop login` on the owner's machine
+  const viaCli = signal(false); // email not set up yet: the code is shown by `zeno login` on the owner's machine
   const viaDemo = signal(false); // the demo server (address "demo"): any code works
   async function sendCode() {
     const e = email().trim();
@@ -9401,10 +9442,10 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
       if (r.status === 429) throw new Error(String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
       const ip = ipBlocked(r.status, r.data);
       if (ip) throw new Error(L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
-      if (r.data.error === "totp_not_setup") throw new Error(L("Two-step verification isn’t set up yet, so nobody can sign in. Run noop 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 noop 2fa setup"));
+      if (r.data.error === "totp_not_setup") throw new Error(L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
       if (r.status === 403) throw new Error(L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
       if (r.status === 503) throw new Error(L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));
-      if (r.status >= 400) throw new Error(L(`The server returned ${r.status}. This address may not be a noop server.`, `服务器返回 ${r.status}，这个地址可能不是 noop`));
+      if (r.status >= 400) throw new Error(L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
       await Storage.setItem(KEYS.email, e);
       viaCli.set(r.data.delivery === "cli");
       viaDemo.set(r.data.delivery === "demo");
@@ -9468,9 +9509,9 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
         <View style={{ width: "100%", maxWidth: 440, gap: 24 }}>
           <View style={{ alignItems: "center", gap: 12 }}>
             <Mark size={48} />
-            <Text style={{ fontSize: 28, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Noop", "登录 Noop")}</Text>
+            <Text style={{ fontSize: 28, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Zeno", "登录 Zeno")}</Text>
             <Text style={{ fontSize: 15.5, lineHeight: 23, color: colors.muted, textAlign: "center" }}>
-              {step() === "email" ? L("Sign in with email. We’ll send you an 8-character code.", "用邮箱登录：我们会发一个 8 位验证码给你（字母和数字）。") : viaDemo() ? L(`Demo server: enter ${DEMO_CODE} and ${DEMO_TOTP}.`, `演示服务器：验证码填 ${DEMO_CODE}，两步验证码填 ${DEMO_TOTP}。`) : viaCli() ? L("Email isn’t set up yet. Run noop login in your host’s terminal to see the code.", "还没配置发信邮箱：在你的主机终端运行 noop login 查看验证码。") : L(`We sent a code to ${email().trim()}. Check your email.`, `验证码已发到 ${email().trim()}，请查收邮件。`)}
+              {step() === "email" ? L("Sign in with email. We’ll send you an 8-character code.", "用邮箱登录：我们会发一个 8 位验证码给你（字母和数字）。") : viaDemo() ? L(`Demo server: enter ${DEMO_CODE} and ${DEMO_TOTP}.`, `演示服务器：验证码填 ${DEMO_CODE}，两步验证码填 ${DEMO_TOTP}。`) : viaCli() ? L("Email isn’t set up yet. Run zeno login in your host’s terminal to see the code.", "还没配置发信邮箱：在你的主机终端运行 zeno login 查看验证码。") : L(`We sent a code to ${email().trim()}. Check your email.`, `验证码已发到 ${email().trim()}，请查收邮件。`)}
             </Text>
           </View>
           <View style={{ gap: 18, padding: 22, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
@@ -9501,7 +9542,7 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
                       </View>
                     }
                   >
-                    <Field label={L("Server address", "服务器地址")} value={url()} onChange={(v) => url.set(v)} onSubmit={sendCode} placeholder={L("https://noop.<your-account>.workers.dev", "https://noop.<你的账号>.workers.dev")} keyboardType="url" testID="url" hint={L("Your noop address. It’s shown after install, or run noop status --brief on the host.", "你的 noop 地址：安装完成时显示，也可以在主机上运行 noop status --brief 查看")} autoComplete="url" />
+                    <Field label={L("Server address", "服务器地址")} value={url()} onChange={(v) => url.set(v)} onSubmit={sendCode} placeholder={L("https://zeno.<your-account>.workers.dev", "https://zeno.<你的账号>.workers.dev")} keyboardType="url" testID="url" hint={L("Your zeno address. It’s shown after install, or run zeno status --brief on the host.", "你的 zeno 地址：安装完成时显示，也可以在主机上运行 zeno status --brief 查看")} autoComplete="url" />
                   </If>
                 </>
               }
@@ -9564,7 +9605,7 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
           </View>
           <If when={!props.served && step() === "email"}>
             <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 4 }}>
-              <Text style={{ fontSize: 14, color: colors.muted }}>{L("No Noop server yet?", "还没有 Noop 服务器？")}</Text>
+              <Text style={{ fontSize: 14, color: colors.muted }}>{L("No Zeno server yet?", "还没有 Zeno 服务器？")}</Text>
               <View role="button" testID="try-demo" accessibilityLabel={L("Try the demo", "试用演示")} onPress={enterDemo} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 6, borderRadius: 6 }}>
                 <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{L("Try the demo", "试用演示")}</Text>
               </View>
@@ -9613,7 +9654,7 @@ function App() {
     // macOS: the traffic lights in line with the sidebar rows' icons (a row's 10 pt margin and 10 pt padding), shown or
     // folded sidebar alike, so they also sit inside the chat card's corner when it is folded; centred on the header
     // row (26 pt down).
-    currentWindow().set({ title: "Noop", titleBar: { style: "hidden", height: size.bar, ...(platform.os === "macos" ? { controlsOffset: { x: 20, y: 19 } } : {}) } });
+    currentWindow().set({ title: "Zeno", titleBar: { style: "hidden", height: size.bar, ...(platform.os === "macos" ? { controlsOffset: { x: 20, y: 19 } } : {}) } });
     // Windows 11: the window's background is Acrylic, what is behind the window blurred through it (Mica only tints the
     // window with the wallpaper); `nsh.json` `window.backdrop` asks for a material, which Windows needs when the window is
     // made. macOS drops it: the root's opaque fill hides it, yet the window server blurs every window behind this one
@@ -9643,9 +9684,12 @@ function App() {
   const email = signal("");
   const notice = signal("");
   let openRef: string | null = null;
-  // Analytics: a screen view per page (login, chat, a task...), flushed in batches and when the app goes to the background.
-  useNsMetry(nsmetry);
-  useScreenTracking(nsmetry, () => (!ready() ? null : config() ? chatScreen() : "/login"));
+  // Analytics, off unless analytics.ts names an address (a constant, so the hooks' order never changes): a screen view per
+  // page (login, chat, a task...), flushed in batches and when the app goes to the background.
+  if (nsmetry) {
+    useNsMetry(nsmetry);
+    useScreenTracking(nsmetry, () => (!ready() ? null : config() ? chatScreen() : "/login"));
+  }
   loadConfig().then(async (r) => {
     openRef = r.ref;
     parkedRealUrl.set((await Storage.getItem(REAL.url)) || null);

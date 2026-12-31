@@ -2,11 +2,11 @@
 # End-to-end: sandbox data mirror synced to an offline fake of the Worker files API
 # (HUB_SYNC_FAKE = the real backend/cloud/src/files.ts over a local SQLite file), fake agent CLIs, run ticks.
 set -euo pipefail
-unset NOOP_AGENT # an agent runs this too, and `noop decide` answers for the owner only
+unset ZENO_AGENT # an agent runs this too, and `zeno decide` answers for the owner only
 trap 'echo "FAIL: e2e.sh line $LINENO: $BASH_COMMAND" >&2' ERR
 SRC=$(cd "$(dirname "$0")/.." && pwd)
 W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
-export NOOP_HOME="$W" HUB_DATA="$W/data" HUB_HOST=pc HUB_SYNC_FAKE="$W/worker.sqlite"
+export ZENO_HOME="$W" HUB_DATA="$W/data" HUB_HOST=pc HUB_SYNC_FAKE="$W/worker.sqlite"
 cd "$SRC"; hub() { bun "$SRC/src/cli.ts" "$@"; }
 hub init --primary >/dev/null
 cd "$W/data"
@@ -123,7 +123,7 @@ tick_until "grep -q '## late note' tasks/done/$PK.md"
 tick_until "! ls tasks/notes/$PK-*.md 2>/dev/null"
 test ! -e tasks/active/$PK.md && test ! -e tasks/inbox/undefined.md && grep -q "tasks/notes/$PK-" journal/*.md
 # a second host joins and mirrors the same data
-NOOP_HOME="$W/w2" HUB_DATA="$W/w2/data" HUB_HOST=w2 bun "$SRC/src/cli.ts" init --worker http://unused --token x >/dev/null
+ZENO_HOME="$W/w2" HUB_DATA="$W/w2/data" HUB_HOST=w2 bun "$SRC/src/cli.ts" init --worker http://unused --token x >/dev/null
 cmp tasks/done/T-0001.md "$W/w2/data/tasks/done/T-0001.md"
 test ! -e "$W/w2/data/config.local.toml.pc" && ! grep -q fake-agent "$W/w2/data/config.local.toml"
 echo "E2E OK"; cat journal/*.md

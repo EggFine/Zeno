@@ -12,7 +12,7 @@ const UTILITY = [TASKPOLICY, "-a", "-c", "utility"];
 
 /** The command that runs `cmd` on all cores when this Mac is marked `[host] unattended = true`, else unchanged. Set it in
  *  config.local.toml only: in the shared config.toml or settings.json it would lift every Mac, the owner's own too.
- *  taskpolicy execs the command, so pid, stdin, stdout and exit code stay the agent's and `noop bench` pauses it like
+ *  taskpolicy execs the command, so pid, stdin, stdout and exit code stay the agent's and `zeno bench` pauses it like
  *  before. */
 export const prioritized = (cmd: string[], cfg: Cfg, platform: string = process.platform, has: (p: string) => boolean = existsSync): string[] =>
   platform === "darwin" && cfg.host?.unattended === true && has(TASKPOLICY) ? [...UTILITY, ...cmd] : cmd;

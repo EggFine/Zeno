@@ -74,7 +74,7 @@ describe("MCP OAuth", () => {
     expect(withOAuth(list, {})[0]!.headers).toEqual({});
     const env = { [oauthVar("linear")]: "tok", OWN: "o" };
     const used = usableMcp(withOAuth(list, env), env).use;
-    expect(used[0]!.headers).toEqual({ Authorization: "Bearer ${NOOP_OAUTH_LINEAR}" });
+    expect(used[0]!.headers).toEqual({ Authorization: "Bearer ${ZENO_OAUTH_LINEAR}" });
     expect(used[1]!.headers).toEqual({ Authorization: "Bearer ${OWN}" });
     expect(JSON.parse(claudeMcpConfig(used, env)).mcpServers.linear.headers.Authorization).toBe("Bearer tok");
   });

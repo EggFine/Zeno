@@ -217,7 +217,7 @@ describe("prReviewCmd", () => {
     expect(posts()).toHaveLength(1);
     expect(posts()[0]).toContain(`commit_id=${HEAD}`);
     expect(posts()[0]).toContain("event=APPROVE");
-    expect(posts()[0].find((a) => a.startsWith("body="))).toContain("\n\n🤖 [Noop](");
+    expect(posts()[0].find((a) => a.startsWith("body="))).toContain("\n\n🤖 [Zeno](");
     expect(calls.at(-1)).toEqual(["pr", "edit", "12", "-R", "o/r", "--add-label", "Approved", "--remove-label", "Request Changes"]);
     const ledger = readFileSync(ledgerPath("o/r", 12), "utf8");
     expect(ledger).toMatch(/^- check: would refuse · security: the form says S0, the tool says S1/m);
