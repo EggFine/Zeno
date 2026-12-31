@@ -1,10 +1,8 @@
-// The owner's images sent with a chat message (POST /api/uploads, then POST /api/messages {attachments}).
+// The owner's files sent with a chat message (POST /api/uploads, then POST /api/messages {attachments}).
 // Shared by the Worker and the local hub server (backend/src/server.ts) so both accept the same files.
 
-export const MAX_UPLOAD = 10 * 1024 * 1024;
+export const MAX_UPLOAD = 25 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
-// text/markdown: a long paste the app sends as a file instead of a wall of text in the message
-const UPLOAD_TYPES = /^(image\/(png|jpeg|gif|webp|heic|heif|avif|bmp)|text\/markdown)$/;
 
 /** The image's real type from its first bytes. Phone clients often send no type, "image/jpg" or
  * "application/octet-stream" for photos; trusting the bytes is both more lenient and safer. */
@@ -21,26 +19,33 @@ export function sniffImage(head: Uint8Array, declared = ""): string {
     if (/^(heic|heix|hevc|heim|heis|mif1|msf1)$/.test(brand)) return brand.startsWith("mif") || brand.startsWith("msf") ? "image/heif" : "image/heic";
     if (/^avi[fs]$/.test(brand)) return "image/avif";
   }
-  return declared === "image/jpg" ? "image/jpeg" : declared;
+  if (declared === "image/jpg") return "image/jpeg";
+  // it becomes a header when the file is read back: a type and nothing else
+  return /^[\w.+-]{1,60}\/[\w.+-]{1,100}(;\s*charset=[\w-]{1,30})?$/i.test(declared) ? declared : "application/octet-stream";
 }
 
-/** Why the owner's upload is refused (null: it is taken). SVG is refused: it can carry script. */
-export function uploadProblem(type: string, size: number): { error: string; status: number } | null {
-  if (!UPLOAD_TYPES.test(type)) return { error: "images (png, jpeg, gif, webp, heic, bmp) or Markdown only", status: 415 };
-  if (size > MAX_UPLOAD) return { error: "file too large (10 MB max)", status: 413 };
+/** Why the owner's upload is refused (null: it is taken). Any type is: what a browser could run is only ever served as a
+ *  download (mediaHeaders). */
+export function uploadProblem(size: number): { error: string; status: number } | null {
+  if (size > MAX_UPLOAD) return { error: "file too large (25 MB max)", status: 413 };
   if (!size) return { error: "empty file", status: 400 };
   return null;
 }
 
+/** A file's name as part of a path and a URL: letters of any language stay ("报价单.pdf"), all else becomes "_". Its end is
+ *  kept, with the extension; 60 characters are at most 180 bytes, under the 255 a file system takes with the id before it. */
+export const safeName = (name: string) => [...name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}_.\-]/gu, "_").replace(/\.{2,}/g, ".")].slice(-60).join("");
+/** One of the hub's own files: "/media/<id>". */
+export const isMediaPath = (v: unknown): v is string => typeof v === "string" && /^\/media\/[\p{L}\p{N}_][\p{L}\p{M}\p{N}_.\-]*$/u.test(v) && !v.includes("..");
+
 /** A stored upload's id: unique, and safe as a file name and a URL segment. */
-export const uploadId = (name: string) =>
-  `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${(name || "image").replace(/[^\w.\-]/g, "_").slice(-80)}`;
+export const uploadId = (name: string) => `${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${safeName(name) || "file"}`;
 
 /** A message's attachments: up to 10 paths of the hub's own media ("/media/<id>"); null when malformed. */
 export function ownerAttachments(v: unknown): string[] | null {
   if (v === undefined || v === null) return [];
   if (!Array.isArray(v) || v.length > MAX_ATTACHMENTS) return null;
-  return v.every((x) => typeof x === "string" && /^\/media\/[\w][\w.\-]*$/.test(x) && !x.includes("..")) ? (v as string[]) : null;
+  return v.every(isMediaPath) ? (v as string[]) : null;
 }
 
 /** Media is served from the app's own origin: anything a browser could run as a page (HTML, SVG, XML, JS…) is sent as a
@@ -48,9 +53,11 @@ export function ownerAttachments(v: unknown): string[] | null {
 export function mediaHeaders(type: string, name: string): Record<string, string> {
   const t = String(type || "application/octet-stream").toLowerCase();
   const inline = /^(image\/(png|jpe?g|gif|webp|avif|heic|heif|bmp)|video\/[\w.+-]+|audio\/[\w.+-]+|application\/pdf|text\/plain)(;|$)/.test(t);
+  const own = name.replace(/^\d{13}-(?:[0-9a-f]{8}-)?/, "") || name, ascii = own.replace(/[^\w.\-]/g, "_");
   return {
     "content-type": inline ? t : "application/octet-stream",
-    "content-disposition": `${inline ? "inline" : "attachment"}; filename="${name.replace(/[^\w.\-]/g, "_")}"`,
+    // the name it was sent with, not the id before it
+    "content-disposition": `${inline ? "inline" : "attachment"}; filename="${ascii}"${ascii === own || !/[^\x20-\x7e]/.test(own) ? "" : `; filename*=UTF-8''${encodeURIComponent(own)}`}`,
     "x-content-type-options": "nosniff",
     "content-security-policy": "sandbox; default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'",
     "cache-control": "private, max-age=31536000",

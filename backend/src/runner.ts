@@ -290,6 +290,10 @@ export function workspaceNote(meta: Record<string, string | undefined>, root = R
 
 /** Running agent processes by task id (so the owner can cancel one). */
 export const agentProcs = new Map<string, { kill: (sig?: number | NodeJS.Signals) => void }>();
+/** Runs of this machine stopped on purpose; what comes next stands in the task file's `stop` (TaskStop). */
+export const stopped = new Set<string>();
+export type TaskStop = "steer" | "pause" | "move" | "cancel" | "finish";
+export function stopRun(id: string) { stopped.add(id); agentProcs.get(id)?.kill("SIGTERM"); }
 
 /** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
 /** A TodoWrite call's list as the run's plan; null when it carries none. Long items are cut so the heartbeat stays small. */
@@ -370,7 +374,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // a measurement holds this host (backend/src/bench.ts): a new agent would run unpaused through it, so start after it
   while (leaseHeld()) await Bun.sleep(2000);
   const input = promptStdin(prompt);
-  const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${logFile.split("/").pop()!.replace(/\.log$/, "")}-${Date.now()}`), {
+  const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${basename(logFile, ".log")}-${Date.now()}`), {
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
     // ZENO_MODEL: the run's model, for signatures the agent's commands add (`zeno slack reply`)
@@ -378,7 +382,8 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   });
   input.done();
   if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
-  const tid = logFile.split("/").pop()!.match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
+  // basename, not split("/"): on Windows no run was ever found by its task, so Cancel stopped none and no activity showed
+  const tid = basename(logFile).match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
   if (tid) { agentProcs.set(tid, proc); try { registerAgent(tid, proc.pid); } catch {} }
   void proc.exited.then(() => {
     if (tid && agentProcs.get(tid) === proc) agentProcs.delete(tid);
@@ -533,7 +538,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // effects. The second spawn re-resolves DNS and walks the CLI's own connect retries again.
   const nothingRan = !act.steps && !assistantText.trim();
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
-  if (retryEmpty && nothingRan && (unreachable || (!out.trim() && !code))) {
+  if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
     const again = await runAgent(cli, prompt, cwd, cfg, logFile, gateOverride, extraEnv, false);
     const why = unreachable ? "an unreachable API" : "an empty response";

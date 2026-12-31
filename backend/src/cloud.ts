@@ -7,6 +7,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Jwk, newVapidKeys } from "../cloud/src/push";
+import { isMediaPath } from "../cloud/src/uploads";
+import { askOf } from "../cloud/src/models";
 import { ipAllowed, normalizeAllowList, parseAllowList } from "../cloud/src/ipallow";
 import { type Cfg, CODE, L, P, _commitPush, _pull, hostName, journal, loadConfig, locked, HOME_DIR } from "./core";
 import { updateChannel } from "./channels";
@@ -30,7 +32,7 @@ async function call(cfg: Cfg, path: string, init: RequestInit = {}, timeoutMs = 
 
 /** One of the Worker's media files ("/media/<id>": the owner's uploaded images), as bytes. */
 export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | null> {
-  if (!/^\/media\/[\w.\-]+$/.test(path)) return null;
+  if (!isMediaPath(path)) return null;
   const r = await fetch(base(cfg) + path, { headers: { Authorization: `Bearer ${cfg.server?.token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
   return r?.ok ? new Uint8Array(await r.arrayBuffer()) : null;
 }
@@ -148,7 +150,7 @@ export function startCloudBridge(cfg: Cfg) {
       after = it.seq; saveCursor(); // before handling, so a restart mid-message doesn't replay it
       if (!fresh) return;
       appendEvent(e, { mirror: false }); // keep the local record (learning reads it); the cloud already has it
-      await handleOwnerMessage(e.text, e.ref, false, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel });
+      await handleOwnerMessage(e.text, e.ref, false, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true });
     } else if (it.type === "op" && it.op) {
       await applyOp(it.op);
     } else if (it.type === "cancel" && typeof it.id === "string") {

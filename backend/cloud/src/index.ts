@@ -5,7 +5,7 @@
 // Client API (same shape as the local hub server):
 //   GET /api/feed?since=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
 //   GET /api/status  · GET|PUT /api/settings  · POST /api/media (multipart) · GET /media/<id>
-//   POST /api/uploads (multipart `file`; the owner's images for a message: image/*, ≤ 10 MB) → {url: "/media/<id>"}
+//   POST /api/uploads (multipart `file`; the owner's files for a message: any type, ≤ 25 MB) → {url: "/media/<id>"}
 // Fleet API (primary host):
 //   POST /api/events (event)  · PUT /api/host/state {status, settings}  · GET /api/host/inbox?after=<seq>
 //   POST /api/host/revoke-sessions (HUB_TOKEN only)
@@ -19,10 +19,11 @@
 import { DurableObject } from "cloudflare:workers";
 import { b64dec, b64enc, handleFiles, handleReadFiles, initFilesSchema } from "./files";
 import { FREE, LEAN, SHED, TARGET, latestOnly } from "./budget";
-import { CHANNEL_SLUG, channelDigest, channelsView, taskHistory, taskInfo } from "./tools";
+import { type Ask, askOf } from "./models";
+import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
 import { CODE_RE, newCode, normCode } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
-import { mediaResponse, ownerAttachments, sniffImage, uploadId, uploadProblem } from "./uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
 import { loginCodeMail, mimeBody } from "./codemail";
 import { EmailMessage } from "cloudflare:email";
@@ -461,12 +462,12 @@ export class Hub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets("host")) try { ws.send('{"type":"inbox"}'); } catch {}
   }
 
-  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string): Ev {
+  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}): Ev {
     if (clientId) {
       const previous = this.sql.exec("SELECT json FROM events WHERE json_extract(json, '$.client_id') = ? LIMIT 1", clientId).toArray()[0];
       if (previous) return JSON.parse(previous.json as string) as Ev;
     }
-    const ev = this.append({ from: "owner", kind: "owner", text, ref, ...(clientId ? { client_id: clientId } : {}), ...(attachments?.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}) });
+    const ev = this.append({ from: "owner", kind: "owner", text, ref, ...(clientId ? { client_id: clientId } : {}), ...(attachments?.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}), ...how });
     this.toInbox({ type: "message", event: ev });
     if (!this.hostOnline()) this.append({ from: "hub", kind: "system", text: L("Got it. The team's machines are all offline right now, this will be handled as soon as one is back.", "收到。团队的电脑暂时都不在线，上线后会马上处理。"), ref: ev.id, ...(channel ? { channel } : {}) });
     return ev;
@@ -894,7 +895,7 @@ export class Hub extends DurableObject<Env> {
     }
 
     if (p === "/api/messages" && m === "POST") {
-      const { text = "", reply_to, attachments, thread, client_id, channel } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
+      const { text = "", reply_to, attachments, thread, client_id, channel, ask, now } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown; ask?: unknown; now?: unknown };
       const room = typeof channel === "string" && channel ? channelsView(this.mcp.store()).channels.find((c) => c.slug === channel)?.slug : undefined;
       if (channel !== undefined && channel !== "" && !room) return json({ error: "channel not found" }, 400);
       if (client_id !== undefined && (typeof client_id !== "string" || !/^[\w:-]{1,100}$/.test(client_id)))
@@ -904,16 +905,16 @@ export class Hub extends DurableObject<Env> {
       if (files.some((f) => !this.sql.exec("SELECT 1 FROM media WHERE id = ? LIMIT 1", f.slice(7)).toArray().length))
         return json({ error: "attachment not found" }, 400);
       if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
-      return json(this.ownerMessage(text, reply_to, files, thread === true && /^T-/.test(reply_to ?? ""), client_id as string | undefined, room));
+      return json(this.ownerMessage(text, reply_to, files, thread === true && /^T-/.test(reply_to ?? ""), client_id as string | undefined, room, { ...(askOf(ask) ? { ask: askOf(ask) } : {}), ...(now === true ? { now: true } : {}) }));
     }
 
-    // The owner's images for a message (paste / drop / pick in the app): images only, ≤ 10 MB, kept with the media.
+    // The owner's files for a message (paste / drop / pick in the app): any type, ≤ 25 MB, kept with the media.
     if (p === "/api/uploads" && m === "POST") {
       const f = (await req.formData().catch(() => null))?.get("file") as File | null;
       if (!f || typeof f === "string") return json({ error: "file required" }, 400);
       const bytes = new Uint8Array(await f.arrayBuffer());
       const type = sniffImage(bytes.subarray(0, 16), f.type);
-      const bad = uploadProblem(type, f.size);
+      const bad = uploadProblem(f.size);
       if (bad) return json({ error: bad.error }, bad.status);
       const id = uploadId(f.name);
       for (let i = 0, n = 0; i < bytes.length; i += CHUNK, n++)
@@ -1090,6 +1091,13 @@ export class Hub extends DurableObject<Env> {
       this.toInbox({ type: "cancel", id, done: done === true });
       return json({ ok: true });
     }
+    if (p === "/api/tasks/act" && m === "POST") { // owner: pause, resume, retry, reassign, reprioritise; the primary host acts on it
+      if (who === "machine") return json({ error: "forbidden" }, 403);
+      const { tool, ...args } = (await req.json().catch(() => ({}))) as { tool?: unknown };
+      if (typeof tool !== "string" || !TASK_ACTS.includes(tool)) return json({ error: "unknown action" }, 400);
+      const r = await runTool(this.mcp.store(), tool, args);
+      return r.ok ? json({ ok: true }) : json({ error: r.error }, 400);
+    }
     if (p === "/api/channels" && m === "GET") return json(channelsView(this.mcp.store()));
     if (p === "/api/channels/feed" && m === "GET") { // the channel's digest, however far back the app's feed doesn't reach
       const c = channelsView(this.mcp.store()).channels.find((c) => c.slug === url.searchParams.get("slug"));
@@ -1160,7 +1168,7 @@ export class Hub extends DurableObject<Env> {
       const f = (await req.formData()).get("file") as File | null;
       if (!f) return json({ error: "file required" }, 400);
       if (f.size > MAX_MEDIA) return json({ error: "file too large" }, 413);
-      const id = `${Date.now()}-${f.name.replace(/[^\w.\-]/g, "_")}`;
+      const id = `${Date.now()}-${safeName(f.name) || "file"}`;
       const buf = new Uint8Array(await f.arrayBuffer());
       for (let i = 0, n = 0; i < buf.length; i += CHUNK, n++)
         this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n, f.type || "application/octet-stream", buf.slice(i, i + CHUNK));

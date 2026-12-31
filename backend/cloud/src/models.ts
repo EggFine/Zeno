@@ -22,3 +22,19 @@ export function runWithPatch(cli: string, v: unknown): RunWith {
   const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
   return { ...(x.model === "" || validModel(x.model) ? { model: x.model as string } : {}), ...(x.effort === "" || validEffort(cli, x.effort) ? { effort: x.effort as string } : {}) };
 }
+
+/** What the owner picks for one message or task: who does it, with which model and how hard it thinks, where. */
+export type Ask = { agent?: string; model?: string; effort?: string; repo?: string; host?: string };
+/** The valid parts of an `Ask` from outside; undefined when nothing is chosen. */
+export function askOf(v: unknown): Ask | undefined {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>, s = (k: string) => (typeof x[k] === "string" ? (x[k] as string).trim() : "");
+  const out: Ask = {};
+  if (/^[\w-]{1,40}$/.test(s("agent"))) out.agent = s("agent");
+  if (validModel(s("model"))) out.model = s("model");
+  if (Object.values(EFFORTS).flat().includes(s("effort"))) out.effort = s("effort");
+  if (/^[\w.-]{1,60}\/[\w.-]{1,100}$/.test(s("repo"))) out.repo = s("repo");
+  if (/^[\w.-]{1,64}$/.test(s("host"))) out.host = s("host");
+  return Object.keys(out).length ? out : undefined;
+}
+/** A chosen model decides the CLI too: "opus" for a member that starts with Codex would otherwise never be used. */
+export const cliOf = (model?: string) => (model ? (claudeModel(model) ? "claude" : "codex") : undefined);

@@ -158,7 +158,7 @@ export function newestParkedCopies(): Map<string, { id: string; at: string }> {
   const out = new Map<string, { id: string; at: string }>();
   for (const p of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
     const m = readDoc(p).meta;
-    const key = parkedKey(m);
+    const key = m.paused ? "" : parkedKey(m);
     if (!key) continue;
     const at = parkedAt(m);
     if ((out.get(key)?.at ?? "") < at) out.set(key, { id: m.id, at });

@@ -5,19 +5,22 @@
 // (git-synced data repo, running agents); the cloud store forwards it to the primary daemon over the existing
 // owner→fleet inbox — so a write has exactly one implementation, on the machine that owns the data.
 // Never exposed here: merge, release, settings, machine credentials (policies/autonomy.md hard gates).
-import { CLAUDE_MODELS, EFFORTS, validModel } from "./models";
+import { askOf, CLAUDE_MODELS, EFFORTS, validModel } from "./models";
 
 export type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 export type FileRow = { path: string; text: string; updated: string };
 
+export const TASK_CONTROLS = ["pause", "resume", "retry"] as const;
+export type TaskControl = (typeof TASK_CONTROLS)[number];
 /** A write. `tool` is the tool name; the rest are its validated arguments. */
 export type WriteOp =
   | { tool: "send_message"; text: string; reply_to?: string }
   | { tool: "create_task"; title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; new_work?: boolean; model?: string; effort?: string }
-  | { tool: "amend_task"; id: string; text: string }
+  | { tool: "amend_task"; id: string; text: string; now?: boolean }
+  | { tool: "control_task"; id: string; action: TaskControl }
   | { tool: "cancel_task"; id: string }
   | { tool: "set_priority"; id: string; priority: Priority }
-  | { tool: "reassign_task"; id: string; agent?: string; host?: string }
+  | { tool: "reassign_task"; id: string; agent?: string; host?: string; model?: string; effort?: string }
   | { tool: "remember"; text: string; file: string }
   | { tool: "edit_memory"; file: string; match: string; text: string }
   | { tool: "answer_decision"; id: string; answer: string };
@@ -114,9 +117,9 @@ export function parseTaskBody(title: string | undefined, body: string) {
 const HISTORY_STATES = [...TASK_STATES, "rejected"] as const;
 const historyRow = (f: FileRow, folder: string) => {
   const { meta: m } = parseDoc(f.text);
-  const state = folder === "waiting" && m.wake_at ? "parked" : folder === "inbox" && m.parked && m.requires ? "nohost" : folder === "rejected" ? "cancelled" : folder;
+  const state = folder === "waiting" && m.paused ? "paused" : folder === "waiting" && m.wake_at ? "parked" : folder === "inbox" && m.parked && m.requires ? "nohost" : folder === "rejected" ? "cancelled" : folder;
   return { id: m.id || f.path.split("/").pop()!.replace(/\.md$/, ""), title: m.title ?? "", agent: m.agent, host: m.claimed_by, state, needs: state === "nohost" ? m.requires : undefined,
-    started: m.started, created: m.created, finished: m.finished ?? m.cancelled, updated: m.finished ?? m.cancelled ?? m.started ?? m.created ?? f.updated, attempt: m.attempt, cli: m.cli_used, model: m.model, summary: lastRunSummary(f.text) };
+    started: m.started, created: m.created, finished: m.finished ?? m.cancelled, updated: m.finished ?? m.cancelled ?? m.started ?? m.created ?? f.updated, attempt: m.attempt, cli: m.cli_used, model: m.model, effort: m.effort || undefined, priority: m.priority, summary: lastRunSummary(f.text) };
 };
 
 /** The task's latest run summary, one line: what the history row reads under the title. */
@@ -129,7 +132,7 @@ function lastRunSummary(text: string): string | undefined {
 /** Every task the fleet has, newest first, a page at a time. */
 /** The history's status filter: each choice and the task states it covers. */
 export const HISTORY_FILTERS: Record<string, string[]> = {
-  active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked"], blocked: ["blocked"], done: ["done"], failed: ["failed", "cancelled"],
+  active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked", "paused"], blocked: ["blocked"], done: ["done"], failed: ["failed", "cancelled"],
 };
 
 export function taskHistory(st: ToolStore, opts: { query?: string; offset?: number; limit?: number; state?: string; sort?: string } = {}) {
@@ -236,7 +239,7 @@ export function statusView(st: ToolStore) {
   return { hub: s.hub, tasks: s.tasks, decisions: s.decisions,
     hosts: (s.hosts ?? []).map((h: any) => ({ host: h.host, online: h.online, state: h.state, caps: h.caps, running: h.running ?? h.tasks })),
     active: (s.active ?? []).map((t: any) => ({ id: t.id, title: t.title, agent: t.agent, host: t.host, started: t.started, activity: t.activity })),
-    open: (s.recent ?? []).filter((t: any) => ["inbox", "nohost", "waiting", "parked", "blocked"].includes(t.state)).map((t: any) => ({ id: t.id, title: t.title, state: t.state, agent: t.agent })) };
+    open: (s.recent ?? []).filter((t: any) => ["inbox", "nohost", "waiting", "parked", "paused", "blocked"].includes(t.state)).map((t: any) => ({ id: t.id, title: t.title, state: t.state, agent: t.agent })) };
 }
 export function feedView(st: ToolStore, cursor: number | undefined, limit: number) {
   const n = Math.max(1, Math.min(limit || 50, 300));
@@ -312,18 +315,23 @@ export const TOOLS: Tool[] = [
       new_work: { type: "boolean", description: "Set only when an open task about the same project/PR exists and this is clearly separate work, not a step of it" } }, ["title"]),
     description: "Hand a piece of work to the fleet. An agent picks it up, does it and reports back in the feed. Use for anything that takes more than a quick answer (code, reviews, releases, research)." },
   { name: "amend_task", title: "Add to a task", annotations: RW, write: true,
-    inputSchema: obj({ id: str("A task, open or finished, e.g. T-0184"), text: str("What to add or change, in the owner's words") }, ["id", "text"]),
-    description: "Add the owner's follow-up to a task: an extra requirement, a correction, more context. A running task gets it only when its current run ends (it then reruns with it), so it cannot make a run report sooner; a waiting task is woken; a finished task reopens under the same id; a task waiting on a decision card takes it as the answer." },
+    inputSchema: obj({ id: str("A task, open or finished, e.g. T-0184"), text: str("What to add or change, in the owner's words"),
+      now: { type: "boolean", description: "For a running task: stop its current step and go on at once with the owner's words. Set it when they correct the direction, say something is wrong, or want it taken in right away; leave it out for an extra that can wait until the run ends" } }, ["id", "text"]),
+    description: "Add the owner's follow-up to a task: an extra requirement, a correction, more context. A running task gets it when its current run ends (it then reruns with it), or at once with `now`; a waiting task is woken; a finished task reopens under the same id; a task waiting on a decision card takes it as the answer." },
   { name: "cancel_task", title: "Cancel a task", annotations: DESTRUCTIVE, write: true,
     inputSchema: obj({ id: str("Task id, e.g. T-0184") }, ["id"]),
     description: "Cancel a task (queued, waiting, blocked or running; its sub-tasks too). Only when the owner clearly asks to stop or drop it." },
+  { name: "control_task", title: "Pause, resume or retry a task", annotations: RW, write: true,
+    inputSchema: obj({ id: str("Task id, e.g. T-0184"), action: str("pause: stop working on it and keep what is done; resume: go on with a paused task; retry: run a failed, cancelled or finished task again", { enum: [...TASK_CONTROLS] }) }, ["id", "action"]),
+    description: "Pause a task (running, queued or waiting), resume a paused one, or run an ended one again, when the owner asks for it." },
   { name: "set_priority", title: "Reprioritise a task", annotations: RW_IDEM, write: true,
     inputSchema: obj({ id: str("Task id"), priority: str("New priority", { enum: [...PRIORITIES] }) }, ["id", "priority"]),
     description: "Change an open task's priority (urgent, high, normal, low); the scheduler picks higher priority first." },
   { name: "reassign_task", title: "Reassign a task", annotations: RW_IDEM, write: true,
-    inputSchema: obj({ id: str("A queued, waiting or blocked task"), agent: str("Agent name from list_agents; leave out to keep the agent"),
-      host: str("Machine the task must run on, when the owner names one (from get_status); \"any\" lets every machine take it again") }, ["id"]),
-    description: "Give a task that has not started yet (or is parked) to a different agent, or to a machine the owner names. A machine only mentioned in the task's text does not move it: pass host." },
+    inputSchema: obj({ id: str("An open task"), agent: str("Agent name from list_agents; leave out to keep the agent"),
+      host: str("Machine the task must run on, when the owner names one (from get_status); \"any\" lets every machine take it again"),
+      model: str(`Only when the owner names the model for this task: ${CLAUDE_MODELS.join(", ")}, or a full model id`), effort: str("Only when the owner says how hard to think about it", { enum: [...new Set(Object.values(EFFORTS).flat())] }) }, ["id"]),
+    description: "Give an open task to a different agent, to a machine the owner names, or to another model or thinking level. A running one is stopped and goes on there with what it has done. A machine only mentioned in the task's text does not move it: pass host." },
   { name: "remember", title: "Remember", annotations: RW, write: true,
     inputSchema: obj({ text: str("The rule or fact, one or two sentences, phrased so it is useful later (who/what it applies to, and why)"),
       file: str("memory/owner.md (who the owner is), memory/principles.md (how to work), memory/taste.md (UI/code taste), memory/projects.md, or agents/<name>/memory.md for one agent's know-how") }, ["text", "file"]),
@@ -339,6 +347,8 @@ export const TOOLS: Tool[] = [
 ];
 
 export const toolsFor = (where: "mcp" | "brain") => TOOLS.filter((t) => !t.only || t.only === where);
+/** The acts the app's own buttons send (POST /api/tasks/act). */
+export const TASK_ACTS = ["control_task", "reassign_task", "set_priority"];
 export const isWrite = (name: string) => !!TOOLS.find((t) => t.name === name)?.write;
 
 // ---------------------------------------------------------------- run
@@ -363,7 +373,14 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
       const id = s(a.id);
       if (!TASK_ID.test(id) || !s(a.text)) return "id (T-…) and text required";
       if (!open(id, ["inbox", "active", "waiting", "blocked", "done", "failed"])) return `${id} cannot be continued (unknown or cancelled); create a task instead`;
-      return { tool: name, id, text: s(a.text).slice(0, 20_000) };
+      return { tool: name, id, text: s(a.text).slice(0, 20_000), ...(a.now === true ? { now: true } : {}) };
+    }
+    case "control_task": {
+      const id = s(a.id), action = s(a.action) as TaskControl;
+      if (!TASK_ID.test(id) || !TASK_CONTROLS.includes(action)) return `id and action (${TASK_CONTROLS.join("|")}) required`;
+      const from = action === "retry" ? ["failed", "rejected", "done", "blocked"] : action === "pause" ? ["inbox", "active", "waiting"] : ["waiting"];
+      if (!open(id, from)) return action === "retry" ? `${id} has not ended` : action === "pause" ? `${id} is not running, queued or waiting` : `${id} is not paused`;
+      return { tool: name, id, action };
     }
     case "cancel_task": {
       const id = s(a.id);
@@ -378,13 +395,13 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
       return { tool: name, id, priority };
     }
     case "reassign_task": {
-      const id = s(a.id), agent = s(a.agent), host = s(a.host);
-      if (!TASK_ID.test(id) || !(agent || host)) return "id and agent or host required";
+      const id = s(a.id), { agent = "", host = "", model, effort } = askOf(a) ?? {};
+      if (!TASK_ID.test(id) || !(agent || host || model || effort)) return "id and one of agent, host, model, effort required";
       if (agent && !st.read(`agents/${agent}/profile.md`)) return `unknown agent ${agent} (see list_agents)`;
       const hosts: string[] = host && host !== "any" ? (st.status().hosts ?? []).map((h: any) => h.host) : [];
       if (host && host !== "any" && !hosts.includes(host)) return `unknown machine ${host} (${hosts.join(", ")})`;
-      if (!open(id, ["inbox", "waiting", "blocked"])) return `${id} is not queued, waiting or blocked (a running task keeps its agent; amend it instead)`;
-      return { tool: name, id, ...(agent ? { agent } : {}), ...(host ? { host } : {}) };
+      if (!open(id)) return `${id} is not open`;
+      return { tool: name, id, ...(agent ? { agent } : {}), ...(host ? { host } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) };
     }
     case "remember": {
       const text = s(a.text), file = s(a.file);

@@ -23,6 +23,8 @@ export type HubEvent = {
   withdrawn?: string;
   /** Said by the chat assistant to the owner: a message like any other, not one of the hub's own grey lines. */
   assistant?: boolean;
+  /** The owner's message: who they chose to do it, and how. */
+  ask?: Ask;
   /** The task the assistant just made from the owner's message: drawn as a card that opens it. */
   task?: { id: string; title: string; agent: string };
 };
@@ -70,7 +72,7 @@ export type TaskInfo = {
   id: string; title: string; agent: string; host?: string; state?: string;
   /** state "nohost": what the task needs that no online machine has ("os:windows"). */
   needs?: string;
-  started?: string; created?: string; finished?: string; updated?: string; attempt?: string; decision?: string; cli?: string; model?: string; effort?: string;
+  started?: string; created?: string; finished?: string; updated?: string; attempt?: string; decision?: string; cli?: string; model?: string; effort?: string; priority?: string;
   request?: string;
   /** history rows: the latest run's summary, one line. */
   summary?: string;
@@ -80,19 +82,20 @@ export type TaskInfo = {
   steps?: { day?: string; time?: string; host?: string; kind?: string; text: string }[];
 };
 
-const ATTACHED = /\n*Attached images from the owner \(absolute paths[^\n]*\n((?:- [^\n]*(?:\n|$))+)/;
+const ATTACHED = /\n*Attached (?:images|files) from the owner \(absolute paths[^\n]*\n((?:- [^\n]*(?:\n|$))+)/;
 
 /**
- * A task request made from a chat message lists the owner's images as host paths for the agent (server `withAttachments`).
- * The app cannot open those: it drops the list from the text and shows the images from the server's media instead, which
- * keeps the same file names.
+ * A task request made from a chat message lists the owner's files as host paths for the agent (server `withAttachments`).
+ * The app cannot open those: it drops the list, and the first lines of a file quoted after it, from the text and shows the
+ * files from the server's media instead, which keeps the same file names.
  */
 export function requestAttachments(request: string): { text: string; attachments: string[] } {
+  request = request.replace(/\n*--- start of [\s\S]*?(?:--- the rest is in the file ---|$)/g, "");
   const m = request.match(ATTACHED);
   if (!m) return { text: request, attachments: [] };
   const attachments = m[1].split("\n").map((l) => l.replace(/^- /, "").trim())
-    .filter((l) => l.startsWith("/") && !l.startsWith("("))
-    .map((l) => `/media/${l.slice(l.lastIndexOf("/") + 1)}`);
+    .filter((l) => /^(?:\/|[A-Za-z]:[\\/])/.test(l)) // the primary may run on Windows
+    .map((l) => `/media/${l.replace(/^.*[\\/]/, "")}`);
   return { text: request.replace(m[0], m.index! + m[0].length < request.length ? "\n\n" : "").trim(), attachments };
 }
 
@@ -182,6 +185,8 @@ export const isHub = (from: string) => /^hub/.test(from);
 export const isHubLine = (e: Pick<HubEvent, "from" | "kind" | "assistant">) => isHub(e.from) && e.kind === "system" && !e.assistant;
 export const displayName = (from: string) => from.replace(/@.*/, "");
 export const initials = (from: string) => (from || "?").replace(/@.*/, "").slice(0, 2).toUpperCase();
+/** "2.4 MB" */
+export const fileSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 export const isVideo = (url: string) => /\.(mp4|webm|mov)(\?|$)/i.test(url);
 /** A sound file: played inline in its message by an audio card, never handed to the image decoder or the browser. */
 export const isAudio = (url: string) => /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac)(\?|$)/i.test(url);
@@ -307,14 +312,14 @@ export const wsUrl = (base: string, token: string) =>
 export const mediaUrl = (base: string, token: string, path: string) =>
   /^(blob|data):/i.test(path)
     ? path // a local preview of an image not sent yet
-    : `${/^https?:/i.test(path) ? path : base + path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+    : `${/^https?:/i.test(path) ? path : base + encodeURI(path)}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 
-// ---------------------------------------------------------------- attachments (images the owner sends with a message)
+// ---------------------------------------------------------------- attachments (files the owner sends with a message)
 
-/** An image waiting in the composer (or in a held message): its bytes and a local URL that shows it. */
+/** A file waiting in the composer (or in a held message): its bytes and a local URL that shows it (with "#name" unless it is an image). */
 export type Attachment = { id: string; name: string; type: string; size: number; file: Blob; preview: string };
 
-export const ATTACH_MAX_BYTES = 10 * 1024 * 1024;
+export const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACH_MAX_COUNT = 10;
 const IMAGE_EXT: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif", bmp: "image/bmp",
@@ -352,10 +357,10 @@ export function insertText(value: string, text: string, sel: { start: number; en
 }
 
 /** Why a file cannot be attached ("" when it can). */
-export function attachProblem(type: string | null, size: number, count: number): string {
-  if (!type) return L("Only images can be sent", "只能发送图片");
-  if (size > ATTACH_MAX_BYTES) return L("Images must be 10 MB or less", "图片不能超过 10 MB");
-  if (count >= ATTACH_MAX_COUNT) return L(`Up to ${ATTACH_MAX_COUNT} images at a time`, `一次最多发送 ${ATTACH_MAX_COUNT} 张图片`);
+export function attachProblem(name: string, size: number, count: number): string {
+  if (!size) return L(`${name} is empty`, `${name} 是空文件`);
+  if (size > ATTACH_MAX_BYTES) return L(`${name} is over 25 MB`, `${name} 超过 25 MB，发不了`);
+  if (count >= ATTACH_MAX_COUNT) return L(`Up to ${ATTACH_MAX_COUNT} files at a time`, `一次最多发送 ${ATTACH_MAX_COUNT} 个文件`);
   return "";
 }
 
@@ -392,6 +397,8 @@ export type SettingsView = {
   options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string } };
 };
 
+/** What the owner picks for one message or task: who does it, with which model and how hard it thinks, for which repository and where. */
+export type Ask = { agent?: string; model?: string; effort?: string; repo?: string; host?: string };
 /** A model and how hard it thinks; "" or absent is the default. */
 export type RunWith = { model?: string; effort?: string };
 /** Whose choice it is: a member's id, everyone without a choice of their own, or the chat assistant. */
@@ -680,7 +687,7 @@ export function needsLabel(needs = ""): string {
 }
 
 /** Not finished and not running now: queued, waiting on sub-tasks or something slow, or waiting for a machine that can run it. */
-export const isQueued = (state?: string) => state === "inbox" || state === "waiting" || state === "parked" || state === "nohost";
+export const isQueued = (state?: string) => state === "inbox" || state === "waiting" || state === "parked" || state === "paused" || state === "nohost";
 
 /** A machine's line under 版本 while (and after) an update runs; `busy` while it is still on the way. */
 export type UpdateLine = { text: string; tone: "muted" | "ok" | "bad" | "busy"; busy: boolean };

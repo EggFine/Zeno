@@ -5,7 +5,7 @@
 //   GET  /api/feed?since=<iso>            → { events: Event[] }        chat timeline (newest last)
 //   GET  /api/stream                      → WebSocket, pushes Event JSON as it happens
 //   POST /api/messages {text, reply_to?, attachments?}  → owner message: answers D-/P-/L- ids, otherwise becomes a task for `lead`
-//   POST /api/uploads (multipart file)    → { url }   (the owner's images for a message: image/*, ≤ 10 MB)
+//   POST /api/uploads (multipart file)    → { url }   (the owner's files for a message: any type, ≤ 25 MB)
 //   GET  /api/status                      → queue, decisions, hosts, accounts
 //   POST /api/slack/check                → Settings → Slack → Check: tokens, scopes and channels, asked of Slack
 //   POST /api/fleet/update               → every machine updates to the latest code; the designated host redeploys the cloud
@@ -19,11 +19,11 @@ import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
 import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, DATA, JOURNAL_DAY, L, P, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
-import { CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
-import { mediaResponse, ownerAttachments, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
+import { type Ask, CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { readable, validPath } from "../cloud/src/files";
-import { channelDigest, channelsView, parseTaskBody, taskHistory, taskInfo } from "../cloud/src/tools";
+import { channelDigest, channelsView, parseTaskBody, TASK_ACTS, taskHistory, taskInfo } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
@@ -63,6 +63,8 @@ export type Event = {
   assistant?: true;
   /** The task the assistant just made from the owner's message: the app draws it as a card that opens the task. */
   task?: { id: string; title: string; agent: string };
+  /** The owner's message: who should do it and how (chosen beside the box), and, to a running task, whether it stops to hear it. */
+  ask?: Ask; now?: boolean;
 };
 
 export const MEDIA = join(DATA, "..", "media");
@@ -110,7 +112,7 @@ const enqueue = (r: Inbound) => { queue([...pendingInbound(), r]); answerCame?.(
 /** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through zeno's tools. `reply`: the task
  * whose message the owner replied to ("T-0125"), or whose page they wrote on; `answered`: the decision the owner answered
  * moments ago (the message may change that answer); `sentAt`: when the owner sent it (for latency). */
-type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string }) => Promise<void>;
+type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean }) => Promise<void>;
 let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
@@ -166,7 +168,7 @@ export function answerFromChat(id: string, answer: string, amend: boolean) {
 /** Store a local file as media; returns a server-relative URL. */
 export function storeMedia(path: string): string {
   mkdirSync(MEDIA, { recursive: true });
-  const name = `${Date.now()}-${basename(path).replace(/[^\w.\-]/g, "_")}`;
+  const name = `${Date.now()}-${safeName(basename(path)) || "file"}`;
   writeFileSync(join(MEDIA, name), readFileSync(path));
   return `/media/${name}`;
 }
@@ -231,11 +233,12 @@ export function taskView(path: string, state: string, log: string[]) {
       const text = raw.slice(lead.length).replace(new RegExp(`^${m.id}\\b[:：]?\\s*`), "").trim();
       return { day: x[1], time: x[2], host: x[3], kind, text };
     });
+  if (state === "waiting" && m.paused) state = "paused"; // by the owner: nothing else wakes it
   if (state === "waiting" && (m.wake_at || m.wait_kind)) state = "parked"; // waiting on something slow (CI, a release), not on sub-tasks
   // queued, but no online machine can run it (a task that needs Windows while none is up): it waits for one, not for a turn
   const needs = state === "inbox" && m.parked && m.requires ? String(m.requires) : undefined;
   if (needs) state = "nohost";
-  return { id: m.id, title: m.title, agent: m.agent, host: m.claimed_by, state, ...(m.effort ? { effort: m.effort } : {}), needs, waiting_on: m.waiting_on, wake_at: m.wake_at, started: m.started, created: m.created, cli: m.cli_used, model: m.model,
+  return { id: m.id, title: m.title, agent: m.agent, host: m.claimed_by, state, priority: m.priority, ...(m.effort ? { effort: m.effort } : {}), needs, waiting_on: m.waiting_on, wake_at: m.wake_at, started: m.started, created: m.created, cli: m.cli_used, model: m.model,
     finished: m.finished, updated: m.finished ?? m.started ?? m.created, attempt: m.attempt, decision: m.decision, request, runs, steps };
 }
 
@@ -284,7 +287,7 @@ export function status() {
     // every open task (queued, waiting on sub-tasks or something slow, blocked) and the newest finished ones; a task copied in two folders mid-sync shows once, as running
     recent: (() => {
       const rest = others.filter((t) => !active.some((a) => a.id === t.id));
-      const open = rest.filter((t) => ["inbox", "nohost", "waiting", "parked", "blocked"].includes(t.state));
+      const open = rest.filter((t) => ["inbox", "nohost", "waiting", "parked", "paused", "blocked"].includes(t.state));
       return [...open, ...rest.filter((t) => !open.includes(t)).slice(0, 12)].sort((a, b) => (b.updated ?? "").localeCompare(a.updated ?? ""));
     })(),
     decisions: list(P("decisions", "open")).map((p) => { const m = readDoc(p).meta; return { id: m.id, kind: m.kind ?? "decision", question: m.question, held: !!m.held, task: m.task }; }),
@@ -555,31 +558,49 @@ export async function saveAttachments(key: string, paths: string[], fetchOne: Fe
     const bytes = await fetchOne(p).catch(() => null);
     if (!bytes) { console.error(`attachment ${p}: download failed`); continue; }
     mkdirSync(dir, { recursive: true });
-    const f = join(dir, basename(p).replace(/[^\w.\-]/g, "_") || `image-${out.length + 1}`);
+    const f = join(dir, safeName(basename(p)) || `file-${out.length + 1}`);
     writeFileSync(f, bytes);
     out.push(f);
   }
   return out;
 }
 
-/** The owner's text with the saved images listed for the agent (a message of images only gets a placeholder text). */
+/** The owner's text with the saved files listed for the agent (a message of files only gets a placeholder text). */
 export function withAttachments(text: string, files: string[], missing = 0): string {
   if (!files.length && !missing) return text;
   const lines = files.map((f) => `- ${f}`);
-  if (missing) lines.push(`- (${missing} more image(s) could not be downloaded)`);
+  if (missing) lines.push(`- (${missing} more file(s) could not be downloaded)`);
   // pasted long text (.md/.txt) goes inline: the chat brain may have no file access on this host, and the text is the message
-  const pasted = files.filter((f) => /\.(md|txt)$/i.test(f)).map((f) => {
+  const long = (f: string) => /\.(md|txt)$/i.test(f);
+  const pasted = files.filter(long).map((f) => {
     let body = "";
     try { body = readFileSync(f, "utf8"); } catch { return ""; }
     if (body.length > PASTED_MAX) body = `${body.slice(0, PASTED_MAX)}\n…(truncated, full text in ${f})`;
     return `\n\n--- pasted text (${basename(f)}) ---\n${body.trim()}\n--- end of pasted text ---`;
   }).join("");
-  return `${text.trim() || (pasted ? "(the owner pasted a long text, below)" : "(see the attached images)")}${pasted}\n\nAttached images from the owner (absolute paths; open them to see; a .md is a long text the owner pasted, already included above):\n${lines.join("\n")}`;
+  // of any other text file (a table, a log, code) the first lines, enough to tell what it is
+  const starts = files.filter((f) => !long(f)).map((f) => {
+    const start = textStart(f);
+    return start ? `\n\n--- start of ${basename(f)} ---\n${start}\n--- the rest is in the file ---` : "";
+  }).join("");
+  return `${text.trim() || (pasted ? "(the owner pasted a long text, below)" : "(see the attached files)")}${pasted}\n\nAttached files from the owner (absolute paths; open them to see what is in them; a .md or .txt is a long text, already included above):\n${lines.join("\n")}${starts}`;
 }
 const PASTED_MAX = 60_000;
+/** The first 1,500 characters of a text file; "" for anything else (an image, a PDF, an archive). */
+function textStart(f: string): string {
+  try {
+    const head = readFileSync(f).subarray(0, 6000);
+    if (!head.length || head.includes(0)) return "";
+    // cut inside a character, the last one is dropped; any other broken byte means it is no text
+    const s = new TextDecoder("utf-8", { fatal: true }).decode(head, { stream: true });
+    return /[\x01-\x08\x0e-\x1f]/.test(s) ? "" : s.slice(0, 1500).trim();
+  } catch { return ""; }
+}
 
-/** A saved attachment as any machine's text names it: <home>/.zeno/attachments/<message>/<media id>. */
-const ATTACHMENT = /(?<![\w.\-\/~])(?:~|(?:\/[\w.\-]+)+)\/\.(?:zeno|agent-hub)\/attachments\/([\w\-][\w.\-]*)\/(\w(?:[\w.\-]*\w)?)(?![\w.\-]*\/)/g;
+/** A saved attachment as any machine's text names it: <home>/.zeno/attachments/<message>/<media id>, or with a drive and
+ *  "\" as Windows writes it (where a folder of the home may have spaces). The name ends at its extension, so words written
+ *  right after it ("…报价.pdf里的") are no part of it. */
+const ATTACHMENT = /(?<![\p{L}\p{N}_.\-\/\\~])(?:~|(?:\/[\p{L}\p{M}\p{N}_.\-]+)+|[A-Za-z]:(?:[\\/][^\\/:*?"<>|\n]+)+?)[\\/]\.(?:zeno|agent-hub)[\\/]attachments[\\/]([\w\-][\w.\-]*)[\\/]([\p{L}\p{N}_][\p{L}\p{M}\p{N}_.\-]*\.[A-Za-z0-9]+|\w(?:[\w\-]*\w)?)(?![\w.\-]*[\\/])/gu;
 
 /** A task's text for the agent on this machine. The owner's attachments are saved on the primary, so the ones missing here
  *  are downloaded, and their paths become this machine's. One that cannot be had is said in the text; it never stops the task.
@@ -602,7 +623,7 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 
 export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
-  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string } = {},
+  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean } = {},
 ) {
   if (att.paths?.length) {
     const files = await saveAttachments(att.key ?? crypto.randomUUID(), att.paths, att.fetch);
@@ -625,7 +646,7 @@ export async function handleOwnerMessage(
   } else if (ownerTask) {
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;
-    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}) });
+    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}) });
   }
 }
 
@@ -701,7 +722,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (!auth(req)) return json({ error: "unauthorized" }, 401);
       if (url.pathname === "/api/stream" && srv.upgrade(req, { data: { status: url.searchParams.get("v") === "2" } })) return undefined as unknown as Response;
       if (url.pathname.startsWith("/media/")) {
-        const f = join(MEDIA, basename(url.pathname));
+        const f = join(MEDIA, basename(decodeURIComponent(url.pathname)));
         if (!existsSync(f)) return json({ error: "not found" }, 404);
         const file = Bun.file(f);
         return mediaResponse(req, file, file.type, basename(f));
@@ -776,6 +797,13 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         if (!id || !/^T-[\w]*\d{4}$/.test(id)) return json({ error: "id required" }, 400);
         return json({ ok: true, result: await cancelTask(id, done === true) });
       }
+      if (url.pathname === "/api/tasks/act" && req.method === "POST") { // pause, resume, retry, reassign, reprioritise
+        const { tool, ...args } = (await req.json().catch(() => ({}))) as { tool?: unknown };
+        if (typeof tool !== "string" || !TASK_ACTS.includes(tool)) return json({ error: "unknown action" }, 400);
+        const r = (await applyOp({ tool, ...args })) as { ok?: boolean; error?: string; data?: { ok?: boolean; error?: string } } | null;
+        const error = !r ? "not available" : r.ok === false ? r.error : r.data?.ok === false ? r.data.error : "";
+        return error ? json({ error }, 400) : json({ ok: true });
+      }
       if (url.pathname === "/api/channels" && req.method === "GET") return json(channelsView(taskStore()));
       if (url.pathname === "/api/channels/feed" && req.method === "GET") {
         const c = channelsView(taskStore()).channels.find((c) => c.slug === url.searchParams.get("slug"));
@@ -803,16 +831,15 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         const f = (await req.formData()).get("file") as File | null;
         if (!f) return json({ error: "file required" }, 400);
         mkdirSync(MEDIA, { recursive: true });
-        const name = `${Date.now()}-${f.name.replace(/[^\w.\-]/g, "_")}`;
+        const name = `${Date.now()}-${safeName(f.name) || "file"}`;
         await Bun.write(join(MEDIA, name), f);
         return json({ url: `/media/${name}` });
       }
-      if (url.pathname === "/api/uploads" && req.method === "POST") { // the owner's images for a message
+      if (url.pathname === "/api/uploads" && req.method === "POST") { // the owner's files for a message
         const f = (await req.formData().catch(() => null))?.get("file") as File | null;
         if (!f || typeof f === "string") return json({ error: "file required" }, 400);
         const bytes = new Uint8Array(await f.arrayBuffer());
-        const type = sniffImage(bytes.subarray(0, 16), f.type);
-        const bad = uploadProblem(type, f.size);
+        const bad = uploadProblem(f.size);
         if (bad) return json({ error: bad.error }, bad.status);
         mkdirSync(MEDIA, { recursive: true });
         const name = uploadId(f.name);

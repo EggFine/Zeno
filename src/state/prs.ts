@@ -203,7 +203,7 @@ export function isPrMergeRequested(pr: PrItem): boolean {
   return !!pr.merge && pr.merge.state !== "held";
 }
 
-const OPEN_TASK = new Set(["active", "inbox", "waiting", "parked", "blocked"]);
+const OPEN_TASK = new Set(["active", "inbox", "waiting", "parked", "paused", "blocked"]);
 /** Both change the PR until its review is met. */
 const FIXES_REVIEW = new Set<PrActionKind | undefined>(["followup_stale", "fix_review"]);
 /** A task that does `does` covers a press of `action`: another agent for it would only do the work twice. */

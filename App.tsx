@@ -64,7 +64,7 @@ const MenuButton = (nshBase as { MenuButton?: (props: MenuButtonProps) => JSX.El
 import { createSettingsToast, SettingsToast } from "./src/settings/settings-toast";
 import { agentDisplayName, avatarOf } from "./src/state/avatars";
 import { badgeCount } from "./src/state/badge";
-import { attachmentName, docTitle, isDoc, isImage, recentDocs } from "./src/state/files";
+import { attachmentName, docTitle, isDoc, isImage, recentDocs, shortName } from "./src/state/files";
 import logoDark from "./assets/logo/logo-dark.png";
 import logoLight from "./assets/logo/logo-light.png";
 import { parseHubMarkdown, wideTables } from "./src/state/markdown";
@@ -201,6 +201,8 @@ import {
   ATTACH_MAX_BYTES,
   textDocName,
   ATTACH_MAX_COUNT,
+  type Ask,
+  fileSize,
   insertText,
   pasteAsFile,
   filePath,
@@ -670,23 +672,23 @@ function createHub(cfg: Config) {
     };
   }
 
-  /** Uploads one image the owner attaches; resolves with its media path ("/media/…"). */
+  /** Uploads one file the owner attaches; resolves with its media path ("/media/…"). */
   async function upload(a: Attachment): Promise<string> {
     const fd = new FormData();
     fd.append("file", a.file, a.name);
     const r = await hubFetch(`${cfg.url}/api/uploads`, { method: "POST", headers: { Authorization: headers.Authorization }, body: fd });
     if (r.status === 401) conn.set("unauthorized");
-    if (!r.ok) throw new Error(L(`Image upload failed (${r.status})`, `图片上传失败（${r.status}）`));
+    if (!r.ok) throw new Error(L(`Couldn’t upload ${a.name} (${r.status})`, `${a.name} 上传失败（${r.status}）`));
     return ((await r.json()) as { url: string }).url;
   }
 
-  async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string) {
+  async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}) {
     const attachments: string[] = [];
     for (const f of files) attachments.push(await upload(f));
     const r = await hubFetch(`${cfg.url}/api/messages`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text, ...(clientId ? { client_id: clientId } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}) }),
+      body: JSON.stringify({ text, ...(clientId ? { client_id: clientId } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}), ...how }),
     });
     if (r.status === 401) conn.set("unauthorized");
     if (!r.ok) throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
@@ -1404,11 +1406,46 @@ function retryDoc(src: string, body: Signal<DocBody>) {
 
 /** A Markdown report attached to a message: a file card that opens the report in the chat's reader pane. */
 /** A long paste waiting in the composer: a Markdown file tile the size of an image thumbnail. */
-function PastedDoc(props: { name: string; size: number }) {
+/** A file waiting to be sent that is not an image: its name and size, the end of a long name kept (the extension tells the kind). */
+function FileChip(props: { file: Attachment; height: number }) {
   return (
-    <View testID="pasted-doc" accessibilityLabel={props.name} style={{ width: props.size, height: props.size, borderRadius: radius.inset, borderCurve: "continuous", borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center", gap: 3 }}>
+    <View testID="pasted-doc" accessibilityLabel={props.file.name} style={{ width: 206, height: props.height, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, borderRadius: radius.inset, borderCurve: "continuous", borderWidth: 1, borderColor: colors.line, backgroundColor: colors.inset }}>
       <Icon name="document" size={18} tint={colors.muted} />
+      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+        <Text style={{ fontSize: 12.5, lineHeight: 17, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{shortName(props.file.name)}</Text>
+        <Text style={{ fontSize: 11.5, lineHeight: 15, color: colors.faint, numberOfLines: 1 }}>{fileSize(props.file.size)}</Text>
+      </View>
     </View>
+  );
+}
+
+/** The + beside a message box. On a computer it opens the file dialog, which takes images too; a phone keeps photos and files
+ *  in two pickers, so it asks which. */
+function AttachButton(props: { files: ReturnType<typeof createAttachments>; testID: string; size: number; style?: ViewStyle; onDone?: () => void }) {
+  const open = signal(false);
+  const label = () => L("Add files", "添加文件");
+  const pick = (how: () => Promise<void>) => void how().then(() => props.onDone?.());
+  const button = (press?: () => void) => (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={label()}
+      tooltip={touch ? undefined : <Tooltip label={L("Add files (or paste or drop them)", "添加文件（也可粘贴或拖入）")} />}
+      onPress={press}
+      hoverStyle={hovered()}
+      style={{ width: props.size, height: props.size, borderRadius: props.size / 2, alignItems: "center", justifyContent: "center", ...props.style }}
+    >
+      <Icon name="plus" size={touch ? 22 : 18} tint={colors.text} />
+    </View>
+  );
+  if (!touch) return button(() => pick(props.files.pick));
+  return (
+    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={button()}>
+      <MenuPanel>
+        <MenuRow testID={`${props.testID}-photos`} icon="photos" label={L("Photos", "照片")} onSelect={() => pick(props.files.pickPhotos)} />
+        <MenuRow testID={`${props.testID}-files`} icon="document" label={L("Files", "文件")} onSelect={() => pick(props.files.pick)} />
+      </MenuPanel>
+    </Menu>
   );
 }
 
@@ -1715,7 +1752,7 @@ function SendStatusPill(props: { state: SendState }) {
 }
 
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
-type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string };
+type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask };
 
 /** Each agent's own color and mark, the same everywhere it appears (stable by its id). */
 const MARKS = ["★", "◆", "▲", "●", "✦", "☾", "✿", "♪"];
@@ -2266,12 +2303,12 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
 }
 
 /** A task's state as a status dot: running blue, waiting yellow, done green, failed red, the rest grey. */
-const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting" };
+const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting", paused: "idle" };
 
 /** A task's state: its label, color (its dot's, `TONE`) and mark. */
 const STATE_OF = (): Record<string, [string, string, string]> => ({
   active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), statusColor("queued"), "○"], waiting: [L("Waiting on subtasks", "等子任务"), statusColor("waiting"), "○"], nohost: [L("Waiting for a machine", "等机器"), statusColor("waiting"), "○"], parked: [L("Waiting on external result", "等外部结果"), statusColor("waiting"), "○"],
-  blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), statusColor("done"), "✓"], cancelled: [L("Cancelled", "已取消"), statusColor("idle"), "✕"],
+  paused: [L("Paused", "已暂停"), statusColor("queued"), "○"], blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), statusColor("done"), "✓"], cancelled: [L("Cancelled", "已取消"), statusColor("idle"), "✕"],
 });
 
 /** A progress step's icon and color. */
@@ -2617,7 +2654,7 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
   );
 }
 
-/** Images attached to a message being written (pasted, dropped, picked); one set per composer. */
+/** Files attached to a message being written (pasted, dropped, picked); one set per composer. */
 function createAttachments() {
   const list = signal<Attachment[]>([]);
   const note = signal<string | null>(null);
@@ -2628,9 +2665,10 @@ function createAttachments() {
     if (doc && !imageType(file.type, name)) return attachDoc(file, doc);
     // the photo picker only returns images, but phones often give them no type or extension; the server reads the bytes
     const type = imageType(file.type, name) ?? (fromPicker ? "image/jpeg" : null);
-    const problem = attachProblem(type, file.size, list().length);
+    const problem = attachProblem(name || L("The image", "图片"), file.size, list().length);
     if (problem) return note.set(problem);
     note.set(null);
+    if (!type) return void list.update((a) => [...a, { id: `a${++seq}`, name, type: file.type || "application/octet-stream", size: file.size, file, preview: `${URL.createObjectURL(file)}#${encodeURIComponent(name)}` }]);
     const typed = file.type === type ? file : new Blob([file], { type: type! });
     const preview = URL.createObjectURL(typed);
     list.update((a) => [...a, { id: `a${++seq}`, name: name || `image-${seq}.png`, type: type!, size: file.size, file: typed, preview }]);
@@ -2641,17 +2679,16 @@ function createAttachments() {
     list.update((l) => l.filter((x) => x.id !== id));
     note.set(null);
   }
-  /** Local files (`file:` URLs from a drop or a file manager's copy): read the images among them. */
+  /** Local files (`file:` URLs from a drop or a file manager's copy). */
   async function attachUris(uris: string[]) {
     for (const u of uris) {
       const path = filePath(u);
-      const name = path.split(/[\\/]/).pop() ?? "image";
-      if (!imageType(undefined, name) && !textDocName(undefined, name)) { note.set(L("Only images and text files can be sent", "只能发送图片和文本文件")); continue; }
+      const name = path.split(/[\\/]/).pop() ?? "file";
       try {
         const bytes = await fs.readFile(path);
         attach(new Blob([bytes as Uint8Array<ArrayBuffer>]), name);
       } catch {
-        note.set(L(`Can’t read ${name}`, `读不到 ${name}`));
+        note.set(L(`Can’t read ${name} (a folder can’t be sent)`, `读不到 ${name}（文件夹不能直接发）`));
       }
     }
   }
@@ -2661,13 +2698,13 @@ function createAttachments() {
   }
   /** A Markdown document that goes with the message: a long paste or a pasted/dropped text file. */
   function attachDoc(content: Blob, name: string) {
-    if (list().length >= ATTACH_MAX_COUNT) return note.set(attachProblem("text/markdown", 0, list().length));
     const file = new Blob([content], { type: "text/markdown" });
-    if (file.size > ATTACH_MAX_BYTES) return note.set(L("Text files must be 10 MB or less", "文本文件不能超过 10 MB"));
+    const problem = attachProblem(name, file.size, list().length);
+    if (problem) return note.set(problem);
     note.set(null);
     ++seq;
     // the name rides on the preview URL so the sent message shows it as a document right away
-    list.update((a) => [...a, { id: `a${seq}`, name, type: "text/markdown", size: file.size, file, preview: `${URL.createObjectURL(file)}#${name}` }]);
+    list.update((a) => [...a, { id: `a${seq}`, name, type: "text/markdown", size: file.size, file, preview: `${URL.createObjectURL(file)}#${encodeURIComponent(name)}` }]);
   }
   /** What a composer does with a paste (it takes pastes as reports): files attach, long text becomes a file, the rest goes in at the caret. */
   function paste(e: { text: string; files: File[]; uris: string[] }, value: string, sel: { start: number; end: number } | null, put: (value: string, at: number) => void) {
@@ -2678,10 +2715,106 @@ function createAttachments() {
     const r = insertText(value, e.text, sel);
     put(r.value, r.at);
   }
-  return { list, note, attach, unattach, attachUris, attachText, paste };
+  /** The system's file picker: any type, images too. */
+  async function pick() {
+    try {
+      // a file over the limit comes with its size and no bytes: say which one
+      for (const p of await Picker.pickFiles({ multiple: true, maxSize: ATTACH_MAX_BYTES })) {
+        if (p.file) attach(p.file, p.name);
+        else note.set(attachProblem(p.name, p.size, list().length));
+      }
+    } catch {
+      note.set(L("Can’t pick files on this device", "这台设备上不能选择文件"));
+    }
+  }
+  async function pickPhotos() {
+    try {
+      for (const p of await Picker.pickImages({ multiple: true, limit: ATTACH_MAX_COUNT })) attach(p.file, p.file.name, true);
+    } catch {
+      note.set(L("Can’t pick images on this device", "这台设备上不能选择图片"));
+    }
+  }
+  return { list, note, attach, unattach, attachUris, attachText, paste, pick, pickPhotos };
 }
 
-function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
+/** What the owner can do about a task, under its title: pause and go on, run it again, or change who does it and how. */
+function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onNote: (text: string, bad?: boolean) => void }) {
+  const t = () => props.task, state = () => t().state ?? "";
+  const busy = signal("");
+  const open = signal(false);
+  const change = signal<Ask>({});
+  const priority = signal("");
+  // it is done once the task's state moves on; a primary that never takes it up must not lock the buttons
+  let release: ReturnType<typeof setTimeout> | undefined;
+  let was = untracked(state);
+  effect(() => {
+    const now = state();
+    untracked(() => { busy.set(""); clearTimeout(release); if (now !== was) { was = now; props.onNote(""); } }); // "Pausing…" is over
+  });
+  cleanup(() => clearTimeout(release));
+  /** A task running on a machine other than the primary stops with that machine's next sync. */
+  const away = () => state() === "active" && !!t().host && !(props.hub.status()?.hosts ?? []).find((h) => h.host === t().host)?.primary;
+  async function act(name: string, body: Record<string, unknown>, said: string) {
+    if (untracked(busy)) return false;
+    busy.set(name);
+    clearTimeout(release);
+    release = setTimeout(() => busy.set(""), 120_000);
+    const r = await props.hub.api("POST", "/api/tasks/act", { ...body, id: t().id });
+    if (r.ok) props.onNote(said + (away() ? L(` It runs on ${t().host}, so this can take a minute or two.`, `它在 ${t().host} 上运行，可能要等一两分钟。`) : ""));
+    else { busy.set(""); props.onNote(r.status ? L(`That did not work: ${String(r.data.error ?? r.status)}`, `没有成功：${String(r.data.error ?? r.status)}`) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), true); }
+    return r.ok;
+  }
+  const control = (action: string, said: string) => void act(action, { tool: "control_task", action }, said);
+  const ended = () => ["failed", "cancelled", "rejected", "done"].includes(state());
+  const queued = () => ["inbox", "nohost", "waiting", "parked"].includes(state());
+  const changed = () => Object.keys(change()).length > 0;
+  async function apply() {
+    const who = untracked(change), p = untracked(priority), again = untracked(ended);
+    // an ended task is queued again first, then goes to whom it was given
+    if (again && !(await act("retry", { tool: "control_task", action: "retry" }, L("It runs again.", "已重新开始。")))) return;
+    busy.set("");
+    if (p && p !== (t().priority ?? "normal") && !(await act("change", { tool: "set_priority", priority: p }, L("Priority changed.", "优先级已改。")))) return;
+    if (p) busy.set("");
+    if (Object.keys(who).length && !(await act("change", { tool: "reassign_task", ...who }, L("Changed. It goes on from where it got to.", "已更改，会接着已完成的部分继续。")))) return;
+    if (!untracked(ended) && !untracked(queued)) { /* its state moves on by itself */ } else busy.set("");
+    change.set({}); priority.set(""); open.set(false);
+  }
+  const PRIORITY = () => [{ id: "urgent", label: L("Urgent", "紧急") }, { id: "high", label: L("High", "高") }, { id: "normal", label: L("Normal", "普通") }, { id: "low", label: L("Low", "低") }];
+  return (
+    <If when={state() !== "blocked" && state() !== "proposed" && !!state()}>
+      <View testID="task-controls" style={{ gap: 10 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <If when={state() === "active" || queued()}>
+            <Button testID="task-pause" size="sm" pill icon="pause" label={busy() === "pause" ? L("Pausing…", "正在暂停…") : L("Pause", "暂停")} disabled={!!busy()} onPress={() => control("pause", L("Pausing: what is done so far is kept.", "正在暂停，已完成的部分会保留。"))} />
+          </If>
+          <If when={state() === "paused"}>
+            <Button testID="task-resume" size="sm" pill variant="primary" icon="play" label={L("Go on", "继续")} disabled={!!busy()} onPress={() => control("resume", L("It goes on from where it got to.", "会接着已完成的部分继续。"))} />
+          </If>
+          <If when={ended()}>
+            <Button testID="task-retry" size="sm" pill variant={state() === "failed" ? "primary" : undefined} icon="replace" label={state() === "done" ? L("Do it again", "再做一次") : L("Try again", "重试")} disabled={!!busy()} onPress={() => control("retry", L("It runs again.", "已重新开始。"))} />
+          </If>
+          <Button testID="task-change" size="sm" pill icon="sliders" label={ended() ? L("Try another way", "换个方式重试") : L("Change who or how", "换人或换模型")} checked={undefined} disabled={!!busy()}
+            onPress={() => { if (!untracked(props.settings.view)) props.settings.load(); open.update((v) => !v); }} />
+        </View>
+        <If when={open()}>
+          <View testID="task-choices" style={{ borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.04), overflow: "hidden" }}>
+            <RunChoices settings={props.settings} hub={props.hub} testID="change" value={change()} keep onChange={(v) => change.set(v)} />
+            <If when={queued()}>
+              <SettingsRow label={L("Priority", "优先级")} control={<Dropdown testID="change-priority" label={L("Priority", "优先级")} options={PRIORITY().map((o) => ({ ...o, testID: `change-priority-${o.id}` }))}
+                selected={priority() || (t().priority ?? "normal")} value={PRIORITY().find((o) => o.id === (priority() || (t().priority ?? "normal")))?.label ?? ""} onPick={(id) => priority.set(id)} />} />
+            </If>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 8 }}>
+              <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its machine.", "会先停下，再按新的设置接着做。换机器时，还没推送的改动会留在原来那台上。") : ""}</Text>
+              <Button testID="change-apply" size="sm" pill variant="primary" label={ended() ? L("Try again", "重试") : L("Apply", "应用")} disabled={!!busy() || (!changed() && !priority())} onPress={() => void apply()} />
+            </View>
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boolean; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
   // a task past the status snapshot's newest few is read on its own
   const older = signal<(TaskInfo & { decisions?: string[]; events?: HubEvent[] }) | null>(null);
   const missing = signal(false);
@@ -2693,7 +2826,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
   void props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`).then((r) => {
     if (r.ok) older.set(r.data as TaskInfo); else missing.set(true);
   });
-  const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "blocked", "proposed"].includes(t()?.state ?? "");
+  const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(t()?.state ?? "");
   // it ended: talked to again, it can be ended again
   effect(() => { if (t() && !cancellable()) untracked(() => taskEnded(props.id)); });
   const cancel = () => endTask(props.hub, props.id, false, t()?.state === "active");
@@ -2766,7 +2899,8 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
     // what the owner just said is at the end of the page: go there, as the main chat does
     setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40);
     try {
-      await props.hub.send(v, props.id, sent, true);
+      const now = untracked(() => t()?.state === "active" && atOnce());
+      await props.hub.send(v, props.id, sent, true, undefined, undefined, now ? { now } : {});
     } catch (e) {
       text.update((now) => (now.trim() ? `${v}\n${now}` : v));
       files.list.update((now) => [...sent, ...now]);
@@ -2774,6 +2908,8 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
     }
     saying.update((l) => l.filter((x) => x.id !== id));
   }
+  /** To a running task: it stops its current step to hear this, or reads it once the run ends. */
+  const atOnce = signal(true);
   const composerHeight = signal(0);
   const taskFocused = signal(false);
   const showActivity = signal(false);
@@ -2833,6 +2969,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             </Text>
           </View>
           <Text testID="task-title" style={{ userSelect: "text", fontSize: 21, lineHeight: 28, fontWeight: "700", letterSpacing: -0.35, color: colors.text }}>{t()!.title}</Text>
+          <TaskControls hub={props.hub} settings={props.settings} task={t()!} onNote={(text, bad) => { note.set(bad ? text : ""); hint.set(bad ? "" : text); }} />
         </View>
         <If when={t()!.state === "active" ? activityLine(t()!.activity) : null}>
           {(a) => (
@@ -2950,13 +3087,13 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 4 }}>
             <Each of={files.list()} key={(a) => a.id}>
               {(a) => (
-                <View testID="task-attachment" style={{ width: 56, height: 56 }}>
-                  <If when={a().type === "text/markdown"} else={
+                <View testID="task-attachment" style={{ height: 56 }}>
+                  <If when={!a().type.startsWith("image/")} else={
                     <MediaMenu src={a().preview} name={a().name}>
                       <Image src={a().preview} accessibilityLabel={a().name} style={{ width: 56, height: 56, borderRadius: radius.inset, backgroundColor: colors.inset, objectFit: "cover" }} />
                     </MediaMenu>
                   }>
-                    <PastedDoc name={a().name} size={56} />
+                    <FileChip file={a()} height={56} />
                   </If>
                   <View
                     role="button"
@@ -2973,7 +3110,16 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             </Each>
           </View>
         </If>
+        <If when={t()!.state === "active" && (!!text().trim() || !!files.list().length)}>
+          <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 4 }}>
+            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L("It is working. It hears this", "它正在干活，这句话")}</Text>
+            <Dropdown testID="hear" label={L("When it hears this", "什么时候告诉它")} value={atOnce() ? L("at once", "马上告诉它") : L("when it is done", "等它做完再说")} selected={atOnce() ? "now" : "later"} onPick={(id) => atOnce.set(id === "now")}
+              options={[{ id: "now", testID: "hear-now", label: L("At once", "马上告诉它"), detail: L("It stops this step and goes on with your words; what is done is kept. A mere question does not stop it.", "停下手头这一步，带着你的话接着做，已完成的保留。只是问进展的话不会打断它。") },
+                { id: "later", testID: "hear-later", label: L("When it is done", "等它做完再说"), detail: L("It finishes this run first, then takes your words in.", "先做完这一轮，再处理你的话。") }]} />
+          </View>
+        </If>
         <View testID="task-composer-box" style={composerRow(taskFocused())}>
+          <AttachButton testID="task-attach" files={files} size={touch ? 40 : 32} onDone={() => taskComposer?.focus()} />
           <Input
             autoComplete="off"
             testID="task-composer"
@@ -2992,7 +3138,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             })}
             submitBehavior={touch ? "newline" : "submit"}
             onSubmit={() => void say()}
-            placeholder={L(`Continue in ${props.id}…`, `在 ${props.id} 里继续说…`)}
+            placeholder={t()!.state === "paused" ? L("Say something and it goes on…", "说句话，它就会继续…") : L(`Continue in ${props.id}…`, `在 ${props.id} 里继续说…`)}
             class="placeholder:text-faint"
             style={{ ...composerField(), maxHeight: 160 }}
           />
@@ -3289,7 +3435,13 @@ function Sidebar(props: {
   const waits = computed(() => { const done = props.answered?.() ?? answeredIds(props.hub.events()); return waiting(s()).filter((d) => !done.has(d.id)); });
   // the sidebar's right-click menu: end a task that can't go on without opening it
   const end = (id: string, done: boolean) => void endTask(props.hub, id, done, (s()?.active ?? []).some((a) => a.id === id));
+  const control = (id: string, action: "pause" | "resume") => void props.hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
+    if (!r.ok) void showAlert({ title: action === "pause" ? L(`Could not pause ${id}`, `没能暂停 ${id}`) : L(`${id} could not go on`, `${id} 没能继续`), description: r.status ? String(r.data.error ?? r.status) : L("Couldn’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
+  });
+  const stateOf = (id: string) => [...(s()?.active ?? []), ...(s()?.recent ?? [])].find((t) => t.id === id)?.state ?? "";
   const taskItems = (id: string) => [
+    ...(stateOf(id) === "paused" ? [<MenuRow testID={`side-resume-${id}`} icon="play" label={L("Go on", "继续")} onSelect={() => control(id, "resume")} />]
+      : ["active", "inbox", "nohost", "waiting", "parked"].includes(stateOf(id)) ? [<MenuRow testID={`side-pause-${id}`} icon="pause" label={L("Pause", "暂停")} onSelect={() => control(id, "pause")} />] : []),
     <MenuRow testID={`side-done-${id}`} icon="check" label={L("Mark as done", "标记完成")} disabled={endingTasks().has(id)} onSelect={() => end(id, true)} />,
     <MenuRow testID={`side-cancel-${id}`} icon="close" danger label={L("Cancel task", "取消任务")} disabled={endingTasks().has(id)} onSelect={() => end(id, false)} />,
   ];
@@ -3970,6 +4122,39 @@ const memberSummary = (v: SettingsView, id: string) => {
   return [a ? cliLabel(a.clis) : "", !a || a.clis.includes("claude") ? runSummary(v, id) : "", a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(L(", ", "，"));
 };
 const memberIds = (v: SettingsView) => [...(v.options.models ? [ASSISTANT, EVERYONE] : []), ...v.effective.agents.map((a) => a.id)];
+
+/** "dev, Opus, high thinking": what was chosen, in one line; "" when nothing was. */
+const askSummary = (a: Ask) => [a.agent && displayName(a.agent), a.model && modelName(a.model), a.effort && L(`${effortLabel(a.effort).toLowerCase()} thinking`, `思考${effortLabel(a.effort)}`), a.repo?.split("/").pop(), a.host].filter(Boolean).join(L(", ", "，"));
+
+/** Who does a piece of work and how, a menu each: for the next message, or for a task there already (`keep`: nothing chosen
+ *  leaves it as it is). Only what there is a choice of shows. */
+function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange: (v: Ask) => void; testID: string; repo?: boolean; keep?: boolean }) {
+  const rows = () => {
+    const v = props.settings.view();
+    if (!v) return [];
+    const m = v.options.models, none = props.keep ? L("As it is", "不变") : L("Automatic", "自动");
+    const repos = v.effective.github?.repos?.length ? v.effective.github.repos : props.hub.prs().repos ?? [], hosts = props.hub.status()?.hosts ?? [];
+    const row = (key: keyof Ask, label: string, options: DropdownOption[]) => ({ key, label, options: [{ id: "", label: none }, ...options].map((o) => ({ ...o, testID: `${props.testID}-${key}-${o.id || "none"}` })) });
+    return [
+      row("agent", L("Member", "谁来做"), v.effective.agents.map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about ?? a.title }))),
+      ...(m ? [row("model", L("Model", "模型"), m.claude.map((id) => ({ id, label: modelName(id) }))), row("effort", L("Thinking", "思考等级"), (m.efforts.claude ?? []).map((id) => ({ id, label: effortLabel(id) })))] : []),
+      ...(props.repo && repos.length ? [row("repo", L("Repository", "仓库"), repos.map((id) => ({ id, label: id })))] : []),
+      ...(hosts.length > 1 ? [row("host", L("Machine", "机器"), hosts.map((h) => ({ id: h.host, label: h.host })))] : []),
+    ];
+  };
+  const text = (r: { key: keyof Ask; options: DropdownOption[] }) => r.options.find((o) => o.id === (props.value[r.key] ?? ""))?.label ?? props.value[r.key]!;
+  return (
+    <If when={props.settings.view()} else={<Text style={{ padding: 12, fontSize: 13, color: colors.faint }}>{props.settings.error() || L("Loading…", "读取中…")}</Text>}>
+      <Each of={rows()} key={(r) => r.key}>
+        {(r, i) => (
+          <SettingsRow first={i() === 0} label={r().label}
+            control={<Dropdown testID={`${props.testID}-${r().key}`} label={r().label} value={text(r())} options={r().options} selected={props.value[r().key] ?? ""}
+              onPick={(id) => { const { [r().key]: _, ...rest } = props.value; props.onChange(id ? { ...rest, [r().key]: id } : rest); }} />} />
+        )}
+      </Each>
+    </If>
+  );
+}
 
 /** Codex takes a model by its id, and which ones a login offers is only known to Codex: typed, not picked. */
 function CodexModelField(props: { settings: Settings; who: string }) {
@@ -4851,13 +5036,13 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("storage")}>
-            <Group title={L("Image retention", "图片保留")} hint={MEDIA_HINT()}>
+            <Group title={L("File retention", "文件保留")} hint={MEDIA_HINT()}>
               <SettingsRow
                 first
-                label={L("Keep uploaded images for", "保留聊天截图与图片")}
+                label={L("Keep the chat’s images and files for", "聊天里的图片和文件保留")}
                 control={
                   <Segmented<string>
-                    accessibilityLabel={L("Image retention", "图片保留")}
+                    accessibilityLabel={L("File retention", "文件保留")}
                     value={view() ? String(mediaDaysOf(view())) : "30"}
                     onChange={(id) => save(patches.mediaDays(Number(id)))}
                     options={MEDIA_DAYS.map((d) => ({ value: String(d), label: L(`${d} days`, `${d} 天`), testID: `media-days-${d}` }))}
@@ -6755,14 +6940,14 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   );
 }
 
-const MEDIA_HINT = () => L("How long screenshots and images in the chat are kept. They’re deleted when they expire.", "聊天里的截图和图片保存多久，过期后自动删除。");
+const MEDIA_HINT = () => L("How long images and files in the chat are kept. They’re deleted when they expire.", "聊天里的图片和文件保存多久，过期后自动删除。");
 
 /** How long images are kept: 7, 14, 30 or 90 days. */
 function MediaDaysChoices(props: { settings: Settings }) {
   const { view, save } = props.settings;
   return (
     <Choices
-      label={L("Image retention", "图片保留")}
+      label={L("File retention", "文件保留")}
       choices={MEDIA_DAYS.map((d) => ({ id: String(d), label: L(`${d} days`, `${d} 天`), testID: `media-days-${d}` }))}
       selected={view() ? String(mediaDaysOf(view())) : null}
       onPick={(id) => save(patches.mediaDays(Number(id)))}
@@ -7007,7 +7192,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         <GithubSettings hub={props.hub} settings={props.settings} Wrap={Section} />
       </If>
       <If when={is("storage")}>
-        <Section title={L("Image retention", "图片保留")} hint={MEDIA_HINT()}>
+        <Section title={L("File retention", "文件保留")} hint={MEDIA_HINT()}>
           <MediaDaysChoices settings={props.settings} />
         </Section>
       </If>
@@ -7572,6 +7757,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** What the reply answers, for the chip ("Kai：nsh #812 主要修的是…"); none for a decision (its id says it). */
   const replyNote = signal<string | null>(null);
   const focused = signal(false);
+  /** Who does the next message and how, where the owner chose; empty leaves it to the assistant. */
+  const ask = signal<Ask>({});
+  const askOpen = signal(false);
   const inputHeight = signal(28);
   const outbox = signal<Outgoing[]>([]);
   const delivered = signal<Outgoing[]>([]);
@@ -7911,10 +8099,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
   // Back at the end, the message itself is in sight.
   effect(() => { if (atEnd()) untracked(() => statusId.set(null)); });
-  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false) {
+  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false, who?: Ask) {
     const ts = sentAt(untracked(shown));
     const channel = untracked(scope) ?? undefined;
-    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel }]);
+    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel, ...(who ? { ask: who } : {}) }]);
     // answering a card is a quiet act: the reader stays where the card is. Reading further up, the
     // reader stays too, and a status above the composer says at once that the message is in the timeline.
     if (!silent) {
@@ -7959,6 +8147,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       replyNote.set(null);
       replyTo.set(o.ref);
       attachments.update((a) => [...o.files, ...a]);
+      if (o.ask) ask.set(o.ask);
       composer?.focus();
     }
     return true;
@@ -7966,11 +8155,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   async function deliver(id: string) {
     const o = outbox().find((x) => x.id === id);
     if (!o || o.state === "sending") return;
-    const { text, ref, files, channel } = o;
+    const { text, ref, files, channel, ask: who } = o;
     if (o.state === "failed" && untracked(statusId) === id) statusId.set(null); // retried: nothing to say until it is known
     outbox.update((l) => l.map((x) => (x.id === id ? { ...x, state: "sending" } : x)));
     try {
-      markSent(await hub.send(text, ref, files, false, id, channel));
+      markSent(await hub.send(text, ref, files, false, id, channel, who ? { ask: who } : {}));
       delivered.update((d) => [...d.slice(-50), o]); // until the hub's own event arrives
       outbox.update((o) => o.filter((x) => x.id !== id));
     } catch {
@@ -8000,37 +8189,32 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const v = draft().trim();
     const files = attachments();
     if (!v && !files.length) return;
+    const who = !replyTo() && askSummary(ask()) ? ask() : undefined;
     // A bare choice ("1", "B", "1,3", "全部") answers the decision the keyboard is on, never becomes a new task.
-    const r = replyTo() ?? (!files.length && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? target() : null);
+    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? target() : null);
     draft.set("");
     replyTo.set(null);
     attachments.set([]);
     attachNote.set(null);
+    ask.set({});
+    askOpen.set(false);
     inputHeight.set(28);
     const id = `local:${crypto.randomUUID()}`;
     composerSent.add(id);
-    send(v, r, id, files);
+    send(v, r, id, files, false, who);
   }
 
   // Images the owner attaches: pasted, dropped on the window, or picked.
-  const { list: attachments, note: attachNote, attach, unattach, attachUris, paste } = createAttachments();
-  /** The attached images (pasted text files are not paged through as images). */
-  const imageAttachments = () => attachments().filter((a) => a.type !== "text/markdown");
+  const files = createAttachments();
+  const { list: attachments, note: attachNote, attach, unattach, attachUris, paste } = files;
+  /** The attached images, to page through full size. */
+  const imageAttachments = () => attachments().filter((a) => a.type.startsWith("image/"));
   const viewAttachment = (id: string) => {
     const images = imageAttachments();
     void openMedia(images.map((a) => ({ src: a.preview, name: a.name })), images.findIndex((a) => a.id === id));
   };
   // A file drag over the window: null when none, else the offered files (empty until the shell reports them).
   const dropping = signal<string[] | null>(null);
-  async function pickImages() {
-    try {
-      const picked = await Picker.pickImages({ multiple: true, limit: 10 });
-      for (const p of picked) attach(p.file, p.file.name, true);
-    } catch {
-      attachNote.set(L("Can’t pick images on this device", "这台设备上不能选择图片"));
-    }
-    composer?.focus();
-  }
   // Dictation (语音输入): nsh-extra's Speech, which uses the system recognizer in the native apps and
   // the browser's speech recognition on the web. Its words land in the composer where the caret was
   // (or at the end), live as they are heard; nothing is sent. Where it is unavailable, there is no button.
@@ -8139,7 +8323,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
 
   const canSend = () => !!draft().trim() || attachments().length > 0;
-  const compactComposer = () => !focused() && !draft() && !attachments().length && !replyTo() && speech() === "off";
+  const compactComposer = () => !focused() && !draft() && !attachments().length && !replyTo() && speech() === "off" && !askOpen() && !askSummary(ask());
   const answer = (ref: string, c: string) => {
     if (untracked(answeredAll).has(ref)) return; // a second press before the card has locked
     clearNotification(ref);
@@ -8707,8 +8891,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 2 }}>
                       <Each of={attachments()} key={(a) => a.id}>
                         {(a) => (
-                          <View testID="attachment" style={{ width: 64, height: 64 }}>
-                            <If when={a().type === "text/markdown"} else={
+                          <View testID="attachment" style={{ height: 64 }}>
+                            <If when={!a().type.startsWith("image/")} else={
                               <MediaMenu src={a().preview} name={a().name} onZoom={() => viewAttachment(a().id)}>
                                 <View
                                   role="button"
@@ -8723,7 +8907,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                                 </View>
                               </MediaMenu>
                             }>
-                              <PastedDoc name={a().name} size={64} />
+                              <FileChip file={a()} height={64} />
                             </If>
                             <View
                               testID="remove-attachment"
@@ -8745,6 +8929,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       </Each>
                     </View>
                   </>
+                </If>
+                <If when={askOpen() && !replyTo()}>
+                  <View testID="send-choices" style={{ borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.04), overflow: "hidden" }}>
+                    <RunChoices settings={settings} hub={hub} testID="ask" value={ask()} repo onChange={(v) => ask.set(v)} />
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 8 }}>
+                      <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{askSummary(ask()) ? L("Only for the next message: it becomes a task at once.", "只管接下来这一条：发出后直接变成任务。") : L("Leave it as it is and the assistant decides.", "都不选，就由助手决定。")}</Text>
+                      <If when={askSummary(ask())}><Button testID="ask-clear" size="sm" pill variant="ghost" label={L("Clear", "清空")} onPress={() => ask.set({})} /></If>
+                      <Button testID="ask-done" size="sm" pill label={L("Done", "好了")} onPress={() => { askOpen.set(false); composer?.focus(); }} />
+                    </View>
+                  </View>
                 </If>
                 <If when={attachNote()}>
                   {(note) => <Text testID="attach-note" style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>}
@@ -8782,7 +8976,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   class={platform.os === "ios" ? "placeholder:text-muted-foreground" : "placeholder:text-faint"}
                   style={{
                     height: compactComposer() ? (touch ? 44 : 36) : inputHeight(),
-                    marginLeft: compactComposer() ? (touch ? 44 : 36) - 2 : 0,
+                    marginLeft: compactComposer() ? (touch ? 44 : 36) * 2 - 6 : 0,
                     marginRight: compactComposer() && canDictate() ? (touch ? 44 : 36) + 8 : 0,
                     // desktops: a size under the messages', so the field reads as a field, not as another message
                     // (its line 22 pt, padded to the same 36 pt pill, so the text stays centred on the round buttons)
@@ -8797,17 +8991,18 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 {/* Keep the toolbar and its buttons in one place in the tree as the field expands. */}
                 <View style={{ position: "absolute", left: compactComposer() ? 12 : 18, right: compactComposer() ? 4 : 8, bottom: compactComposer() ? 4 : 8, flexDirection: "row", alignItems: "center", gap: 8, pointerEvents: "box-none" }}>
                   <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, pointerEvents: "box-none" }}>
-                    <View
-                      testID="attach"
-                      role="button"
-                      accessibilityLabel={L("Add image", "添加图片")}
-                      tooltip={touch ? undefined : <Tooltip label={L("Add image (or paste or drop)", "添加图片（也可粘贴或拖入）")} />}
-                      onPress={() => void pickImages()}
-                      hoverStyle={hovered()}
-                      style={{ width: touch ? 44 : 36, height: touch ? 44 : 36, marginLeft: -8, borderRadius: touch ? 22 : 18, alignItems: "center", justifyContent: "center" }}
-                    >
-                      <Icon name="plus" size={touch ? 22 : 18} tint={colors.text} />
-                    </View>
+                    <AttachButton testID="attach" files={files} size={touch ? 44 : 36} style={{ marginLeft: -8 }} onDone={() => composer?.focus()} />
+                    <If when={!replyTo()}>
+                      <View testID="send-options" role="button" accessibilityLabel={L(`Who does it and how: ${askSummary(ask()) || "the assistant decides"}`, `交给谁、怎么做：${askSummary(ask()) || "由助手决定"}`)}
+                        accessibilityState={{ expanded: askOpen() }}
+                        tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the machine", "选谁来做、用什么模型、哪个仓库、哪台机器")} />}
+                        onPress={() => { if (!untracked(settings.view)) settings.load(); askOpen.update((v) => !v); }}
+                        hoverStyle={hovered()}
+                        style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: touch ? 22 : 18, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
+                        <Icon name="sliders" size={touch ? 20 : 16} tint={askSummary(ask()) || askOpen() ? colors.info : colors.muted} />
+                        <If when={askSummary(ask())}><Text testID="send-options-summary" style={{ flexShrink: 1, minWidth: 0, fontSize: 13, color: colors.info, numberOfLines: 1 }}>{askSummary(ask())}</Text></If>
+                      </View>
+                    </If>
                     <If when={speech() !== "off"}>
                       <Text testID="dictating" style={{ fontSize: 13, color: colors.accent, numberOfLines: 1 }}>
                         {speech() === "on" ? L("Listening…", "正在听…") : L("Recognizing…", "正在识别…")}
@@ -9006,7 +9201,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const content = (r: Route) => {
     switch (r.name) {
       case "channel": return channelPage();
-      case "task": return <TaskDetail hub={hub} id={r.id} wide={wide()} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
+      case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
       case "tasks": return <TaskHistory hub={hub} wide={wide()} onTask={openTask} />;
       case "prs": return (
         <PrsPage
@@ -9293,20 +9488,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
 /** What a file drag over the window shows: the whole window becomes the target, saying what the drop will do. */
 function DropTarget(props: { files: string[] }) {
   const names = () => props.files.map((u) => { const n = u.split(/[\\/]/).pop() ?? ""; try { return decodeURIComponent(n); } catch { return n; } });
-  const images = () => names().filter((n) => imageType(undefined, n)).length;
   const detail = () => {
     const n = names().length;
-    if (n === 0) return L("Images are added to the message", "图片会添加到消息中");
-    if (images() === 0) return L("Only images can be sent", "只能发送图片");
-    if (images() < n) return L(`${images()} of ${n} files are images`, `${n} 个文件中有 ${images()} 张图片`);
-    return n === 1 ? names()[0] : L(`${n} images`, `${n} 张图片`);
+    if (n === 0) return L("Files are added to the message", "文件会添加到消息中");
+    return n === 1 ? names()[0] : L(`${n} files`, `${n} 个文件`);
   };
-  const ok = () => names().length === 0 || images() > 0;
   return (
     <View testID="drop-target" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, padding: 12, pointerEvents: "none" }}>
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: 20, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: ok() ? colors.accent : colors.faint, backgroundColor: alpha(colors.background, 0.88) }}>
-        <View style={{ width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: ok() ? tints.accent : colors.raised }}>
-          <Icon name="image" size={28} tint={ok() ? colors.accent : colors.muted} />
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: 20, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: colors.accent, backgroundColor: alpha(colors.background, 0.88) }}>
+        <View style={{ width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
+          <Icon name="document" size={28} tint={colors.accent} />
         </View>
         <Text style={{ fontSize: 17, fontWeight: "600", color: colors.text }}>{L("Drop to attach", "松开以添加附件")}</Text>
         <Text testID="drop-detail" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1, maxWidth: 360 }}>{detail()}</Text>

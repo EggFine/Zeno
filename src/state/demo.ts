@@ -3,7 +3,7 @@
 // the device, so it serves App Store review, screenshots and UI work without anyone's real server.
 // `scripts/demo-server.ts` serves the same hub over HTTP and WebSocket for local development of the real network path.
 import { L } from "./i18n";
-import type { HubEvent, Status, TaskInfo, SettingsView } from "./hub";
+import type { Ask, HubEvent, Status, TaskInfo, SettingsView } from "./hub";
 import type { Channel } from "./channels";
 import { sortPrs, type PrActionKind, type PrItem, type PrSnapshot } from "./prs";
 
@@ -699,7 +699,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     return {
       tasks: { proposed: 0, inbox: count("inbox"), active: count("active"), blocked: 0, failed: 0, done: count("done") + 40 },
       active,
-      recent: tasks.filter((t) => t.state === "done").sort((a, b) => String(b.updated).localeCompare(String(a.updated))),
+      recent: tasks.filter((t) => t.state === "done" || t.state === "paused").sort((a, b) => String(b.updated).localeCompare(String(a.updated))),
       decisions: cards.filter((c) => c.open).map(({ id, kind, question, held, task }) => ({ id, kind, question, held, ...(task ? { task } : {}) })),
       hosts: [host("studio", "macos", "arm64", ["claude", "codex"], true), host("linux-box", "linux", "x64", ["claude", "codex"], false)],
       hub: { online: true, seen: iso(0) },
@@ -760,11 +760,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     }
     const title = text.split("\n")[0].replace(/[。.!！?？]+$/, "").slice(0, 60);
     later(1000, () => {
-      const t = newTask(title, text, owner.channel);
+      const t = Object.assign(newTask(title, text, owner.channel), owner.ask ? { agent: owner.ask.agent ?? "lead", host: owner.ask.host ?? "studio", ...(owner.ask.model ? { model: owner.ask.model } : {}), ...(owner.ask.effort ? { effort: owner.ask.effort } : {}) } : {});
       say({ from: "hub", kind: "system", assistant: true, ref: t.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
       pushStatus();
-      later(3500, () => { t.activity = { at: iso(), step: "Bash: rg TODO", steps: 7 }; pushStatus(); });
+      later(3500, () => { if (t.state !== "active") return; t.activity = { at: iso(), step: "Bash: rg TODO", steps: 7 }; pushStatus(); });
       later(8000, () => {
+        if (t.state !== "active") return; // paused or ended meanwhile
         t.state = "done";
         t.finished = t.updated = iso();
         delete t.activity;
@@ -916,11 +917,11 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         const prior = b.client_id ? events.find((e) => e.client_id === b.client_id) : undefined;
         if (prior) return ok(prior);
         const ev = say({ from: "owner", kind: "owner", text, ...(b.reply_to ? { ref: String(b.reply_to) } : {}), ...(b.client_id ? { client_id: String(b.client_id) } : {}),
-          ...(Array.isArray(b.attachments) && b.attachments.length ? { attachments: b.attachments as string[] } : {}), ...(b.thread ? { thread: true } : {}), ...(b.channel ? { channel: String(b.channel) } : {}) });
+          ...(Array.isArray(b.attachments) && b.attachments.length ? { attachments: b.attachments as string[] } : {}), ...(b.thread ? { thread: true } : {}), ...(b.channel ? { channel: String(b.channel) } : {}), ...(b.ask ? { ask: b.ask as Ask } : {}) });
         work(ev);
         return ok(ev);
       }
-      case "POST /api/uploads": return ok({ url: `/media/upload-${++seq}.png` });
+      case "POST /api/uploads": return ok({ url: `/media/${Date.now()}-${String(b.name || `upload-${++seq}.png`).replace(/[^\p{L}\p{N}_.\-]/gu, "_")}` });
       case "GET /api/settings": return ok(settingsView);
       case "GET /api/secrets": return ok({ secrets: demoSecrets });
       case "PUT /api/secrets": {
@@ -967,6 +968,16 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         t.updated = t.finished = iso();
         delete t.activity;
         later(600, () => { say({ from: "hub", kind: "notice", ref: t.id, text: b.done ? L(`Marked ${t.id} as done.`, `已把 ${t.id} 标为完成。`) : L(`Cancelled ${t.id}.`, `已取消 ${t.id}。`) }); pushStatus(); });
+        return ok();
+      }
+      case "POST /api/tasks/act": {
+        const t = tasks.find((x) => x.id === b.id);
+        if (!t) return { status: 400, data: { error: "id required" } };
+        if (b.tool === "set_priority") t.priority = String(b.priority);
+        else if (b.tool === "reassign_task") Object.assign(t, { ...(b.agent ? { agent: String(b.agent) } : {}), ...(b.host ? { host: String(b.host) } : {}), ...(b.model ? { model: String(b.model) } : {}), ...(b.effort ? { effort: String(b.effort) } : {}) });
+        else if (b.action === "pause") { t.state = "paused"; delete t.activity; }
+        else Object.assign(t, { state: "active", started: iso(), finished: undefined, host: t.host ?? "studio", activity: { at: iso(), step: "Read: README.md", steps: 1 } });
+        later(400, pushStatus);
         return ok();
       }
       case "GET /api/channels": return ok(channelsView());
@@ -1022,6 +1033,7 @@ type Res = { ok: boolean; status: number; json(): Promise<any>; text(): Promise<
 export async function hubFetch(url: string, init?: Init): Promise<Res> {
   if (!isDemo(url)) return fetch(url, init as RequestInit) as unknown as Promise<Res>;
   let body: unknown;
+  if (init?.body instanceof FormData) body = { name: (init.body.get("file") as File | null)?.name };
   if (typeof init?.body === "string") { try { body = JSON.parse(init.body); } catch { body = undefined; } }
   const r = await demoHub().handle((init?.method ?? "GET").toUpperCase(), url.replace(/^https?:\/\/demo/i, ""), body);
   const text = r.text ?? JSON.stringify(r.data);

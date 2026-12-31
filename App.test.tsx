@@ -78,7 +78,9 @@ function auth(log: Auth, opts: { start?: number; code?: string } = {}) {
 }
 const newLog = (): Auth => ({ starts: [], verifies: [], logouts: 0 });
 
-const here = (f: string) => decodeURIComponent(new (globalThis as any).URL(`./${f}`, import.meta.url).pathname);
+const fileUrl = (f: string): string => new (globalThis as any).URL(`./${f}`, import.meta.url).href;
+/** Its local path; on Windows without the slash a URL puts before the drive, which the system refuses. */
+const here = (f: string) => decodeURIComponent(new (globalThis as any).URL(fileUrl(f)).pathname).replace(/^\/(?=[A-Za-z]:)/, "");
 
 describe("login", () => {
   test("email and authenticator codes log in and keep the session", async () => {
@@ -763,7 +765,8 @@ describe("channel", () => {
     await app.keyboard.press("Escape");
     await app.waitUntil(() => !app.shows("id:copy-image"));
     await app.paste("id:task-composer", { files: [here("src/state/hub.ts")] });
-    await app.waitFor("id:task-attach-note");
+    await app.waitUntil(() => app.count("id:task-attachment") === 2); // a file of any kind goes too
+    await app.press("label:Remove hub.ts");
     await app.type("id:task-composer", "看这张图");
     await app.press("id:task-send");
     expect(app.count("id:task-attachment")).toBe(0);
@@ -2006,9 +2009,9 @@ describe("images", () => {
   test("a composer thumbnail opens the full-size viewer, pages through the attached images, and still removes", async () => {
     const app = await open("./App.tsx", { ...desk, network: withUploads([], []) });
     await app.waitFor("id:composer");
-    await app.dropFiles("id:drop-window", [`file://${here("assets/icon/icon.png")}`]);
+    await app.dropFiles("id:drop-window", [fileUrl("assets/icon/icon.png")]);
     await app.waitFor("id:attachment");
-    await app.dropFiles("id:drop-window", [`file://${here("assets/icon/icon.png")}`]);
+    await app.dropFiles("id:drop-window", [fileUrl("assets/icon/icon.png")]);
     await app.waitUntil(() => app.count("id:attachment") === 2);
     // pressing the picture, not the close button, is what opens it
     await app.press("label:View icon.png >> nth=0");
@@ -2054,7 +2057,7 @@ describe("images", () => {
     expect(posts.length).toBe(0);
   });
 
-  test("a pasted screenshot attaches; a non-image is refused", async () => {
+  test("a pasted screenshot attaches, and so does any other file, by its name", async () => {
     const posts: { text: string; attachments?: string[] }[] = [];
     const uploads: string[] = [];
     const app = await open("./App.tsx", { ...desk, network: withUploads(posts, uploads) });
@@ -2062,12 +2065,12 @@ describe("images", () => {
     await app.paste("id:composer", { files: [here("assets/icon/icon.png")] });
     await app.waitFor("id:attachment");
     await app.paste("id:composer", { files: [here("src/state/hub.ts")] });
-    await app.waitFor("id:attach-note");
-    expect(app.shows("Only images can be sent")).toBe(true);
-    expect(app.count("id:attachment")).toBe(1);
+    await app.waitFor("id:pasted-doc");
+    expect(app.texts("id:pasted-doc").join(" ")).toContain("hub.ts");
+    expect(app.count("id:attachment")).toBe(2);
     await app.submit("id:composer");
     await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
-    expect(posts[0]).toMatchObject({ text: "", attachments: ["/media/shot-1.png"] });
+    expect(posts[0]).toMatchObject({ text: "", attachments: ["/media/shot-1.png", "/media/shot-2.png"] });
   });
 
   test("a long paste goes as a Markdown file; a short one goes into the box", async () => {
@@ -2142,7 +2145,7 @@ describe("images", () => {
   test("an image file dropped anywhere on the window attaches", async () => {
     const app = await open("./App.tsx", { ...desk, network: withUploads([], []) });
     await app.waitFor("id:composer");
-    await app.dropFiles("id:drop-window", [`file://${here("assets/icon/icon.png")}`]);
+    await app.dropFiles("id:drop-window", [fileUrl("assets/icon/icon.png")]);
     await app.waitFor("id:attachment");
     expect(app.count("id:attachment")).toBe(1);
   });

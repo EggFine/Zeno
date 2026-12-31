@@ -708,7 +708,7 @@ export function PrsPage(props: {
     feedback.set(null);
     detailTab.set("chat");
 
-    const openStates = new Set(["active", "inbox", "waiting", "parked", "blocked"]);
+    const openStates = new Set(["active", "inbox", "waiting", "parked", "paused", "blocked"]);
     const picked = untracked(activeChatTaskId);
     const pickedOpen = picked && (pr.activeTask?.id === picked || pr.linkedTasks?.some((t) => t.id === picked && openStates.has(t.state))) ? picked : "";
     const targetTaskId = pickedOpen || pr.activeTask?.id || "";

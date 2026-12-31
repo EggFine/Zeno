@@ -3,16 +3,17 @@ export const isDoc = (url: string) => /\.(md|markdown)(\?|$)/i.test(url);
 /** A file the client can decode as an image: the types the server serves inline as images (backend/cloud/src/uploads.ts).
  *  Anything else — a log, a patch, a pptx, an svg the server sends as a download — is a file card; sending it to the image
  *  decoder only ever fails, and a failed load reads as "the image expired" while the file is perfectly fine.
- *  Extensionless uploads and local previews keep their image behavior: the composer only takes images. */
+ *  Extensionless uploads and local previews keep their image behavior; the preview of any other file ends in "#name". */
 export const isImage = (url: string) => {
-  if (/^(blob:|data:image\/)/i.test(url)) return true;
+  if (/^(blob:|data:image\/)/i.test(url)) return !url.includes("#");
   const name = url.replace(/[?#].*$/, "").split("/").pop() || "";
   return !name.includes(".") || /\.(png|jpe?g|gif|webp|avif|heic|heif|bmp)$/i.test(name);
 };
-/** An attachment's file name for display, without the storage timestamps ("1731-1732-report.md" → "report.md"). */
+/** An attachment's file name for display, without the storage ids ("1731-1732-report.md", "1731…-ab12cd34-a.pdf"). */
 export const attachmentName = (url: string) => {
+  if (/^blob:/i.test(url) && url.includes("#")) return decodeURIComponent(url.slice(url.indexOf("#") + 1));
   const last = decodeURIComponent(url.replace(/[?#].*$/, "").split("/").pop() || "");
-  return last.replace(/^(\d{10,}-)+/, "") || last;
+  return last.replace(/^(\d{10,}-)+([0-9a-f]{8}-(?=.))?/, "") || last;
 };
 /** The default reach of `recentDocs`, in days. */
 export const RECENT_DOC_DAYS = 7;
@@ -59,3 +60,12 @@ export function docTitle(text: string): string | null {
   }
   return null;
 }
+
+/** A long file name cut in its middle ("Quarterly-re…final.xlsx"): the end tells the kind and the version. */
+export const shortName = (name: string, max = 20): string => {
+  const c = [...name], w = (x: string) => (/[\u1100-\uffdc]/.test(x) ? 2 : 1); // a CJK character is as wide as two letters
+  if (c.reduce((n, x) => n + w(x), 0) <= max) return name;
+  const take = (from: string[], room: number) => { const out: string[] = []; for (const x of from) { room -= w(x); if (room < 0) break; out.push(x); } return out; };
+  const tail = take([...c].reverse(), Math.floor(max / 2) - 1).reverse();
+  return `${take(c, max - 1 - tail.reduce((n, x) => n + w(x), 0)).join("")}…${tail.join("")}`;
+};

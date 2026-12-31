@@ -114,3 +114,13 @@ test("a task on a worker starts with local copies, its file keeps the primary's 
   expect(await child.exited, out + err).toBe(0);
   expect(out + err).not.toContain("s3cret-token");
 });
+
+test("a primary on Windows, and a name in another language: another machine finds the file all the same", async () => {
+  const win = "C:\\Users\\Li Lei\\.zeno\\attachments", pdf = "1798602886821-942c11a8-报价单.pdf";
+  const out = await localAttachments(`${withAttachments("看看", [`${win}\\${KEY}\\${pdf}`])}\n${REMOTE}/${pdf}里的价格`, served, root);
+  const here = join(root, KEY, pdf);
+  expect(asked).toEqual([`/media/${pdf}`]);
+  expect(out).toContain(`- ${here}\n`);
+  expect(out).toContain(`\n${here}里的价格`);
+  expect(out).not.toContain("Li Lei");
+});

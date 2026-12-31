@@ -2,7 +2,7 @@
 // hub — CLI + daemon for the agent fleet.
 import { plannerPins, relaxablePins } from "./pins";
 import { usageHeartbeat } from "./telemetry";
-import { runWithPatch } from "../cloud/src/models";
+import { type Ask, cliOf, runWithPatch } from "../cloud/src/models";
 import { LICENSES } from "../../src/state/licenses";
 import { guestCmd } from "./guest";
 import { $ } from "bun";
@@ -17,13 +17,13 @@ import { notify, openDecisionIds, pollReplies } from "./notify";
 import { type Brief, briefFor } from "./briefing";
 import { startScopes } from "./scope";
 import { reapTaskTmp, taskTmpEnv } from "./tasktmp";
-import { KILLED, RUN_LIMIT, STALLED, type Result, agentProcs, ask, buildPrompt, parseResult, quickAsk, runAgent, runLimits, startModel } from "./runner";
+import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, buildPrompt, parseResult, quickAsk, runAgent, runLimits, startModel } from "./runner";
 import { loadedRules, maybeCompactMemory, writeRules } from "./rules";
 import { answersFollowUp, backoffMinutes, CHECKED_FALLBACK_MIN, CHECKPOINT_NOTE, isNoChangeRoutine, MAX_WAKES, moveTarget, sameWaitAgain, tooManyWakes, VERIFY_CAP, waitMeta, waitReason } from "./waits";
 import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
-import { basename, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { init, install, selfUpdate, serviceState, startService, stopService } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
@@ -38,7 +38,7 @@ import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
-import { type Model, addFollowUp, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
+import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrTaskTalk, startMergeQueue } from "./prs";
@@ -211,11 +211,20 @@ function runRoutines(cfg: Cfg, host: string, primary: boolean) {
 }
 
 // ------------------------------------------------------------------ task processing
+/** The model and thinking level the owner chose for a task also hold for the parts it is split into. */
+const askFor = (m: Record<string, string>) => ({ ...(m.ask_model ? { ask_model: m.ask_model } : {}), ...(m.ask_effort ? { ask_effort: m.ask_effort } : {}), ...(m.ask_host ? { ask_host: m.ask_host } : {}) });
 const pendingRoute: string[] = [];
 const cancelled = new Set<string>(); // tasks the owner cancelled while their agent ran // decisions opened by workers, routed by the next tick
 async function processTask(path: string, cfg: Cfg, host: string) {
   let { meta, body } = readDoc(path);
   runStarted.set(meta.id, meta.started);
+  stopped.delete(meta.id); // left from a run that had ended already
+  if (meta.stop) { // asked for while it ran on a machine that has gone away since: done here, before anything starts
+    const stop = meta.stop as TaskStop;
+    delete meta.stop;
+    if (stop === "cancel" || stop === "finish") return void await closeTask(host, meta.id, stop === "finish");
+    if (stop === "pause") return void await locked(async () => { pauseTask(path, meta, body, "inbox"); journal(host, L(`⏸️ ${meta.id} paused, as you asked`, `⏸️ ${meta.id} 已按你的要求暂停`)); await _commitPush(`[${host}] pause ${meta.id}`); });
+  }
   /** What the owner added to the task since `body` was read (addFollowUp, amendDecision). Everything that puts the task back
    *  takes this in, inside its `locked` section and after its pull: writing `body` alone drops their words without a trace. */
   const ownerAdded = (): string => {
@@ -225,6 +234,37 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     if (CORRECTION.test(added)) delete meta.gate_override; // they changed an answer: its approval is gone, as for a queued task
     return added;
   };
+  /** The owner stopped this run (stopRun): "again" to go on at once with what they said, "over" when the task leaves this run,
+   *  null when there is nothing to act on. */
+  const takeStop = (log: string): Promise<"again" | "over" | null> => locked(async () => {
+    stopped.delete(meta.id);
+    await _pull();
+    if (!holdsClaim(meta, host)) return "over";
+    const { stop, ...latest } = existsSync(path) ? readDoc(path).meta : ({} as Record<string, string>);
+    if (stop !== "steer" && stop !== "pause" && stop !== "move") { runStarted.set(meta.id, meta.started); return null; }
+    body += ownerAdded();
+    if (stop === "steer") {
+      runStarted.set(meta.id, meta.started);
+      meta = latest;
+      steerNote = `\n\n> You were working on this when the owner said something new (the last "Owner follow-up" above), so your run was stopped on purpose for you to hear it. Go on from where it got to, with their words taken in. Your workspace is as you left it and the log of the stopped run is ${log}: check what is already done (git status, your branch, commits, PRs, comments you posted) and don't redo it. If they only asked something, answer it in the summary and finish the rest of the task as well.\n`;
+      writeDoc(path, meta, body);
+      journal(host, L(`💬 ${meta.id} stopped to hear you and goes on with it`, `💬 ${meta.id} 已停下手头的步骤，带着你的话接着做`));
+      await _commitPush(`[${host}] ${meta.id} hears the owner`);
+      return "again";
+    }
+    if (stop === "pause") {
+      pauseTask(path, latest, body, "inbox");
+      journal(host, L(`⏸️ ${meta.id} has stopped`, `⏸️ ${meta.id} 已停下`));
+    } else {
+      writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...latest, claimed_by: undefined, resumed: "yes",
+        requeue_note: `This task was running on ${host} until the owner changed who does it or how (see "Reassigned" above). Go on from where it got to: check what is already done (branch agent/${meta.id}-*, commits, PRs, comments) and don't redo it. Work not pushed yet is only on ${host}.` }, body);
+      if (existsSync(path)) unlinkSync(path);
+      queueMicrotask(wakeDaemon);
+    }
+    await _commitPush(`[${host}] ${stop} ${meta.id}`);
+    return "over";
+  });
+  let steerNote = "";
   const wanted = allowedClis(meta, cfg);
   const installed = (c: string) => !!Bun.which(c);
   const crossOk = failoverAllowed(meta, cfg);
@@ -262,7 +302,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       journal(host, `▶ ${meta.id} ${agentName(agent)}/${cli}: ${meta.title}`);
       await _commitPush(`[${host}] start ${meta.id}`);
     });
-    const promptBody = `${await localAttachments(body, (p) => cloudMedia(cfg, p))}${recoveryNote}${metricsNote}`;
+    const promptBody = `${await localAttachments(body, (p) => cloudMedia(cfg, p))}${recoveryNote}${steerNote}${metricsNote}`;
 
     const log = P("logs", "runs", `${meta.id}-${Date.now()}-${cli}.log`);
     const gh = await githubStarved(cfg);
@@ -284,9 +324,20 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       return loadedRules(accountEnv(acct).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR);
     };
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while its attachments came down
+    if (stopped.has(meta.id)) { // or stopped it
+      const next = await takeStop(log);
+      if (next === "over") return;
+      if (next === "again") { hop--; continue; }
+    }
     out = await runAgent(cli, buildPrompt({ ...promptMeta, gate_override: meta.gate_override }, promptBody, cfg, b.note, limits, undefined, rules()), cwd, workCfg, log, !!meta.gate_override,
       { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while it ran
+    // stopped with its result already out: the result counts, and a follow-up runs it again below
+    if (stopped.has(meta.id) && parseResult(out).status === "failed") {
+      const next = await takeStop(log);
+      if (next === "over") return;
+      if (next === "again") { hop--; continue; }
+    }
     if (out.includes(RUN_LIMIT)) {
       const partial = parseResult(out.slice(0, out.indexOf(RUN_LIMIT)));
       if (partial.status !== "failed") { res = partial; break; }
@@ -323,6 +374,11 @@ async function processTask(path: string, cfg: Cfg, host: string) {
           cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
         if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; }
         const checkpoint = parseResult(checkpointOut);
+        if (stopped.has(meta.id) && checkpoint.status === "failed") {
+          const next = await takeStop(checkpointLog);
+          if (next === "over") return;
+          if (next === "again") { hop--; continue; }
+        }
         if (checkpoint.status !== "failed" && (checkpoint.status !== "waiting" || checkpoint.wait_check || checkpoint.move_to)) {
           res = checkpoint;
           checkpointed = true;
@@ -409,8 +465,8 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       journal(host, `  ↳ ${twin.id} (already open, not duplicated): ${f.title}`);
       continue;
     }
-    const id = newTask(f.title, f.body ?? "", { agent: f.agent ?? agent, priority: f.priority ?? meta.priority, repo: f.repo, requires: f.requires, host: f.host,
-      source: `followup:${meta.id}`, extra: { depth: String(depth), ...((f as any).difficulty === "hard" ? { difficulty: "hard" } : {}), ...(ownerWork ? { origin: "owner" } : {}), ...(delegated ? { parent: meta.id } : {}), ...(meta.origin_channel ? { origin_channel: meta.origin_channel } : {}), ...(followChans ? { channels: resolveChannels(followChans.split(",")).join(",") } : {}) } });
+    const id = newTask(f.title, f.body ?? "", { agent: f.agent ?? agent, priority: f.priority ?? meta.priority, repo: f.repo, requires: f.requires, host: f.host ?? (delegated && meta.ask_host ? meta.host : undefined), ...(delegated && meta.ask_model ? { cli: cliOf(meta.ask_model) } : {}),
+      source: `followup:${meta.id}`, extra: { depth: String(depth), ...((f as any).difficulty === "hard" ? { difficulty: "hard" } : {}), ...(ownerWork ? { origin: "owner" } : {}), ...(delegated ? { parent: meta.id, ...askFor(meta) } : {}), ...(meta.origin_channel ? { origin_channel: meta.origin_channel } : {}), ...(followChans ? { channels: resolveChannels(followChans.split(",")).join(",") } : {}) } });
     children.push(id);
     journal(host, `  ↳ ${id} → ${f.agent ?? agent}: ${f.title}`);
   }
@@ -595,6 +651,14 @@ export const droppedFollowups = (dropped: NonNullable<Result["followups"]>, capp
  *  notes after it (waiting on, closed by the supervisor) stay. */
 export const withoutDropped = (section: string): string => section.replace(/\n### Followups not created[^\n]*(?:\n(?:- \*\*|  )[^\n]*)*\n?/, "");
 
+/** A task's title from the message itself: its first line, or the files it came with. */
+export function titleOf(text: string): string {
+  const [said, files = ""] = text.split(/\n*Attached files from the owner[^\n]*\n/);
+  const line = said!.replace(/^\(.*\)$/m, "").split("\n").map((l) => l.trim()).find((l) => l && !l.startsWith("---")) ?? "";
+  if (line) return line.length > 80 ? `${line.slice(0, 79)}…` : line;
+  const names = [...files.matchAll(/^- .*[\\/]\d{13}-[0-9a-f]{8}-(.+)$/gm)].map((m) => m[1]);
+  return (names.length ? L(`Look at ${names.join(", ")}`, `看看 ${names.join("、")}`) : L("Look at the attached files", "看看附件")).slice(0, 80);
+}
 const FOLLOW_UP = "## Owner follow-up";
 const CORRECTION = /^## Owner correction to /m; // decisions.ts amendDecision
 
@@ -994,6 +1058,7 @@ export function wakeParents(host: string, ready = new Set<string>()) {
   for (const p of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
     const { meta, body } = readDoc(p);
     if (!meta.id) continue; // a stray note, not a task (collectNotes in core.ts)
+    if (meta.paused) continue; // by the owner: only they wake it
     if (meta.wait_kind === "human" && !meta.wake_at) { // waits on a person: only an event wakes it, never the clock
       if (!ready.has(meta.id)) continue;
     }
@@ -1099,6 +1164,7 @@ export async function checkWaits(now = Date.now(), everyMs?: number, host?: stri
   const waiting = new Set<string>();
   for (const p of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
     const { meta } = readDoc(p);
+    if (meta.paused) continue;
     if (meta.wait_ready === "yes") { ready.add(meta.id); continue; } // another host saw its check change
     if (!(meta.wake_at || meta.wait_kind) || !meta.wait_check) continue;
     if (host !== undefined && !runsCheckHere(meta, host, primary)) continue;
@@ -1249,6 +1315,7 @@ export async function tick(cfg: Cfg, background = false) {
     try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }
     heartbeat(cfg, running, sample(cfg));
     warnClockSkew(host);
+    await noticeStops(host);
     const back = takeBack(host);
     if (primary) {
       runRoutines(cfg, host, primary);
@@ -1345,7 +1412,7 @@ export async function tick(cfg: Cfg, background = false) {
     runningIds.add(tid);
     const job = processTask(active, cfg, host)
       .catch((e) => { console.error(e); journal(host, `💥 worker crashed on ${active}: ${e}`); })
-      .finally(() => { running--; runningIds.delete(tid); runStarted.delete(tid); cancelled.delete(tid); });
+      .finally(() => { running--; runningIds.delete(tid); runStarted.delete(tid); cancelled.delete(tid); stopped.delete(tid); });
     jobs.push(job);
   }
   // A fleet that holds work and starts none must leave a trace: on 2026-11-24 four tasks waited 10 h while every tick
@@ -1469,6 +1536,17 @@ async function foreground(cfg: Cfg) {
   return daemon(cfg);
 }
 
+/** What the owner asked of a task running here, written on the primary and read with this machine's own pull. */
+async function noticeStops(host: string) {
+  for (const id of runningIds) {
+    const f = P("tasks", "active", `${id}.md`);
+    const { stop, claimed_by } = existsSync(f) ? readDoc(f).meta : ({} as Record<string, string>);
+    if (!stop || claimed_by !== host || stopped.has(id) || cancelled.has(id)) continue;
+    if (stop === "cancel" || stop === "finish") void closeTask(host, id, stop === "finish"); // it takes the lock itself: after this section
+    else stopRun(id);
+  }
+}
+
 /** The owner cancelled a task or marked it done: stop its run here, close it with its sub-tasks and open cards. */
 export const closeTask = (host: string, tid: string, done = false) => locked(async () => {
   await _pull();
@@ -1476,12 +1554,18 @@ export const closeTask = (host: string, tid: string, done = false) => locked(asy
   if (!where) return "not found";
   const f = P("tasks", where, `${tid}.md`);
   const { meta, body } = readDoc(f);
-  if (where === "active" && meta.claimed_by && meta.claimed_by !== host) return `running on ${meta.claimed_by}`;
+  if (where === "active" && meta.claimed_by && meta.claimed_by !== host && onlineHosts(loadConfig()).some((h) => h.host === meta.claimed_by)) {
+    // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
+    writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
+    journal(host, L(`🛑 ${tid} is stopping on ${meta.claimed_by}`, `🛑 ${tid} 正在 ${meta.claimed_by} 上停下`));
+    await _commitPush(`[${host}] stop ${tid}`);
+    return done ? "done" : "cancelled";
+  }
   if (runningIds.has(tid)) cancelled.add(tid); // with no run alive the mark would drop the next one after a reopen
-  agentProcs.get(tid)?.kill("SIGTERM");
-  if (done) writeDoc(P("tasks", "done", `${tid}.md`), { ...meta, claimed_by: undefined, finished: now(), wake_at: undefined },
+  stopRun(tid);
+  if (done) writeDoc(P("tasks", "done", `${tid}.md`), { ...meta, claimed_by: undefined, finished: now(), wake_at: undefined, stop: undefined, paused: undefined },
     `${body}\n\n## Done ${now()}\nThe owner marked this task done (finished it himself).\n`);
-  else writeDoc(P("tasks", "rejected", `${tid}.md`), { ...meta, claimed_by: undefined, cancelled: now(), wake_at: undefined },
+  else writeDoc(P("tasks", "rejected", `${tid}.md`), { ...meta, claimed_by: undefined, cancelled: now(), wake_at: undefined, stop: undefined, paused: undefined },
     `${body}\n\n## Cancelled ${now()}\nThe owner cancelled this task.\n`);
   unlinkSync(f);
   for (const kid of (meta.children ?? "").split(",").filter(Boolean)) { // its sub-tasks go with it
@@ -1522,7 +1606,7 @@ async function daemon(cfg: Cfg) {
   // optional Discord community watch (Settings → Discord): one Gateway connection, no AI until a watched channel speaks (backend/src/discord.ts)
   if (isPrimary(cfg, host)) discord.superviseDiscord(host, (fn) => locked(async () => { await _pull(); if (fn() !== null) await _commitPush(`[${host}] discord batch`); }));
   /** `answersCard`: written on the task itself, so it is the answer to the card it waits on; false adds nothing there. */
-  const appendFollowUp = (tid: string, text: string, answersCard = true) => locked(async () => {
+  const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false) => locked(async () => {
     await _pull();
     for (const dir of ["inbox", "active", "waiting", "blocked", "done", "failed"]) {
       const f = P("tasks", dir, `${tid}.md`);
@@ -1542,6 +1626,7 @@ async function daemon(cfg: Cfg) {
         return String(meta.title ?? tid);
       }
       addFollowUp(f, text, dir === "waiting"); // a waiting one is acted on now, not when its wait ends
+      if (dir === "active" && atOnce) hearNow(f, host);
       journal(host, `💬 ${tid} owner added${dir === "waiting" ? " (woken from waiting)" : ""}: ${text.slice(0, 80)}`);
       await _commitPush(`[${host}] chat follow-up ${tid}`);
       return String(meta.title ?? tid);
@@ -1560,8 +1645,8 @@ async function daemon(cfg: Cfg) {
   setCancelTask((tid, done) => closeTask(host, tid, done));
   // A new task from the owner's chat (created by the chat brain, or by create_task over MCP). It carries the channel's
   // recent conversation and the task it continues, so terse follow-ups ("不行，…", "这个细节记下来") keep their meaning.
-  let chatNow: { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; card?: (task: { id: string; title: string; agent: string }) => void } | null = null; // the owner message the brain is handling
-  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; model?: string; effort?: string }) => locked(async () => {
+  let chatNow: { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; now?: boolean; card?: (task: { id: string; title: string; agent: string }) => void } | null = null; // the owner message the brain is handling
+  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[] } & Ask) => locked(async () => {
     await _pull();
     const m = chatNow;
     const prev = op.follows ?? (m?.reply && !["inbox", "active", "waiting"].some((d) => existsSync(P("tasks", d, `${m.reply}.md`))) ? m.reply : undefined);
@@ -1571,11 +1656,11 @@ async function daemon(cfg: Cfg) {
       ? (m.reply ? `\nThe owner wrote this as a reply to the team's message about ${m.reply}.\n` : "") +
         `\n## The channel just before this message\nThe owner writes tersely: words like ${L(`"this", "no", "that detail", "always do this"`, `"this", "不行", "这个细节", "以后都这样"`)} refer to what was just said here.\n\n${m.chat.map((l) => `- ${l}`).join("\n")}\n`
       : "";
-    const cont = prevFile && prev ? `\nThis continues ${prev} (${prevFile.split("/").slice(-2, -1)[0]}): read tasks/${prevFile.split("/").slice(-2).join("/")} for what was done and how. If the owner is correcting that result, fix it; if they say to remember something (${L(`"note this", "always do this"`, `"记录下来", "以后都这样"`)}), write it as a durable rule/memory for the agent and kind of work it concerns, not just in this task.\n` : "";
+    const cont = prevFile && prev ? `\nThis continues ${prev} (${basename(dirname(prevFile))}): read tasks/${basename(dirname(prevFile))}/${basename(prevFile)} for what was done and how. If the owner is correcting that result, fix it; if they say to remember something (${L(`"note this", "always do this"`, `"记录下来", "以后都这样"`)}), write it as a durable rule/memory for the agent and kind of work it concerns, not just in this task.\n` : "";
     // said inside a channel: the task belongs to it and its results go back there
     const assignedChannels = [...new Set([...(m?.channel ? [m.channel] : []), ...resolveChannels(op.channels)])].join(",");
     const id = newTask(op.title.slice(0, 80), `${asked}${op.details ? `\n## What the chat understood\n${op.details}\n` : ""}${op.repo ? `\nRepo: ${op.repo}\n` : ""}${context}${cont}\nHandle it like a capable chief of staff (see your profile: "Owner requests").`,
-      { agent: op.agent ?? "lead", source: m ? "owner@chat" : "owner@mcp", priority: "high", extra: { origin: "owner", ...(op.model ? { ask_model: op.model } : {}), ...(op.effort ? { ask_effort: op.effort } : {}), ...(m?.channel ? { origin_channel: m.channel } : {}), ...(assignedChannels ? { channels: assignedChannels } : {}), ...(op.repo ? { repo: op.repo } : {}), ...(prevFile && prev ? { follows: prev } : {}) } });
+      { agent: op.agent ?? "lead", host: op.host, cli: cliOf(op.model), source: m ? "owner@chat" : "owner@mcp", priority: "high", extra: { origin: "owner", ...(op.model ? { ask_model: op.model } : {}), ...(op.effort ? { ask_effort: op.effort } : {}), ...(op.host ? { ask_host: "yes" } : {}), ...(m?.channel ? { origin_channel: m.channel } : {}), ...(assignedChannels ? { channels: assignedChannels } : {}), ...(op.repo ? { repo: op.repo } : {}), ...(prevFile && prev ? { follows: prev } : {}) } });
     m?.card?.({ id, title: op.title.slice(0, 80), agent: op.agent ?? "lead" }); // before the sync below, so it shows at once
     journal(host, `💬 ${id} from owner ${m ? "chat" : "MCP"}${prevFile ? ` (follows ${prev})` : ""}: ${op.title.slice(0, 80)}`);
     await _commitPush(`[${host}] chat ${id}`);
@@ -1583,17 +1668,21 @@ async function daemon(cfg: Cfg) {
     queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {}));
     return { ok: true, id, ...(prevFile ? { follows: prev } : {}) };
   });
+  const data = dataActs(host), startSoon = () => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {}));
   const store = localStore({
     status: hubStatus, feed: () => feed("", 2000), github: githubItem,
     acts: {
-      ...dataActs(host),
+      ...data,
+      // back in the queue: planned and started now, not after the next tick or two
+      control_task: async (op) => { const r = await data.control_task!(op); if (op.action !== "pause") startSoon(); return r; },
+      reassign_task: async (op) => { const r = await data.reassign_task!(op); startSoon(); return r; },
       // said on a task's page: it stays in that conversation, however the model read it
       create_task: async (op) => {
         const m = chatNow;
-        const title = m?.thread && m.reply ? await appendFollowUp(m.reply, m.text) : "";
+        const title = m?.thread && m.reply ? await appendFollowUp(m.reply, m.text, true, !!m.now) : "";
         return title ? { ok: true, id: m!.reply, title } : createOwnerTask(op);
       },
-      amend_task: async (op) => { const title = await appendFollowUp(op.id, op.text); return title ? { ok: true, id: op.id, title } : { ok: false, error: `${op.id} cannot be continued` }; },
+      amend_task: async (op) => { const title = await appendFollowUp(op.id, op.text, true, op.now === true || (!!chatNow?.now && chatNow.reply === op.id)); return title ? { ok: true, id: op.id, title } : { ok: false, error: `${op.id} cannot be continued` }; },
       cancel_task: async (op) => { const r = await cancelTask(op.id); return { ok: r === "cancelled", id: op.id, result: r }; },
       answer_decision: async (op) => {
         const open = existsSync(P("decisions", "open", `${op.id}.md`));
@@ -1622,15 +1711,24 @@ async function daemon(cfg: Cfg) {
     return assistant;
   };
   if (isPrimary(cfg, host) && Bun.which(routerCli)) assistantModel().first.warm(systemPrompt());
-  if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel }) => {
+  if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel, ask, now: atOnce }) => {
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
     const m = { text, replyTo: reply, answered, chat: recentChat(text, { channel }), sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
     const where = { ...(thread ? { thread } : {}), ...(room ? { channel: room.slug } : {}) };
-    chatNow = { text, chat: m.chat, reply, thread, channel: room?.slug,
+    chatNow = { text, chat: m.chat, reply, thread, channel: room?.slug, now: atOnce,
       card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
     const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
     const note = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r, ...(ref ? { ref } : {}), ...where });
+    if (ask) { // they chose who does it, so it is work: it starts at once, with nothing for the assistant to decide
+      const { agent, host: on, ...rest } = ask;
+      const member = agent && existsSync(P("agents", agent, "profile.md")) ? agent : undefined, machine = on && knownWorkers().some((h) => h.host === on) ? on : undefined;
+      const made = await createOwnerTask({ title: titleOf(text), agent: member, host: machine, ...rest }).catch((e) => { console.error(`chat task: ${e}`); return null; });
+      chatNow = null;
+      if (!made) note(L("This message could not be saved as a task; please send it again.", "这句话没能存成任务，请再发一次。"));
+      else if (on && !machine) note(L(`${on} is not a machine that runs tasks, so any machine may take ${made.id}.`, `${on} 现在不能跑任务，${made.id} 会由其他机器来做。`), made.id);
+      return;
+    }
     let out: BrainOut;
     try {
       out = await think(m, store, assistantModel().model, post);
@@ -1987,8 +2085,8 @@ async function main() {
     case "metrics": return void console.log(JSON.stringify(computeMetrics(Number(rest[0] ?? 7)), null, 2));
     case "agents":
       for (const p of list(P("agents"), /.*/)) {
-        const prof = P("agents", p.split("/").pop()!, "profile.md");
-        if (existsSync(prof)) console.log(`${p.split("/").pop()!.padEnd(16)} ${readFileSync(prof, "utf8").split("\n")[0].replace(/^# /, "")}`);
+        const prof = P("agents", basename(p), "profile.md");
+        if (existsSync(prof)) console.log(`${basename(p).padEnd(16)} ${readFileSync(prof, "utf8").split("\n")[0].replace(/^# /, "")}`);
       }
       return;
     case "login": { // show the pending sign-in code (used when email isn't configured)

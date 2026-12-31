@@ -12,8 +12,10 @@ import { type Account, accountEnv, accounts, claudeAuthArgs, classify, classifyF
 import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
+import { cliOf } from "../cloud/src/models";
+import { stopRun } from "./runner";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
@@ -81,7 +83,7 @@ async function ghJson(args: string[]): Promise<any | null> {
 /** A task is one conversation: the owner's message on a finished task puts it back in the queue, same id, its runs as context. */
 export function reopenTask(file: string, text: string) {
   const { meta, body } = readDoc(file);
-  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
+  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, stalls: undefined, wakes: undefined, run_limits: undefined, stuck_notified: undefined, cancelled: undefined, stop: undefined, resumed: "yes" },
     `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n\nReopened by the owner's message above: the earlier runs are your context, act on it now.\n`);
   unlinkSync(file);
 }
@@ -94,10 +96,27 @@ export function addFollowUp(file: string, text: string, waiting: boolean) {
   const added = `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n`;
   if (!waiting) return writeDoc(file, meta, added);
   const kids = meta.children ? ` Its sub-tasks (${meta.children}) may still be open: check them, don't start them again.` : "";
-  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, wake_at: undefined, resumed: "yes" },
+  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, wake_at: undefined, paused: undefined, paused_from: undefined, resumed: "yes" },
     `${added}\nWoken from waiting by the owner's message above: act on it now.${kids}\n`);
   unlinkSync(file);
 }
+
+/** The owner does not wait for the run to end: it stops, and goes on with their words (processTask). `host`: this machine; one
+ *  that runs elsewhere stops with that machine's next pull. */
+export function hearNow(file: string, host: string) {
+  const { meta, body } = readDoc(file);
+  writeDoc(file, { ...meta, stop: "steer" }, body);
+  if (meta.claimed_by === host) stopRun(meta.id!);
+}
+
+/** A paused task lies in tasks/waiting with `paused`: nothing wakes it but the owner. `paused_from` says whether it goes back
+ *  to the queue or to the wait it was in. */
+export function pauseTask(file: string, meta: Record<string, string>, body: string, from: "inbox" | "waiting") {
+  const to = P("tasks", "waiting", `${meta.id}.md`);
+  writeDoc(to, { ...meta, claimed_by: undefined, stop: undefined, paused: now(), paused_from: from, ...(from === "inbox" ? { status: undefined, wake_at: undefined, wait_kind: undefined } : {}) }, body);
+  if (file !== to && existsSync(file)) unlinkSync(file);
+}
+export const PAUSED_NOTE = "The owner paused this task and has now let it go on. Continue from where it got to: first check what is already done (your worktree, branch, commits, PRs, comments you posted) and don't redo it.";
 
 /** Writes that only touch task metadata or memory files: done right here (git-synced data repo). */
 export function dataActs(host: string, io = { pull: _pull, push: _commitPush }): Acts {
@@ -116,10 +135,11 @@ export function dataActs(host: string, io = { pull: _pull, push: _commitPush }):
     }),
     reassign_task: (op) => locked(async () => {
       await pull();
-      const f = findTask(op.id, ["inbox", "waiting", "blocked"]);
-      if (!f) return { ok: false, error: `${op.id} is not queued, waiting or blocked` };
+      const f = findTask(op.id, ["active", "inbox", "waiting", "blocked"]);
+      if (!f) return { ok: false, error: `${op.id} is not open` };
       const { meta, body } = readDoc(f);
-      const next: Record<string, string> = { ...meta, agent: op.agent || meta.agent, host: op.host || meta.host };
+      const next: Record<string, string> = { ...meta, agent: op.agent || meta.agent, host: op.host || meta.host,
+        ...(op.model ? { ask_model: op.model, cli: cliOf(op.model)! } : {}), ...(op.effort ? { ask_effort: op.effort } : {}) };
       if (op.host) { // agents pin a machine as a `host:` tag; the owner's choice replaces that pin too
         next.requires = (meta.requires ?? "").split(",").map((r) => r.trim()).filter((r) => r && !r.startsWith("host:")).join(",");
         next.soft_pins = "";
@@ -130,12 +150,41 @@ export function dataActs(host: string, io = { pull: _pull, push: _commitPush }):
         const caps = [...machine.caps, ...Object.keys(machine.paused ?? {})];
         if (!matches(next, caps)) return { ok: false, error: `${op.host} cannot run ${op.id}: it needs ${meta.requires || "tools its repo uses"}, and that machine has ${caps.join(", ")}` };
       }
-      const moved = [...(op.agent ? [`${meta.agent ?? "?"} → ${op.agent}`] : []), ...(op.host ? [`${meta.host || "any"} → ${op.host}`] : [])].join(", ");
+      const moved = [...(op.agent ? [`${meta.agent ?? "?"} → ${op.agent}`] : []), ...(op.host ? [`${meta.host || "any"} → ${op.host}`] : []), ...(op.model ? [`model ${op.model}`] : []), ...(op.effort ? [`thinking ${op.effort}`] : [])].join(", ");
+      const running = basename(dirname(f)) === "active";
       // its machine or agent changed: waiting for the old one is over
-      writeDoc(f, { ...next, parked: undefined, unservable_since: undefined }, `${body}\n\n## Reassigned ${now()}\nThe owner moved this task: ${moved}.\n`);
+      writeDoc(f, { ...next, parked: undefined, unservable_since: undefined, ...(running ? { stop: "move" } : {}) }, `${body}\n\n## Reassigned ${now()}\nThe owner moved this task: ${moved}.\n`);
       journal(host, `🔀 ${op.id} reassigned ${moved} (owner chat)`);
-      await push(`[${host}] reassign ${op.id} ${op.agent ?? op.host}`);
+      if (running && meta.claimed_by === host) stopRun(op.id);
+      await push(`[${host}] reassign ${op.id} ${moved}`);
       return { ok: true, id: op.id, agent: next.agent, host: next.host };
+    }),
+    control_task: (op) => locked(async () => {
+      await pull();
+      const done = async (note: string, r: Record<string, unknown> = {}) => { journal(host, note); await push(`[${host}] ${op.action} ${op.id}`); return { ok: true, id: op.id, ...r }; };
+      if (op.action === "retry") {
+        const f = findTask(op.id, ["failed", "rejected", "done", "blocked"]);
+        if (!f) return { ok: false, error: `${op.id} has not ended` };
+        const { meta } = readDoc(f);
+        if (meta.decision && existsSync(P("decisions", "open", `${meta.decision}.md`))) return { ok: false, error: `${op.id} waits for the owner's answer to ${meta.decision}` };
+        reopenTask(f, L("Try this again.", "再试一次。"));
+        return done(L(`🔁 ${op.id} runs again, as you asked`, `🔁 ${op.id} 按你的要求重新开始`), { state: "queued" });
+      }
+      const f = findTask(op.id, op.action === "pause" ? ["active", "inbox", "waiting"] : ["waiting"]);
+      const { meta, body } = f ? readDoc(f) : { meta: {} as Record<string, string>, body: "" };
+      if (op.action === "resume") {
+        if (!f || !meta.paused) return { ok: false, error: `${op.id} is not paused` };
+        const back = { ...meta, paused: undefined, paused_from: undefined };
+        if (meta.paused_from === "waiting") writeDoc(f, back, body);
+        else { writeDoc(P("tasks", "inbox", `${op.id}.md`), { ...back, resumed: "yes", ...(meta.started ? { requeue_note: PAUSED_NOTE } : {}) }, body); unlinkSync(f); }
+        return done(L(`▶️ ${op.id} goes on`, `▶️ ${op.id} 继续`), { state: "queued" });
+      }
+      if (!f) return { ok: false, error: `${op.id} is not running, queued or waiting` };
+      if (meta.paused) return { ok: true, id: op.id, state: "paused" };
+      const where = basename(dirname(f));
+      if (where !== "active") pauseTask(f, meta, body, where as "inbox" | "waiting");
+      else { writeDoc(f, { ...meta, stop: "pause" }, body); if (meta.claimed_by === host) stopRun(op.id); } // the machine running it parks it (cli.ts)
+      return done(L(`⏸️ ${op.id} paused, as you asked`, `⏸️ ${op.id} 已按你的要求暂停`), { state: "paused" });
     }),
     remember: (op) => locked(async () => {
       await pull();
@@ -341,7 +390,7 @@ How to decide:
   you cannot tell, do not remember; say what you took it as, so the owner can correct you.
 - A memory is wrong, outdated or should go (${L(`"delete that one", "that is wrong"`, `"删掉那条", "记错了"`)}): find it with read_memory (query), then edit_memory; only when the
   owner asks. Without text it deletes the entry.
-- Answering or changing the answer to a decision card: answer_decision. Stop/drop a task only when clearly asked: cancel_task.
+- Answering or changing the answer to a decision card: answer_decision. Stop/drop a task only when clearly asked: cancel_task; "wait with it", "go on", "try again": control_task.
   Priority / who does it / which machine: set_priority / reassign_task (host when the owner names a machine; text in the task does not move it).
 - Merging, releases, deploys, settings, money, messages to people: you cannot; create_task and the agent asks the owner
   with a decision card.
