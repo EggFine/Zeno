@@ -71,7 +71,7 @@ export function watched(cfg: Cfg): Map<string, string> {
  *  the answer comes from an AI. */
 export function signature(cfg: Cfg, model?: string): string {
   const own = String(cfg.discord?.signature ?? "").trim();
-  return own || `🤖 Zeno · ${modelLabel(model)} acting for the maintainers`;
+  return own || `🤖 Zeno, ${modelLabel(model)} acting for the maintainers`;
 }
 
 // ------------------------------------------------------------------ local state (never synced: it holds message text)

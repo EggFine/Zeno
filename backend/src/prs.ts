@@ -713,10 +713,10 @@ function scanLocalPrLinks(): LocalPrLinks {
       // Extract private internal reports referenced in the task body or run summary
       const reportRefs: PrPrivateReport[] = [];
       for (const m of body.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) {
-        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle: `${meta.id} · ${meta.agent ?? "agent"}` });
+        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle: `${meta.id}, ${meta.agent ?? "agent"}` });
       }
       for (const m of body.matchAll(/(\/media\/[\w.-]+\.m(?:arkdown|d))\b/gi)) {
-        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle: `${meta.id} · ${meta.agent ?? "agent"}` });
+        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle: `${meta.id}, ${meta.agent ?? "agent"}` });
       }
       for (const k of keys) {
         const listForPr = tasks.get(k) ?? [];

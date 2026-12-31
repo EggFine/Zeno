@@ -38,7 +38,7 @@ function deviceLabel() {
   const ZH = /^zh/i.test(navigator.language ?? "");
   const device = /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || (isIos() && /Macintosh/.test(u)) ? "iPad" : /Android/.test(u) ? "Android" : /Mac OS X/.test(u) ? "Mac" : /Windows/.test(u) ? "Windows" : /Linux/.test(u) ? "Linux" : ZH ? "设备" : "Device";
   const browser = /Edg\//.test(u) ? "Edge" : /Firefox\//.test(u) ? "Firefox" : /Chrome\//.test(u) ? "Chrome" : /Safari\//.test(u) ? "Safari" : ZH ? "浏览器" : "Browser";
-  return `${device} · ${standalone() ? (ZH ? "主屏幕应用" : "Home screen app") : browser}`;
+  return `${device}, ${standalone() ? (ZH ? "主屏幕应用" : "Home screen app") : browser}`;
 }
 
 function urlBase64ToUint8Array(base64) {

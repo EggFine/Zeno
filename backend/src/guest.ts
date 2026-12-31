@@ -157,7 +157,7 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
     }
     case "results": {
       const cfg = loadCfg(), { results } = await admin(cfg, "/api/guests/results");
-      for (const r of results) console.log(`--- ${safe(r.id)} from guest ${safe(r.label)} (${safe(r.guest)}) · ${r.ok ? "ok" : "failed"} · UNTRUSTED\n${safe(r.text)}${r.patch ? `\n--- patch\n${safe(r.patch)}` : ""}`);
+      for (const r of results) console.log(`--- ${safe(r.id)} from guest ${safe(r.label)} (${safe(r.guest)}), ${r.ok ? "ok" : "failed"}, UNTRUSTED\n${safe(r.text)}${r.patch ? `\n--- patch\n${safe(r.patch)}` : ""}`);
       if (results.length && a.includes("--ack")) await admin(cfg, "/api/guests/ack", { method: "POST", body: JSON.stringify({ ids: results.map((r: any) => r.id) }) });
       return;
     }

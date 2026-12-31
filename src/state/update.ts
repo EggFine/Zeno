@@ -221,5 +221,5 @@ export function shellLine(info: ShellInfo | undefined, os: string): { text: stri
   const phone = os === "ios" || os === "android";
   if (!info) return null;
   if (phone && !info.packages) return { text: "no-packages", tone: "bad" };
-  return { text: `${info.version ?? "dev"}${info.build != null ? ` (${info.build})` : ""} · NSH ${info.nshVersion}`, tone: "ok" };
+  return { text: `${info.version ?? "dev"}${info.build != null ? ` (${info.build})` : ""}, NSH ${info.nshVersion}`, tone: "ok" };
 }

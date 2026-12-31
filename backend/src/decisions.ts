@@ -493,7 +493,7 @@ export async function routeDecision(id: string, cfg: Cfg, host: string, judged: 
   const menu = meta.kind === "menu";
   const context = body.match(/## Context\n([\s\S]*?)(?=\n## |$)/)?.[1]?.trim() ?? "";
   const text = menu ? [
-    L(`*${id}* · ${agentName(meta.agent)}: the team is idle, what should come next?`, `*${id}* · ${agentName(meta.agent)}：团队空闲了，下一步做哪些？`),
+    L(`*${id}* ${agentName(meta.agent)}: the team is idle, what should come next?`, `*${id}* ${agentName(meta.agent)}：团队空闲了，下一步做哪些？`),
     ...opts.map((o) => `${o}`),
     L(`Recommended: *${meta.recommendation || "-"}*`, `建议：*${meta.recommendation || "-"}*`),
     L(`Reply \`${id} 1,3\` (several allowed) or \`${id} <other instructions>\``, `回复 \`${id} 1,3\`（可多选）或 \`${id} <其他指示>\``),

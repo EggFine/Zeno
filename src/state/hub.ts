@@ -1,5 +1,5 @@
 // zeno: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
-import { L } from "./i18n";
+import { L, plainFields } from "./i18n";
 import { isWaiting } from "./badge";
 
 export type Kind = "notice" | "decision" | "menu" | "proposals" | "login" | "owner" | "system";
@@ -57,13 +57,13 @@ export type Activity = { at: string; step?: string; steps?: number; model?: stri
   /** Claude's plan for the run (its latest TodoWrite), in order. */
   plan?: { text: string; state: "done" | "active" | "todo" }[] };
 
-/** "最近：Bash · gh pr checks 814 · 2 分钟前"; quiet for 10+ minutes reads as such (the fleet stops it at 20 and runs it again). */
+/** "最近：Bash: gh pr checks 814，2 分钟前"; quiet for 10+ minutes reads as such (the fleet stops it at 20 and runs it again). */
 export function activityLine(a: Activity | undefined, now = Date.now()): { text: string; quiet: boolean } | null {
   if (!a?.at) return null;
   const min = Math.max(0, Math.floor((now - Date.parse(a.at)) / 60_000));
   const when = min < 1 ? L("just now", "刚刚") : L(`${min} min ago`, `${min} 分钟前`);
-  if (min >= 10) return { text: L(`Quiet for ${min} min${a.step ? `, last step: ${a.step}` : ""}; after 20 min it is stopped and run again`, `已经 ${min} 分钟没有动静${a.step ? `，最后一步：${a.step}` : ""}；20 分钟没动静会自动中止并接着跑`), quiet: true };
-  return { text: a.step ? L(`Latest: ${a.step} · ${when}`, `最近：${a.step} · ${when}`) : L(`Output · ${when}`, `最近有输出 · ${when}`), quiet: false };
+  if (min >= 10) return { text: L(`Quiet for ${min} min${a.step ? `, last step: ${plainFields(a.step)}` : ""}; after 20 min it is stopped and run again`, `已经 ${min} 分钟没有动静${a.step ? `，最后一步：${plainFields(a.step)}` : ""}；20 分钟没动静会自动中止并接着跑`), quiet: true };
+  return { text: a.step ? L(`Latest: ${plainFields(a.step)}, ${when}`, `最近：${plainFields(a.step)}，${when}`) : L(`Output ${when}`, `最近有输出，${when}`), quiet: false };
 }
 
 export type TaskInfo = {
@@ -411,11 +411,11 @@ export function claudeModelOf(v: SettingsView, who: string): string {
   const m = v.options.models, own = runWithOf(v, who, "claude").model || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").model);
   return own ? modelName(own) : (who === ASSISTANT ? m?.assistant : m?.default) ?? "";
 }
-/** "Opus 5.6 · High": the Claude model and thinking level `who` ends up with. */
+/** "Opus 5.6 , High": the Claude model and thinking level `who` ends up with. */
 export function runSummary(v: SettingsView, who: string): string {
   if (!v.options.models) return "";
   const effort = runWithOf(v, who, "claude").effort || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").effort);
-  return [claudeModelOf(v, who), effort ? L(`${effortLabel(effort)} thinking`, `思考${effortLabel(effort)}`) : ""].filter(Boolean).join(" · ");
+  return [claudeModelOf(v, who), effort ? L(`${effortLabel(effort)} thinking`, `思考${effortLabel(effort)}`) : ""].filter(Boolean).join(L(", ", "，"));
 }
 
 const CLI_LABELS = (): Record<string, string> => ({
@@ -522,7 +522,7 @@ export const slackCreateUrl = (manifest: unknown) => `https://api.slack.com/apps
 /** Channel IDs typed by the owner ("C0123ABCD, C0456" or links to them) → the IDs. */
 export const slackChannels = (text: string): string[] => [...new Set((text.toUpperCase().match(/\b[CGD](?=[A-Z0-9]*\d)[A-Z0-9]{6,14}\b/g) ?? []))];
 /** How Zeno's default signature reads in Slack (backend/src/slack.ts `signature`), for the settings preview. */
-export const slackSignature = (user?: string) => `🤖 Zeno (lead) · Opus 5.6 acting for @${user || "you"}`;
+export const slackSignature = (user?: string) => `🤖 Zeno (lead), Opus 5.6 acting for @${user || "you"}`;
 
 export type DiscordGuildRule = { id: string; name?: string; channels: string[] };
 export type DiscordRules = { enabled: boolean; guilds: DiscordGuildRule[]; daily_limit: number; signature: string; keywords?: string[]; cli?: string[] };
@@ -546,7 +546,7 @@ export function toggleDiscordChannel(guilds: DiscordGuildRule[], guild: { id: st
   g.channels = on ? [...new Set([...g.channels, channel])] : g.channels.filter((c) => c !== channel);
   return list.filter((x) => x.channels.length);
 }
-export const discordSignature = () => "🤖 Zeno · Opus 5.6 acting for the maintainers";
+export const discordSignature = () => "🤖 Zeno, Opus 5.6 acting for the maintainers";
 
 export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),
@@ -655,7 +655,7 @@ export function groupRules(lists: Record<string, DataFile[]>): RuleGroup[] {
   const agents = md("agents/")
     .map((f) => f.path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i))
     .filter((m): m is RegExpMatchArray => !!m)
-    .map((m) => ({ path: m[0], title: `${m[1]} · ${m[2].toLowerCase() === "profile" ? L("Profile", "档案") : L("Memory", "记忆")}`, detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
+    .map((m) => ({ path: m[0], title: `${m[1]} ${m[2].toLowerCase() === "profile" ? L("profile", "档案") : L("memory", "记忆")}`, detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
   const memory = md("memory/").map((f) => plain(f, f.path.slice("memory/".length).replace(/\.md$/i, "")));
   const newest = (a: DataFile, b: DataFile) => ((b.updated ?? "") < (a.updated ?? "") ? -1 : (b.updated ?? "") > (a.updated ?? "") ? 1 : a.path < b.path ? 1 : -1);
   const decisions = [...md("decisions/closed/")].sort(newest).map((f) => plain(f));
@@ -708,7 +708,7 @@ export function updateLine(h: HostInfo, request: string | undefined, now = Date.
     case "restarting": return { text: L("Restarting…", "正在重启…"), tone: "busy", busy: true };
     case "deploying": return { text: L("Redeploying…", "正在重新发布线上…"), tone: "busy", busy: true };
     case "done": return { text: L(`Updated to ${u.detail ?? h.rev?.slice(0, 7) ?? "latest"}`, `已更新到 ${u.detail ?? h.rev?.slice(0, 7) ?? "最新"}`), tone: "ok", busy: false };
-    case "current": return { text: u.detail ? L(`Up to date · ${u.detail}`, `已是最新 · ${u.detail}`) : L("Up to date", "已是最新"), tone: "ok", busy: false };
+    case "current": return { text: u.detail ? L(`Up to date (${u.detail})`, `已是最新（${u.detail}）`) : L("Up to date", "已是最新"), tone: "ok", busy: false };
     case "failed": return { text: L(`Update failed: ${u.detail ?? "unknown reason"}`, `更新失败：${u.detail ?? "原因未知"}`), tone: "bad", busy: false };
     default: return { text: u.state, tone: "muted", busy: false };
   }
@@ -726,11 +726,11 @@ export function requestLine(req: FleetRequest | null | undefined, s: Status | nu
   return { text: L("Asking every machine to update…", "正在通知所有机器更新…"), tone: "busy", busy: true };
 }
 
-/** The fleet's update as one line: "正在更新 · 1/3 完成", or null when nothing is on the way. */
+/** The fleet's update as one line: "正在更新：1/3 完成", or null when nothing is on the way. */
 export function updateSummary(s: Status | null | undefined, now = Date.now()): { text: string; busy: boolean } | null {
   const lines = (s?.hosts ?? []).map((h) => updateLine(h, s?.update?.at, now)).filter((l): l is UpdateLine => !!l);
   if (!lines.length) return null;
   const done = lines.filter((l) => l.tone === "ok").length, bad = lines.filter((l) => l.tone === "bad").length;
   const busy = lines.some((l) => l.busy);
-  return { text: L(`${busy ? "Updating" : "Update finished"} · ${done}/${lines.length} done${bad ? ` · ${bad} with problems` : ""}`, `${busy ? "正在更新" : "更新结束"} · ${done}/${lines.length} 完成${bad ? ` · ${bad} 台有问题` : ""}`), busy };
+  return { text: L(`${busy ? "Updating" : "Update finished"}: ${done}/${lines.length} done${bad ? `, ${bad} with problems` : ""}`, `${busy ? "正在更新" : "更新结束"}：${done}/${lines.length} 完成${bad ? `，${bad} 台有问题` : ""}`), busy };
 }

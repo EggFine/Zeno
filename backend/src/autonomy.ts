@@ -300,14 +300,14 @@ export function proposalPicks(answer: string, items: string[]) {
 }
 
 /** Where a task id sits now, for a pick whose file left tasks/proposed before the answer arrived: the queue
- *  state, plus its approval tag when it has one ("rejected · superseded:T-0009"), so the card points at what
+ *  state, plus its approval tag when it has one ("rejected, superseded:T-0009"), so the card points at what
  *  replaced it instead of reading like the owner's pick was refused. */
 const taskHome = (tid: string): string => {
   for (const s of ["inbox", "active", "waiting", "blocked", "done", "rejected", "failed"]) {
     const p = P("tasks", s, `${tid}.md`);
     if (!existsSync(p)) continue;
     const how = readDoc(p).meta.approval;
-    return how ? `${s} · ${how}` : s;
+    return how ? `${s}, ${how}` : s;
   }
   return "gone";
 };

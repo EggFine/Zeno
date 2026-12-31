@@ -333,7 +333,7 @@ export function prExcerpt(body: string, maxChars = 220): string {
     .map((l) => l.replace(/^#{1,6}\s+/, "").replace(/^[-*]\s+(\[[ xX]\]\s*)?/, "").replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/[*_`]/g, ""))
     .filter(Boolean)
     .slice(0, 3)
-    .join(" · ");
+    .join(" ");
   if (cleaned.length <= maxChars) return cleaned;
   return `${cleaned.slice(0, maxChars - 1).trimEnd()}…`;
 }

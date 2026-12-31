@@ -307,7 +307,7 @@ export function planOf(input: any): PlanItem[] | null {
 function toolStep(name: string, input: any): string {
   const i = input ?? {};
   const v = i.description || i.command || i.CommandLine || i.file_path || i.path || i.Path || i.TargetFile || i.pattern || i.Pattern || i.url || i.Url || i.query || i.Query || i.prompt || i.Prompt || "";
-  return `${name}${v ? ` · ${String(v).split("\n")[0].slice(0, 120)}` : ""}`;
+  return `${name}${v ? `: ${String(v).split("\n")[0].slice(0, 120)}` : ""}`;
 }
 
 /** One stream-json line as it goes into the run log: base64 images (a Read of a screenshot carries each one twice,

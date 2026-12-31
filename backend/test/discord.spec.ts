@@ -65,7 +65,7 @@ test("the daily limit counts automatic replies", () => {
 });
 
 test("every reply is signed, as small text, within Discord's 2000 characters", () => {
-  expect(signature({}, "claude-opus-5-5")).toBe("🤖 Zeno · Opus 5.5 acting for the maintainers");
+  expect(signature({}, "claude-opus-5-5")).toBe("🤖 Zeno, Opus 5.5 acting for the maintainers");
   expect(signature({ discord: { signature: "— NSH bot" } })).toBe("— NSH bot");
   expect(signature({ discord: { signature: "  " } }, "claude-sonnet-5-5")).toContain("Sonnet 5.5");
   expect(replyContent("hi", "sig")).toBe("hi\n-# sig");
@@ -201,7 +201,7 @@ test("Discord end to end: connected, watched messages → one standing task → 
   const live = JSON.parse(readFileSync(P("settings.json"), "utf8"));
   const id = await replyCmd(live, { channel: CH, message: q, text: "Use `Window.setTitle(...)`: https://nsh.dev/docs/window", evidence: "https://nsh.dev/docs/window" }, "test-host");
   expect(posted).toHaveLength(1);
-  expect(posted[0]!.body.content).toContain("-# 🤖 Zeno · Opus 5.5 acting for the maintainers");
+  expect(posted[0]!.body.content).toContain("-# 🤖 Zeno, Opus 5.5 acting for the maintainers");
   expect(posted[0]!.body.message_reference.message_id).toBe(q);
   expect(posted[0]!.body.allowed_mentions.parse).toEqual([]);
   expect(posted[0]!.body.flags).toBe(4); // SUPPRESS_EMBEDS: no link previews

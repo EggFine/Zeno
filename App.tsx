@@ -3,7 +3,7 @@
 // gallery's), its shared UI layer (nsh-gallery-ui: palette, icons, tooltips, scroll bars), its
 // sidebar + toolbar layout; sized up for reading a chat all day (16 pt text, 40 pt controls).
 import { composerBeam } from "./src/ui/composer-beam";
-import { L, lang, LANG_KEY, LANGS } from "./src/state/i18n";
+import { L, lang, LANG_KEY, LANGS, plainFields } from "./src/state/i18n";
 import { followLang } from "./src/state/interface-locale";
 
 /** A sender's name in the current language (agents localized, others without the @host). */
@@ -1344,12 +1344,14 @@ function clearDocCache() {
   docTitles.clear();
   reading.set(null);
 }
+/** Review ledgers part the fields of a heading with "·", which the backend reads back; on screen they are commas. */
+const noDots = (src: string, text: string) => (/reviews(\/|%2F)/i.test(src) ? plainFields(text) : text);
 function loadDoc(src: string, body: Signal<DocBody>) {
   body.set({ text: null, error: "" });
   void hubFetch(src)
     .then(async (r) => {
       if (!r.ok) return body.set({ text: null, error: r.status === 404 ? L("This file has expired.", "这个文件已过期。") : L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) });
-      const text = stripFrontMatter(await r.text());
+      const text = noDots(src, stripFrontMatter(await r.text()));
       noteTitle(src, text);
       body.set({ text, error: "" });
     })
@@ -1431,7 +1433,7 @@ function DocAttachment(props: { src: string; name: string; testID?: string }) {
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <Text style={{ fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{stem()}</Text>
         <Text style={{ fontSize: 12, lineHeight: 16, color: active() ? colors.info : colors.faint }}>
-          {active() ? L("Markdown · Reading", "Markdown · 正在阅读") : L("Markdown · Report", "Markdown · 报告")}
+          {active() ? L("Markdown, reading", "Markdown，正在阅读") : L("Markdown report", "Markdown 报告")}
         </Text>
       </View>
       <Icon name="chevron" size={14} tint={active() ? colors.info : colors.faint} />
@@ -1809,7 +1811,7 @@ function proposalsOf(text: string): Proposal[] {
     }
     const who = rest.match(/\s*[(（]([\w-]+)[)）]\s*$/);
     if (!agent && who) { agent = who[1]; rest = rest.slice(0, who.index); }
-    rest = rest.replace(/\s*·\s*\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s*$/, "").trim();
+    rest = rest.replace(/\s*·?\s*\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s*$/, "").trim();
     out.push({ n: m[1], title: rest, agent, note });
   }
   return out;
@@ -1855,7 +1857,7 @@ function ProposalList(props: { event: HubEvent; selection: Map<string, Signal<Se
                 </View>
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                   <Text style={{ numberOfLines: 2, fontSize: font.sm, lineHeight: leading.sm, color: colors.text, cursor: props.done ? "default" : "pointer" }}>{it().title}</Text>
-                  <Text style={{ fontSize: size.tiny, color: colors.faint, cursor: props.done ? "default" : "pointer" }}>{[it().agent && displayName(it().agent), it().note].filter(Boolean).join(" · ")}</Text>
+                  <Text style={{ fontSize: size.tiny, color: colors.faint, cursor: props.done ? "default" : "pointer" }}>{[it().agent && displayName(it().agent), it().note].filter(Boolean).join(L(", ", "，"))}</Text>
                 </View>
               </View>
             );
@@ -2230,7 +2232,7 @@ function taskOf(hub: Hub, id: string): { title: string; state?: string } | null 
 function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent: string }; ts: string }) {
   const live = computed(() => { const s = props.hub.status(); return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === props.task.id) ?? null; });
   const state = () => live()?.state ?? "inbox";
-  const detail = () => [displayName(live()?.agent ?? props.task.agent), live()?.host, STATE_OF()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(" · ");
+  const detail = () => [displayName(live()?.agent ?? props.task.agent), live()?.host, STATE_OF()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(L(", ", "，"));
   const title = () => live()?.title ?? props.task.title;
   return (
     <View style={{ flexDirection: "row", paddingVertical: 6, paddingLeft: isWide() ? 50 : 0 }}>
@@ -2248,7 +2250,7 @@ function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent
   );
 }
 
-/** "chat icon  Task title · Needs your decision": which task a main-chat message is about, inline and light, not a card. */
+/** "chat icon  Task title  Needs your decision": which task a main-chat message is about, inline and light, not a card. */
 function TaskRefLine(props: { id: string; title: string; state?: string }) {
   const st = () => STATE_OF()[props.state ?? ""];
   return (
@@ -2257,7 +2259,7 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
       <Icon name="chat" size={13} tint={colors.faint} />
       <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
       <If when={st()}>
-        <Text style={{ flexShrink: 0, fontSize: 12.5, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{`· ${st()![0]}`}</Text>
+        <Text style={{ flexShrink: 0, fontSize: 12.5, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{st()![0]}</Text>
       </If>
     </View>
   );
@@ -2782,7 +2784,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
   // Following the end, as the main chat does: the whole conversation arrives after the page opens.
   const atEnd = signal(true);
   const foldTitle = computed(() => (headPassed() && t() ? t()!.title : null));
-  const foldDetail = computed(() => (headPassed() && t() ? `${props.id} · ${stateLabel()}` : ""));
+  const foldDetail = computed(() => (headPassed() && t() ? `${props.id} ${stateLabel()}` : ""));
   effect(() => {
     const title = foldTitle(), detail = foldDetail();
     untracked(() => props.onFold?.(title === null ? null : { title, detail, reveal: () => page?.scrollToIndex({ index: 0, animated: !reduceMotion() }) }));
@@ -2827,7 +2829,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
               {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? t()!.cli ?? ""), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
                 t()!.started ? L(`Started ${clock(t()!.started!)}`, `${clock(t()!.started!)} 开始`) : "",
                 t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}`, `用时 ${since(t()!.started, t()!.finished)}`) : "",
-                Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(" · ")}
+                Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(L(", ", "，"))}
             </Text>
           </View>
           <Text testID="task-title" style={{ userSelect: "text", fontSize: 21, lineHeight: 28, fontWeight: "700", letterSpacing: -0.35, color: colors.text }}>{t()!.title}</Text>
@@ -3069,7 +3071,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
               <If when={h()!.primary}><PrimaryBadge host={h()!.host} /></If>
             </View>
             <Text style={{ fontSize: 14, color: colors.muted }}>
-              {[L("Online", "在线"), [h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" "), h()!.seen ? L(`Seen ${ago(h()!.seen)}`, `心跳 ${ago(h()!.seen)}`) : "", L(`${h()!.busy ?? 0} running`, `${h()!.busy ?? 0} 个运行中`)].filter(Boolean).join(" · ")}
+              {[L("Online", "在线"), [h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" "), h()!.seen ? L(`Seen ${ago(h()!.seen)}`, `心跳 ${ago(h()!.seen)}`) : "", L(`${h()!.busy ?? 0} running`, `${h()!.busy ?? 0} 个运行中`)].filter(Boolean).join(L(", ", "，"))}
             </Text>
             <If when={h()!.rev}>
               <RevLink host={h()!} />
@@ -3083,7 +3085,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           </View>
           {section(L("Resources", "资源"))}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores ? L(` · ${h()!.stats!.cores} cores`, ` · ${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()))}
+            {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()))}
             {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()))}
             {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()))}
           </View>
@@ -3122,7 +3124,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                               <Text style={{ fontSize: 14, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
                               <Text style={{ userSelect: "text", fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>
-                                {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(" · ")}
+                                {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(L(", ", "，"))}
                               </Text>
                             </View>
                             <If when={a().state !== "ok"}>
@@ -3150,7 +3152,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           <If when={h()!.running?.length} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Idle", "空闲")}</Text>}>
             <View>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
-                {(t) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(" · "), <Indicator status="running" />)}
+                {(t) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，")), <Indicator status="running" />)}
               </Each>
             </View>
           </If>
@@ -3369,7 +3371,7 @@ function Sidebar(props: {
           <SideHeading title={L("In progress", "进行中")} count={s()?.active.length || undefined} />
           <Each of={s()?.active ?? []} key={(a) => a.id}>
             {(a) => (
-                              <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} · ${a().agent}${a().host ? ` @ ${a().host}` : ""}`} menu={taskItems(a().id)}>
+                              <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${a().agent}${a().host ? ` @ ${a().host}` : ""}`} menu={taskItems(a().id)}>
                   <Indicator status="running" />
                   <Text style={rowText()}>{a().title}</Text>
                   <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{since(a().started)}</Text>
@@ -3384,7 +3386,7 @@ function Sidebar(props: {
             <SideHeading testID="side-queued" open={queuedOpen} title={L("Queued", "排队")} count={(s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)).length} />
             <Each of={queuedOpen() ? (s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)) : []} key={(a) => a.id}>
               {(a) => (
-                                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} · ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`} menu={taskItems(a().id)}>
+                                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`} menu={taskItems(a().id)}>
                   <TaskMark state={a().state} />
                   <Text style={{ ...rowText(), color: colors.muted }}>{a().title}</Text>
                   <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{a().state === "waiting" ? L("Waiting on subtasks", "等子任务") : a().state === "parked" ? L("Waiting", "等待") : a().state === "nohost" ? L(`Waiting for ${needsLabel((a() as { needs?: string }).needs)}`, `等 ${needsLabel((a() as { needs?: string }).needs)}`) : L("Queued", "排队中")}</Text>
@@ -3396,7 +3398,7 @@ function Sidebar(props: {
             <SideHeading testID="side-recent" open={recentOpen} title={L("Recent", "最近")} />
             <Each of={!recentOpen() ? [] : (s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && !isQueued(t.state)).slice(0, 6)} key={(a) => a.id}>
               {(a) => (
-                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} · ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`}>
+                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`}>
                   <TaskMark state={a().state} />
                   <Text style={{ ...rowText(), color: colors.muted }}>{a().title}</Text>
                   <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{since(a().updated)}</Text>
@@ -3408,7 +3410,7 @@ function Sidebar(props: {
           <SideHeading title={L("Machines", "机器")} count={s()?.hosts.length || undefined} />
           <Each of={s()?.hosts ?? []} key={(h) => h.host}>
             {(h) => (
-              <SidebarRow onPress={() => props.onMachine(h().host)} selected={props.machine() === h().host} title={L(`Load ${loadOf(h())}% · Disk ${h().stats?.diskFreeGB ?? "?"} GB free · ${h().busy ?? 0} running`, `负载 ${loadOf(h())}% · 磁盘 ${h().stats?.diskFreeGB ?? "?"}GB · ${h().busy ?? 0} 个运行中`)}>
+              <SidebarRow onPress={() => props.onMachine(h().host)} selected={props.machine() === h().host} title={L(`Load ${loadOf(h())}%, disk ${h().stats?.diskFreeGB ?? "?"} GB free, ${h().busy ?? 0} running`, `负载 ${loadOf(h())}%，磁盘剩余 ${h().stats?.diskFreeGB ?? "?"} GB，${h().busy ?? 0} 个运行中`)}>
                 <Indicator status="online" />
                 <Text style={rowText()}>{h().host}</Text>
                 <If when={(h().busy ?? 0) > 0}>
@@ -3433,7 +3435,7 @@ function Sidebar(props: {
 
           <If when={queue().some((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准"))}>
             <Text style={{ fontSize: 13, color: colors.faint, paddingHorizontal: 20, paddingTop: 18, fontVariant: ["tabular-nums"] }}>
-              {queue().filter((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准")).map((q) => `${q[0]} ${q[1]}`).join(" · ")}
+              {queue().filter((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准")).map((q) => `${q[0]} ${q[1]}`).join(L(", ", "，"))}
             </Text>
           </If>
         </View>
@@ -3965,7 +3967,7 @@ function memberChoices(st: Settings, who: string): MemberChoice[] {
 /** What a member is set to, in one line. */
 const memberSummary = (v: SettingsView, id: string) => {
   const a = v.effective.agents.find((x) => x.id === id);
-  return [a ? cliLabel(a.clis) : "", !a || a.clis.includes("claude") ? runSummary(v, id) : "", a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(" · ");
+  return [a ? cliLabel(a.clis) : "", !a || a.clis.includes("claude") ? runSummary(v, id) : "", a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(L(", ", "，"));
 };
 const memberIds = (v: SettingsView) => [...(v.options.models ? [ASSISTANT, EVERYONE] : []), ...v.effective.agents.map((a) => a.id)];
 
@@ -5275,10 +5277,10 @@ function AccountRows(props: { settings: Settings }) {
     void st.revealSecrets(names).then((v) => { if (peeked !== stamp) return; peek.set(v); if (names.length && !Object.keys(v).length) peeked = ""; });
   });
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
-  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex · each machine's own login", "Codex · 各机器自己的登录")
-    : r.kind === "oauth" ? L("Claude · subscription token", "Claude · 订阅令牌") : apiKindText(r);
-  /** "Claude · API Key · Host" for an API account with its own host. */
-  const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(" · ");
+  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each machine's own login", "Codex，各机器自己的登录")
+    : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
+  /** "Claude, API Key, Host" for an API account with its own host. */
+  const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
 
   /** What the machines report about an account: in use where, cooling down until when, or needing a sign-in. */
   const statusOf = (r: AccountRow): { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] => {
@@ -5288,18 +5290,18 @@ function AccountRows(props: { settings: Settings }) {
     const hostsOf = (f: (a: (typeof xs)[number]) => boolean) => [...new Set(xs.filter(f).map((a) => a.host))];
     const out: { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] = [];
     const login = hostsOf((a) => a.state === "login");
-    if (login.length) out.push({ label: L(`Sign-in needed · ${where(login)}`, `需要登录 · ${where(login)}`), variant: "danger", testID: "login" });
+    if (login.length) out.push({ label: L(`Sign-in needed: ${where(login)}`, `需要登录：${where(login)}`), variant: "danger", testID: "login" });
     // Each machine keeps its own cooldown and reports it in a heartbeat that can lag: drop ones already over, and
-    // name the machines when only some are cooling, so "In use · 2 machines" beside it is not a contradiction (T-14132).
+    // name the machines when only some are cooling, so "In use: 2 machines" beside it is not a contradiction (T-14132).
     const cool = xs.filter((a) => a.state === "cooldown" && !(a.until && Date.parse(a.until) <= Date.now()));
     if (cool.length) {
       const until = cool.map((a) => a.until ?? "").filter(Boolean).sort()[0];
       const coolHosts = [...new Set(cool.map((a) => a.host))];
-      const which = coolHosts.length < new Set(xs.map((a) => a.host)).size ? ` · ${where(coolHosts)}` : "";
-      out.push({ label: until ? L(`Cooling down${which} until ${dateTimeOf(until)}`, `冷却中${which} 至 ${dateTimeOf(until)}`) : L(`Cooling down${which}`, `冷却中${which}`), variant: "warn", testID: "cooldown" });
+      const which = coolHosts.length < new Set(xs.map((a) => a.host)).size ? L(` on ${where(coolHosts)}`, `（${where(coolHosts)}）`) : "";
+      out.push({ label: until ? L(`Cooling down${which} until ${dateTimeOf(until)}`, `冷却中${which}，至 ${dateTimeOf(until)}`) : L(`Cooling down${which}`, `冷却中${which}`), variant: "warn", testID: "cooldown" });
     }
     const using = hostsOf((a) => !!a.active);
-    if (using.length) out.unshift({ label: L(`In use · ${where(using)}`, `使用中 · ${where(using)}`), variant: "info", testID: "active" });
+    if (using.length) out.unshift({ label: L(`In use: ${where(using)}`, `使用中：${where(using)}`), variant: "info", testID: "active" });
     if (!out.length && xs.length) out.push({ label: L("Available", "可用"), variant: "neutral", testID: "ok" });
     return out;
   };
@@ -5432,7 +5434,7 @@ function AccountRows(props: { settings: Settings }) {
                   <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
                 </If>
               </View>
-              <Text style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(" · ")}</Text>
+              <Text style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(L(", ", "，"))}</Text>
               <If when={statusOf(r()).length > 0}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
                   <Each of={statusOf(r())} key={(b) => b.testID}>
@@ -5696,7 +5698,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
           label={L("IP or range", "IP 或网段")}
           value={entry()}
           onChange={(v) => { entry.set(v); entryNote.set(""); }}
-          placeholder="203.0.113.7 · 203.0.113.0/24 · 2001:db8::/64"
+          placeholder={L("203.0.113.7 or 203.0.113.0/24", "203.0.113.7 或 203.0.113.0/24")}
           testID="allow-entry"
           autoFocus
           hint={L("Added to the list below; nothing changes until you Save.", "加到下方名单里，点保存后才生效。")}
@@ -5964,7 +5966,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
   const toneColor = (t: UpdateLine["tone"]) => (t === "ok" ? colors.up : t === "bad" ? colors.danger : colors.muted);
   // This app's own code: the release it was built for, or the OTA package it runs (nsh/updater).
   const ota = runningPackage();
-  const client = ota ? L(`${ota.version} · OTA build ${ota.build}`, `${ota.version} · OTA 构建 ${ota.build}`) : CLIENT_VERSION;
+  const client = ota ? L(`${ota.version} (OTA build ${ota.build})`, `${ota.version}（OTA 构建 ${ota.build}）`) : CLIENT_VERSION;
   // The installed app around that code (on iOS its CFBundleShortVersionString / CFBundleVersion) and its NSH runtime.
   const info = (nshUpdater as { shellInfo?: () => ShellInfo }).shellInfo?.();
   const shell = shellLine(info, platform.os);
@@ -6492,7 +6494,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                   <Text testID="discord-state" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
                 </View>
                 <If when={v().state === "connected" && v().bot}>
-                  <Text testID="discord-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot} · ${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
+                  <Text testID="discord-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
                 </If>
                 <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，解答 ${v().replied} 条`)
@@ -6658,7 +6660,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
                 </View>
                 {/* Connected: who on one line (the handle first, a long workspace name truncates), today's count on the next, so neither wraps mid-phrase. */}
                 <If when={v().state === "connected"}>
-                  <Text testID="slack-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().user} · ${v().team}`}</Text>
+                  <Text testID="slack-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().user}${L(", ", "，")}${v().team}`}</Text>
                 </If>
                 <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，代答 ${v().replied} 条`)
@@ -6851,7 +6853,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
             <Text style={{ fontSize: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{hostText(props.hub.cfg.url)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
-              <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(" · Account & connection", " · 账号与连接")}</Text>
+              <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
             </View>
           </View>
           <Icon name="chevron" size={16} tint={colors.faint} />
@@ -7316,7 +7318,7 @@ function CommandList(props: {
       </If>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 30, paddingHorizontal: 10, marginTop: 4, borderTopWidth: 0.5, borderTopColor: cardEdge() }}>
         <If when={!props.touch}>
-          <Text style={{ flex: 1, fontSize: 11.5, color: colors.faint }}>{L("↑↓ Select · ↵ Run · Esc Close", "↑↓ 选择 · ↵ 执行 · Esc 关闭")}</Text>
+          <Text style={{ flex: 1, fontSize: 11.5, color: colors.faint }}>{L("↑↓ Select, ↵ Run, Esc Close", "↑↓ 选择，↵ 执行，Esc 关闭")}</Text>
         </If>
         <View
           testID="manage-commands"
@@ -7339,11 +7341,11 @@ const SHORTCUTS = (): [string, string][] => [
   ["Enter", L("Send", "发送")],
   ["Shift+Enter", L("New line", "换行")],
   [`${keymap.label("mod+enter")}`, L("Send (anytime)", "发送（任何时候）")],
-  [`/  ·  ${keymap.label("mod+k")}`, L("Focus the message box", "聚焦输入框")],
-  [`1 – 9  ·  ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选择当前决策的选项")],
-  [`J / K  ·  ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一个 / 上一个待决策")],
-  [`R  ·  ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前决策（其他指示）")],
-  [`G  ·  ${keymap.label("alt+g")}`, L("Back to bottom", "回到底部")],
+  [`/ | ${keymap.label("mod+k")}`, L("Focus the message box", "聚焦输入框")],
+  [`1 – 9 | ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选择当前决策的选项")],
+  [`J / K | ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一个 / 上一个待决策")],
+  [`R | ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前决策（其他指示）")],
+  [`G | ${keymap.label("alt+g")}`, L("Back to bottom", "回到底部")],
   ["Esc", L("Cancel reply / leave the message box / close", "取消回复 / 离开输入框 / 关闭")],
   [keymap.label("shift+escape"), L("Maximize / restore report reader", "放大 / 还原阅读栏")],
   [keymap.label("mod+,"), L("Team settings", "团队设置")],
@@ -7389,7 +7391,7 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
               <View style={{ flexDirection: "row", alignItems: "center", minHeight: 38, paddingHorizontal: 20, gap: 12 }}>
                 <Text style={{ flex: 1, fontSize: 15, color: colors.text }}>{s()[1]}</Text>
                 <View style={{ flexDirection: "row", gap: 4 }}>
-                  <Each of={s()[0].split("  ·  ")}>{(k) => <Kbd keys={k()} />}</Each>
+                  <Each of={s()[0].split(" | ")}>{(k) => <Kbd keys={k()} />}</Each>
                 </View>
               </View>
             )}
@@ -9849,7 +9851,7 @@ function SectionHead(props: { label: string; detail?: string; count?: number; op
       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 2, cursor: foldable() ? "pointer" : undefined }}>
       <Text style={{ fontSize: 12, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
       <If when={props.count}><Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
-      <If when={props.detail}><Text style={{ fontSize: 12, color: colors.faint }}>{"· " + props.detail}</Text></If>
+      <If when={props.detail}><Text style={{ fontSize: 12, color: colors.faint }}>{props.detail}</Text></If>
       <If when={foldable()}>
         <View style={{ transform: [{ rotate: props.open ? "0deg" : "-90deg" }] }}><Icon name="chevron-down" size={11} tint={colors.faint} /></View>
       </If>
@@ -9883,8 +9885,8 @@ function TaskDecisions(props: { items: { ref: string; ts: string; question: stri
       <View style={{ gap: 10 }}>
         <Each of={props.items}>
           {(d) => d().answer === null
-            ? row(ring(colors.warn), clock(d().ts), d().question, props.pending(d().ref) ? L(`${d().ref} · Needs your decision`, `${d().ref} · 等你决定`) : d().ref, colors.warn, "task-decision")
-            : row(d().ignored ? ring(colors.faint) : check(colors.up), clock(d().ts), d().question, `${d().ref} · ${d().answer}`, colors.muted, "task-decision")}
+            ? row(ring(colors.warn), clock(d().ts), d().question, props.pending(d().ref) ? L(`${d().ref} Needs your decision`, `${d().ref} 等你决定`) : d().ref, colors.warn, "task-decision")
+            : row(d().ignored ? ring(colors.faint) : check(colors.up), clock(d().ts), d().question, `${d().ref} ${d().answer}`, colors.muted, "task-decision")}
         </Each>
         <If when={props.result}>
           {(r) => row(failed() ? <Icon name="close" size={12} tint={colors.danger} weight={2.5} /> : check(colors.muted), clock(r().ts), L("Result", "结果"), firstLine(r().summary), failed() ? colors.danger : colors.muted, "task-result")}

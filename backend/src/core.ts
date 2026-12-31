@@ -973,7 +973,7 @@ export function modelLabel(model?: string): string {
 export function signature(agent: string, host: string, cfg: Cfg, model?: string) {
   const gh = (cfg.owner?.github ?? "").trim().replace(/^@/, "");
   const who = gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "its owner"; // no login → no mention at all
-  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}) · ${modelLabel(model)} acting for ${who}`;
+  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}), ${modelLabel(model)} acting for ${who}`;
 }
 
 export function agentName(agent: string): string {

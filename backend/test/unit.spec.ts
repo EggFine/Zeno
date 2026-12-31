@@ -70,18 +70,18 @@ test("capability matching", () => {
 test("external signature links the Zeno name to its site", () => {
   const cfg = { owner: { github: "huacnlee" } } as Cfg;
   expect(signature("lead", "host", cfg)).toBe(
-    "🤖 [Zeno](https://zeno.eggfine.com) (lead) · AI agent acting for @huacnlee",
+    "🤖 [Zeno](https://zeno.eggfine.com) (lead), AI agent acting for @huacnlee",
   );
   expect(signature("lead", "host", cfg, "claude-opus-5-6")).toBe(
-    "🤖 [Zeno](https://zeno.eggfine.com) (lead) · Opus 5.6 acting for @huacnlee",
+    "🤖 [Zeno](https://zeno.eggfine.com) (lead), Opus 5.6 acting for @huacnlee",
   );
   mkdirSync(P("agents"), { recursive: true });
   // the prompt is where agents read it: the run's model has to reach it
-  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("(lead) · Opus 5.6 acting for @huacnlee");
+  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("(lead), Opus 5.6 acting for @huacnlee");
 });
 
 test("external signature never mentions the template's placeholder login", () => {
-  const tail = (github?: string) => signature("lead", "host", { owner: { github } } as Cfg).split(" · ")[1];
+  const tail = (github?: string) => signature("lead", "host", { owner: { github } } as Cfg).split("), ")[1];
   expect(tail("your-github")).toBe("AI agent acting for its owner");
   expect(tail(undefined)).toBe("AI agent acting for its owner");
   expect(tail("")).toBe("AI agent acting for its owner");

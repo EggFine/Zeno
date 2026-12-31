@@ -67,11 +67,11 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     tasks.push(
       t("T-0118", L("Weekly dependency audit", "每周依赖检查"), "dev", "active", 2, {
         request: L("Check every repo for outdated or vulnerable dependencies and open PRs for safe upgrades.", "检查所有仓库里过期或有漏洞的依赖，安全的升级直接开 PR。"),
-        activity: { at: iso(1), step: "Bash · npm outdated", steps: 14 },
+        activity: { at: iso(1), step: "Bash: npm outdated", steps: 14 },
       }),
       t("T-0117", L("Draft the launch blog post", "起草发布博客"), "lead", "active", 5, {
         request: L("Write a launch post for the new website, friendly and short.", "给新网站写一篇发布博客，亲切简短。"),
-        activity: { at: iso(0), step: "Write · posts/launch.md", steps: 6 }, channel: "website",
+        activity: { at: iso(0), step: "Write: posts/launch.md", steps: 6 }, channel: "website",
       }),
       t("T-0116", L("Fix the flaky login test", "修复不稳定的登录测试"), "dev", "done", 40, {
         request: L("The login test fails one run in ten on CI. Find out why and fix it.", "登录测试在 CI 上十次挂一次，查清原因并修好。"),
@@ -135,7 +135,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         reviewStale: false,
         reviewedAt: iso(25),
         staleRcDays: 0,
-        risks: { apiChange: false, perfRegression: false, security: "S1 · full diff read · nothing found" },
+        risks: { apiChange: false, perfRegression: false, security: "S1, full diff read, nothing found" },
         ledger: {
           date: "2026-12-28",
           taskId: "T-0116",
@@ -197,8 +197,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           { id: "T-0116", title: L("Fix the flaky login test", "Android 14+ 模拟器复核 #8625"), state: "done", agent: "reviewer", updatedAt: iso(25), summary: L("Verified on Android 14 & 16; no regressions.", "Android 14 / 16 模拟器对比通过，无回归。") },
         ],
         privateReports: [
-          { path: "reviews/acme__mobile#8625.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 3" },
-          { path: "/media/demo-report.md", name: "flaky-login-test.md", kind: "media", subtitle: "T-0116 · 私有验证报告" },
+          { path: "reviews/acme__mobile#8625.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger, round 3" },
+          { path: "/media/demo-report.md", name: "flaky-login-test.md", kind: "media", subtitle: L("T-0116, private report", "T-0116，私有验证报告") },
         ],
         story: [
           { at: iso(25), kind: "review", text: "✅ Approve (第 3 轮)：Android 14 + 16 模拟器验证通过，无 API 变更与性能回退。", taskId: "T-0116" },
@@ -277,7 +277,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           apiChange: false,
           perfRegression: true,
           perfSummary: "measure() +10 instructions, prepare() +3.2% with inline views (zero-regression violation).",
-          security: "S1 · nothing found",
+          security: "S1, nothing found",
         },
         ledger: {
           date: "2026-12-28",
@@ -309,7 +309,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         unresolvedThreads: 1,
         ci: { state: "passed", total: 12, passed: 12, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         privateReports: [
-          { path: "reviews/acme__mobile#8559.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 2" },
+          { path: "reviews/acme__mobile#8559.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger, round 2" },
         ],
         story: [{ at: iso(55), kind: "review", text: "❌ Request Changes (第 2 轮)：检测到性能回退 +3.2%，不予放行。", taskId: "T-0118" }],
         involvesMe: true,
@@ -375,7 +375,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         unresolvedThreads: 2,
         ci: { state: "passed", total: 8, passed: 8, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         privateReports: [
-          { path: "reviews/acme__ui-kit#5259.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 1" },
+          { path: "reviews/acme__ui-kit#5259.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger, round 1" },
         ],
         story: [{ at: iso(60 * 24 * 11), kind: "review", text: "❌ Request Changes (第 1 轮)：Public API 必要性存疑，滞留已 11 天。", taskId: "T-0114" }],
         involvesMe: true,
@@ -721,7 +721,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
   // ---------------------------------------------------------------- the team at work
   function newTask(title: string, request: string, channel?: string): Task {
     const t: Task = { id: `T-${String(++taskSeq).padStart(4, "0")}`, title, agent: "lead", host: "studio", state: "active", request,
-      created: iso(), started: iso(), updated: iso(), cli: "claude", activity: { at: iso(), step: "Read · README.md", steps: 1 }, ...(channel ? { channel } : {}) };
+      created: iso(), started: iso(), updated: iso(), cli: "claude", activity: { at: iso(), step: "Read: README.md", steps: 1 }, ...(channel ? { channel } : {}) };
     tasks.unshift(t);
     return t;
   }
@@ -763,7 +763,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       const t = newTask(title, text, owner.channel);
       say({ from: "hub", kind: "system", assistant: true, ref: t.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
       pushStatus();
-      later(3500, () => { t.activity = { at: iso(), step: "Bash · rg TODO", steps: 7 }; pushStatus(); });
+      later(3500, () => { t.activity = { at: iso(), step: "Bash: rg TODO", steps: 7 }; pushStatus(); });
       later(8000, () => {
         t.state = "done";
         t.finished = t.updated = iso();

@@ -71,29 +71,29 @@ export function usageReport(end = Date.now()) {
   const rate = (w: Window) => (w.finished ? Math.round((w.done / w.finished) * 100) : 0);
   const row = (label: string, a: number, b: number, suffix = "") => `| ${label} | ${fmt(a)}${suffix} | ${fmt(b)}${suffix} | ${delta(a, b)} |`;
   const lines = [
-    `# Zeno weekly usage · ${day(end - week)} → ${day(end - 1)}`,
+    `# Zeno weekly usage, ${day(end - week)} → ${day(end - 1)}`,
     "",
     `**${now.done}** tasks done, **${now.prs.size}** pull requests touched, **${fmt(now.hours)} h** of agent time. Success rate ${rate(now)}% (previous week ${rate(prev)}%).`,
     "",
     "| Metric | This week | Previous week | Change |",
     "|---|---|---|---|",
     row("Tasks created", now.created, prev.created),
-    row("· from the owner", now.fromOwner, prev.fromOwner),
-    row("· from routines", now.fromRoutines, prev.fromRoutines),
+    row("Created by the owner", now.fromOwner, prev.fromOwner),
+    row("Created by routines", now.fromRoutines, prev.fromRoutines),
     row("Tasks finished", now.finished, prev.finished),
-    row("· done", now.done, prev.done),
-    row("· failed", now.failed, prev.failed),
-    row("· blocked", now.blocked, prev.blocked),
+    row("Finished: done", now.done, prev.done),
+    row("Finished: failed", now.failed, prev.failed),
+    row("Finished: blocked", now.blocked, prev.blocked),
     row("Agent time", now.hours, prev.hours, " h"),
     row("Pull requests touched", now.prs.size, prev.prs.size),
     row("Decisions answered", now.decisions, prev.decisions),
-    row("· by the owner", now.byOwner, prev.byOwner),
-    row("· by the judge", now.byJudge, prev.byJudge),
+    row("Answered by the owner", now.byOwner, prev.byOwner),
+    row("Answered by the judge", now.byJudge, prev.byJudge),
     row("Model quota hits", now.quotaHits, prev.quotaHits),
   ];
   const section = (title: string, o: Record<string, number>) => {
     const t = top(o);
-    if (t.length) lines.push("", `**${title}**: ${t.map(([k, v]) => `${k} ${v}`).join(" · ")}`);
+    if (t.length) lines.push("", `**${title}**: ${t.map(([k, v]) => `${k} ${v}`).join(", ")}`);
   };
   section("By agent", now.agents);
   section("By machine", now.hosts);

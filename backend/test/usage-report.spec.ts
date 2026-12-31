@@ -20,9 +20,9 @@ test("usage report: this week vs previous week, PRs deduplicated, decisions by w
   expect(r.now).toMatchObject({ created: 2, finished: 2, done: 1, failed: 1, fromOwner: 1, fromRoutines: 1, decisions: 2, byOwner: 1, byJudge: 1 });
   expect(r.now.prs.size).toBe(2);
   expect(r.prev.done).toBe(1);
-  expect(r.markdown).toContain("| · done | 1 | 1 | ±0% |");
-  expect(r.markdown).toContain("| · failed | 1 | 0 | new |");
-  expect(r.markdown).toContain("**By channel**: nsh 1 · zeno-app 1");
+  expect(r.markdown).toContain("| Finished: done | 1 | 1 | ±0% |");
+  expect(r.markdown).toContain("| Finished: failed | 1 | 0 | new |");
+  expect(r.markdown).toContain("**By channel**: nsh 1, zeno-app 1");
   expect(r.file).toBe("reports/usage/2026-11-09.md");
   writeUsageReport(end);
   expect(existsSync(P(r.file))).toBe(true);

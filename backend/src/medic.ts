@@ -25,11 +25,11 @@ async function context(): Promise<string> {
   const svc = platform() === "linux" ? await sh("journalctl --user -u zeno -u agent-hub -n 80 --no-pager 2>&1")
     : platform() === "darwin" || platform() === "win32" ? tail(join(DATA, "logs", "daemon.log")) : "";
   return [
-    `OS: ${platform()} ${release()} ${arch()} · host ${hostName({})}`,
-    `framework: ${CODE} @ ${await sh(`git -C '${CODE}' log -1 --oneline 2>&1`)} · status:\n${await sh(`git -C '${CODE}' status --short 2>&1 | head -20`)}`,
-    `data: ${DATA} · sync ${await (await import("./sync")).syncStatus().catch((e) => String(e))}`,
+    `OS: ${platform()} ${release()} ${arch()}, host ${hostName({})}`,
+    `framework: ${CODE} @ ${await sh(`git -C '${CODE}' log -1 --oneline 2>&1`)}, status:\n${await sh(`git -C '${CODE}' status --short 2>&1 | head -20`)}`,
+    `data: ${DATA}, sync ${await (await import("./sync")).syncStatus().catch((e) => String(e))}`,
     `tools: ${await sh("for b in bun git gh claude codex; do printf '%s=%s ' $b \"$(command -v $b || echo missing)\"; done")}`,
-    `bun ${await sh("bun --version 2>&1")} · gh auth: ${await sh("gh auth status 2>&1 | head -4")}`,
+    `bun ${await sh("bun --version 2>&1")}, gh auth: ${await sh("gh auth status 2>&1 | head -4")}`,
     `service log tail:\n${svc}`,
   ].join("\n");
 }

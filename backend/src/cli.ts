@@ -141,7 +141,7 @@ function runRoutines(cfg: Cfg, host: string, primary: boolean) {
       state[r.name] = new Date().toISOString();
       const d = collect(cfg);
       if (!d.file) { journal(host, `📚 learn: no new sessions`); continue; }
-      const id = newTask(`learn the CEO · ${host} · ${d.sessions} sessions`, LEARN_PROMPT(d.file),
+      const id = newTask(`learn the CEO (${host}, ${d.sessions} sessions)`, LEARN_PROMPT(d.file),
         { agent: "apprentice", host, source: `routine:learn`, priority: "normal" });
       journal(host, `📚 learn: ${d.turns} owner turns from ${d.sessions} sessions → ${id}`);
       continue;
@@ -197,7 +197,7 @@ function runRoutines(cfg: Cfg, host: string, primary: boolean) {
     if (r.only_if === "discord" && cfg.discord?.enabled !== true) { state[r.name] = new Date().toISOString(); continue; } // Settings → Discord off
     if (r.signal && !signalChanged(r, state)) { state[r.name] = new Date().toISOString(); continue; } // nothing new → no AI run
     const prompt = r.readonly ? `${r.prompt}\n\nRead-only routine: observe and report only. Do not change code, PRs, issues or settings; propose any change as a follow-up.` : r.prompt;
-    const id = newTask(`${r.name}${pin ? ` · ${pin}` : ""} · ${new Date().toLocaleString("sv-SE").slice(0, 16)}`, prompt, {
+    const id = newTask(`${r.name}${pin ? ` ${pin}` : ""} ${new Date().toLocaleString("sv-SE").slice(0, 16)}`, prompt, {
       agent: r.agent, cli: r.cli, requires: r.requires, prefer: r.prefer, weight: r.weight, repo: r.repo, priority: r.priority, source: `routine:${r.name}`,
       ...(pin ? { host: pin } : {}),
     });
@@ -1448,7 +1448,7 @@ Reply with exactly one fenced json block: {"<task id>": {"requires": "", "cli": 
         ...(v.difficulty === "hard" ? { difficulty: "hard" } : {}), planned: now() }, body);
       // what will actually run — plus the planner's raw answer when the owner's policy overruled it, so it stays traceable
       const run = allowedClis(readDoc(t.p).meta, cfg);
-      journal(host, `🧭 ${t.meta.id} planned: ${req || "any host"} · ${run.join(" → ")}${hint && hint !== run[0] ? ` (planner said ${hint})` : ""}`);
+      journal(host, `🧭 ${t.meta.id} planned: ${req || "any host"}, ${run.join(" → ")}${hint && hint !== run[0] ? ` (planner said ${hint})` : ""}`);
     }
     await _commitPush(`[${host}] plan ${todo.length} tasks`);
   });
@@ -1748,15 +1748,15 @@ async function status(cfg: Cfg, brief = false) {
   const host = hostName(cfg);
   const row = (label: string, value: string) => console.log(`  ${C.dim(label.padEnd(11))}${value}`);
   const ok = (s: string) => `${C.green("●")} ${C.green(s)}`, bad = (s: string) => `${C.red("●")} ${C.red(s)}`, warn = (s: string) => `${C.yellow("●")} ${C.yellow(s)}`;
-  console.log(`${C.bold("zeno")} · ${C.bold(host)} ${C.dim(isPrimary(cfg, host) ? "(primary)" : "(worker)")}\n`);
+  console.log(`${C.bold("zeno")}  ${C.bold(host)} ${C.dim(isPrimary(cfg, host) ? "(primary)" : "(worker)")}\n`);
 
   // the service: is the daemon up under the OS service manager?
   const svc = await serviceState();
-  const how = [svc.manager, svc.pid && `pid ${svc.pid}`, svc.since && `since ${svc.since}`].filter(Boolean).join(" · ");
+  const how = [svc.manager, svc.pid && `pid ${svc.pid}`, svc.since && `since ${svc.since}`].filter(Boolean).join(", ");
   if (!svc.manager) row("service", warn("no service manager") + C.dim("  run in a terminal: zeno start --foreground"));
   else if (!svc.installed) row("service", bad("not installed") + C.dim("  run: zeno start"));
   else if (svc.running) row("service", `${ok("running")}  ${C.dim(how)}`);
-  else row("service", `${bad("stopped")}  ${C.dim([svc.manager, svc.lastExit && svc.lastExit !== "0" && `last exit ${svc.lastExit}`].filter(Boolean).join(" · "))}${C.dim("  run: zeno start")}`);
+  else row("service", `${bad("stopped")}  ${C.dim([svc.manager, svc.lastExit && svc.lastExit !== "0" && `last exit ${svc.lastExit}`].filter(Boolean).join(", "))}${C.dim("  run: zeno start")}`);
   if (svc.logs) row("logs", C.dim(svc.logs));
   if (svc.installed && !svc.running) process.exitCode = 1;
 
@@ -1764,7 +1764,7 @@ async function status(cfg: Cfg, brief = false) {
   let beat: HostBeat | undefined;
   try { beat = JSON.parse(readFileSync(P("fleet", "hosts", `${host}.json`), "utf8")); } catch {}
   const stale = !beat || Date.now() - Date.parse(beat.seen) > 5 * 60_000;
-  row("heartbeat", beat ? `${(stale ? C.yellow : C.green)(ago(beat.seen))}${beat.busy ? `  ${C.dim("·")} ${C.cyan(`${beat.busy} task${beat.busy === 1 ? "" : "s"} running`)}` : C.dim("  · idle")}` : C.yellow("none yet"));
+  row("heartbeat", beat ? `${(stale ? C.yellow : C.green)(ago(beat.seen))}${beat.busy ? `  ${C.cyan(`${beat.busy} task${beat.busy === 1 ? "" : "s"} running`)}` : C.dim("  idle")}` : C.yellow("none yet"));
   const rev = runningRev().rev;
   row("version", rev ? `${rev.slice(0, 7)}${beat?.rev && beat.rev !== rev ? C.yellow(`  (the running service reports ${beat.rev.slice(0, 7)})`) : ""}` : C.dim("unknown"));
   const u = updateState();
@@ -1785,9 +1785,9 @@ async function status(cfg: Cfg, brief = false) {
     if (shared && shared !== hub) row("", C.yellow(`shared config says ${shared}: switching on the next tick`));
     if (u?.free) {
       const pct = (k: string) => { const n = Math.round((100 * u[k]) / u.free[k]); return (n >= 80 ? C.red : n >= 50 ? C.yellow : C.green)(`${n}%`); };
-      row("cloudflare", `${u.requests} requests ${pct("requests")} · ${u.rowsRead} rows read ${pct("rowsRead")} · ${u.rowsWritten} rows written ${pct("rowsWritten")} · db ${(u.dbBytes / 1e6).toFixed(0)} MB · ${u.level === "ok" ? C.green(u.level) : C.yellow(u.level)}`);
+      row("cloudflare", `${u.requests} requests ${pct("requests")}, ${u.rowsRead} rows read ${pct("rowsRead")}, ${u.rowsWritten} rows written ${pct("rowsWritten")}, db ${(u.dbBytes / 1e6).toFixed(0)} MB, ${u.level === "ok" ? C.green(u.level) : C.yellow(u.level)}`);
       const customBudget = u.dailyWriteBudget && u.dailyWriteBudget !== u.free.rowsWritten;
-      row("", C.dim("of the free plan, today (UTC)" + (customBudget ? ` · deployment write budget: ${u.dailyWriteBudget} rows/day` : "")));
+      row("", C.dim("of the free plan, today (UTC)" + (customBudget ? `, deployment write budget: ${u.dailyWriteBudget} rows/day` : "")));
     }
   }
 
@@ -1797,7 +1797,7 @@ async function status(cfg: Cfg, brief = false) {
   const s = sample(cfg);
   const mem = (s.memFreePct < 10 ? C.red : s.memFreePct < 25 ? C.yellow : C.green)(`${s.memFreePct}%`);
   const disk = (s.diskFreeGB < 5 ? C.red : s.diskFreeGB < 20 ? C.yellow : C.green)(`${s.diskFreeGB}GB`);
-  row("this host", `load ${s.load1}/${s.cores} · mem free ${mem} · disk free ${disk} → parallel ${allowedParallel(s, cfg, 0)}`);
+  row("this host", `load ${s.load1}/${s.cores}, mem free ${mem}, disk free ${disk} → parallel ${allowedParallel(s, cfg, 0)}`);
   row("caps", C.dim(hostCaps(cfg).join(", ")));
   for (const [tag, why] of Object.entries(pausedTags() ?? {})) row("", C.yellow(`${tag} paused: ${why}`));
   row("autonomy", `${level(cfg)}  ${C.dim(`shadow judge ${JSON.stringify(judgeAccuracy())}`)}`);
@@ -1843,7 +1843,7 @@ export function cardAge(meta: Record<string, string>, nowMs = Date.now()): strin
   const d = Date.parse(meta.created ?? meta.notified ?? "");
   if (Number.isNaN(d)) return "";
   const days = Math.floor((nowMs - d) / 86_400_000);
-  return days >= 1 ? ` · ${days}d` : "";
+  return days >= 1 ? `, ${days}d` : "";
 }
 
 const HELP = `Zeno — your own AI team
@@ -1880,9 +1880,9 @@ const HELP = `Zeno — your own AI team
   zeno notify "text"          test Slack/Discord
   zeno licenses               Zeno's license and the notices of the third-party work it includes
   zeno security [--json]      check this Zeno deployment (2FA, sessions, OAuth clients, allow-lists) and this machine's Zeno setup
-  zeno 2fa setup              bind (or re-bind) the authenticator app every sign-in requires; zeno 2fa confirm <code> · zeno 2fa status
-  zeno guest join <url> <code> · run · install · uninstall   low-trust guest worker for shared machines (no memory, no machine key)
-  zeno guest invite <label> · list · assign <G-id> <T-id> · results [--ack] · revoke <G-id>   (primary side)
+  zeno 2fa setup              bind (or re-bind) the authenticator app every sign-in requires; zeno 2fa confirm <code>, zeno 2fa status
+  zeno guest join <url> <code> | run | install | uninstall   low-trust guest worker for shared machines (no memory, no machine key)
+  zeno guest invite <label> | list | assign <G-id> <T-id> | results [--ack] | revoke <G-id>   (primary side)
   zeno revoke-sessions        security valve: sign out every phone, browser and MCP connector at once (machines keep working)
 `;
 
@@ -1977,13 +1977,13 @@ async function main() {
       console.log(`${d.turns} owner turns from ${d.sessions} sessions → ${d.file}`);
       if (rest.includes("--dry")) return;
       await pull();
-      const id = newTask(`learn the CEO · ${host} · ${d.sessions} sessions`, LEARN_PROMPT(d.file), { agent: "apprentice", host, source: `owner@${host}`, priority: "high" });
+      const id = newTask(`learn the CEO (${host}, ${d.sessions} sessions)`, LEARN_PROMPT(d.file), { agent: "apprentice", host, source: `owner@${host}`, priority: "high" });
       journal(host, `📚 ${id} learn from ${d.sessions} local sessions (owner-triggered)`);
       await commitPush(`[${host}] learn ${id}`);
       return console.log(id);
     }
     case "usage": return void console.log(writeUsageReport().markdown);
-    case "licenses": return void console.log(LICENSES.map((l) => `${l.name} · ${l.by} · ${l.license}\n${l.url}\n\n${l.text}`).join(`\n\n${"-".repeat(80)}\n\n`));
+    case "licenses": return void console.log(LICENSES.map((l) => `${l.name}, ${l.by}, ${l.license}\n${l.url}\n\n${l.text}`).join(`\n\n${"-".repeat(80)}\n\n`));
     case "metrics": return void console.log(JSON.stringify(computeMetrics(Number(rest[0] ?? 7)), null, 2));
     case "agents":
       for (const p of list(P("agents"), /.*/)) {
@@ -2095,7 +2095,7 @@ async function main() {
       } catch (e) { console.error(String((e as Error).message ?? e)); process.exitCode = 1; return; }
       console.error(usage); process.exitCode = 2; return;
     }
-    case "pr": { // zeno pr merge <url | owner/repo#N | N -R owner/repo> [--method squash|merge|rebase] [--dry-run] · zeno pr review <url | …> <form.json> --task T-1 · zeno pr carry <url | …>...
+    case "pr": { // zeno pr merge <url | owner/repo#N | N -R owner/repo> [--method squash|merge|rebase] [--dry-run], zeno pr review <url | …> <form.json> --task T-1, zeno pr carry <url | …>...
       const { values: v, positionals } = parseArgs({ args: rest.slice(1), allowPositionals: true, options: { repo: { type: "string", short: "R" }, method: { type: "string" }, task: { type: "string" }, "dry-run": { type: "boolean" } } });
       const merges = rest[0] === "merge" && !!positionals[0], reviews = rest[0] === "review" && positionals.length === 2, carries = rest[0] === "carry" && !!positionals[0];
       if (!merges && !reviews && !carries) { console.error("usage: zeno pr merge <PR url | owner/repo#N | N -R owner/repo> [--method squash|merge|rebase] [--dry-run]\n       zeno pr review <PR url | owner/repo#N | N -R owner/repo> <form.json> --task <T-id> [--dry-run]\n       zeno pr carry <PR url | owner/repo#N>... [--dry-run]"); process.exitCode = 2; return; }

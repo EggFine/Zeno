@@ -7,6 +7,8 @@ export const LANG_KEY = "hub.lang";
 export const lang = signal<Lang>("en");
 /** The text in the current language. Read inside a render or a function so a switch picks it up. */
 export const L = (en: string, zh: string): string => (lang() === "zh" ? zh : en);
+/** Stored lines part their fields with " · " (review ledgers, a step from an older machine); on screen that is a comma. */
+export const plainFields = (s: string): string => s.replace(/[ \t]*·[ \t]*/g, L(", ", "，"));
 
 /** The language picker's rows, each named in its own language. */
 export const LANGS: { id: Lang; label: string }[] = [

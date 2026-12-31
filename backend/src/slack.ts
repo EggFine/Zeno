@@ -28,13 +28,13 @@ export const MARK = "<https://zeno.eggfine.com|Zeno>";
 export const OLD_MARK = "— sent by Zeno for the owner";
 const marked = (text: string) => text.includes(MARK) || text.includes(OLD_MARK);
 
-/** The signature under Zeno's replies, the line Zeno signs its GitHub comments with: "🤖 Zeno (lead) · Opus 5.5 acting
+/** The signature under Zeno's replies, the line Zeno signs its GitHub comments with: "🤖 Zeno (lead), Opus 5.5 acting
  *  for @owner", the owner as a Slack mention. A signature set in Settings → Slack replaces it. */
 export function signature(cfg: Cfg, self: string, agent = "lead", model?: string): string {
   const own = cfg.slack?.signature?.trim();
   if (own === "none") return ""; // Settings → Slack "none": the reply is the text alone
   if (own && own !== OLD_MARK) return own;
-  return `🤖 ${MARK} (${agent}) · ${modelLabel(model)} acting for ${self ? `<@${self}>` : "the owner"}`;
+  return `🤖 ${MARK} (${agent}), ${modelLabel(model)} acting for ${self ? `<@${self}>` : "the owner"}`;
 }
 
 /** A reply as Slack blocks: the text, then the signature as muted text (a context block). `text` is the plain
@@ -695,7 +695,7 @@ export async function checkSlack(cfg: Cfg, at = new Date().toISOString()): Promi
       const r = await fetch(`${API}/auth.test`, { method: "POST", headers: { Authorization: `Bearer ${tok.user}` } });
       const j = await r.json() as any;
       if (!j.ok) throw new Error(`slack auth.test: ${j.error ?? r.status}`);
-      items.push({ id: "user_token", status: "ok", detail: `@${j.user} · ${j.team}` });
+      items.push({ id: "user_token", status: "ok", detail: `@${j.user}, ${j.team}` });
       scopes = (r.headers.get("x-oauth-scopes") ?? "").split(",").map((x) => x.trim()).filter(Boolean);
     } catch (e) { fail("user_token", e); }
   }

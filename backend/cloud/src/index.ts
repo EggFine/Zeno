@@ -328,7 +328,7 @@ export class Hub extends DurableObject<Env> {
     const cf = (req as Request & { cf?: Record<string, unknown> }).cf ?? {};
     const place = [cf.country, cf.region, cf.city].filter(Boolean).join(" ");
     return [alertTime(String(this.get("settings")?.current?.notify_prefs?.tz ?? "")),
-      `IP: ${req.headers.get("cf-connecting-ip") ?? L("unknown", "未知")}${place ? ` (${place})` : ""}${cf.asOrganization ? ` · ${cf.asOrganization}` : ""}`,
+      `IP: ${req.headers.get("cf-connecting-ip") ?? L("unknown", "未知")}${place ? ` (${place})` : ""}${cf.asOrganization ? `, ${cf.asOrganization}` : ""}`,
       `${L("Device", "设备")}: ${(req.headers.get("user-agent") ?? L("unknown", "未知")).slice(0, 200)}`];
   }
   /** A security event: mailed to every HUB_OWNER_EMAIL address and put in the feed. Never blocks or fails the request. */

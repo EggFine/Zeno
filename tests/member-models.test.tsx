@@ -27,7 +27,7 @@ test("wide: a member opens in place; its model and thinking level are saved and 
   const app = await open("../App.tsx", { storage: STORAGE, network: server(puts), width: 1200, height: 900, platform: "macos" });
   await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-members");
   await app.waitFor("id:member-lead");
-  expect(app.texts("id:member-summary-lead").join(" ")).toBe("Claude → Codex · Opus 5.6 · Assisted");
+  expect(app.texts("id:member-summary-lead").join(" ")).toBe("Claude → Codex, Opus 5.6, Assisted");
   expect(app.count("id:member-choices-lead")).toBe(0);
   await app.press("id:member-lead");
   await app.press("id:model-claude-lead"); await app.press("id:model-claude-lead-sonnet");
@@ -35,7 +35,7 @@ test("wide: a member opens in place; its model and thinking level are saved and 
   await app.press("id:effort-claude-lead"); await app.press("id:effort-claude-lead-high");
   await app.waitUntil(() => puts.length === 2);
   expect(puts).toEqual([{ clis: { members: { lead: { claude: { model: "sonnet" } } } } }, { clis: { members: { lead: { claude: { effort: "high" } } } } }]);
-  await app.waitUntil(() => app.texts("id:member-summary-lead").join(" ") === "Claude → Codex · Sonnet · High thinking · Assisted");
+  await app.waitUntil(() => app.texts("id:member-summary-lead").join(" ") === "Claude → Codex, Sonnet, High thinking, Assisted");
   await app.press("id:model-claude-lead"); await app.press("id:model-claude-lead-default");
   await app.waitUntil(() => puts.length === 3);
   expect(puts[2]).toEqual({ clis: { members: { lead: { claude: { model: "" } } } } });
@@ -83,7 +83,7 @@ test("a primary from before the choice existed offers only what it knows", async
 
 test("a choice falls back from the member to everyone to the default", () => {
   const v = settingsShown({ ...view(), current: { clis: { claude: { model: "haiku", effort: "low" } } } });
-  expect(runSummary(v, "lead")).toBe("Haiku · Low thinking");
+  expect(runSummary(v, "lead")).toBe("Haiku, Low thinking");
   expect(claudeModelOf(settingsShown({ ...view(), current: { clis: { claude: { model: "haiku" }, members: { lead: { claude: { model: "claude-opus-5-6" } } } } } }), "lead")).toBe("Opus 5.6");
   expect(claudeModelOf(view(), EVERYONE)).toBe("Opus 5.6");
   expect([modelName("opus"), modelName("gpt-6-luna")]).toEqual(["Opus", "gpt-6-luna"]);

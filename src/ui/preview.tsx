@@ -54,13 +54,13 @@ function Preview() {
           <Text style={{ fontSize: 22, lineHeight: 28, fontWeight: "700", color: colors.text }}>Zeno UI</Text>
           <Button size="sm" variant="ghost" icon={colorScheme() === "dark" ? "sun" : "moon"} label={colorScheme() === "dark" ? "Light" : "Dark"} onPress={() => setColorScheme(colorScheme() === "dark" ? "light" : "dark")} />
         </View>
-        <Group title="Button · md">
+        <Group title="Button, md">
           {VARIANTS.map((v) => <Button variant={v} label={title(v)} onPress={() => {}} />)}
         </Group>
-        <Group title="Button · sm">
+        <Group title="Button, sm">
           {VARIANTS.map((v) => <Button size="sm" variant={v} label={title(v)} onPress={() => {}} />)}
         </Group>
-        <Group title="Button · icon, loading, disabled, checked, kbd, note">
+        <Group title="Button, icon, loading, disabled, checked, kbd, note">
           <Button variant="primary" icon="check" label="Approve" onPress={() => {}} />
           <Button icon="bell" label="Notify" onPress={() => {}} />
           <Button loading variant="primary" label="Sending…" onPress={() => {}} />
@@ -68,7 +68,7 @@ function Preview() {
           <Button checked disabled label="B: Upgrade" onPress={() => {}} />
           <Button kbd="1" label="Write tests" note="Recommended" onPress={() => {}} />
         </Group>
-        <Group title="IconButton · md, sm, selected, disabled, send">
+        <Group title="IconButton, md, sm, selected, disabled, send">
           <IconButton icon="sidebar" label="Show sidebar" shortcut="⌘B" onPress={() => {}} />
           <IconButton icon="sliders" label="Settings" selected onPress={() => {}} />
           <IconButton size="sm" icon="copy" label="Copy" onPress={() => {}} />
@@ -79,13 +79,13 @@ function Preview() {
         <Group title="CloseButton">
           <CloseButton label="Close" shortcut="Esc" onPress={() => {}} />
         </Group>
-        <Group title="Input · with a md button">
+        <Group title="Input, with a md button">
           <Input value={text()} onChange={text.set} placeholder="Channel name" style={{ width: 320 }} />
           <Button label="Save" variant="primary" onPress={() => {}} />
           <Button label="Cancel" variant="ghost" onPress={() => {}} />
         </Group>
         <Separator />
-        <Group title="Badge · Count">
+        <Group title="Badge, Count">
           {BADGES.map((v) => <Badge variant={v} label={v} />)}
           <Count value={4} />
           <Count value={128} />
@@ -99,7 +99,7 @@ function Preview() {
             </View>
           ))}
         </Group>
-        <Group title="Kbd · Switch · Tooltip">
+        <Group title="Kbd, Switch, Tooltip">
           <Kbd keys="⌘K" />
           <Kbd keys="Enter" />
           <Kbd keys="1" />
@@ -113,7 +113,7 @@ function Preview() {
           </View>
           <TooltipContent label="Show sidebar" shortcut="⌘B" />
         </Group>
-        <Group title="Segmented · default, glass">
+        <Group title="Segmented, default, glass">
           <Segmented options={SEGMENTS} value={segment()} onChange={segment.set} accessibilityLabel="Appearance" />
           <View style={{ width: 300 }}><Segmented glass fill options={SEGMENTS} value={segment()} onChange={segment.set} accessibilityLabel="Appearance" /></View>
         </Group>

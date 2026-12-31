@@ -201,7 +201,7 @@ test("Socket Mode: each envelope is acknowledged after the event was handed over
 test("replies are signed like Zeno's GitHub comments, in muted text under the reply", () => {
   const cfg = {} as Cfg;
   const sig = signature(cfg, "U1", "lead", "claude-opus-5-5");
-  expect(sig).toBe("🤖 <https://zeno.eggfine.com|Zeno> (lead) · Opus 5.5 acting for <@U1>");
+  expect(sig).toBe("🤖 <https://zeno.eggfine.com|Zeno> (lead), Opus 5.5 acting for <@U1>");
   expect(signature({ slack: { signature: "— sent by Zeno for the owner" } } as Cfg, "U1", "lead", "claude-sonnet-5-5")).toContain("Sonnet 5.5");
   expect(signature({ slack: { signature: "Sent by my assistant" } } as Cfg, "U1")).toBe("Sent by my assistant");
   expect(signature({ slack: { signature: "none" } } as Cfg, "U1")).toBe("");
@@ -255,7 +255,7 @@ test("checkSlack: both tokens, every manifest scope from x-oauth-scopes, and eac
     const c = await checkSlack({ slack: { channels: ["CIN1", "COUT1", "CGONE1"] } } as Cfg, "2026-12-02T10:00:00Z");
     const by = Object.fromEntries(c.items.map((i) => [i.id, i]));
     expect(by.app_token!.status).toBe("ok");
-    expect(by.user_token).toEqual({ id: "user_token", status: "ok", detail: "@jason · Acme" });
+    expect(by.user_token).toEqual({ id: "user_token", status: "ok", detail: "@jason, Acme" });
     expect(by["scope:groups:read"]).toEqual({ id: "scope:groups:read", status: "fail", code: "missing" });
     expect(by["scope:chat:write"]!.status).toBe("ok");
     expect(by["channel:CIN1"]).toEqual({ id: "channel:CIN1", status: "ok", detail: "eng" });

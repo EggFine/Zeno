@@ -646,13 +646,13 @@ describe("channel", () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: {
       ...hub([], []),
       [`GET ${URL}/api/status`]: { body: { ...status, active: [{ ...status.active[0], state: "active", started: ts(1),
-        activity: { at: new Date().toISOString(), step: "Bash · bun test", steps: 12, plan } }] } },
+        activity: { at: new Date().toISOString(), step: "Bash: bun test", steps: 12, plan } }] } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0007", title: "截图检查 gallery", agent: "dev", state: "active", created: ts(1), started: ts(1), request: "做计划清单", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
     await app.press("text:截图检查 gallery");
     await app.waitFor("id:task-plan");
     expect(app.shows("text:Plan")).toBe(true);
-    expect(app.shows("text:· 2 of 5 done")).toBe(true);
+    expect(app.shows("text:2 of 5 done")).toBe(true);
     expect(app.shows("text:Building the plan checklist")).toBe(true);
     expect(app.shows("text:Open the PR")).toBe(true);
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-plan.png`).catch(() => {});
@@ -713,7 +713,7 @@ describe("channel", () => {
       } });
       app.setColorScheme(scheme);
       await app.waitFor("id:task-ref-T-0005");
-      expect(app.shows("text:· Needs your decision")).toBe(true);
+      expect(app.shows("text:Needs your decision")).toBe(true);
       if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-ref-${scheme}.png`).catch(() => {});
       await app.screenshot("/tmp/zeno-frame.png").catch(() => {}); // a frame must land before the press registers
       await app.press("id:task-ref-T-0005");
@@ -739,8 +739,8 @@ describe("channel", () => {
       await app.waitFor("id:task-decisions");
       expect(app.shows("text:Decisions & updates")).toBe(true);
       expect(app.count("id:task-decision")).toBe(2);
-      await app.waitFor("text:/D-0101 · A: Merge now/");
-      await app.waitFor("text:/D-0102 · Needs your decision/");
+      await app.waitFor("text:/D-0101 A: Merge now/");
+      await app.waitFor("text:/D-0102 Needs your decision/");
       await app.waitFor("id:task-result");
       if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-decisions-${scheme}.png`).catch(() => {});
     }
@@ -961,7 +961,7 @@ describe("channel", () => {
 
   test("a next-steps menu takes several items at once", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
-    const menu = { id: "menu-1", ts: ts(9), from: "Tudi@lb", kind: "menu", ref: "D-0900", text: "*D-0900* · Tudi：团队空闲了，下一步做哪些？\n1. [rust-maintainer] 修复快捷键串窗\n2. [rust-maintainer] 修复窗口属性丢失\n3. [rust-maintainer] 修复依赖冲突\n建议：*1*",
+    const menu = { id: "menu-1", ts: ts(9), from: "Tudi@lb", kind: "menu", ref: "D-0900", text: "*D-0900* Tudi：团队空闲了，下一步做哪些？\n1. [rust-maintainer] 修复快捷键串窗\n2. [rust-maintainer] 修复窗口属性丢失\n3. [rust-maintainer] 修复依赖冲突\n建议：*1*",
       options: ["1. [rust-maintainer] 修复快捷键串窗", "2. [rust-maintainer] 修复窗口属性丢失", "3. [rust-maintainer] 修复依赖冲突"] };
     const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts, [menu]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:proposal-D-0900-1");
@@ -1087,7 +1087,7 @@ describe("channel", () => {
   test("a machine in the sidebar opens its page, and its tasks open theirs", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("Channel");
-    await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await app.press("label:Load 42%, disk 120 GB free, 1 running");
     await app.waitFor("Machine linux-box");
     await app.waitFor("Running");
     await app.waitFor("60% used");
@@ -1097,14 +1097,14 @@ describe("channel", () => {
   });
 
   test("a machine page on a phone keeps a long latest step inside the screen", async () => {
-    const step = "Bash · Capture phone screenshots and compare every page with the desktop layout";
+    const step = "Bash: Capture phone screenshots and compare every page with the desktop layout";
     const host = { ...status.hosts[0], running: [{ ...status.hosts[0].running[0], activity: { at: new Date().toISOString(), step, model: "claude-opus-5-5" } }] };
     const app = await open("./App.tsx", {
       storage: STORAGE, width: 390, height: 844, platform: "ios",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, hosts: [host] } } },
     });
     await app.press("label:Menu");
-    await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await app.press("label:Load 42%, disk 120 GB free, 1 running");
     await app.waitFor("Running");
     expect(app.shows("截图检查 gallery")).toBe(true);
   });
@@ -1253,14 +1253,14 @@ describe("channel", () => {
     await app.waitFor("id:side-queued");
     await app.press("id:side-queued");
     await app.waitFor("Waiting for Windows machine");
-    await app.press("label:T-0097 · Waiting for a machine");
+    await app.press("label:T-0097 Waiting for a machine");
     await app.waitFor("id:task-nohost");
     expect(app.shows("id:cancel-task")).toBe(true);
     expect(app.shows("id:finish-task")).toBe(true);
   });
 
   test("a routine run waiting on something slow stays in the list, and can be cancelled", async () => {
-    const parked = { id: "T-0236", title: "macos-check · 2026-11-04 10:00", agent: "rust-maintainer", state: "parked", started: ts(40), updated: ts(40) };
+    const parked = { id: "T-0236", title: "macos-check 2026-11-04 10:00", agent: "rust-maintainer", state: "parked", started: ts(40), updated: ts(40) };
     const app = await open("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, recent: [parked, ...status.recent] } } },
@@ -1268,7 +1268,7 @@ describe("channel", () => {
     await app.waitFor("id:side-queued");
     await app.press("id:side-queued");
     await app.waitFor("Waiting");
-    await app.press("label:T-0236 · Waiting on external result");
+    await app.press("label:T-0236 Waiting on external result");
     await app.waitFor("id:cancel-task");
   });
 
@@ -1313,7 +1313,7 @@ describe("channel", () => {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`POST ${URL}/api/fleet/update`]: () => { updates++; return { body: { ok: true } }; } },
     });
-    await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await app.press("label:Load 42%, disk 120 GB free, 1 running");
     await app.waitFor("id:rev-linux-box");
     expect(app.shows("c1cc085")).toBe(true);
     await app.waitFor("id:lan-linux-box");
@@ -1344,14 +1344,14 @@ describe("channel", () => {
     const pins: unknown[] = [];
     const withAccounts = (mode: string) => ({ ...status, hosts: [{ ...status.hosts[0], accounts: [
       { cli: "claude", name: "default", auth: "oauth", mode, identity: "setup-token (shared)", state: "login" },
-      { cli: "claude", name: "api", auth: "api", mode, identity: "gateway · shared key", state: "cooldown", until: ts(90) },
+      { cli: "claude", name: "api", auth: "api", mode, identity: "gateway, shared key", state: "cooldown", until: ts(90) },
     ] }] });
     const app = await open("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: withAccounts("auto") },
         [`POST ${URL}/api/fleet/auth`]: (r: { body?: string | null }) => { pins.push(JSON.parse(r.body!)); return { body: { ok: true } }; } },
     });
-    await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await app.press("label:Load 42%, disk 120 GB free, 1 running");
     await app.waitFor("id:auth-use-claude-default");
     expect(app.shows("id:auth-stuck-claude")).toBe(false);
     await app.press("id:auth-use-claude-default");
@@ -1370,13 +1370,13 @@ describe("channel", () => {
   test("a machine pinned to an account that cannot run says it is stuck", async () => {
     const withAccounts = (mode: string) => ({ ...status, hosts: [{ ...status.hosts[0], accounts: [
       { cli: "claude", name: "default", auth: "oauth", mode, identity: "setup-token (shared)", state: "login" },
-      { cli: "claude", name: "api", auth: "api", mode, identity: "gateway · shared key", state: "cooldown", until: ts(90) },
+      { cli: "claude", name: "api", auth: "api", mode, identity: "gateway, shared key", state: "cooldown", until: ts(90) },
     ] }] });
     const taken = await open("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: withAccounts("oauth") } },
     });
-    await taken.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await taken.press("label:Load 42%, disk 120 GB free, 1 running");
     await taken.waitFor("id:auth-stuck-claude");
     expect(taken.shows("id:auth-badge-claude-default")).toBe(true);
     expect(taken.shows("id:auth-use-claude-api")).toBe(true);
@@ -1420,7 +1420,7 @@ describe("channel", () => {
     expect(app.shows("Updated to abc1234")).toBe(true);
     expect(app.shows("Waiting for a reply…")).toBe(true);
     expect(app.shows("Update failed: 有本地改动或测试没通过，仍在运行旧代码")).toBe(true);
-    expect(app.shows("Updating · 1/4 done · 1 with problems")).toBe(true);
+    expect(app.shows("Updating: 1/4 done, 1 with problems")).toBe(true);
     expect(app.shows("Updating…")).toBe(true);
   });
 
@@ -2616,7 +2616,7 @@ describe("team settings", () => {
 describe("notifications", () => {
   type Info = { supported: boolean; ios: boolean; standalone: boolean; permission: string; subscribed: boolean; endpoint: string | null; device: string };
   const device = (over: Partial<Info> = {}): Info => ({
-    supported: true, ios: false, standalone: false, permission: "default", subscribed: false, endpoint: null, device: "Android · Chrome", ...over,
+    supported: true, ios: false, standalone: false, permission: "default", subscribed: false, endpoint: null, device: "Android, Chrome", ...over,
   });
   /** The browser host.js wraps (Notification, PushManager, the service worker), played by the test. */
   function browser(info: Info, permission = "granted") {
@@ -2664,7 +2664,7 @@ describe("notifications", () => {
     expect(app.texts()).toContain("Off");
     await app.press("id:push-enable");
     await app.waitUntil(() => log.subs.length === 1);
-    expect(log.subs[0]).toEqual({ subscription: { endpoint: "https://push.test/e1", keys: { p256dh: "k", auth: "a" } }, device_label: "Android · Chrome" });
+    expect(log.subs[0]).toEqual({ subscription: { endpoint: "https://push.test/e1", keys: { p256dh: "k", auth: "a" } }, device_label: "Android, Chrome" });
     await app.waitFor("id:push-test");
     await app.press("id:push-test");
     await app.waitUntil(() => log.tests === 1);
@@ -2694,7 +2694,7 @@ describe("notifications", () => {
   test("iPhone in Safari: notification setup is in settings", async () => {
     const app = await open("./App.tsx", {
       storage: STORAGE,
-      host: { handlers: browser(device({ supported: false, ios: true, permission: "unsupported", device: "iPhone · Safari" })) },
+      host: { handlers: browser(device({ supported: false, ios: true, permission: "unsupported", device: "iPhone, Safari" })) },
       network: server(newLog()),
     });
     await app.waitFor("id:composer");
@@ -2771,7 +2771,7 @@ describe("notifications", () => {
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:withdrawn-D-0701"); // only the task's older messages carry this one
     expect(app.shows("id:withdrawn-D-0702")).toBe(true);
-    expect(app.shows("text:D-0701 · Withdrawn")).toBe(true);
+    expect(app.shows("text:D-0701 Withdrawn")).toBe(true);
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/withdrawn-task.png`);
   });
 
@@ -3144,7 +3144,7 @@ describe("phones", () => {
     expect(app.shows("Needs your decision")).toBe(false);
     await app.press("label:Menu");
     await app.waitFor("Needs your decision");
-    await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await app.press("label:Load 42%, disk 120 GB free, 1 running");
     await app.waitFor("60% used");
     await app.waitUntil(() => !app.shows("Needs your decision"));
     await app.back();
@@ -3200,7 +3200,7 @@ describe("rules and memory", () => {
     await app.press("id:user-menu");
     await app.press("id:menu-memory");
     await app.waitFor("id:rules-policies");
-    for (const t of ["Rules", "My preferences", "Agents", "Precedents", "fleet", "projects/app", "owner", "dev · Profile", "dev · Memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
+    for (const t of ["Rules", "My preferences", "Agents", "Precedents", "fleet", "projects/app", "owner", "dev profile", "dev memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
     expect(app.shows("text:notes")).toBe(false);
     await app.press("id:rule-policies/fleet.md");
     await app.waitFor("全队规则");
@@ -3493,7 +3493,7 @@ describe("commands", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-claude");
-    await app.waitFor("text:Claude · API Key · Host · priority 0");
+    await app.waitFor("text:Claude, API Key, Host, priority 0");
     // the list row shows the key's first and last characters, only the middle hidden, so accounts can be told apart
     await app.waitFor("id:account-peek-gw");
     expect(app.shows("text:sk-ant-api03-AbCd••••wxyz")).toBe(true);
@@ -3561,7 +3561,7 @@ describe("commands", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-claude");
-    await app.waitFor("text:Claude · API Key · Host · priority 0");
+    await app.waitFor("text:Claude, API Key, Host, priority 0");
     await app.press("id:account-se");
     // the key in use (the lowest number) is the one shown
     await app.waitFor("id:account-cred-claude_account_se_api_key_2-show");
@@ -3589,18 +3589,18 @@ describe("commands", () => {
       [`GET ${URL}/api/status`]: { body: st },
       [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: keys } }),
     } });
-    await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+    await app.press("label:Load 42%, disk 120 GB free, 1 running");
     await app.waitFor("id:auth-row-claude-gw");
     // the name from Settings, then how it signs in; no "Available" badge on every idle row
     expect(app.shows("text:Gateway")).toBe(true);
-    expect(app.shows("text:API Key · gw.example.com")).toBe(true);
+    expect(app.shows("text:API Key, gw.example.com")).toBe(true);
     expect(app.shows("text:Available")).toBe(false);
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-claude");
     await app.waitFor("id:account-status-gw-cooldown");
     await app.waitFor("id:account-status-codex.default-active");
-    expect(app.shows("text:In use · linux-box")).toBe(true);
+    expect(app.shows("text:In use: linux-box")).toBe(true);
     // no switch on the rows: pausing lives in the editor
     expect(app.count("id:account-enabled-gw")).toBe(0);
   });
@@ -3628,8 +3628,8 @@ describe("commands", () => {
     await app.press("id:settings");
     await app.press("id:settings-tab-claude");
     await app.waitFor("id:account-status-gw-cooldown");
-    expect(app.shows("text:In use · mac-box")).toBe(true);
-    expect(app.shows("text:/^Cooling down · linux-box until /")).toBe(true);
+    expect(app.shows("text:In use: mac-box")).toBe(true);
+    expect(app.shows("text:/^Cooling down on linux-box until /")).toBe(true);
     // the heartbeat still says "cooldown" but its time is over: no badge claiming a past time
     expect(app.count("id:account-status-old-cooldown")).toBe(0);
   });
@@ -3720,7 +3720,7 @@ describe("commands", () => {
         return { body: view() };
       },
       [`POST ${URL}/api/slack/check`]: () => ({ body: { ok: true, check: { at: "2026-12-02T10:30:00Z", items: [
-        { id: "app_token", status: "ok" }, { id: "user_token", status: "ok", detail: "@jason · Acme" },
+        { id: "app_token", status: "ok" }, { id: "user_token", status: "ok", detail: "@jason, Acme" },
         { id: "scope:channels:history", status: "ok" }, { id: "scope:channels:read", status: "fail", code: "missing" },
         { id: "channel:C0456EFGH", status: "warn", detail: "eng-release", code: "not_in_channel" },
       ] } } }),
@@ -3790,7 +3790,7 @@ describe("commands", () => {
     await app.press("id:slack-check-summary");
     await app.waitFor("id:slack-check-item-app_token");
     // the signature: Zeno's own by default, previewed as the muted line under a reply
-    await app.waitFor("text:🤖 Zeno (lead) · Opus 5.6 acting for @you");
+    await app.waitFor("text:🤖 Zeno (lead), Opus 5.6 acting for @you");
     await app.type("id:slack-signature", "Sent by my assistant");
     await app.waitFor("text:Sent by my assistant");
     await app.press("id:slack-save");
@@ -3845,7 +3845,7 @@ describe("commands", () => {
     await app.press("id:discord-limit-0");
     await app.waitUntil(() => puts.length === 2);
     expect(puts[1]).toEqual({ discord: { daily_limit: 0 } });
-    await app.waitFor("text:@zeno-bot · 1 server");
+    await app.waitFor("text:@zeno-bot, 1 server");
     await app.press(`id:discord-add-${G}`);
     await app.press(`id:discord-add-${HELP}`);
     await app.waitUntil(() => puts.length === 3);
@@ -3941,7 +3941,7 @@ describe("commands", () => {
       await app.waitFor("id:settings-section-discord >> text:Connected");
       await app.press("id:settings-section-discord");
       await app.waitFor("id:phone-settings-discord >> id:discord-status");
-      await app.waitFor("text:@zeno-bot · 1 server");
+      await app.waitFor("text:@zeno-bot, 1 server");
       await app.waitFor(`id:discord-channel-${HELP}`);
       await app.press("id:discord-enabled");
       await app.waitUntil(() => puts.length === 1);
@@ -4043,7 +4043,7 @@ test("Menu can mark all unread main chat messages as read", async () => {
     [`GET ${URL}/api/feed?*`]: () => ({ body: { events: later.splice(0) } }),
   } });
   await app.waitFor("Channel");
-  await app.press("label:Load 42% · Disk 120 GB free · 1 running");
+  await app.press("label:Load 42%, disk 120 GB free, 1 running");
   await app.waitFor("Machine linux-box");
   later.push({ id: "main-new", ts: ts(59.5), from: "agent", kind: "notice", text: "Main chat result" });
   await app.press("id:user-menu");
@@ -4071,7 +4071,7 @@ describe("folding page heads", () => {
       await app.waitFor("id:page-title-folded");
       expect(app.shows("id:finish-task")).toBe(true);
       expect(app.shows("label:截图检查 gallery, back to the top")).toBe(true);
-      expect(app.shows("text:T-0007 · Waiting on external result")).toBe(true);
+      expect(app.shows("text:T-0007 Waiting on external result")).toBe(true);
       expect(app.shows("text:Task progress 39")).toBe(true);
 
       await app.scroll("id:task-page", -20000);
