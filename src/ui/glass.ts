@@ -302,6 +302,21 @@ type GlassButton = "primary" | "success" | "secondary" | "outline" | "ghost" | "
 export const glassSuccessInk = (): string => (isDark() ? "#5fe3a1" : "#0b7a45");
 
 /**
+ * The composer's round send button: black glass, white in the dark appearance. The color is the glass's tint alone. It is
+ * pure black (white) at 0.88: at 0.8 the white composer behind turns it dark gray. The material's rim still shows.
+ * Where there is no Liquid Glass it is the solid circle it always was.
+ */
+export function sendGlass(disabled = false, material = floatingMaterial): ViewStyle {
+  if (material !== "liquid") return { backgroundColor: colors.accentFill };
+  return {
+    backgroundColor: "transparent",
+    boxShadow: "none",
+    glassEffect: disabled ? "regular" : "regular interactive",
+    glassTintColor: isDark() ? "rgba(255, 255, 255, 0.88)" : "rgba(0, 0, 0, 0.88)",
+  };
+}
+
+/**
  * Interactive glass capsule button: native Liquid Glass on macOS and iOS 26+, a frosted capsule elsewhere. Its color is the
  * glass's own tint. Only `primary` has a fill as well: its label is the page's color, which a tint alone may not carry.
  */
