@@ -67,6 +67,8 @@ import { badgeCount } from "./src/state/badge";
 import { attachmentName, docTitle, isDoc, isImage, recentDocs, shortName } from "./src/state/files";
 import logoDark from "./assets/logo/logo-dark.png";
 import logoLight from "./assets/logo/logo-light.png";
+import markDark from "./assets/logo/mark-dark.png";
+import markLight from "./assets/logo/mark-light.png";
 import { parseHubMarkdown, wideTables } from "./src/state/markdown";
 import { dialogLayer, layers, showAlert } from "./src/state/layers";
 import { VIDEO } from "./src/state/markdown-media";
@@ -863,14 +865,10 @@ const READER_WIDTH = 760;
 /** Links use a quiet, underlined accent shared by the app's themes. */
 const linkColor = () => token("link");
 
-/** The app's mark: a dark square with a live dot (the hub). */
+/** The app's mark at a size of its own; the sidebar's logo is drawn for its small one. */
 function Mark(props: { size?: number }) {
   const s = props.size ?? 24;
-  return (
-    <View style={{ width: s, height: s, borderRadius: s * 0.28, backgroundColor: colors.text, alignItems: "center", justifyContent: "center" }}>
-      <View style={{ width: s * 0.38, height: s * 0.38, borderRadius: s, backgroundColor: colors.surface }} />
-    </View>
-  );
+  return <Image src={isDark() ? markDark : markLight} accessibilityLabel="" style={{ width: s, height: s }} />;
 }
 
 /** Opens a task's page from a T-0000 in any text (set by the channel). */
