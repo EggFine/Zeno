@@ -1874,9 +1874,7 @@ function findExistingPrTask(prId: string, action: PrActionKind, exact = false): 
 function pickAgentForAction(action: PrActionKind, repo: string): string {
   const has = (name: string) => existsSync(P("agents", name));
   if ((action === "review" || action === "write_review") && has("reviewer")) return "reviewer";
-  if ((action === "resolve_conflict" || action === "resolve_conflict_and_merge" || action === "fix_ci" || action === "followup_stale" || action === "fix_review") &&
-    /nsh|gpui|nex|omamail|cargo|quickjs/i.test(repo) && has("rust-maintainer")) return "rust-maintainer";
-  return has("lead") ? "lead" : "lead";
+  return "lead";
 }
 
 export type DispatchPrActionInput = {

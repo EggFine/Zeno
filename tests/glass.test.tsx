@@ -55,7 +55,7 @@ for (const colorScheme of ["dark", "light"] as const) describe(`the composer, pi
 
   test("Merge in a message is the glass button", async () => {
     const app = await open("../App.tsx", { storage: { "hub.url": "http://demo", "hub.token": "demo" }, width: 390, height: 800, platform: "ios", colorScheme });
-    const merge = "id:msg-pr-merge-nsh#8625";
+    const merge = "id:msg-pr-merge-mobile#8625";
     await app.waitFor(merge, { timeout: 15000 });
     const fill = alphaOf(app.viewStyle(merge)?.backgroundColor); // the system has no version here, so it is the blur
     expect(fill > 0 && fill <= 0.3).toBe(true);

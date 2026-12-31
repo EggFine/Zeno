@@ -1,0 +1,57 @@
+// Which model a member runs on and how hard it thinks (Settings → Members), and a choice the owner makes for one task.
+import { expect, test } from "bun:test";
+import { mkdirSync, rmSync } from "node:fs";
+import { writeOp } from "../cloud/src/tools";
+import { runWithPatch, validModel } from "../cloud/src/models";
+import { loadConfig, modelLabel, P, runConfig, runWith } from "../src/core";
+import { cliCommand } from "../src/runner";
+import { clisPatch, saveSettings, settingsView } from "../src/server";
+
+const cfg = { clis: { claude: { effort: "low" }, codex: { model: "gpt-x" }, members: { lead: { claude: { model: "sonnet", effort: "high" } } } } } as any;
+const flags = (cli: string, meta: Record<string, string>) => cliCommand(cli, runConfig(cfg, meta, cli)).join(" ");
+
+test("a task's own choice comes first, then its member's, then everyone's", () => {
+  expect(runWith(cfg, { agent: "lead" }, "claude")).toEqual({ model: "sonnet", effort: "high" });
+  expect(runWith(cfg, { agent: "reporter" }, "claude")).toEqual({ model: undefined, effort: "low" });
+  expect(runWith(cfg, { agent: "lead", ask_model: "fable", ask_effort: "max" }, "claude")).toEqual({ model: "fable", effort: "max" });
+  expect(runWith(cfg, { agent: "lead", ask_model: "fable" }, "codex").model).toBe("gpt-x"); // named for the other CLI
+  expect(runWith(cfg, {}, "claude").model).toBe("sonnet"); // a task without an agent is the lead's
+});
+
+test("the choice reaches each CLI as its own flags; without one nothing is added", () => {
+  expect(flags("claude", { agent: "lead" })).toContain("--model sonnet --effort high");
+  expect(flags("codex", { agent: "lead", ask_effort: "xhigh" })).toContain('-m gpt-x -c model_reasoning_effort="xhigh"');
+  const plain = cliCommand("claude", runConfig({} as any, {}, "claude"));
+  expect(plain[plain.indexOf("--model") + 1]).toBe("claude-opus-5-6");
+  expect(plain).not.toContain("--effort");
+});
+
+test("only a plain model id and a known level are taken: they end up on a command line", () => {
+  for (const m of ["opus", "claude-opus-5-6", "claude-opus-5-6[1m]", "us.anthropic.claude-opus-5-6-v1:0", "openai/gpt-x"]) expect(validModel(m)).toBe(true);
+  for (const m of ["", "--help", "a b", "x;calc", "x&calc", "x|y", "%PATH%", "$(id)", "x\ny", "a".repeat(101), 7]) expect(validModel(m)).toBe(false);
+  expect(runWithPatch("claude", { model: "x & calc", effort: "ultra", command: ["rm"] })).toEqual({});
+  expect(runWithPatch("claude", { model: "", effort: "" })).toEqual({ model: "", effort: "" }); // back to the default
+  expect(clisPatch({ claude: { model: "opus", command: ["sh"], permission_mode: "x" }, timeout_minutes: 1, members: { "../x": { claude: { model: "opus" } }, lead: { claude: { effort: "max" }, sh: {} } } }))
+    .toEqual({ claude: { model: "opus" }, members: { lead: { claude: { effort: "max" } } } });
+});
+
+test("a choice saved in the app is in force and shown, and can be taken back", async () => {
+  mkdirSync(P("agents", "lead"), { recursive: true });
+  try {
+    await saveSettings({ clis: { members: { lead: { claude: { model: "haiku", effort: "medium" } } } }, assistant: { model: "opus" } });
+    expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: "haiku", effort: "medium" });
+    const view = settingsView();
+    expect(view.effective.agents.find((a) => a.id === "lead")!.use.claude).toEqual({ model: "haiku", effort: "medium" });
+    expect(view.effective.assistant).toEqual({ model: "opus" });
+    expect(view.options.models).toMatchObject({ default: "Opus 5.6", assistant: "Sonnet 5.6" });
+    await saveSettings({ clis: { members: { lead: { claude: { model: "" } } } } });
+    expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: undefined, effort: "medium" });
+  } finally { rmSync(P("settings.json"), { force: true }); }
+});
+
+test("the owner can name a model for one task in the chat", () => {
+  const st = { read: () => "" } as any;
+  expect(writeOp("create_task", { title: "Redraw it", model: "opus", effort: "max" }, st)).toMatchObject({ model: "opus", effort: "max" });
+  expect(writeOp("create_task", { title: "Redraw it", model: "x; rm", effort: "loads" }, st)).not.toHaveProperty("model");
+  expect(modelLabel("opus")).toBe("Opus");
+});

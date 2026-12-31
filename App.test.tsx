@@ -2344,6 +2344,7 @@ describe("team settings", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-members");
+    await app.press("id:member-reporter");
     await app.waitFor("id:cli-reporter");
     await app.press("id:cli-reporter");
     await app.press("id:cli-reporter-claude");
@@ -2952,6 +2953,7 @@ describe("phones", () => {
       if (desktop) {
         await app.waitFor("id:settings-tab-members");
         await app.press("id:settings-tab-members");
+        await app.press("id:member-reporter");
         await app.waitFor("id:cli-reporter");
         await app.press("id:cli-reporter");
       } else {

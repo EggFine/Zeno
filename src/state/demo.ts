@@ -101,23 +101,23 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     files.set("reports/2026-weekly.md", { updated: iso(60 * 26), content: L(
       "# This week\n\n- 12 tasks finished, 1 waiting for a decision.\n- Login test fixed; dependency audit running.\n",
       "# 本周\n\n- 完成 12 个任务，1 个等你决定。\n- 登录测试已修好；依赖检查进行中。\n") });
-    files.set("reviews/longbridge__nsh#8625.md", { updated: iso(25), content:
-      "# longbridge/nsh#8625\n\n## 2026-12-28 · T-0116 · head 83f618fe6 · ✅ Approve · round 3\n- Android 14 + 16 emulators verified: side, top and custom drawer panels do not move during back gesture; bottom sheets and full-size dialogs behave identically to main.\n- No API change. Peak memory & frame timings unchanged.\n- Pre-existing issue noted (not blocking): detent sheet at medium height jumps on cancelled back gesture -> follow-up queued.\n- security: S1 · full diff read · nothing found\n" });
-    files.set("reviews/longbridge__nsh#8559.md", { updated: iso(55), content:
-      "# longbridge/nsh#8559\n\n## 2026-12-28 · T-0118 · head 95b78b76c9 · ❌ Request Changes · round 2\n- Important: every plain text pays +10 instructions in measure() and +3.2% in prepare() with inline views.\n- Public API: none.\n- Fix ready on branch agent/T-0118-headless-line.\n" });
-    files.set("reviews/longbridge__gpui-kit#5259.md", { updated: iso(60 * 24 * 11), content:
-      "# longbridge/gpui-kit#5259\n\n## 2026-12-17 · T-0114 · head e2aaa17d6b · ❌ Request Changes · round 1\n- Important: Public API `CarouselContent::spring` adds a new config name when existing wrapper already achieves identical offsets.\n- Author has not replied for 11 days.\n" });
+    files.set("reviews/acme__mobile#8625.md", { updated: iso(25), content:
+      "# acme/mobile#8625\n\n## 2026-12-28 · T-0116 · head 83f618fe6 · ✅ Approve · round 3\n- Android 14 + 16 emulators verified: side, top and custom drawer panels do not move during back gesture; bottom sheets and full-size dialogs behave identically to main.\n- No API change. Peak memory & frame timings unchanged.\n- Pre-existing issue noted (not blocking): detent sheet at medium height jumps on cancelled back gesture -> follow-up queued.\n- security: S1 · full diff read · nothing found\n" });
+    files.set("reviews/acme__mobile#8559.md", { updated: iso(55), content:
+      "# acme/mobile#8559\n\n## 2026-12-28 · T-0118 · head 95b78b76c9 · ❌ Request Changes · round 2\n- Important: every plain text pays +10 instructions in measure() and +3.2% in prepare() with inline views.\n- Public API: none.\n- Fix ready on branch agent/T-0118-headless-line.\n" });
+    files.set("reviews/acme__ui-kit#5259.md", { updated: iso(60 * 24 * 11), content:
+      "# acme/ui-kit#5259\n\n## 2026-12-17 · T-0114 · head e2aaa17d6b · ❌ Request Changes · round 1\n- Important: Public API `CarouselContent::spring` adds a new config name when existing wrapper already achieves identical offsets.\n- Author has not replied for 11 days.\n" });
 
     demoPrs = sortPrs([
       {
-        id: "longbridge/nsh#8625",
-        repo: "longbridge/nsh",
+        id: "acme/mobile#8625",
+        repo: "acme/mobile",
         number: 8625,
-        url: "https://github.com/longbridge/nsh/pull/8625",
+        url: "https://github.com/acme/mobile/pull/8625",
         title: "android: Skip predictive-back preview for side and top modal panels",
         body: "Skips Android 14+ predictive-back vertical preview transform for side and top modal panels while keeping bottom sheets and centered dialogs unchanged.\n\n## Motivation\nOn Android 14+ devices with predictive back gestures enabled, swiping back on a side drawer or top notification panel triggered a vertical translate preview meant only for bottom sheets. This caused clipped edges along the top status bar and awkward jumps when cancelling the gesture.\n\n## Changes\n- Check panel anchor bounds (`Edge::Bottom` vs `Edge::Left` / `Edge::Right` / `Edge::Top`) before attaching the predictive-back vertical preview interpolator.\n- Preserve existing back-gesture preview for bottom sheets, modal cards, and full-size dialogs.\n- Add unit tests covering side drawer, top sheet, bottom sheet, and medium-detent cancellation paths.\n\n## Testing\n- Verified on Android 14 (API 34) and Android 16 (API 36) emulators.\n- Confirmed bottom sheets, cards and full-size dialogs keep the existing back preview.\n\n## Public API\nNone.",
         excerpt: "Skips Android 14+ predictive-back vertical preview for side and top modal panels while preserving bottom sheets.",
-        author: "H2Sxxa",
+        author: "acme-ann",
         isDraft: false,
         createdAt: iso(60 * 5),
         updatedAt: iso(25),
@@ -145,13 +145,13 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           summary: "Android 14 + 16 实机/模拟器验证通过：侧边与顶部面板不再误移，底部 Sheet 行为与 main 一致。无 Public API 变更，无性能回退。",
           matchesHead: true,
         },
-        ledgerPath: "reviews/longbridge__nsh#8625.md",
-        latestReview: { author: "huacnlee", state: "APPROVED", body: "✅ LGTM: verified on Android 14 & 16 emulators, no API change.", at: iso(25) },
+        ledgerPath: "reviews/acme__mobile#8625.md",
+        latestReview: { author: "acme-owner", state: "APPROVED", body: "✅ LGTM: verified on Android 14 & 16 emulators, no API change.", at: iso(25) },
         discussions: [
           {
             id: "d-8625-1",
             kind: "review",
-            author: "huacnlee",
+            author: "acme-owner",
             state: "APPROVED",
             body: "LGTM: verified on Android 14 & 16 emulators, side & top drawers stay steady during predictive back and no Public API changed.",
             at: iso(25),
@@ -159,22 +159,22 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           {
             id: "d-8625-2",
             kind: "comment",
-            author: "H2Sxxa",
+            author: "acme-ann",
             body: "Updated `PanelOverlay.kt` to check panel bounds instead of role name, and added a regression test for medium-detent sheets. Ready for another look!",
             at: iso(52),
           },
           {
             id: "d-8625-3",
             kind: "inline",
-            author: "cosformula",
-            path: "crates/nsh-android/kotlin/PanelOverlay.kt",
+            author: "acme-ben",
+            path: "crates/android/kotlin/PanelOverlay.kt",
             body: "Good catch checking `bounds.top` here — custom top banners also hit this branch when `role` is unset.",
             at: iso(95),
           },
           {
             id: "d-8625-4",
             kind: "review",
-            author: "huacnlee",
+            author: "acme-owner",
             state: "CHANGES_REQUESTED",
             body: "Side sheet panels with custom roles are still missed by the role check. Please switch to checking the anchored edge / bounds instead.",
             at: iso(180),
@@ -188,7 +188,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           failed: 0,
           pending: 1,
           checks: [
-            { name: "cargo test (nsh-base)", status: "passed" },
+            { name: "cargo test (base)", status: "passed" },
             { name: "android jvm unit tests", status: "passed" },
             { name: "macos build", status: "pending" },
           ],
@@ -197,7 +197,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           { id: "T-0116", title: L("Fix the flaky login test", "Android 14+ 模拟器复核 #8625"), state: "done", agent: "reviewer", updatedAt: iso(25), summary: L("Verified on Android 14 & 16; no regressions.", "Android 14 / 16 模拟器对比通过，无回归。") },
         ],
         privateReports: [
-          { path: "reviews/longbridge__nsh#8625.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 3" },
+          { path: "reviews/acme__mobile#8625.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 3" },
           { path: "/media/demo-report.md", name: "flaky-login-test.md", kind: "media", subtitle: "T-0116 · 私有验证报告" },
         ],
         story: [
@@ -208,14 +208,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         involvesMe: true,
       },
       {
-        id: "longbridge/nsh#8631",
-        repo: "longbridge/nsh",
+        id: "acme/mobile#8631",
+        repo: "acme/mobile",
         number: 8631,
-        url: "https://github.com/longbridge/nsh/pull/8631",
-        title: "android: Let the Android development host take `nsh test --attach` steps",
-        body: "Wires the Android dev host socket so `nsh test --attach` can drive running debug builds without reinstalling.",
-        excerpt: "Wires Android dev host socket so `nsh test --attach` drives running debug builds without reinstalling.",
-        author: "rmmxgg-sys",
+        url: "https://github.com/acme/mobile/pull/8631",
+        title: "android: Let the Android development host take `app test --attach` steps",
+        body: "Wires the Android dev host socket so `app test --attach` can drive running debug builds without reinstalling.",
+        excerpt: "Wires Android dev host socket so `app test --attach` drives running debug builds without reinstalling.",
+        author: "acme-carl",
         isDraft: false,
         createdAt: iso(60 * 4),
         updatedAt: iso(40),
@@ -248,14 +248,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         involvesMe: true,
       },
       {
-        id: "longbridge/nsh#8559",
-        repo: "longbridge/nsh",
+        id: "acme/mobile#8559",
+        repo: "acme/mobile",
         number: 8559,
-        url: "https://github.com/longbridge/nsh/pull/8559",
+        url: "https://github.com/acme/mobile/pull/8559",
         title: "text: Keep headless line height tight when lineHeight < 1.2em",
         body: "Ensures headless text lines do not expand beyond explicit tight lineHeight values.",
         excerpt: "Ensures headless text lines do not expand beyond explicit tight lineHeight values.",
-        author: "songkeys",
+        author: "acme-dana",
         isDraft: false,
         createdAt: iso(60 * 18),
         updatedAt: iso(55),
@@ -288,12 +288,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           summary: "Important: 每条普通文本测量多出 +10 条指令，带内联视图时 prepare() 慢 +3.2%。已在内部验证零回退方案。",
           matchesHead: true,
         },
-        ledgerPath: "reviews/longbridge__nsh#8559.md",
+        ledgerPath: "reviews/acme__mobile#8559.md",
         discussions: [
           {
             id: "d-8559-1",
             kind: "review",
-            author: "huacnlee",
+            author: "acme-owner",
             state: "CHANGES_REQUESTED",
             body: "Benchmark shows +3.2% regression in `prepare()` for inline views and +10 instructions in plain text `measure()`. Let's hoist the tight line-height guard outside the hot glyph loop.",
             at: iso(55),
@@ -301,7 +301,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           {
             id: "d-8559-2",
             kind: "comment",
-            author: "songkeys",
+            author: "acme-dana",
             body: "Reproduced the +3.2% delta on M2 with 10k inline badges — moving the branch to paragraph setup now.",
             at: iso(40),
           },
@@ -309,20 +309,20 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         unresolvedThreads: 1,
         ci: { state: "passed", total: 12, passed: 12, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         privateReports: [
-          { path: "reviews/longbridge__nsh#8559.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 2" },
+          { path: "reviews/acme__mobile#8559.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 2" },
         ],
         story: [{ at: iso(55), kind: "review", text: "❌ Request Changes (第 2 轮)：检测到性能回退 +3.2%，不予放行。", taskId: "T-0118" }],
         involvesMe: true,
       },
       {
-        id: "longbridge/gpui-kit#5259",
-        repo: "longbridge/gpui-kit",
+        id: "acme/ui-kit#5259",
+        repo: "acme/ui-kit",
         number: 5259,
-        url: "https://github.com/longbridge/gpui-kit/pull/5259",
+        url: "https://github.com/acme/ui-kit/pull/5259",
         title: "carousel: Add spring configuration option to CarouselContent",
         body: "Adds `CarouselContent::spring` to customize slide transition physics.\n\n## Public API\n- `CarouselContent::spring(Spring)`",
         excerpt: "Adds `CarouselContent::spring` to customize slide transition physics.",
-        author: "chrissantamaria",
+        author: "acme-eli",
         isDraft: false,
         createdAt: iso(60 * 24 * 12),
         updatedAt: iso(60 * 24 * 11),
@@ -354,12 +354,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           summary: "新增 Public API `CarouselContent::spring` 必要性不足，11 天未更新，建议评估关闭或改为默认调优。",
           matchesHead: true,
         },
-        ledgerPath: "reviews/longbridge__gpui-kit#5259.md",
+        ledgerPath: "reviews/acme__ui-kit#5259.md",
         discussions: [
           {
             id: "d-5259-1",
             kind: "review",
-            author: "huacnlee",
+            author: "acme-owner",
             state: "CHANGES_REQUESTED",
             body: "Can we avoid adding a new `CarouselContent::spring` public method? Existing spring wrapper already covers custom physics without expanding the API surface.",
             at: iso(60 * 24 * 11),
@@ -367,7 +367,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           {
             id: "d-5259-2",
             kind: "comment",
-            author: "chrissantamaria",
+            author: "acme-eli",
             body: "Opened this to support softer deceleration on large hero carousels. Happy to simplify if there's a preferred helper.",
             at: iso(60 * 24 * 12),
           },
@@ -375,20 +375,20 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         unresolvedThreads: 2,
         ci: { state: "passed", total: 8, passed: 8, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         privateReports: [
-          { path: "reviews/longbridge__gpui-kit#5259.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 1" },
+          { path: "reviews/acme__ui-kit#5259.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger · Round 1" },
         ],
         story: [{ at: iso(60 * 24 * 11), kind: "review", text: "❌ Request Changes (第 1 轮)：Public API 必要性存疑，滞留已 11 天。", taskId: "T-0114" }],
         involvesMe: true,
       },
       {
-        id: "longbridge/gpui-fast#914",
-        repo: "longbridge/gpui-fast",
+        id: "acme/renderer#914",
+        repo: "acme/renderer",
         number: 914,
-        url: "https://github.com/longbridge/gpui-fast/pull/914",
+        url: "https://github.com/acme/renderer/pull/914",
         title: "metal: Reuse intermediate atlas staging buffer across frame passes",
         body: "Avoids reallocating the temporary Metal staging buffer on frames with dynamic glyph uploads.\n\n## Benchmark\n- 120fps scroll frame time: -0.42ms p95 on M3 Max.\n- Peak RSS: -18 MB under 40k-line editor scroll.\n\n## Public API\nNone.",
         excerpt: "Reuses the Metal atlas staging buffer across frame passes, cutting p95 frame time by 0.42ms.",
-        author: "huacnlee",
+        author: "acme-owner",
         isDraft: false,
         createdAt: iso(90),
         updatedAt: iso(35),
@@ -422,14 +422,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         involvesMe: true,
       },
       {
-        id: "longbridge/gpui-kit#5288",
-        repo: "longbridge/gpui-kit",
+        id: "acme/ui-kit#5288",
+        repo: "acme/ui-kit",
         number: 5288,
-        url: "https://github.com/longbridge/gpui-kit/pull/5288",
+        url: "https://github.com/acme/ui-kit/pull/5288",
         title: "table: Keep sticky header border crisp at 2x HiDPI scaling",
         body: "Snaps sticky table header divider coordinates to physical device pixels so 0.5pt borders never blur on Retina displays.",
         excerpt: "Snaps sticky table header borders to device pixels for crisp rendering on 2x Retina displays.",
-        author: "cosformula",
+        author: "acme-ben",
         isDraft: false,
         createdAt: iso(140),
         updatedAt: iso(48),
@@ -457,7 +457,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           summary: "改动干净，2x / 3x 下表头分割线无虚化，无 API 变更与性能影响。",
           matchesHead: true,
         },
-        latestReview: { author: "huacnlee", state: "APPROVED", body: "LGTM, crisp on 2x Retina.", at: iso(48) },
+        latestReview: { author: "acme-owner", state: "APPROVED", body: "LGTM, crisp on 2x Retina.", at: iso(48) },
         unresolvedThreads: 0,
         ci: { state: "passed", total: 11, passed: 11, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
         story: [{ at: iso(48), kind: "review", text: "✅ Approve (第 1 轮)：像素对齐验证通过。" }],
@@ -471,7 +471,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         title: "scheduler: Prefer idle Apple Silicon hosts for Xcode packaging tasks",
         body: "Weights host selection toward idle Apple Silicon machines when a task requires `xcode` or `ios`, reducing queue wait times.",
         excerpt: "Prefers idle Apple Silicon hosts when dispatching `xcode` / `ios` packaging tasks.",
-        author: "wenlingang",
+        author: "acme-finn",
         isDraft: false,
         createdAt: iso(200),
         updatedAt: iso(62),
@@ -499,21 +499,21 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           summary: "调度单测全绿，预算模拟无新增请求，符合 Cloudflare Free 额度约束。",
           matchesHead: true,
         },
-        latestReview: { author: "huacnlee", state: "APPROVED", body: "Looks clean.", at: iso(62) },
+        latestReview: { author: "acme-owner", state: "APPROVED", body: "Looks clean.", at: iso(62) },
         unresolvedThreads: 0,
         ci: { state: "passed", total: 6, passed: 6, failed: 0, pending: 0, checks: [{ name: "bun test", status: "passed" }] },
         story: [{ at: iso(62), kind: "review", text: "✅ Approve (第 1 轮)：单测与预算校验通过。" }],
         involvesMe: true,
       },
       {
-        id: "longbridge/gpui-fast#908",
-        repo: "longbridge/gpui-fast",
+        id: "acme/renderer#908",
+        repo: "acme/renderer",
         number: 908,
-        url: "https://github.com/longbridge/gpui-fast/pull/908",
+        url: "https://github.com/acme/renderer/pull/908",
         title: "text: Batch subpixel glyph lookup keys before shaping pass",
         body: "Batches glyph cache lookups per run to reduce hash map contention on large CJK documents.",
-        excerpt: "Batches glyph cache lookups per run; currently has a merge conflict in `crates/gpui/src/text_system.rs`.",
-        author: "laredoer",
+        excerpt: "Batches glyph cache lookups per run; currently has a merge conflict in `crates/text/src/text_system.rs`.",
+        author: "acme-gwen",
         isDraft: false,
         createdAt: iso(60 * 18),
         updatedAt: iso(110),
@@ -546,14 +546,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         involvesMe: true,
       },
       {
-        id: "longbridge/nsh#8512",
-        repo: "longbridge/nsh",
+        id: "acme/mobile#8512",
+        repo: "acme/mobile",
         number: 8512,
-        url: "https://github.com/longbridge/nsh/pull/8512",
+        url: "https://github.com/acme/mobile/pull/8512",
         title: "ios: Expose custom spring stiffness on Sheet detent transitions",
         body: "Adds `detentSpring` prop to `Sheet` for fine-grained iOS detent animations.\n\n## Public API\n- `SheetProps.detentSpring`",
         excerpt: "Adds custom `detentSpring` prop to iOS `Sheet`; stale for 9 days awaiting API simplification.",
-        author: "lexcao",
+        author: "acme-hana",
         isDraft: false,
         createdAt: iso(60 * 24 * 10),
         updatedAt: iso(60 * 24 * 9),
@@ -590,14 +590,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         involvesMe: true,
       },
       {
-        id: "longbridge/nsh#8640",
-        repo: "longbridge/nsh",
+        id: "acme/mobile#8640",
+        repo: "acme/mobile",
         number: 8640,
-        url: "https://github.com/longbridge/nsh/pull/8640",
+        url: "https://github.com/acme/mobile/pull/8640",
         title: "macos: Preserve vibrancy backdrop when secondary window loses focus",
         body: "Keeps secondary macOS window material calm and consistent on blur without flashing opaque gray.",
         excerpt: "Prevents secondary macOS glass windows from flashing opaque gray when unfocused.",
-        author: "shanexi",
+        author: "acme-ivan",
         isDraft: false,
         createdAt: iso(45),
         updatedAt: iso(12),
@@ -639,6 +639,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           { id: "dev", title: L("Developer", "开发"), about: L("Code, tests and pull requests", "代码、测试和 PR"), clis: ["codex", "claude"], autonomy: "assisted" as never },
         ],
         autonomy: "assisted" as never,
+        use: { claude: {}, codex: {} },
+        assistant: {},
         routines: [
           { name: "deps", desc: L("Dependency audit", "依赖检查"), every: "weekly MON 09:00", agent: "dev", enabled: true },
           { name: "triage", desc: L("Triage new issues", "整理新 issue"), every: "2h", agent: "lead", enabled: true },
@@ -656,24 +658,25 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           rules: { enabled: true, guilds: [{ id: "1100000000000000001", name: L("Acme Community", "Acme 社区"), channels: ["2200000000000000001"] }], daily_limit: 20, signature: "", keywords: ["@Acme"], cli: ["codex", "claude"] },
         },
       },
-      options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"] },
+      options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
+        models: { claude: ["fable", "opus", "sonnet", "haiku"], efforts: { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh", "max"] }, default: "Opus 5.6", assistant: "Sonnet 5.6" } },
     };
 
     // yesterday and today in the main chat
     const at = (ago: number) => ({ ts: iso(ago) });
     emit({ ...at(60 * 26), from: "owner", kind: "owner", text: L("Summarise this week's issues for me", "帮我汇总一下本周的 issue") });
-    emit({ ...at(60 * 26 - 1), from: "hub", kind: "notice", ref: "T-0114", text: L("On it: T-0114 Summarise this week's issues.", "收到，已建任务 T-0114：汇总本周 issue。") });
+    emit({ ...at(60 * 26 - 1), from: "hub", kind: "system", assistant: true, ref: "T-0114", text: L("New task T-0114: Summarise this week's issues", "新任务 T-0114：汇总本周 issue"), task: { id: "T-0114", title: L("Summarise this week's issues", "汇总本周 issue"), agent: "lead" } });
     emit({ ...at(60 * 25), from: "lead@studio", kind: "notice", ref: "T-0114", text: L("Done: 23 new issues, 4 are bugs (2 urgent), the rest are feature ideas. Full list in reports/2026-weekly.md.", "完成：本周新增 23 个 issue，4 个是 bug（2 个紧急），其余是功能建议。详见 reports/2026-weekly.md。") });
     emit({ ...at(190), from: "owner", kind: "owner", channel: "website", text: L("The homepage feels slow on phones", "首页在手机上有点慢") });
     emit({ ...at(180), from: "lead@studio", kind: "notice", ref: "T-0115", text: L("Compressed 38 images (14.2 MB → 3.1 MB). The homepage now loads in 1.1 s on 4G.", "压缩了 38 张图片（14.2 MB → 3.1 MB），首页在 4G 下 1.1 秒打开。") });
     emit({ ...at(75), from: "owner", kind: "owner", text: L("The login test keeps failing on CI, please look into it", "CI 上登录测试老是挂，帮我看看") });
-    emit({ ...at(74), from: "hub", kind: "notice", ref: "T-0116", text: L("On it: T-0116 Fix the flaky login test.", "收到，已建任务 T-0116：修复不稳定的登录测试。") });
+    emit({ ...at(74), from: "hub", kind: "system", assistant: true, ref: "T-0116", text: L("New task T-0116: Fix the flaky login test", "新任务 T-0116：修复不稳定的登录测试"), task: { id: "T-0116", title: L("Fix the flaky login test", "修复不稳定的登录测试"), agent: "lead" } });
     emit({ ...at(40), from: "dev@linux-box", kind: "notice", ref: "T-0116", text: L("Fixed: the test raced the session cookie. PR #42 waits for it; 50 CI runs passed. [Report](/media/demo-report.md)", "修好了：测试和 session cookie 有竞争。PR #42 改为等待 cookie，CI 连跑 50 次全过。[报告](/media/demo-report.md)") });
     const d = cards[0];
     emit({ ...at(39), from: "hub", kind: "decision", ref: d.id, text: L(`${d.question}\n\nThe fix is small and CI is green. Recommended: A`, `${d.question}\n\n改动很小，CI 全绿。建议：A`), options: d.options });
     emit({ ...at(30), from: "dev@linux-box", kind: "notice", text: L(
-      "Went through the open pull requests. https://github.com/longbridge/nsh/pull/8625 is approved and can be merged. https://github.com/longbridge/nsh/pull/8631 has conflicts with main, and https://github.com/longbridge/nsh/pull/8559 still slows down plain text.",
-      "看完了开放的 PR：https://github.com/longbridge/nsh/pull/8625 已通过，可以合并；https://github.com/longbridge/nsh/pull/8631 和 main 有冲突；https://github.com/longbridge/nsh/pull/8559 仍会拖慢纯文本。") });
+      "Went through the open pull requests. https://github.com/acme/mobile/pull/8625 is approved and can be merged. https://github.com/acme/mobile/pull/8631 has conflicts with main, and https://github.com/acme/mobile/pull/8559 still slows down plain text.",
+      "看完了开放的 PR：https://github.com/acme/mobile/pull/8625 已通过，可以合并；https://github.com/acme/mobile/pull/8631 和 main 有冲突；https://github.com/acme/mobile/pull/8559 仍会拖慢纯文本。") });
     emit({ ...at(20), from: "hub", kind: "proposals", ref: "P-0007", text: L("Routines I could take over. Pick the ones to approve:\n1. Check broken links on the website every day\n2. Post a Friday summary of finished work", "这些例行工作我可以接手，选你要批准的：\n1. 每天检查网站死链\n2. 每周五总结完成的工作"), options: cards[1].options });
     emit({ ...at(5), from: "hub", kind: "notice", ref: "T-0117", channel: "website", text: L("Started T-0117: drafting the launch blog post.", "开始 T-0117：起草发布博客。") });
   }
@@ -758,7 +761,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     const title = text.split("\n")[0].replace(/[。.!！?？]+$/, "").slice(0, 60);
     later(1000, () => {
       const t = newTask(title, text, owner.channel);
-      say({ from: "hub", kind: "notice", ref: t.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`On it: ${t.id} ${title}.`, `收到，已建任务 ${t.id}：${title}。`) });
+      say({ from: "hub", kind: "system", assistant: true, ref: t.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
       pushStatus();
       later(3500, () => { t.activity = { at: iso(), step: "Bash · rg TODO", steps: 7 }; pushStatus(); });
       later(8000, () => {

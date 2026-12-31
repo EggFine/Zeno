@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Model, addFollowUp, context, dataActs, localStamp, localStore, reopenTask, parseTurn, think } from "../src/brain";
+import { systemPrompt, type Model, addFollowUp, context, dataActs, localStamp, localStore, reopenTask, parseTurn, think } from "../src/brain";
 import { type Cfg, DATA, readDoc, writeDoc } from "../src/core";
 import { claudeDisallowed } from "../src/gates";
 import { runTool, taskInfo, toolsFor, TOOLS, type WriteOp, listRoutines } from "../cloud/src/tools";
@@ -143,6 +143,24 @@ test("brain: reads, then answers; writes run after the reply is posted", async (
   expect(model.seen[1]).toContain("T-0184 tests pass"); // the tool result went back to the model
   expect(did).toEqual([{ tool: "amend_task", id: "T-0184", text: "顺便加上测试" }]);
   expect(out.rounds).toBe(2);
+});
+
+test("brain: what is said about a new task waits until the task exists; a task that could not be made is never announced", async () => {
+  const make = '{"calls":[{"tool":"create_task","args":{"title":"Extend the FlymeX components"}}],"reply":"I took the phone screens only."}';
+  const said = async (ok: boolean) => {
+    const { st } = store(), order: string[] = [];
+    st.act = (async () => { order.push("made"); return ok ? { ok: true, id: "T-0900" } : { ok: false, error: "disk full" }; }) as any;
+    const out = await think({ text: "extend the components" }, st, scripted([make]), (r, ref) => { order.push(`${ref}: ${r}`); });
+    return { order, reply: out.reply };
+  };
+  expect(await said(true)).toEqual({ order: ["made", "T-0900: I took the phone screens only."], reply: "I took the phone screens only." });
+  expect(await said(false)).toEqual({ order: ["made"], reply: "" }); // the daemon then gives the message to the lead
+});
+
+test("brain: the reply rules ask for an answer, not for a receipt", () => {
+  const p = systemPrompt();
+  expect(p).not.toMatch(/Noted:|记下了/);
+  expect(p).toContain("do not repeat what the owner asked");
 });
 
 test("brain: nothing to say → nothing posted; invalid writes go back to the model", async () => {

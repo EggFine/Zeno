@@ -180,6 +180,14 @@ import {
   initials,
   isAsk,
   isHub,
+  isHubLine,
+  ASSISTANT,
+  EVERYONE,
+  claudeModelOf,
+  effortLabel,
+  modelName,
+  runSummary,
+  runWithOf,
   isVideo,
   isAudio,
   loadOf,
@@ -2089,7 +2097,7 @@ function Message(props: {
   const prIds = computed(() => (ask || isHub(e.from) ? [] : linkedRefs(e.text, about)));
   const body = (
     <View selectable style={{ gap: 10 }}>
-      <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={e.kind === "system" && isHub(e.from)} context={about()} />
+      <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={isHubLine(e)} context={about()} />
       <If when={e.attachments?.length}>
         <MediaRow hub={props.hub} paths={e.attachments ?? []} gap={10} />
       </If>
@@ -2102,7 +2110,8 @@ function Message(props: {
   const rec = recommended(e);
   // a phone has no width to spare: the avatar sits in the name's row, and the message takes the whole column
   const wide = isWide;
-  if (isHub(e.from) && !ask && e.kind === "system" && !e.attachments?.length)
+  if (e.task) return <NewTaskCard hub={props.hub} task={e.task} ts={e.ts} />;
+  if (isHubLine(e) && !ask && !e.attachments?.length)
     // top-aligned on one shared line height: baseline alignment drifts once the text carries an inline chip
     return (
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 4, paddingLeft: wide() ? 50 : 0 }}>
@@ -2214,6 +2223,29 @@ function Message(props: {
 function taskOf(hub: Hub, id: string): { title: string; state?: string } | null {
   const s = hub.status();
   return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === id) ?? null;
+}
+
+/** The task the assistant made from the owner's message: what it is, who has it and how it goes, pressed to open it. It follows
+ *  the task's state, so the same card answers "did it start?" later on. */
+function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent: string }; ts: string }) {
+  const live = computed(() => { const s = props.hub.status(); return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === props.task.id) ?? null; });
+  const state = () => live()?.state ?? "inbox";
+  const detail = () => [displayName(live()?.agent ?? props.task.agent), live()?.host, STATE_OF()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(" · ");
+  const title = () => live()?.title ?? props.task.title;
+  return (
+    <View style={{ flexDirection: "row", paddingVertical: 6, paddingLeft: isWide() ? 50 : 0 }}>
+      <View role="button" testID={`new-task-${props.task.id}`} accessibilityLabel={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)}
+        onPress={() => taskLink(props.task.id)} hoverStyle={{ opacity: 0.85 }}
+        style={{ flexShrink: 1, minWidth: 0, maxWidth: 520, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.card, borderCurve: "continuous", backgroundColor: windowMaterial ? cardFill() : colors.surface, cursor: "pointer" }}>
+        <Indicator status={TONE[state()] ?? "idle"} />
+        <View style={{ flexShrink: 1, minWidth: 0, gap: 2 }}>
+          <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{title()}</Text>
+          <Text testID={`new-task-detail-${props.task.id}`} style={{ fontSize: 12.5, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{detail()}</Text>
+        </View>
+        <Icon name="chevron" size={14} tint={colors.faint} />
+      </View>
+    </View>
+  );
 }
 
 /** "chat icon  Task title · Needs your decision": which task a main-chat message is about, inline and light, not a card. */
@@ -2792,7 +2824,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             </View>
             <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{props.id}</Text>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted }}>
-              {[displayName(t()!.agent), t()!.host, t()!.activity?.model ?? t()!.model ?? t()!.cli,
+              {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? t()!.cli ?? ""), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
                 t()!.started ? L(`Started ${clock(t()!.started!)}`, `${clock(t()!.started!)} 开始`) : "",
                 t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}`, `用时 ${since(t()!.started, t()!.finished)}`) : "",
                 Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(" · ")}
@@ -3892,6 +3924,112 @@ const cliDetail = (c: string[]) => {
     : L(`${name(c[0]!)} first, then ${name(c[1]!)} on failure or when out of quota`, `先用 ${name(c[0]!)}，失败或额度用尽时换 ${name(c[1]!)}`);
 };
 
+/** The two entries above the members: the chat assistant, and what members without a choice of their own use. */
+const SHARED_MEMBERS = (): Record<string, { name: string; about: string }> => ({
+  [ASSISTANT]: { name: L("Chat assistant", "聊天助手"), about: L("Reads what you write, answers you, and turns work into tasks.", "读你发的话，回答问题，把活派给成员。") },
+  [EVERYONE]: { name: L("Default for members", "成员的默认设置"), about: L("Used by every member with no choice of its own.", "没有单独设置的成员都用这个。") },
+});
+const memberName = (id: string) => SHARED_MEMBERS()[id]?.name ?? displayName(id);
+
+/** The choices of `who`, one list for the wide page's menus and the phone's radio rows. */
+type MemberChoice = { key: string; label: string; hint?: string; value: string; selected: string; options: DropdownOption[]; pick: (id: string) => void };
+function memberChoices(st: Settings, who: string): MemberChoice[] {
+  const v = st.view();
+  if (!v) return [];
+  const a = v.effective.agents.find((x) => x.id === who), m = v.options.models, out: MemberChoice[] = [];
+  const add = (c: Omit<MemberChoice, "value">) => out.push({ ...c, options: c.options.map((o) => ({ ...o, testID: `${c.key}-${who}-${o.id || "default"}` })), value: c.options.find((o) => o.id === c.selected)?.label ?? c.selected });
+  if (a) add({ key: "cli", label: L("Runs on", "用哪个 AI"), hint: L("Which to use first; switches to the next on failure or when out of quota.", "先用哪个；失败或额度用尽时换下一个。"),
+    options: v.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c) })), selected: cliKey(a.clis),
+    pick: (k) => { const c = v.options.clis.find((x) => cliKey(x) === k); if (c) st.save(patches.clis(who, c)); } });
+  const uses = (cli: string) => (a ? a.clis.includes(cli) : who === EVERYONE || cli === "claude");
+  if (m && uses("claude")) {
+    const own = runWithOf(v, who, "claude").model ?? "", top = who === ASSISTANT ? m.assistant : who === EVERYONE ? m.default : claudeModelOf(v, EVERYONE);
+    add({ key: "model-claude", label: L("Claude model", "Claude 模型"), selected: own,
+      // `claude -p` never asks before it bills Fable to usage credits, so the choice has to say it
+      hint: m.claude.includes("fable") ? L("Fable is the strongest. Some plans bill it to usage credits, without asking first.", "Fable 最强，但有些套餐会另外扣费，扣费前不会问你。") : undefined,
+      options: [{ id: "", label: L(`Default (${top})`, `默认（${top}）`) }, ...[...new Set([...m.claude, ...(own ? [own] : [])])].map((id) => ({ id, label: modelName(id) }))],
+      pick: (id) => st.save(patches.runWith(who, "claude", { model: id })) });
+  }
+  if (m) for (const cli of ["claude", "codex"]) if (uses(cli)) {
+    const base = who === ASSISTANT || who === EVERYONE ? "" : runWithOf(v, EVERYONE, cli).effort ?? "";
+    add({ key: `effort-${cli}`, label: cli === "claude" ? L("Claude thinking", "Claude 思考等级") : L("Codex thinking", "Codex 思考等级"),
+      hint: L("Higher thinks longer: better on hard work, slower, and it uses more quota.", "越高想得越久：难题做得更好，但更慢、更费额度。"), selected: runWithOf(v, who, cli).effort ?? "",
+      options: [{ id: "", label: base ? L(`Default (${effortLabel(base)})`, `默认（${effortLabel(base)}）`) : L("Default", "默认") }, ...(m.efforts[cli] ?? []).map((id) => ({ id, label: effortLabel(id) }))],
+      pick: (id) => st.save(patches.runWith(who, cli, { effort: id })) });
+  }
+  if (a) add({ key: "autonomy", label: L("Autonomy", "自主程度"), hint: L("How big a decision needs your input first.", "多大的事需要先问你。"),
+    options: v.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l] })), selected: a.autonomy, pick: (l) => st.save(patches.autonomy(who, l)) });
+  return out;
+}
+
+/** What a member is set to, in one line. */
+const memberSummary = (v: SettingsView, id: string) => {
+  const a = v.effective.agents.find((x) => x.id === id);
+  return [a ? cliLabel(a.clis) : "", !a || a.clis.includes("claude") ? runSummary(v, id) : "", a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(" · ");
+};
+const memberIds = (v: SettingsView) => [...(v.options.models ? [ASSISTANT, EVERYONE] : []), ...v.effective.agents.map((a) => a.id)];
+
+/** Codex takes a model by its id, and which ones a login offers is only known to Codex: typed, not picked. */
+function CodexModelField(props: { settings: Settings; who: string }) {
+  const saved = () => { const v = props.settings.view(); return (v && runWithOf(v, props.who, "codex").model) ?? ""; };
+  const draft = signal<string | undefined>(undefined);
+  const ok = () => /^$|^[A-Za-z0-9][\w.:/@-]{0,99}$/.test((draft() ?? "").trim());
+  const submit = async () => { if (draft() !== undefined && ok() && (await props.settings.save(patches.runWith(props.who, "codex", { model: draft()!.trim() })))) draft.set(undefined); };
+  return (
+    <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
+      <Field label={L("Codex model", "Codex 模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={`model-codex-${props.who}`}
+        placeholder={L("Default: what Codex uses on the machine", "默认：跟随机器上 Codex 的设置")}
+        hint={ok() ? L("A model id, as `codex -m` takes it", "填模型 ID，和 `codex -m` 的写法一样") : L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")} />
+      <If when={draft() !== undefined && draft() !== saved()}>
+        <DraftActions testID={`model-codex-${props.who}`} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
+      </If>
+    </View>
+  );
+}
+
+/** Settings → Members on a wide window: a row per member that opens in place to its choices, one open at a time. */
+function MemberRows(props: { settings: Settings }) {
+  const st = props.settings;
+  const open = signal("");
+  return (
+    <Each of={st.view() ? memberIds(st.view()!) : []} key={(id) => id}>
+      {(id, i) => (
+        <>
+          <SettingsItem testID={`member-${id()}`} first={i() === 0} onPress={() => open.set(open() === id() ? "" : id())} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 52 }}>
+            <If when={id() !== EVERYONE} else={<View style={{ width: 22, alignItems: "center" }}><Icon name="users" size={16} tint={colors.muted} /></View>}>
+              <Avatar from={id() === ASSISTANT ? "hub" : id()} small />
+            </If>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
+                <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
+                <If when={!SHARED_MEMBERS()[id()] && memberName(id()) !== id()}>
+                  <Text style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{id()}</Text>
+                </If>
+              </View>
+              <Text testID={`member-about-${id()}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
+            </View>
+            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 260, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
+            <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
+          </SettingsItem>
+          <If when={open() === id()}>
+            <View testID={`member-choices-${id()}`} style={{ paddingLeft: 32, paddingBottom: 6 }}>
+              <Each of={memberChoices(st, id())} key={(c) => c.key}>
+                {(c, n) => (
+                  <>
+                    <If when={c().key === "effort-codex"}><CodexModelField settings={st} who={id()} /></If>
+                    <SettingsRow first={n() === 0} label={c().label} description={c().hint}
+                      control={<Dropdown testID={`${c().key}-${id()}`} label={c().label} value={c().value} options={c().options} selected={c().selected} onPick={(k) => c().pick(k)} />} />
+                  </>
+                )}
+              </Each>
+            </View>
+          </If>
+        </>
+      )}
+    </Each>
+  );
+}
+
 type DropdownOption = { id: string; label: string; detail?: string; testID?: string };
 
 /** A labelled value that opens a menu of its choices (each with a line saying what it means). */
@@ -4354,7 +4492,7 @@ const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "p
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
-  members: "agents model autonomy roles cli 角色 模型 自主",
+  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
   parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发",
   commands: "slash prompts 指令 斜杠",
@@ -4604,45 +4742,8 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               {(e) => (
                 <View style={{ gap: 22 }}>
                   <If when={on("members")}>
-                  <Group title={L("Members", "团队成员")} hint={L("Each role on the team. The model decides who does the work; autonomy decides how big a decision needs your input first.", "团队里的每个角色。模型决定由谁来干活，自主程度决定多大的事要先问你。")}>
-                    <Each of={e().agents} key={(a) => a.id}>
-                      {(a, i) => (
-                        <SettingsItem testID={`member-${a().id}`} first={i() === 0} style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", minHeight: 52 }}>
-                          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 }}>
-                            <Avatar from={a().id} small />
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                                <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{displayName(a().id)}</Text>
-                                <If when={displayName(a().id) !== a().id}>
-                                  <Text style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{a().id}</Text>
-                                </If>
-                              </View>
-                              <If when={a().about}>
-                                <Text testID={`member-about-${a().id}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{a().about}</Text>
-                              </If>
-                            </View>
-                          </View>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingLeft: props.wide ? 0 : 42 }}>
-                            <Dropdown
-                              testID={`cli-${a().id}`}
-                              label={L("Model", "模型")}
-                              value={cliLabel(a().clis)}
-                              options={view()!.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c), testID: `cli-${a().id}-${cliKey(c)}` }))}
-                              selected={cliKey(a().clis)}
-                              onPick={(k) => { const c = view()!.options.clis.find((x) => cliKey(x) === k); if (c) save(patches.clis(a().id, c)); }}
-                            />
-                            <Dropdown
-                              testID={`autonomy-${a().id}`}
-                              label={L("Autonomy", "自主程度")}
-                              value={autonomyLabel(a().autonomy)}
-                              options={view()!.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l], testID: `autonomy-${a().id}-${l}` }))}
-                              selected={a().autonomy}
-                              onPick={(l) => save(patches.autonomy(a().id, l))}
-                            />
-                          </View>
-                        </SettingsItem>
-                      )}
-                    </Each>
+                  <Group title={L("Members", "团队成员")} hint={L("Press one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
+                    <MemberRows settings={props.settings} />
                   </Group>
                   </If>
 
@@ -5957,7 +6058,7 @@ function LicenseRows() {
             testID={`license-${i()}`}
           />
           <If when={open() === l().name}>
-            <Text selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14, fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text>
+            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
           </If>
         </>
       )}
@@ -6507,7 +6608,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
               <Field
                 label={L("Follow only messages containing", "只跟进包含这些关键词的消息")}
-                value={keywords() ?? (v().rules.keywords ?? ["@NSH", "@huacnlee"]).join(", ")}
+                value={keywords() ?? (v().rules.keywords ?? []).join(", ")}
                 onChange={keywords.set}
                 onSubmit={saveKeywords}
                 placeholder={L("Empty: every message", "留空：所有消息")}
@@ -6821,18 +6922,18 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           {(e) => (
             <View style={{ gap: 28 }}>
               <If when={is("members")}>
-                <Section hint={L("Model: which to use first, and which to switch to on failure or when out of quota. Autonomy: how big a decision needs your input first.", "模型：先用哪个、失败或额度用尽时换哪个；自主程度：多大的事需要先问你。")}>
-                  <Each of={e().agents} key={(a) => a.id}>
-                    {(a, i) => (
+                <Section hint={L("Open one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
+                  <Each of={memberIds(view()!)} key={(id) => id}>
+                    {(id, i) => (
                       <SetRow
                         first={i() === 0}
                         inset={58}
-                        leading={<Avatar from={a().id} />}
-                        label={displayName(a().id)}
-                        detail={`${cliLabel(a().clis)} · ${autonomyLabel(a().autonomy)}`}
+                        leading={id() === EVERYONE ? <View style={{ width: 36, alignItems: "center" }}><Icon name="users" size={20} tint={colors.muted} /></View> : <Avatar from={id() === ASSISTANT ? "hub" : id()} />}
+                        label={memberName(id())}
+                        detail={memberSummary(view()!, id())}
                         chevron
-                        onPress={() => props.onOpen({ name: "member", id: a().id })}
-                        testID={`member-${a().id}`}
+                        onPress={() => props.onOpen({ name: "member", id: id() })}
+                        testID={`member-${id()}`}
                       />
                     )}
                   </Each>
@@ -7003,33 +7104,23 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
   );
 }
 
-/** A member on a phone: its models and its autonomy. */
+/** A member on a phone: which AI it runs on, how hard it thinks, and its autonomy. */
 function PhoneMember(props: { id: string; settings: Settings }) {
-  const { view, save } = props.settings;
-  const agent = () => view()?.effective.agents.find((a) => a.id === props.id);
+  const { view } = props.settings;
+  const known = () => !!view() && memberIds(view()!).includes(props.id);
   return (
     <Grouped testID="phone-member" settings={props.settings}>
-      <If when={agent()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
-        {(a) => (
-          <>
-            <Section title={L("Model", "模型")} hint={L("Which to use first; switches to the next on failure or when out of quota.", "先用哪个；失败或额度用尽时换下一个。")}>
-              <Choices
-                label={L("Model", "模型")}
-                choices={view()!.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), testID: `cli-${props.id}-${cliKey(c)}` }))}
-                selected={cliKey(a().clis)}
-                onPick={(id) => save(patches.clis(props.id, view()!.options.clis.find((c) => cliKey(c) === id)!))}
-              />
-            </Section>
-            <Section title={L("Autonomy", "自主程度")} hint={L("How big a decision needs your input first.", "多大的事需要先问你。")}>
-              <Choices
-                label={L("Autonomy", "自主程度")}
-                choices={view()!.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), testID: `autonomy-${props.id}-${l}` }))}
-                selected={a().autonomy}
-                onPick={(l) => save(patches.autonomy(props.id, l))}
-              />
-            </Section>
-          </>
-        )}
+      <If when={known()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
+        <Each of={memberChoices(props.settings, props.id)} key={(c) => c.key}>
+          {(c) => (
+            <>
+              <If when={c().key === "effort-codex"}><Section><CodexModelField settings={props.settings} who={props.id} /></Section></If>
+              <Section title={c().label} hint={c().hint}>
+                <Choices label={c().label} choices={c().options.map((o) => ({ id: o.id, label: o.label, testID: o.testID }))} selected={c().selected} onPick={(k) => c().pick(k)} />
+              </Section>
+            </>
+          )}
+        </Each>
       </If>
     </Grouped>
   );
@@ -8769,7 +8860,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "host": return L(`Machine ${r.host}`, `机器 ${r.host}`);
       case "notify": return L("Notifications", "通知");
       case "settings": return phoneSectionTitle(r.section);
-      case "member": return displayName(r.id);
+      case "member": return memberName(r.id);
       case "routine": return r.routine;
       case "rules": return L("Memory", "记忆");
       case "doc": return r.path.split("/").pop()!.replace(/\.md$/i, "");

@@ -48,9 +48,9 @@ const DIGEST_ROUTINE = {
   signal: "zeno discord size",
   desc: "每天 10:00 汇总 Discord 社区新消息：话题、反馈、未回答的问题、可能的 Bug 与需求，发到主会话",
   prompt: `Daily Discord community digest. Run \`zeno discord digest --mark\` once and work only from its output (messages since the last digest).
-Write for the owner, in Chinese, short:
+Write for the owner, in the language set by [owner] language in config.toml (Chinese when unset), short:
 1. Topics people discussed (1 line each).
-2. Feedback and feature requests, each with a matching GitHub issue link if one exists (gh search issues in longbridge/nsh, longbridge/gpui-kit), else "no issue".
+2. Feedback and feature requests, each with a matching GitHub issue link if one exists (gh search issues in the owner's repositories, listed in memory/projects.md), else "no issue".
 3. Likely bugs, same format.
 4. Questions still unanswered (not marked "Zeno answered"), with the channel and message id, and anything about roadmap, dates, business or people that only the owner should answer.
 Never repeat items from earlier digests (check the previous discord-digest task result). Do not reply on Discord from this task. If the output says there are no new messages, return done with "Discord: 今天没有新消息".`,

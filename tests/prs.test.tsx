@@ -9,7 +9,7 @@ describe("PRs demo API", () => {
     const snap = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
     expect(snap.items.length).toBe(10);
     // Clean green Approved PR (#8625, even with CI pending) ranks first
-    expect(snap.items[0].id).toBe("longbridge/nsh#8625");
+    expect(snap.items[0].id).toBe("acme/mobile#8625");
     expect(snap.items[0].reviewStatus).toBe("approved");
     expect(snap.items[0].ci.state).toBe("pending");
     expect(snap.items[0].privateReports?.length).toBeGreaterThan(0);
@@ -17,7 +17,7 @@ describe("PRs demo API", () => {
 
     // Edit PR title updates immediately in snapshot
     const edited = await hub.handle("POST", "/api/prs/title", {
-      repo: "longbridge/nsh",
+      repo: "acme/mobile",
       number: 8625,
       title: "android: Skip predictive-back preview for side & top modal panels",
     });
@@ -27,30 +27,30 @@ describe("PRs demo API", () => {
 
     // Direct merge works even while CI is pending
     const merged = await hub.handle("POST", "/api/prs/merge", {
-      repo: "longbridge/nsh",
+      repo: "acme/mobile",
       number: 8625,
       headSha: snap.items[0].headSha,
       method: "squash",
     });
     expect(merged.status).toBe(200);
     const afterMerge = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
-    expect(afterMerge.items.some((p) => p.id === "longbridge/nsh#8625")).toBe(false);
+    expect(afterMerge.items.some((p) => p.id === "acme/mobile#8625")).toBe(false);
 
     // Merging a conflicting PR keeps the request while an agent resolves the conflicts
     const conflictMerge = await hub.handle("POST", "/api/prs/merge", {
-      repo: "longbridge/nsh",
+      repo: "acme/mobile",
       number: 8631,
       headSha: "1122334455667788",
       method: "squash",
     });
     expect(conflictMerge.status).toBe(200);
     const requested = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
-    expect(requested.items.find((p) => p.id === "longbridge/nsh#8631")?.merge?.state).toBe("resolving");
-    await hub.handle("POST", "/api/prs/action", { repo: "longbridge/nsh", number: 8631, action: "cancel_merge" });
+    expect(requested.items.find((p) => p.id === "acme/mobile#8631")?.merge?.state).toBe("resolving");
+    await hub.handle("POST", "/api/prs/action", { repo: "acme/mobile", number: 8631, action: "cancel_merge" });
     const canceled = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
-    expect(canceled.items.find((p) => p.id === "longbridge/nsh#8631")?.merge).toBe(undefined);
+    expect(canceled.items.find((p) => p.id === "acme/mobile#8631")?.merge).toBe(undefined);
     const conflictFix = await hub.handle("POST", "/api/prs/action", {
-      repo: "longbridge/nsh",
+      repo: "acme/mobile",
       number: 8631,
       action: "resolve_conflict",
     });
@@ -59,14 +59,14 @@ describe("PRs demo API", () => {
 
     // Owner override flips status immediately
     const ov = await hub.handle("POST", "/api/prs/override", {
-      repo: "longbridge/nsh",
+      repo: "acme/mobile",
       number: 8559,
       status: "approved",
       reason: "Perf fix verified",
     });
     expect(ov.status).toBe(200);
     const afterOv = (await hub.handle("GET", "/api/prs")).data as PrSnapshot;
-    expect(afterOv.items.find((p) => p.id === "longbridge/nsh#8559")?.reviewStatus).toBe("approved");
+    expect(afterOv.items.find((p) => p.id === "acme/mobile#8559")?.reviewStatus).toBe("approved");
   });
 });
 
@@ -103,7 +103,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:prs-repo-menu");
     expect(app.shows("id:prs-filter-all")).toBe(false);
     expect(app.shows("id:pr-edit-title-btn")).toBe(false);
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
 
     // Expand full PR description inline and collapse back to ~1-page cap
     await app.press("id:pr-desc-toggle");
@@ -149,40 +149,40 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("label:Back to Pull Requests");
     await app.waitFor("id:prs-page");
 
-    // Filter to conflicts within default first repo (nsh) → shows #8631 and Resolve conflicts primary action
+    // Filter to conflicts within default first repo (mobile) → shows #8631 and Resolve conflicts primary action
     await app.press("id:prs-filter-conflicts");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
     // Leaving Pull Requests and returning remembers the last selected filter tab (Conflicts)
     await app.press("text:Channel");
     await app.waitFor("id:sidebar-prs");
     await app.press("id:sidebar-prs");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
-    await app.press("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
+    await app.press("id:pr-row-acme-mobile-8631");
     await app.waitFor("id:pr-resolve-conflict-btn");
     await app.press("id:pr-resolve-conflict-btn");
 
-    // Switch project via Dropdown Menu (no "All repos" option) → gpui-kit → Stale RC shows #5259 with API risk banner
+    // Switch project via Dropdown Menu (no "All repos" option) → ui-kit → Stale RC shows #5259 with API risk banner
     await app.press("id:prs-repo-menu");
-    await app.waitFor("id:prs-repo-longbridge-gpui-kit");
+    await app.waitFor("id:prs-repo-acme-ui-kit");
     expect(app.shows("id:prs-repo-all")).toBe(false);
-    await app.press("id:prs-repo-longbridge-gpui-kit");
+    await app.press("id:prs-repo-acme-ui-kit");
     await app.press("id:prs-filter-changes");
-    await app.waitFor("id:pr-row-longbridge-gpui-kit-5259");
-    await app.press("id:pr-row-longbridge-gpui-kit-5259");
+    await app.waitFor("id:pr-row-acme-ui-kit-5259");
+    await app.press("id:pr-row-acme-ui-kit-5259");
     await app.waitFor("id:pr-risk-banner");
     // The banner says what the review wrote, with no label of its own in front that could contradict it
     expect(app.shows("text:/Public API change —|涉及 Public API 变更/")).toBe(false);
     await app.waitFor("id:pr-followup-stale-btn");
 
-    // Switch back to nsh → non-Approved PR (#8559) lives under Changes tab with the author's new commits marked, hides green Merge button and requires explicit bypass via ··· menu
+    // Switch back to mobile → non-Approved PR (#8559) lives under Changes tab with the author's new commits marked, hides green Merge button and requires explicit bypass via ··· menu
     await app.press("id:prs-repo-menu");
-    await app.waitFor("id:prs-repo-longbridge-nsh");
-    await app.press("id:prs-repo-longbridge-nsh");
+    await app.waitFor("id:prs-repo-acme-mobile");
+    await app.press("id:prs-repo-acme-mobile");
     await app.press("id:prs-filter-changes");
-    await app.waitFor("id:pr-row-longbridge-nsh-8559");
+    await app.waitFor("id:pr-row-acme-mobile-8559");
     await app.waitFor("id:pr-row-pushed-8559");
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/prs-changes.png`);
-    await app.press("id:pr-row-longbridge-nsh-8559");
+    await app.press("id:pr-row-acme-mobile-8559");
     await app.waitFor("id:pr-ask-review-btn");
     expect(app.shows("id:pr-merge-btn")).toBe(false);
     await app.press("id:pr-more-btn");
@@ -193,8 +193,8 @@ describe("Pull Requests workspace in the app", () => {
 
     // Ready (Approved) → green Merge button opens confirmation dialog and merges without waiting for CI
     await app.press("id:prs-filter-ready");
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
-    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
+    await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-merge-btn");
     await app.press("id:pr-merge-btn");
     await app.waitFor("id:pr-merge-close");
@@ -205,7 +205,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:pr-merge-btn");
     await app.waitFor("id:pr-merge-confirm-btn");
     await app.press("id:pr-merge-confirm-btn");
-    await app.waitUntil(() => !app.shows("id:pr-row-longbridge-nsh-8625"));
+    await app.waitUntil(() => !app.shows("id:pr-row-acme-mobile-8625"));
   });
 
   test("a PR whose merge was requested leaves the lists that ask for a press, says what is going on, and can be canceled", async () => {
@@ -217,16 +217,16 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:prs-page");
     expect(app.shows("id:prs-filter-merging")).toBe(false);
     await app.press("id:prs-filter-conflicts");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
-    await app.press("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
+    await app.press("id:pr-row-acme-mobile-8631");
     await app.waitFor("id:pr-conflict-more");
     await app.press("id:pr-conflict-more");
     await app.waitFor("id:pr-resolve-and-merge-btn");
     await app.press("id:pr-resolve-and-merge-btn");
     await app.waitFor("id:prs-filter-merging");
-    expect(app.shows("id:pr-row-longbridge-nsh-8631")).toBe(false);
+    expect(app.shows("id:pr-row-acme-mobile-8631")).toBe(false);
     await app.press("id:prs-filter-merging");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
     await app.waitFor("id:pr-merge-note");
     expect(app.shows("id:pr-resolve-conflict-btn")).toBe(false);
     expect(app.shows("Merging on GitHub…")).toBe(false);
@@ -235,7 +235,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-cancel-merge-item");
     await app.press("id:pr-cancel-merge-item");
     await app.press("id:prs-filter-conflicts");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
   });
 
   test("an action an agent is on says so and takes no second press; a conflict being resolved can still be merged after", async () => {
@@ -250,8 +250,8 @@ describe("Pull Requests workspace in the app", () => {
 
     // a review already under way, started elsewhere
     await app.press("id:prs-filter-pending");
-    await app.waitFor("id:pr-row-longbridge-nsh-8640");
-    await app.press("id:pr-row-longbridge-nsh-8640");
+    await app.waitFor("id:pr-row-acme-mobile-8640");
+    await app.press("id:pr-row-acme-mobile-8640");
     await app.waitFor("text:Reviewing…");
     const review = taskId();
     await expect(app.press("id:pr-ask-review-btn")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
@@ -261,8 +261,8 @@ describe("Pull Requests workspace in the app", () => {
     await shot("review-on");
 
     await app.press("id:prs-filter-conflicts");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
-    await app.press("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
+    await app.press("id:pr-row-acme-mobile-8631");
     await app.waitFor("text:Resolve conflicts");
     await shot("conflict-before");
     await app.press("id:pr-resolve-conflict-btn");
@@ -286,12 +286,12 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:prs-filter-merging");
     // canceled, it can be asked for again while the agent is still on the conflicts
     await app.press("id:prs-filter-merging");
-    await app.press("id:pr-row-longbridge-nsh-8631");
+    await app.press("id:pr-row-acme-mobile-8631");
     await app.press("id:pr-more-btn");
     await app.waitFor("id:pr-cancel-merge-item");
     await app.press("id:pr-cancel-merge-item");
     await app.press("id:prs-filter-conflicts");
-    await app.press("id:pr-row-longbridge-nsh-8631");
+    await app.press("id:pr-row-acme-mobile-8631");
     await app.waitFor("text:Resolving conflicts…");
     await app.press("id:pr-conflict-more");
     await app.waitFor("id:pr-resolve-and-merge-btn");
@@ -305,8 +305,8 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:try-demo");
     await app.waitFor("id:sidebar-prs");
     await app.press("id:sidebar-prs");
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
-    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
+    await app.press("id:pr-row-acme-mobile-8625");
     const shot = async (name: string) => { if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/${name}.png`); };
     const requestChanges = async (why: string) => {
       await app.press("id:pr-more-btn");
@@ -319,8 +319,8 @@ describe("Pull Requests workspace in the app", () => {
     };
     await requestChanges("Slower on Android 16");
     await app.press("id:prs-filter-changes");
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
-    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
+    await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("text:Making the changes…");
     const agent = app.texts("id:pr-active-task-id")[0];
     await expect(app.press("id:pr-ask-review-btn")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
@@ -335,8 +335,8 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("text:Reviewing…");
     // in the conversation its row says so as well
     await app.press("text:Channel");
-    await app.waitFor("id:msg-pr-nsh#8625");
-    expect(app.shows("id:msg-pr-merge-nsh#8625")).toBe(false);
+    await app.waitFor("id:msg-pr-mobile#8625");
+    expect(app.shows("id:msg-pr-merge-mobile#8625")).toBe(false);
   });
 
   test("iOS PR detail stays strictly within 390pt viewport without horizontal page overflow", async () => {
@@ -347,8 +347,8 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("label:Menu");
     await app.waitFor("id:sidebar-prs");
     await app.press("id:sidebar-prs");
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
-    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
+    await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-desc-text");
 
     const scrollBox = app.layout("id:pr-detail-scroll")!;
@@ -375,24 +375,24 @@ describe("Pull Requests workspace in the app", () => {
       await app.press("id:sidebar-prs");
       await app.waitFor("id:prs-filter-conflicts");
       await app.press("id:prs-filter-conflicts");
-      await app.waitFor("id:pr-row-longbridge-nsh-8631");
-      await app.press("id:pr-row-longbridge-nsh-8631");
+      await app.waitFor("id:pr-row-acme-mobile-8631");
+      await app.press("id:pr-row-acme-mobile-8631");
       await app.waitFor("id:pr-detail-title");
       expect(app.shows("id:pr-open-github")).toBe(platform === "android"); // iOS has it in the bar's menu
       await app.back();
-      await app.waitFor("id:pr-row-longbridge-nsh-8631");
+      await app.waitFor("id:pr-row-acme-mobile-8631");
       expect(app.shows("id:pr-detail-title")).toBe(false);
 
       // a merged PR closes its page
       await app.press("id:prs-filter-ready");
-      await app.waitFor("id:pr-row-longbridge-nsh-8625");
-      await app.press("id:pr-row-longbridge-nsh-8625");
+      await app.waitFor("id:pr-row-acme-mobile-8625");
+      await app.press("id:pr-row-acme-mobile-8625");
       await app.waitFor("id:pr-merge-btn");
       await app.press("id:pr-merge-btn");
       await app.waitFor("id:pr-merge-confirm-btn");
       await app.press("id:pr-merge-confirm-btn");
       await app.waitFor("id:prs-list-column");
-      expect(app.shows("id:pr-row-longbridge-nsh-8625")).toBe(false);
+      expect(app.shows("id:pr-row-acme-mobile-8625")).toBe(false);
 
       await app.back();
       await app.waitFor("id:composer");
@@ -412,8 +412,8 @@ describe("Pull Requests workspace in the app", () => {
       }
       await app.waitFor("id:sidebar-prs");
       await app.press("id:sidebar-prs");
-      await app.waitFor("id:pr-row-longbridge-nsh-8625");
-      await app.press("id:pr-row-longbridge-nsh-8625");
+      await app.waitFor("id:pr-row-acme-mobile-8625");
+      await app.press("id:pr-row-acme-mobile-8625");
       await app.waitFor("id:pr-composer-input");
       const middle = (id: string) => { const b = app.layout(id)!; return b.y + b.height / 2; };
       expect(middle("id:pr-composer-input")).toBe(middle("id:pr-composer-send"));
@@ -435,15 +435,15 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("label:Menu");
     await app.waitFor("id:sidebar-prs");
     await app.press("id:sidebar-prs");
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
     const above = (a: string, b: string) => { const x = app.layout(a)!; return x.y + x.height <= app.layout(b)!.y; };
     for (const id of ["id:prs-repo-menu", "id:prs-search-toggle", "id:prs-refresh"]) expect(above(id, "id:prs-filter-ready")).toBe(true);
     await app.press("id:prs-search-toggle");
     await app.waitFor("id:prs-search");
     await app.type("id:prs-search", "nothing like this");
-    await app.waitUntil(() => !app.shows("id:pr-row-longbridge-nsh-8625"));
+    await app.waitUntil(() => !app.shows("id:pr-row-acme-mobile-8625"));
     await app.clear("id:prs-search");
-    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-merge-btn");
     expect(above("id:pr-more-btn", "id:pr-sticky-header")).toBe(true);
     await app.press("id:pr-more-btn");
@@ -456,8 +456,8 @@ describe("Pull Requests workspace in the app", () => {
     // conflicts: the split button stays on the page
     await app.waitFor("id:prs-filter-conflicts");
     await app.press("id:prs-filter-conflicts");
-    await app.waitFor("id:pr-row-longbridge-nsh-8631");
-    await app.press("id:pr-row-longbridge-nsh-8631");
+    await app.waitFor("id:pr-row-acme-mobile-8631");
+    await app.press("id:pr-row-acme-mobile-8631");
     await app.waitFor("id:pr-resolve-conflict-btn");
     await app.press("id:pr-conflict-more");
     await app.waitFor("id:pr-resolve-and-merge-btn");
@@ -471,8 +471,8 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("label:Menu");
     await app.waitFor("id:sidebar-prs");
     await app.press("id:sidebar-prs");
-    await app.waitFor("id:pr-row-longbridge-nsh-8625");
-    await app.press("id:pr-row-longbridge-nsh-8625");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
+    await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-merge-btn");
     await app.press("id:pr-merge-btn");
     await app.waitFor("id:pr-merge-confirm-btn");
@@ -495,7 +495,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.type("id:pr-merge-subject-input", "android: Skip the preview (#8625)");
     await app.press("id:pr-merge-confirm-btn");
     await app.waitFor("id:prs-list-column");
-    expect(app.shows("id:pr-row-longbridge-nsh-8625")).toBe(false);
+    expect(app.shows("id:pr-row-acme-mobile-8625")).toBe(false);
   });
 
   test("a long description opens and closes in its card; a short one shows in full with nothing to press", async () => {
@@ -590,7 +590,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:pr-merge-btn");
     await app.waitFor("id:pr-merge-confirm-btn");
     await app.keyboard.press("f9");
-    await app.waitUntil(() => !app.shows("id:pr-row-longbridge-nsh-8625"));
+    await app.waitUntil(() => !app.shows("id:pr-row-acme-mobile-8625"));
     await app.press("id:pr-merge-confirm-btn");
     await app.waitFor("text:asked to merge #8625");
   });
@@ -604,8 +604,8 @@ describe("Pull Requests workspace in the app", () => {
       await app.press("label:Menu");
       await app.waitFor("id:sidebar-prs");
       await app.press("id:sidebar-prs");
-      await app.waitFor("id:pr-row-longbridge-nsh-8625");
-      await app.press("id:pr-row-longbridge-nsh-8625");
+      await app.waitFor("id:pr-row-acme-mobile-8625");
+      await app.press("id:pr-row-acme-mobile-8625");
       await app.waitFor("id:pr-more-btn");
       await app.press("id:pr-more-btn");
       await app.waitFor("id:pr-override-btn");
@@ -631,32 +631,32 @@ describe("Pull requests under a message", () => {
   test("a reply shows each PR it names with its state, and merges one after the usual confirmation", async () => {
     const app = await demo({ width: 1280, height: 820, platform: "macos" });
     // one action each: merge what is approved, resolve what conflicts, and none for a PR with changes requested
-    await app.waitFor("id:msg-pr-merge-nsh#8625");
-    expect(app.shows("id:msg-pr-resolve-nsh#8631")).toBe(true);
-    expect(app.shows("id:msg-pr-merge-nsh#8631")).toBe(false);
-    expect(app.shows("id:msg-pr-open-nsh#8559")).toBe(true);
-    expect(app.shows("id:msg-pr-merge-nsh#8559")).toBe(false);
+    await app.waitFor("id:msg-pr-merge-mobile#8625");
+    expect(app.shows("id:msg-pr-resolve-mobile#8631")).toBe(true);
+    expect(app.shows("id:msg-pr-merge-mobile#8631")).toBe(false);
+    expect(app.shows("id:msg-pr-open-mobile#8559")).toBe(true);
+    expect(app.shows("id:msg-pr-merge-mobile#8559")).toBe(false);
     // compact: one line a PR
-    expect(app.layout("id:msg-pr-nsh#8625")!.height).toBeLessThanOrEqual(36);
+    expect(app.layout("id:msg-pr-mobile#8625")!.height).toBeLessThanOrEqual(36);
 
-    await app.press("id:msg-pr-merge-nsh#8625");
+    await app.press("id:msg-pr-merge-mobile#8625");
     await app.waitFor("id:pr-merge-confirm-btn");
     expect(app.shows("id:pr-merge-bypass-warn")).toBe(false);
     await app.press("id:pr-merge-confirm-btn");
     // still in the conversation, and the row says it is merged
-    await app.waitUntil(() => !app.shows("id:msg-pr-merge-nsh#8625"));
+    await app.waitUntil(() => !app.shows("id:msg-pr-merge-mobile#8625"));
     await app.waitFor("text:Merged");
-    expect(app.shows("id:msg-pr-nsh#8625")).toBe(true);
+    expect(app.shows("id:msg-pr-mobile#8625")).toBe(true);
     expect(app.shows("id:prs-page")).toBe(false);
   });
 
   test("conflicts go to an agent once, and the row opens the PR over the conversation", async () => {
     const app = await demo({ width: 1280, height: 820, platform: "macos" });
-    await app.press("id:msg-pr-resolve-nsh#8631");
-    await app.waitUntil(() => !app.shows("id:msg-pr-resolve-nsh#8631"));
+    await app.press("id:msg-pr-resolve-mobile#8631");
+    await app.waitUntil(() => !app.shows("id:msg-pr-resolve-mobile#8631"));
     await app.waitFor("text:Agent on the conflicts");
     // a PR the list's own filter would leave out opens too
-    await app.press("id:msg-pr-open-nsh#8559");
+    await app.press("id:msg-pr-open-mobile#8559");
     await app.waitFor("id:pr-detail-title");
     expect(app.shows("id:prs-list-column")).toBe(false);
     await app.press("Back to Channel");
@@ -665,7 +665,7 @@ describe("Pull requests under a message", () => {
 
   test("a PR whose requested changes an agent is making says so in its row", async () => {
     const app = await demo({ width: 1280, height: 820, platform: "macos" });
-    await app.press("id:msg-pr-open-nsh#8625");
+    await app.press("id:msg-pr-open-mobile#8625");
     await app.waitFor("id:pr-more-btn");
     await app.press("id:pr-more-btn");
     await app.waitFor("id:pr-override-btn");
@@ -680,7 +680,7 @@ describe("Pull requests under a message", () => {
 
   test("a merge that asks for no approval says so; keys do not answer a card from under the confirmation", async () => {
     const app = await demo({ width: 1280, height: 820, platform: "macos" });
-    await app.press("id:msg-pr-menu-nsh#8559");
+    await app.press("id:msg-pr-menu-mobile#8559");
     await app.waitFor("id:msg-pr-bypass-merge");
     await app.press("id:msg-pr-bypass-merge");
     await app.waitFor("id:pr-merge-bypass-warn");
@@ -695,12 +695,12 @@ describe("Pull requests under a message", () => {
 
   test("on a phone the rows fit, and Merge opens the system sheet", async () => {
     const app = await demo({ width: 390, height: 844, platform: "ios" });
-    const row = app.layout("id:msg-pr-nsh#8625")!;
+    const row = app.layout("id:msg-pr-mobile#8625")!;
     expect(row.x + row.width).toBeLessThanOrEqual(390);
     expect(row.height).toBeLessThanOrEqual(48);
-    await app.press("id:msg-pr-merge-nsh#8625");
+    await app.press("id:msg-pr-merge-mobile#8625");
     await app.waitFor("id:pr-merge-subject-input");
     await app.press("id:pr-merge-confirm-btn");
-    await app.waitUntil(() => !app.shows("id:msg-pr-merge-nsh#8625"));
+    await app.waitUntil(() => !app.shows("id:msg-pr-merge-mobile#8625"));
   });
 });

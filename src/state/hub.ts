@@ -21,6 +21,10 @@ export type HubEvent = {
   attachments?: string[];
   /** Why the card `ref` was withdrawn: nothing is left to answer (the hub's decisions.tellWithdrawn). */
   withdrawn?: string;
+  /** Said by the chat assistant to the owner: a message like any other, not one of the hub's own grey lines. */
+  assistant?: boolean;
+  /** The task the assistant just made from the owner's message: drawn as a card that opens it. */
+  task?: { id: string; title: string; agent: string };
 };
 
 export type HostInfo = {
@@ -66,7 +70,7 @@ export type TaskInfo = {
   id: string; title: string; agent: string; host?: string; state?: string;
   /** state "nohost": what the task needs that no online machine has ("os:windows"). */
   needs?: string;
-  started?: string; created?: string; finished?: string; updated?: string; attempt?: string; decision?: string; cli?: string; model?: string;
+  started?: string; created?: string; finished?: string; updated?: string; attempt?: string; decision?: string; cli?: string; model?: string; effort?: string;
   request?: string;
   /** history rows: the latest run's summary, one line. */
   summary?: string;
@@ -174,6 +178,8 @@ export { answerOf } from "./answers";
 export const TAGS = (): Partial<Record<Kind, string>> => ({ decision: L("Decide", "需要决定"), menu: L("Next", "下一步"), proposals: L("Approve", "待批准"), login: L("Login", "登录") });
 
 export const isHub = (from: string) => /^hub/.test(from);
+/** One of the hub's own lines (a machine is offline, a card was withdrawn): small and grey, for whoever looks for it. */
+export const isHubLine = (e: Pick<HubEvent, "from" | "kind" | "assistant">) => isHub(e.from) && e.kind === "system" && !e.assistant;
 export const displayName = (from: string) => from.replace(/@.*/, "");
 export const initials = (from: string) => (from || "?").replace(/@.*/, "").slice(0, 2).toUpperCase();
 export const isVideo = (url: string) => /\.(mp4|webm|mov)(\?|$)/i.test(url);
@@ -365,7 +371,10 @@ export type Autonomy = "onboarding" | "assisted" | "autonomous" | (string & {});
 export type SettingsView = {
   current: Record<string, unknown>;
   effective: {
-    agents: { id: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy }[];
+    agents: { id: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy; use?: Record<string, RunWith> }[];
+    /** The model and thinking level of members with no choice of their own, by CLI, and the chat assistant's. */
+    use?: Record<string, RunWith>;
+    assistant?: RunWith;
     autonomy: Autonomy;
     routines: { name: string; desc?: string; every: string; agent: string; enabled: boolean }[];
     max_parallel: number | null;
@@ -379,8 +388,35 @@ export type SettingsView = {
     /** Monitored GitHub repositories & default PR merge method (backend/src/prs.ts). */
     github?: { repos: string[]; default_merge_method: "squash" | "merge" | "rebase" };
   };
-  options: { clis: string[][]; autonomy: string[] };
+  /** `models`: what can be chosen, and the names of the defaults; absent on a primary from before the choice existed. */
+  options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string } };
 };
+
+/** A model and how hard it thinks; "" or absent is the default. */
+export type RunWith = { model?: string; effort?: string };
+/** Whose choice it is: a member's id, everyone without a choice of their own, or the chat assistant. */
+export const EVERYONE = "*", ASSISTANT = "@assistant";
+/** "opus" → "Opus", "claude-opus-5-6" → "Opus 5.6"; other models by their id. */
+export function modelName(m: string): string {
+  const x = m.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/), up = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+  return x ? `${up(x[1]!)} ${x[2]}${x[3] ? `.${x[3]}` : ""}` : /^[a-z]+$/.test(m) ? up(m) : m;
+}
+const EFFORT_LABELS = (): Record<string, string> => ({ minimal: L("Minimal", "极低"), low: L("Low", "低"), medium: L("Medium", "中"), high: L("High", "高"), xhigh: L("Very high", "很高"), max: L("Maximum", "最高") });
+export const effortLabel = (e: string) => EFFORT_LABELS()[e] ?? e;
+/** What was chosen for `who` with one CLI. */
+export const runWithOf = (v: SettingsView, who: string, cli: string): RunWith =>
+  (who === ASSISTANT ? v.effective.assistant : who === EVERYONE ? v.effective.use?.[cli] : v.effective.agents.find((a) => a.id === who)?.use?.[cli]) ?? {};
+/** The Claude model `who` ends up with, by name: its own, else everyone's, else Zeno's default. */
+export function claudeModelOf(v: SettingsView, who: string): string {
+  const m = v.options.models, own = runWithOf(v, who, "claude").model || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").model);
+  return own ? modelName(own) : (who === ASSISTANT ? m?.assistant : m?.default) ?? "";
+}
+/** "Opus 5.6 · High": the Claude model and thinking level `who` ends up with. */
+export function runSummary(v: SettingsView, who: string): string {
+  if (!v.options.models) return "";
+  const effort = runWithOf(v, who, "claude").effort || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").effort);
+  return [claudeModelOf(v, who), effort ? L(`${effortLabel(effort)} thinking`, `思考${effortLabel(effort)}`) : ""].filter(Boolean).join(" · ");
+}
 
 const CLI_LABELS = (): Record<string, string> => ({
   claude: L("Claude only", "仅 Claude"),
@@ -421,7 +457,8 @@ const withSaved = <T extends { cli?: string[] }>(reported: T, saved: object | un
  *  that reads `effective` must find its saved value here, or it snaps back after "Saved". */
 export function settingsShown(v: SettingsView): SettingsView {
   const current = (v.current ?? {}) as {
-    clis?: { agents?: Record<string, string[]> };
+    clis?: { agents?: Record<string, string[]>; members?: Record<string, Record<string, RunWith>>; claude?: RunWith; codex?: RunWith };
+    assistant?: RunWith;
     autonomy?: { agents?: Record<string, Autonomy> };
     routines?: Record<string, { enabled?: boolean; every?: string }>;
     host?: { max_parallel?: number };
@@ -442,7 +479,10 @@ export function settingsShown(v: SettingsView): SettingsView {
   const state = e.slack && typeof saved.enabled === "boolean" && saved.enabled !== e.slack.rules.enabled
     ? (saved.enabled ? "connecting" : "off") : e.slack?.state;
   return { ...v, effective: { ...e,
-    agents: e.agents.map((a) => ({ ...a, clis: current.clis?.agents?.[a.id] ?? a.clis, autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy })),
+    agents: e.agents.map((a) => ({ ...a, clis: current.clis?.agents?.[a.id] ?? a.clis, autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy,
+      ...(a.use ? { use: { claude: { ...a.use.claude, ...current.clis?.members?.[a.id]?.claude }, codex: { ...a.use.codex, ...current.clis?.members?.[a.id]?.codex } } } : {}) })),
+    ...(e.use ? { use: { claude: { ...e.use.claude, ...current.clis?.claude }, codex: { ...e.use.codex, ...current.clis?.codex } } } : {}),
+    ...(e.assistant ? { assistant: { ...e.assistant, ...current.assistant } } : {}),
     routines: e.routines.map((r) => ({ ...r, ...current.routines?.[r.name] })),
     max_parallel: current.host?.max_parallel ?? e.max_parallel,
     media_days: current.media_days ?? e.media_days,
@@ -512,6 +552,8 @@ export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),
   slack: (rules: Partial<SlackRules>) => ({ slack: rules }),
   clis: (agent: string, clis: string[]) => ({ clis: { agents: { [agent]: clis } } }),
+  runWith: (who: string, cli: string, change: RunWith) =>
+    who === ASSISTANT ? { assistant: change } : who === EVERYONE ? { clis: { [cli]: change } } : { clis: { members: { [who]: { [cli]: change } } } },
   autonomy: (agent: string, level: string) => ({ autonomy: { agents: { [agent]: level } } }),
   routine: (name: string, change: { enabled?: boolean; every?: string }) => ({ routines: { [name]: change } }),
   maxParallel: (n: number) => ({ host: { max_parallel: n } }),

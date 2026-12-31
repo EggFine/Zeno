@@ -18,7 +18,8 @@ import { basename, dirname, join } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
-import { type Cfg, DATA, JOURNAL_DAY, L, P, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, DATA, JOURNAL_DAY, L, P, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
 import { mediaResponse, ownerAttachments, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { readable, validPath } from "../cloud/src/files";
@@ -58,6 +59,10 @@ export type Event = {
   brief?: Brief;
   /** Why the card `ref` was withdrawn: nothing is left to answer. */
   withdrawn?: string;
+  /** Said by the chat assistant to the owner: a message like any other, not one of the hub's own grey lines. */
+  assistant?: true;
+  /** The task the assistant just made from the owner's message: the app draws it as a card that opens the task. */
+  task?: { id: string; title: string; agent: string };
 };
 
 export const MEDIA = join(DATA, "..", "media");
@@ -230,7 +235,7 @@ export function taskView(path: string, state: string, log: string[]) {
   // queued, but no online machine can run it (a task that needs Windows while none is up): it waits for one, not for a turn
   const needs = state === "inbox" && m.parked && m.requires ? String(m.requires) : undefined;
   if (needs) state = "nohost";
-  return { id: m.id, title: m.title, agent: m.agent, host: m.claimed_by, state, needs, waiting_on: m.waiting_on, wake_at: m.wake_at, started: m.started, created: m.created, cli: m.cli_used, model: m.model,
+  return { id: m.id, title: m.title, agent: m.agent, host: m.claimed_by, state, ...(m.effort ? { effort: m.effort } : {}), needs, waiting_on: m.waiting_on, wake_at: m.wake_at, started: m.started, created: m.created, cli: m.cli_used, model: m.model,
     finished: m.finished, updated: m.finished ?? m.started ?? m.created, attempt: m.attempt, decision: m.decision, request, runs, steps };
 }
 
@@ -291,7 +296,7 @@ export function status() {
 }
 
 // ---------------------------------------------------------------- settings (UI-adjustable, shared via data repo)
-const SETTABLE = ["clis", "autonomy", "routines", "host", "idle", "judge", "resources", "notify_prefs", "commands", "media_days", "mcp_servers", "fleet", "slack", "discord", "claude_accounts", "github"]; // claude_accounts: { <account>: { label, priority, enabled } }; whitelisted (fleet: only host_priority and host_tags; slack: only its rules, never a token; github: repos & default_merge_method) top-level keys
+const SETTABLE = ["clis", "assistant", "autonomy", "routines", "host", "idle", "judge", "resources", "notify_prefs", "commands", "media_days", "mcp_servers", "fleet", "slack", "discord", "claude_accounts", "github"]; // claude_accounts: { <account>: { label, priority, enabled } }; whitelisted (fleet: only host_priority and host_tags; slack: only its rules, never a token; github: repos & default_merge_method) top-level keys
 
 /** What an agent is for, from its profile's first line: "# Name (中文名) — what it does". */
 /** Chinese titles and one-liners for the built-in roles (a profile's own Chinese "(标题)" and text still win where present). */
@@ -307,7 +312,7 @@ const ROLE_ZH: Record<string, { title: string; about: string }> = {
   "release-manager": { title: "发布", about: "版本号、CHANGELOG、Homebrew 和软件包发布" },
   reporter: { title: "日报 / 周报", about: "根据日志、提交和 GitHub 动态写日报、周报和 OKR 进展" },
   reviewer: { title: "PR 审查", about: "仔细审查并实际验证你项目上的 PR，尤其是别人提的" },
-  "rust-maintainer": { title: "Rust / GPUI 维护", about: "维护 nsh、gpui-kit、gpui-fast 等 Rust 项目" },
+  "rust-maintainer": { title: "项目维护", about: "开发和维护你的核心项目" },
 };
 const hasHan = (s?: string) => !!s && /\p{Script=Han}/u.test(s);
 
@@ -339,8 +344,8 @@ const ROUTINE_DESC: Record<string, string> = {
   "learn-ceo": "每台机器从本机的 Claude / Codex 会话里学习你的做事方式和判断",
   evolve: "回顾最近 7 天，调整团队的规则、提示词和记忆",
   "evolve-deep": "回顾最近 30 天，重写各成员的设定，提议新角色",
-  "release-monday": "周一发布：按 runbook 发 gpui-fast / gpui-kit，每个关口找你确认",
-  "release-wednesday": "周三发布 NSH：准备好一切，发布前问你一次",
+  "release-monday": "周一发布：按发布手册逐步进行，每个关口找你确认",
+  "release-wednesday": "周三发布：准备好一切，发布前问你一次",
 };
 const routineDesc = (r: any) =>
   String((isEnglish() ? (r.builtin ? undefined : r.desc) : r.desc ?? ROUTINE_DESC[r.name]) ?? String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120)).trim() || undefined;
@@ -368,7 +373,11 @@ export function settingsView() {
   return {
     current: existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {},
     effective: {
-      agents: agents.map((a) => ({ id: a, ...agentRole(a), clis: allowedClis({ agent: a }, cfg), autonomy: cfg.autonomy?.agents?.[a] ?? cfg.autonomy?.level ?? "onboarding" })),
+      agents: agents.map((a) => ({ id: a, ...agentRole(a), clis: allowedClis({ agent: a }, cfg), autonomy: cfg.autonomy?.agents?.[a] ?? cfg.autonomy?.level ?? "onboarding",
+        use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.members?.[a]?.[c])])) })),
+      // the model and thinking level of members with no choice of their own, and of the chat assistant
+      use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
+      assistant: runWithPatch("claude", cfg.assistant),
       autonomy: cfg.autonomy?.level ?? "onboarding",
       routines: (cfg.routine ?? []).map((r: any) => ({ name: r.name, desc: routineDesc(r), every: r.every, agent: r.agent, enabled: r.enabled !== false })),
       max_parallel: cfg.host?.max_parallel ?? null,
@@ -379,7 +388,8 @@ export function settingsView() {
       tag_glossary: TAG_GLOSSARY,
       github: { repos: configuredPrRepos(cfg), default_merge_method: defaultMergeMethodOf(cfg) },
     },
-    options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"] },
+    options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
+      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL) } },
   };
 }
 
@@ -404,6 +414,17 @@ export function accountPrefsPatch(v: unknown): Record<string, unknown> {
     if (typeof x.enabled === "boolean") e.enabled = x.enabled;
     out[n] = e;
   }
+  return out;
+}
+
+/** What the app may set about the CLIs: each member's order, and the model and thinking level of a member or of everyone. The
+ *  rest of [clis] (its command, permissions, timeouts) stays in config.toml: these values end up on a command line. */
+export function clisPatch(v: unknown): Record<string, unknown> {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, any>, out: Record<string, unknown> = {};
+  if (x.agents && typeof x.agents === "object") out.agents = x.agents;
+  for (const cli of AGENT_CLIS) if (x[cli] !== undefined) out[cli] = runWithPatch(cli, x[cli]);
+  if (x.members && typeof x.members === "object") out.members = Object.fromEntries(Object.entries(x.members as Record<string, any>).filter(([id]) => /^[\w-]{1,40}$/.test(id))
+    .map(([id, m]) => [id, Object.fromEntries(AGENT_CLIS.filter((cli) => m?.[cli] !== undefined).map((cli) => [cli, runWithPatch(cli, m[cli])]))]));
   return out;
 }
 
@@ -433,6 +454,8 @@ export async function saveSettings(patch: Record<string, unknown>) {
     if (Object.keys(tags).length) fleet.host_tags = tags;
     if (Object.keys(fleet).length) clean.fleet = fleet; else delete clean.fleet;
   }
+  if ("clis" in clean) clean.clis = clisPatch(clean.clis);
+  if ("assistant" in clean) clean.assistant = runWithPatch("claude", clean.assistant);
   if ("slack" in clean) clean.slack = slackRules(clean.slack);
   if ("discord" in clean) clean.discord = discordRules(clean.discord); // rules only; the bot token is a shared key
   if ("claude_accounts" in clean) clean.claude_accounts = stampSwitchedOn(cur.claude_accounts, accountPrefsPatch(clean.claude_accounts));

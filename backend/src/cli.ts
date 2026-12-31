@@ -2,6 +2,7 @@
 // hub — CLI + daemon for the agent fleet.
 import { plannerPins, relaxablePins } from "./pins";
 import { usageHeartbeat } from "./telemetry";
+import { runWithPatch } from "../cloud/src/models";
 import { LICENSES } from "../../src/state/licenses";
 import { guestCmd } from "./guest";
 import { $ } from "bun";
@@ -37,13 +38,13 @@ import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
-import { addFollowUp, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
+import { type Model, addFollowUp, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrTaskTalk, startMergeQueue } from "./prs";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
-import { CODE, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
+import { CODE, runConfig, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
@@ -250,8 +251,9 @@ async function processTask(path: string, cfg: Cfg, host: string) {
   const metricsNote = metrics ? `\n\nFleet metrics for this run, computed at task start. Use this snapshot for the current analysis:\n\`\`\`json\n${JSON.stringify(metrics, null, 2)}\n\`\`\`` : "";
   for (let hop = 0; ; hop++) { // quota / login trouble: switch account or CLI on this host instead of waiting it out
     cli = acct.cli;
-    const model = cfg.clis?.[cli]?.model ?? (cli === "claude" ? DEFAULT_CLAUDE_MODEL : "default");
-    meta.cli_used = cli; meta.model = model; meta.account = acct.name;
+    const runCfg = runConfig(cfg, meta, cli); // with the task's or its member's model and thinking level
+    const model = runCfg.clis[cli].model || (cli === "claude" ? DEFAULT_CLAUDE_MODEL : "default");
+    meta.cli_used = cli; meta.model = model; meta.effort = runCfg.clis[cli].effort ?? ""; meta.account = acct.name;
     const started = cfg.clis?.[cli]?.command ?? (model === "default" ? [] : ["--model", model]);
     promptMeta.model = startModel(cli, started, accountEnv(acct).CODEX_HOME) ?? ""; // the signature names it
     await locked(async () => {
@@ -272,8 +274,8 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       + "`cargo bench --no-run`, `cargo build --release`), then measure: never build or edit inside it.";
     const limits = runLimits(cfg);
     const workCfg = limits.checkpointMinutes
-      ? { ...cfg, clis: { ...cfg.clis, timeout_minutes: limits.workMinutes } }
-      : cfg;
+      ? { ...runCfg, clis: { ...runCfg.clis, timeout_minutes: limits.workMinutes } }
+      : runCfg;
     // Claude reads rules.md on its own (~/.claude/CLAUDE.md); a custom command may not, so it gets the rules in the prompt.
     // Rewritten first: a hub file that changed since the last sync would not be found in it, and be sent twice again.
     const rules = () => {
@@ -308,7 +310,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
         const remainingMinutes = Math.max(0.1, (hardAt - Date.now()) / 60_000);
         const resumeAt = hardAt + 5 * 60_000;
         const resumeMinutes = Math.max(5, Math.ceil((resumeAt - Date.now()) / 60_000));
-        const checkpointCfg = { ...cfg, clis: { ...cfg.clis, timeout_minutes: remainingMinutes } };
+        const checkpointCfg = { ...runCfg, clis: { ...runCfg.clis, timeout_minutes: remainingMinutes } };
         const checkpointBody = checkpointRecoveryBody(promptBody, log, resumeAt, resumeMinutes);
         const checkpointLimits = {
           totalMinutes: remainingMinutes,
@@ -1558,8 +1560,8 @@ async function daemon(cfg: Cfg) {
   setCancelTask((tid, done) => closeTask(host, tid, done));
   // A new task from the owner's chat (created by the chat brain, or by create_task over MCP). It carries the channel's
   // recent conversation and the task it continues, so terse follow-ups ("不行，…", "这个细节记下来") keep their meaning.
-  let chatNow: { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string } | null = null; // the owner message the brain is handling
-  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[] }) => locked(async () => {
+  let chatNow: { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; card?: (task: { id: string; title: string; agent: string }) => void } | null = null; // the owner message the brain is handling
+  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; model?: string; effort?: string }) => locked(async () => {
     await _pull();
     const m = chatNow;
     const prev = op.follows ?? (m?.reply && !["inbox", "active", "waiting"].some((d) => existsSync(P("tasks", d, `${m.reply}.md`))) ? m.reply : undefined);
@@ -1573,7 +1575,8 @@ async function daemon(cfg: Cfg) {
     // said inside a channel: the task belongs to it and its results go back there
     const assignedChannels = [...new Set([...(m?.channel ? [m.channel] : []), ...resolveChannels(op.channels)])].join(",");
     const id = newTask(op.title.slice(0, 80), `${asked}${op.details ? `\n## What the chat understood\n${op.details}\n` : ""}${op.repo ? `\nRepo: ${op.repo}\n` : ""}${context}${cont}\nHandle it like a capable chief of staff (see your profile: "Owner requests").`,
-      { agent: op.agent ?? "lead", source: m ? "owner@chat" : "owner@mcp", priority: "high", extra: { origin: "owner", ...(m?.channel ? { origin_channel: m.channel } : {}), ...(assignedChannels ? { channels: assignedChannels } : {}), ...(op.repo ? { repo: op.repo } : {}), ...(prevFile && prev ? { follows: prev } : {}) } });
+      { agent: op.agent ?? "lead", source: m ? "owner@chat" : "owner@mcp", priority: "high", extra: { origin: "owner", ...(op.model ? { ask_model: op.model } : {}), ...(op.effort ? { ask_effort: op.effort } : {}), ...(m?.channel ? { origin_channel: m.channel } : {}), ...(assignedChannels ? { channels: assignedChannels } : {}), ...(op.repo ? { repo: op.repo } : {}), ...(prevFile && prev ? { follows: prev } : {}) } });
+    m?.card?.({ id, title: op.title.slice(0, 80), agent: op.agent ?? "lead" }); // before the sync below, so it shows at once
     journal(host, `💬 ${id} from owner ${m ? "chat" : "MCP"}${prevFile ? ` (follows ${prev})` : ""}: ${op.title.slice(0, 80)}`);
     await _commitPush(`[${host}] chat ${id}`);
     // plan it now and wake the loop, so an idle machine starts it within seconds instead of after the next tick or two
@@ -1601,23 +1604,36 @@ async function daemon(cfg: Cfg) {
     },
   });
   setApplyOp((op) => runTool(store, op?.tool, op));
-  // the chat model, then fallbacks (router.fallback: model names, default Sonnet): a stuck or out-of-quota model no longer
-  // turns the owner's message into a "chat assistant unavailable" note while another model would have answered
-  const routerCli = String(cfg.router?.cli ?? "claude"), routerTimeout = (cfg.router?.timeout_seconds ?? 45) * 1000;
-  const primaryModel = new ClaudeModel(String(cfg.router?.model ?? "claude-haiku-5-5"), routerCli, routerTimeout);
-  const fallbackNames: string[] = Array.isArray(cfg.router?.fallback) ? cfg.router.fallback.map(String) : ["claude-sonnet-5-5"];
-  const model = new FallbackModel([primaryModel, ...fallbackNames.map((n) => new ClaudeModel(n, routerCli, routerTimeout))],
-    (from, err) => console.error(`chat brain: model ${from === 0 ? String(cfg.router?.model ?? "claude-haiku-5-5") : fallbackNames[from - 1]} failed (${err}); trying the next one`));
-  if (isPrimary(cfg, host) && Bun.which(routerCli)) primaryModel.warm(systemPrompt());
+  // the chat model (Settings → Members → Chat assistant), then fallbacks (router.fallback: model names): a stuck or out-of-quota
+  // model no longer turns the owner's message into a "chat assistant unavailable" note while another would have answered.
+  // Looked up per message, so a choice made in the app applies to the next one.
+  const routerCli = String(cfg.router?.cli ?? "claude");
+  let assistant: { key: string; first: ClaudeModel; model: Model } | null = null;
+  const assistantModel = () => {
+    const c = loadConfig(), own = runWithPatch("claude", c.assistant), effort = own.effort ?? "";
+    const names = [own.model || String(c.router?.model ?? DEFAULT_ASSISTANT_MODEL), ...(Array.isArray(c.router?.fallback) ? c.router.fallback.map(String) : ["claude-haiku-5-5"])];
+    const timeout = (c.router?.timeout_seconds ?? 45) * 1000 * (["high", "xhigh", "max"].includes(effort) ? 3 : 1); // it was asked to take its time
+    const key = JSON.stringify([names, effort, timeout]);
+    if (assistant?.key !== key) {
+      assistant?.first.cool();
+      const all = [...new Set(names)].map((n, i) => new ClaudeModel(n, routerCli, timeout, i ? "" : effort));
+      assistant = { key, first: all[0]!, model: new FallbackModel(all, (from, err) => console.error(`chat brain: model ${names[from]} failed (${err}); trying the next one`)) };
+    }
+    return assistant;
+  };
+  if (isPrimary(cfg, host) && Bun.which(routerCli)) assistantModel().first.warm(systemPrompt());
   if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel }) => {
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
     const m = { text, replyTo: reply, answered, chat: recentChat(text, { channel }), sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
-    chatNow = { text, chat: m.chat, reply, thread, channel: room?.slug };
-    const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r.slice(0, 2000), ...(ref ? { ref } : {}), ...(thread ? { thread } : {}), ...(room ? { channel: room.slug } : {}) });
+    const where = { ...(thread ? { thread } : {}), ...(room ? { channel: room.slug } : {}) };
+    chatNow = { text, chat: m.chat, reply, thread, channel: room?.slug,
+      card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
+    const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
+    const note = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r, ...(ref ? { ref } : {}), ...where });
     let out: BrainOut;
     try {
-      out = await think(m, store, model, post);
+      out = await think(m, store, assistantModel().model, post);
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
       // or no reply, nothing done and more than an acknowledgement ("ok", "好的"): silence would lose the request
       if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) throw new Error("no answer");
@@ -1626,7 +1642,7 @@ async function daemon(cfg: Cfg) {
       // other task. The owner is told where it went; the reason goes to the journal and brain.jsonl (stderr is not visible)
       console.error(`chat brain: ${err}`);
       const routed = await routeWithoutModel(store, { text, reply, why: err });
-      post(routed.note, routed.id);
+      note(routed.note, routed.id);
       await locked(async () => {
         await _pull();
         journal(host, L(`⚠️ chat assistant unavailable (${routed.why}); the owner's message went to ${routed.id ?? "no task"}`, `⚠️ 聊天助手不可用（${routed.why}）；owner 的消息已交给 ${routed.id ?? "无任务"}`));

@@ -11,7 +11,7 @@
 // (DISCORD_PERMISSIONS) and pastes its token, stored as the team's sealed shared key DISCORD_BOT_TOKEN (backend/src/secrets.ts),
 // never in synced data. The rules live in settings.json (`discord`): enabled, guilds[{id,name,channels}], daily_limit,
 // signature, keywords (only messages whose text contains one of these are kept, case-insensitive, with mentions
-// rendered as @name; default "@NSH" and "@huacnlee"; empty keeps every message). The connection state goes to the settings view as `effective.discord`.
+// rendered as @name; default "@Zeno"; empty keeps every message). The connection state goes to the settings view as `effective.discord`.
 //
 // Owner notifications through a Discord bot (backend/src/notify.ts, [notify] discord_*) are separate and unchanged.
 
@@ -30,7 +30,7 @@ export type DiscordRules = { enabled: boolean; guilds: DiscordGuild[]; daily_lim
   /** only messages whose text contains one of these (case-insensitive; mentions read as @name) reach the spool; empty = all */
   keywords: string[] };
 /** Owner rule (T-16643): only messages with a configured keyword get a follow-up; everything else is dropped in code. */
-export const DEFAULT_KEYWORDS = ["@NSH", "@huacnlee"];
+export const DEFAULT_KEYWORDS = ["@Zeno"];
 
 export const TOKEN_KEY = "DISCORD_BOT_TOKEN";
 const API = "https://discord.com/api/v10";
@@ -94,7 +94,7 @@ export type DiscordState = {
   threads?: Record<string, string>;
   /** the bot's own user id */
   self?: string;
-  /** role id → role name, learned from the Gateway (so a role mention reads as @NSH) */
+  /** role id → role name, learned from the Gateway (so a role mention reads as @Name) */
   roles?: Record<string, string>;
 };
 
@@ -136,7 +136,7 @@ export function readableText(m: any, s: DiscordState): string {
     .replace(/<@&(\d+)>/g, (x, id) => (s.roles?.[id] ? `@${s.roles[id]}` : x))
     .replace(/<@!?(\d+)>/g, (x, id) => {
       const u = (Array.isArray(m.mentions) ? m.mentions : []).find((v: any) => v?.id === id);
-      // every name the user goes by, so "@huacnlee" matches whether Discord shows the nickname or the user name
+      // every name the user goes by, so "@name" matches whether Discord shows the nickname or the user name
       return u ? [u.member?.nick, u.global_name, u.username].filter(Boolean).map((n: string) => `@${n}`).join(" ") : users.get(id) ? `@${users.get(id)}` : x;
     });
 }
@@ -176,7 +176,7 @@ const rows = (events: DiscordEvent[]) =>
   events.map((e) => `- channel=${e.channel}${e.channel !== e.parent ? ` (thread in ${e.parent})` : ""} id=${e.id} from=${e.name}${e.ref ? ` reply-to=${e.ref}` : ""}: ${e.text.replace(/\s+/g, " ").slice(0, 400)}`);
 
 export function batchBody(events: DiscordEvent[]): string {
-  return `New messages in the watched channels of the owner's Discord servers (NSH / GPUI Kit communities):
+  return `New messages in the watched channels of the owner's Discord servers:
 
 ${rows(events).join("\n")}
 
@@ -185,7 +185,7 @@ Read the context with \`zeno discord thread <channel>\` (read-only). Never post 
 The owner's own rules come first: before deciding, read every line about Discord in memory/work-style.md and memory/principles.md (\`grep -i discord\`). Where they differ from the defaults below (which messages to handle, asking before answering, tone), follow them. If they say to ask first, return needs_decision, one topic per card: the message and its id, options "A: <drafted reply>", "C: 不回复". When resumed, send the chosen reply with \`zeno discord reply <channel> <message-id> --decision <D-id> --text "<chosen reply or the owner's wording>"\` (for C or an ignored card send nothing), then ask about the next open topic if there is one.
 
 Defaults, for each message:
-- A technical question you can answer from a source you checked (nsh.dev / docs in the repo, an issue or PR, the code at a path) → reply in the asker's language, short and concrete, with the source link in the text and in --evidence.
+- A technical question you can answer from a source you checked (the project's docs, an issue or PR, the code at a path) → reply in the asker's language, short and concrete, with the source link in the text and in --evidence.
 - A bug report or feature request → look for a matching GitHub issue; if there is one, you may reply with its link. Do not open issues or promise anything.
 - Anything about the roadmap, plans, release dates, promises, business, pricing, people, or moderation, or anything you are unsure about → do not reply; it goes to the owner in the daily digest.
 - Chatter, thanks, already answered → skip.

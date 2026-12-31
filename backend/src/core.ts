@@ -1,6 +1,7 @@
 import "./test-isolation";
 // zeno core — shared files as the world (stigmergy; synced via the owner's Worker, backend/src/sync.ts), task queue, agent runner, journal, memory.
 import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
+import { CLAUDE_MODELS, claudeModel, type RunWith, validEffort, validModel } from "../cloud/src/models";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
 import { machineName } from "./machine";
@@ -943,11 +944,28 @@ const TEMPLATE_GITHUB = "your-github";
 /** The Claude model Zeno runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Zeno
  *  update moves every install that did not pin a model; the template leaves it unset for that reason. */
 export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-6";
+/** The chat assistant's model unless the owner picks one: it decides what every message means, and Haiku misread too many. */
+export const DEFAULT_ASSISTANT_MODEL = "claude-sonnet-5-6";
 
-/** "claude-opus-5-5" → "Opus 5.5"; other models by their id; none known → "AI agent". */
+/** What a run uses: the task's own choice (the owner asked for it), else its member's (Settings → Members), else the CLI's
+ *  own setting for everyone. A choice for the other CLI, or one the CLI would not take, is passed over. */
+export function runWith(cfg: Cfg, meta: Record<string, string | undefined>, cli: string): RunWith {
+  const own = cfg.clis?.members?.[meta.agent || "lead"]?.[cli] ?? {}, all = cfg.clis?.[cli] ?? {};
+  const asked = meta.ask_model && claudeModel(meta.ask_model) === (cli === "claude") ? meta.ask_model : undefined;
+  return { model: [asked, own.model, all.model].find(validModel), effort: [meta.ask_effort, own.effort, all.effort].find((e) => validEffort(cli, e)) };
+}
+
+/** `cfg` with that choice as the CLI's setting, for the one run it is made for. */
+export function runConfig(cfg: Cfg, meta: Record<string, string | undefined>, cli: string): Cfg {
+  const { model, effort } = runWith(cfg, meta, cli);
+  return { ...cfg, clis: { ...cfg.clis, [cli]: { ...cfg.clis?.[cli], model, effort } } };
+}
+
+/** "claude-opus-5-5" → "Opus 5.5"; an alias by its name; other models by their id; none known → "AI agent". */
 export function modelLabel(model?: string): string {
   const m = model?.trim().match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
   if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+  if (CLAUDE_MODELS.includes(model?.trim() ?? "")) return `${model!.trim()[0].toUpperCase()}${model!.trim().slice(1)}`;
   return model?.trim() || "AI agent";
 }
 

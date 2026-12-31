@@ -55,7 +55,7 @@ async function cfMail(binding: SendEmail, from: string, to: string, subject: str
 }
 import { sendPush, type PushSub, type Vapid } from "./push";
 import { CORS, Mcp } from "./mcp";
-import { L, setLang } from "./i18n";
+import { alertTime, L, setLang } from "./i18n";
 import { DailyReport, telemetryUrl } from "./telemetry";
 import { checkAllowEdit, ipAllowed, normalizeAllowList, parseAllowList } from "./ipallow";
 import { notificationFor, type NotifyRules } from "../../../src/state/notify";
@@ -99,7 +99,6 @@ function sameStr(a: string, b: string) { // constant-time for equal lengths
   return d === 0;
 }
 const normEmail = (e: unknown) => typeof e === "string" ? e.trim().toLowerCase() : "";
-const alertTime = () => L(`Time: ${new Date().toISOString()}`, `时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间）`);
 const validEmail = (e: string) => e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 export default {
@@ -328,7 +327,7 @@ export class Hub extends DurableObject<Env> {
   origin(req: Request): string[] {
     const cf = (req as Request & { cf?: Record<string, unknown> }).cf ?? {};
     const place = [cf.country, cf.region, cf.city].filter(Boolean).join(" ");
-    return [alertTime(),
+    return [alertTime(String(this.get("settings")?.current?.notify_prefs?.tz ?? "")),
       `IP: ${req.headers.get("cf-connecting-ip") ?? L("unknown", "未知")}${place ? ` (${place})` : ""}${cf.asOrganization ? ` · ${cf.asOrganization}` : ""}`,
       `${L("Device", "设备")}: ${(req.headers.get("user-agent") ?? L("unknown", "未知")).slice(0, 200)}`];
   }
@@ -1179,7 +1178,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through
-      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? ""))) return json({ dropped: "write budget" });
+      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? "")) && !e.assistant) return json({ dropped: "write budget" });
       // the event id is the idempotency key: a host that never saw the reply (timeout, Worker restart, a retry after a
       // dropped response) posts the same event again, and storing it twice shows the same message twice in the chat.
       // Same rule ownerMessage already applies to client_id. The check and the insert below run without an await in
