@@ -3,8 +3,8 @@
 // project files. Claude and Antigravity keep a process waiting for the next message; Codex starts one per answer.
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Account, accountEnv, accounts, signedOut } from "./accounts";
-import { AGY_ANSWER_ONLY, AGY_STREAM, agyError, agyResult, agyUserMessage } from "./agy-output";
+import { accountEnv, accounts, signedOut } from "./accounts";
+import { AGY_ANSWER_ONLY, AGY_STREAM, agyEffortInstead, agyError, agyModelArgs, agyResult, agyUserMessage } from "./agy-output";
 import { BRAIN_DIR, ClaudeModel, FallbackModel, type Model, type Picture, onAccount } from "./brain";
 import { codexMessage, codexTurnError } from "./codex-output";
 import { type Cfg, AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, promptStdin, unshim } from "./core";
@@ -126,42 +126,51 @@ type Waiting = { proc: ReturnType<typeof Bun.spawn>; system: string; err: () => 
 export class AgyModel implements Model {
   private next: Waiting | null = null;
   constructor(private with_: Pick<Choice, "model" | "effort">, private timeoutMs = 45_000) {}
-  private spawn(system: string, a?: Account): Waiting {
+  private spawn(system: string): Waiting {
     const cwd = join(BRAIN_DIR, "agy"), agents = join(cwd, ".agents", "agents");
     mkdirSync(agents, { recursive: true });
     writeFileSync(join(agents, `${AGY_AGENT}.md`), `---\nname: ${AGY_AGENT}\ndescription: Zeno's chat assistant\nexcludeDefaultComponents: true\ntools: []\n---\n${system}\n`);
-    const { model, effort } = this.with_;
-    const proc = Bun.spawn(unshim([...AGY_STREAM, "--agent", AGY_AGENT, ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), "--settings", AGY_ANSWER_ONLY]),
-      { cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env, ...(a ? accountEnv(a) : {}) } });
+    const proc = Bun.spawn(unshim([...AGY_STREAM, "--agent", AGY_AGENT, ...agyModelArgs(this.with_.model, this.with_.effort), "--settings", AGY_ANSWER_ONLY]),
+      { cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env } });
     return { proc, system, err: tail(proc.stderr as ReadableStream<Uint8Array>) };
   }
   warm(system: string) { if (!this.next || this.next.system !== system || this.next.proc.exitCode !== null) { this.cool(); this.next = this.spawn(system); } }
   cool() { this.next?.proc.kill(); this.next = null; }
   open(system: string) {
     return onAccount((cfg) => accounts(cfg, "agy"), async (_a, prompt) => {
-      this.warm(prompt);
-      const { proc, err } = this.next!;
-      this.next = null;
-      setTimeout(() => this.warm(prompt), 0); // the one after
-      const stdin = proc.stdin as import("bun").FileSink, lines = linesOf(proc.stdout as ReadableStream<Uint8Array>);
-      const answer = async (): Promise<string> => {
+      const take = () => {
+        this.warm(prompt);
+        const { proc, err } = this.next!;
+        this.next = null;
+        return { proc, err, stdin: proc.stdin as import("bun").FileSink, lines: linesOf(proc.stdout as ReadableStream<Uint8Array>) };
+      };
+      let on = take(), answers = 0;
+      setTimeout(() => { try { this.warm(prompt); } catch {} }, 0); // the one after; not installed any more: the next message finds out
+      const ask = async (text: string): Promise<string> => {
+        on.stdin.write(agyUserMessage(text));
+        on.stdin.flush();
         for (;;) {
-          const line = await lines();
-          if (line === null) throw new Error(`model process ended${err() ? `: ${err()}` : ""}`);
+          const line = await on.lines();
+          if (line === null) throw new Error(`model process ended${on.err() ? `: ${on.err()}` : ""}`);
           let e: any; try { e = JSON.parse(line); } catch { continue; }
-          const failure = agyError(e), text = agyResult(e);
+          const failure = agyError(e), answer = agyResult(e);
+          const instead = failure && !answers && this.with_.effort ? agyEffortInstead(failure) : undefined;
+          if (instead !== undefined) { // the model has not the thinking level chosen: with the nearest it has, from now on
+            this.with_ = { ...this.with_, effort: instead };
+            this.cool();
+            on = take();
+            return ask(text);
+          }
           if (failure) throw new Error(failure);
-          if (text !== undefined) return text;
+          if (answer !== undefined) { answers++; return answer; }
         }
       };
       return {
         send: async (text: string, pictures: Picture[] = []) => {
           if (pictures.length) throw new Error("Antigravity takes no image here");
-          stdin.write(agyUserMessage(text));
-          stdin.flush();
-          return deadline(answer(), this.timeoutMs);
+          return deadline(ask(text), this.timeoutMs);
         },
-        close: () => { try { stdin.end(); } catch {} proc.kill(); },
+        close: () => { try { on.stdin.end(); } catch {} on.proc.kill(); },
       };
     }, "Antigravity").open(system);
   }

@@ -61,7 +61,8 @@ Three old server paths stay as stubs, because installed copies use them (`backen
 | `backend/src/core.ts` | config, local paths (`HOME_DIR`), tasks, claims, journal, `locked()` |
 | `backend/src/sync.ts` | file sync with the Worker (CAS commit, pull, merge of append-only files) |
 | `backend/src/integrity.ts` | torn-write protection: spots zero-filled files, durable writes, restores memory files, daily memory snapshots |
-| `backend/src/runner.ts` | prompt building and running Claude Code / Codex |
+| `backend/src/runner.ts` | prompt building and running Claude Code / Codex / Antigravity |
+| `backend/src/assistant.ts`, `backend/src/brain.ts` | the chat assistant: which CLI and model it runs on, and what it does with a message |
 | `backend/src/prompt-cache.ts` | what keeps a run's repeated input in the model provider's cache: see "What a run sends" |
 | `backend/src/decisions.ts`, `backend/src/autonomy.ts` | the judge, proposals, graduated autonomy |
 | `backend/src/gates.ts`, `backend/src/github.ts` | hard gates, GitHub quota etiquette |
@@ -101,10 +102,31 @@ sentence goes depends on how often it changes:
   in that conversation (`--resume`), with its current task message. It starts afresh when the cache is about to be
   dropped (an hour on a subscription, five minutes with an API key, as the run itself reported), after 150,000 tokens, after
   a stall or an error, and when the member, account, model, thinking level, folder or fixed part is another one.
-- Claude Code before 2.1.281, a custom `command` and Codex get one prompt with the fixed part first.
+- Claude Code before 2.1.281, a custom `command`, Codex and Antigravity get one prompt with the fixed part first.
 - The judge works the same way: the owner's rules are its fixed part, past rulings and the question its message.
 - Each run's log names how much of its input came from the cache, and `zeno metrics` sums it up (`input_tokens`). A fall
   means that something early in the prompt began to change.
+
+## The agent CLIs
+
+`AGENT_CLIS` (`backend/cloud/src/models.ts`) names them. A member's order, models and thinking levels are in Settings → Members.
+
+| | Claude Code | Codex | Antigravity (`agy`) |
+|---|---|---|---|
+| Used without being chosen | yes | yes, after Claude | no; only where it is the one CLI on the machine |
+| Hard gates (`gates.ts`) | `--disallowedTools` | instructions only | `permissions.deny` in the run's `--settings` |
+| Progress list | TodoWrite | | `zeno plan …`, read from its event stream |
+| Shared MCP servers | private file, `--mcp-config` | `-c` and the environment | private workspace folder, `--add-dir` |
+| Login from the app | link, then a code | link and device code | link, then a code (`agy login --no-browser`) |
+| Accounts per machine | any number | any number | one |
+| A task goes on in its conversation | yes | no | no |
+| `zeno learn` reads its history | yes | yes | no: it keeps it in a format of its own |
+| Guest machines | yes | yes | no: it would load a strange repository's hooks |
+
+Antigravity is opt-in because a task's prompt carries the team's memory, and that goes to one more company only when the
+owner says so. The chat assistant gets no tools on any of them: Claude `--tools ""`, Codex without its shell in a read-only
+sandbox, Antigravity an agent of its own with an empty tool list and every permission denied. Codex starts one process per
+answer and is sent the conversation again; pictures go to Claude and Codex only.
 
 ## Worker API
 

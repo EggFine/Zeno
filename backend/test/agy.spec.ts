@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  AGY_PROGRESS, agyError, agyInitModel, agyMessages, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage,
+  AGY_PROGRESS, agyEffortInstead, agyError, agyInitModel, agyMessages, agyModelArgs, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage,
 } from "../src/agy-output";
 import { agyDenied, toAgyDenyRule } from "../src/gates";
 import { cliCommand, mcpLaunch, parseResult, runAgent, type Launch } from "../src/runner";
@@ -220,6 +220,18 @@ test("agy's plan is read out of `zeno plan`, its tokens out of each answer", () 
   expect([u.total, u.cached, u.first]).toEqual([3000, 2500, { total: 1000, cached: 600 }]);
 });
 
+test("agy gets one thinking level, and the nearest one when the model has not the one chosen", () => {
+  expect(agyModelArgs("gemini-4-neon-high", "low")).toEqual(["--model", "gemini-4-neon", "--effort", "low"]); // it refuses both
+  expect(agyModelArgs("gemini-4-neon-high")).toEqual(["--model", "gemini-4-neon-high"]);
+  expect(agyModelArgs("", "max")).toEqual(["--effort", "max"]);
+  expect(agyModelArgs()).toEqual([]);
+  // the words of agy 1.6.7
+  expect(agyEffortInstead('ERROR: invalid model selection (--model "" --effort "max"): gemini-4-neon has no "max" effort (available: low, medium, high, xhigh)')).toBe("xhigh");
+  expect(agyEffortInstead('gemini-4-carbon has no "xhigh" effort (available: low, medium, high)')).toBe("high");
+  expect(agyEffortInstead('invalid model selection (--model "gemini-pro-orchestrator" --effort "low"): --effort is not supported for model "gemini-pro-orchestrator"')).toBe("");
+  expect(agyEffortInstead('invalid model selection (--model "nope" --effort ""): model nope is not recognized')).toBeUndefined();
+});
+
 test("agy gets the shared MCP servers in a private folder of its workspace, which goes when the run ends", async () => {
   const cfg = { mcp_servers: [{ name: "docs", type: "http", url: "https://mcp.example.com", headers: { Authorization: "Bearer ${DOCS_KEY}" } }, { name: "local", type: "stdio", command: "node", args: ["server.js"], env: { KEY: "${DOCS_KEY}" } }] } as any;
   const { args, env, file } = await mcpLaunch("agy", cfg, { DOCS_KEY: "s3cret" });
@@ -237,6 +249,10 @@ test.skipIf(process.platform === "win32")("runAgent streams a 200 KB prompt over
   // a fake agy: reads the NDJSON user message from stdin, checks the full prompt arrived, prints init + step_update + result
   writeFileSync(join(bin, "agy"), `#!/usr/bin/env bun
 const line = (await Bun.stdin.text()).trim();
+if (process.argv.includes("max")) {
+  console.log(JSON.stringify({ event: "result", result: { status: "ERROR", response: "", error: 'invalid model selection (--model "" --effort "max"): gemini-4-neon has no "max" effort (available: low, medium, high, xhigh)' } }));
+  process.exit(1);
+}
 const msg = JSON.parse(line);
 const content = msg?.event === "user" && typeof msg?.message?.content === "string" ? msg.message.content : "";
 console.log(JSON.stringify({ event: "init", init: { model: "gemini-4-neon-high" } }));
@@ -251,10 +267,11 @@ console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", respo
   process.env.PATH = `${bin}:${path}`;
   try {
     const prompt = "x".repeat(200_000) + " END-OF-PROMPT"; // past Linux's 128 KB single-argument limit
-    const launch: Launch = { prompt }, cfg = { mcp_servers: [{ name: "local", type: "stdio", command: "node" }] } as any;
+    const launch: Launch = { prompt }, cfg = { clis: { agy: { effort: "max" } }, mcp_servers: [{ name: "local", type: "stdio", command: "node" }] } as any;
     const out = await runAgent("agy", launch, tmpdir(), cfg, P("logs", "runs", "T-9999-1234567890-agy.log"));
     expect(out.trim()).toBe(`ok ${prompt.length}`);
     expect(launch.usage!.total).toBe(1000);
+    expect(readFileSync(P("logs", "runs", "T-9999-1234567890-agy.log"), "utf8")).toContain("[started again with thinking level xhigh]");
     expect(readdirSync(join(HOME_DIR, "run")).filter((f) => f.startsWith("agy-"))).toEqual([]); // the folder with the MCP keys is gone
   } finally { process.env.PATH = path; }
 });

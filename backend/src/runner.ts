@@ -7,7 +7,7 @@ import { quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
 import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { AGY_ANSWER_ONLY, AGY_PROGRESS, AGY_STREAM, agyError, agyInitModel, agyMessages, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage } from "./agy-output";
+import { AGY_ANSWER_ONLY, AGY_PROGRESS, AGY_STREAM, agyEffortInstead, agyError, agyInitModel, agyMessages, agyModelArgs, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage } from "./agy-output";
 import { codexMessage, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -315,10 +315,7 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
   if (cli === "agy") {
     // the prompt goes over stdin; the session-only --settings carry the hard gates and let it work outside the run's folder,
     // ~/.gemini stays as the owner left it
-    const cmd = [...AGY_STREAM];
-    if (c.model) cmd.push("--model", c.model);
-    if (c.effort) cmd.push("--effort", c.effort);
-    return [...cmd, "--settings", agySettingsJson(agyDenied(cfg, gateOverride)), ...mcpArgs];
+    return [...AGY_STREAM, ...agyModelArgs(c.model, c.effort), "--settings", agySettingsJson(agyDenied(cfg, gateOverride)), ...mcpArgs];
   }
   throw new Error(`unknown cli ${cli}`);
 }
@@ -677,6 +674,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     writeFileSync(logFile, `${first}\n\n[started afresh: the earlier conversation could not be opened]\n${readFileSync(logFile, "utf8")}`);
     return again;
   }
+  const instead = agyJson && nothingRan && code ? agyEffortInstead(out) : undefined;
+  if (instead !== undefined && cfg.clis?.agy?.effort) { // the model has not the thinking level chosen: with the nearest it has
+    const first = readFileSync(logFile, "utf8"), clis = { ...cfg.clis, agy: { ...cfg.clis.agy, effort: instead } };
+    const again = await runAgent(cli, launch, cwd, { ...cfg, clis }, logFile, gateOverride, extraEnv, retryEmpty);
+    writeFileSync(logFile, `${first}\n\n[started again with thinking level ${instead || "unset"}]\n${readFileSync(logFile, "utf8")}`);
+    return again;
+  }
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
   if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
@@ -764,8 +768,7 @@ function repairJson(json: string): string {
 const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", model: "gpt-6-luna" }];
 
 /** A question to Antigravity with no tools but its answer: the command, and what goes to its stdin. */
-const agyAsk = (prompt: string, model: string, effort = ""): { cmd: string[]; input: string } =>
-  ({ cmd: [...AGY_STREAM, ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), "--settings", AGY_ANSWER_ONLY], input: agyUserMessage(prompt) });
+const agyAsk = (prompt: string, model: string): { cmd: string[]; input: string } => ({ cmd: [...AGY_STREAM, ...agyModelArgs(model), "--settings", AGY_ANSWER_ONLY], input: agyUserMessage(prompt) });
 
 /** One quick structured call for routing (the fastest model available); null when none answered.
  * Uses `onAccounts` so shared keys (Settings → Claude) and account failover apply here just as in chat and judge.
@@ -780,7 +783,7 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
     const model = r.model || (ROUTERS.find((x) => x.cli === r.cli)?.model ?? "");
     result = await onAccounts(cfg, r.cli, async (a) => {
       const env = accountEnv(a);
-      const agy = r.cli === "agy" ? agyAsk(prompt, model, "low") : undefined;
+      const agy = r.cli === "agy" ? agyAsk(prompt, model) : undefined;
       const cmd = agy ? agy.cmd : r.cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", ...(model ? ["--model", model] : []), ...claudeAuthArgs(env)]
         : ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", ...(model ? ["-m", model] : []), "-c", 'model_reasoning_effort="low"', "-"];

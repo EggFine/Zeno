@@ -32,6 +32,22 @@ export const AGY_ANSWER_ONLY = JSON.stringify({
   permissions: { deny: ["command", "read_file", "write_file", "read_url", "execute_url", "download_url", "mcp"].map((t) => `${t}(*)`) },
 });
 
+const LEVELS = ["minimal", "low", "medium", "high", "xhigh", "max"];
+/** The flags for a model and thinking level. A model's name may end in its level ("gemini-4-neon-high"), and agy refuses a
+ *  second one next to it: the level chosen by itself counts. */
+export function agyModelArgs(model = "", effort = ""): string[] {
+  const name = effort ? model.replace(new RegExp(`-(${LEVELS.join("|")})$`), "") : model;
+  return [...(name ? ["--model", name] : []), ...(effort ? ["--effort", effort] : [])];
+}
+/** agy ends at once when the model has not the thinking level asked for, and names those it has. The nearest of them, the
+ *  lower one of two; "" when the level cannot be chosen at all, undefined when that is not what went wrong. */
+export function agyEffortInstead(output: string): string | undefined {
+  const m = output.match(/has no \\?"(\w+)\\?" effort(?: \(available: ([^)]*)\))?/);
+  if (!m) return /--effort is not supported for model/.test(output) ? "" : undefined;
+  const asked = LEVELS.indexOf(m[1]!), has = (m[2] ?? "").split(/,\s*/).filter((l) => LEVELS.includes(l) && l !== m[1]);
+  return has.sort((a, b) => Math.abs(LEVELS.indexOf(a) - asked) - Math.abs(LEVELS.indexOf(b) - asked) || LEVELS.indexOf(a) - LEVELS.indexOf(b))[0] ?? "";
+}
+
 /** Model reported by `init` event, if set. */
 export function agyInitModel(event: any): string | undefined {
   if (event?.event === "init" && typeof event.init?.model === "string" && event.init.model) return event.init.model;
