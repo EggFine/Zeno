@@ -46,7 +46,7 @@ export async function githubStarved(cfg: Cfg): Promise<{ starved: boolean; note:
 
 /** The shared config.toml with `login` where `[owner] github` still has the template's; any other value, "" too, is the owner's. */
 export const withOwnerLogin = (toml: string, login: string): string =>
-  toml.replace(new RegExp(`^(\\s*github\\s*=\\s*)"${TEMPLATE_GITHUB}"`, "m"), (_, key: string) => `${key}"${login}"`);
+  toml.replace(new RegExp(`^(\\[owner\\][^\\n]*\\n(?:(?!\\s*\\[)[^\\n]*\\n)*?\\s*github\\s*=\\s*)"${TEMPLATE_GITHUB}"`, "m"), (_, before: string) => `${before}"${login}"`);
 
 async function ghLogin(): Promise<string> {
   if (!Bun.which("gh")) return "";
@@ -68,8 +68,9 @@ export async function fillOwnerLogin(cfg: Cfg, host: string, ask: () => Promise<
     const f = P("config.toml"), toml = existsSync(f) ? readFileSync(f, "utf8") : "", next = withOwnerLogin(toml, login);
     if (next === toml || loadConfig().owner?.github !== TEMPLATE_GITHUB) return; // set by hand meanwhile
     writeFileSync(f, next);
+    await _commitPush(`[${host}] owner's GitHub account`);
+    if (loadConfig().owner?.github !== login) return; // another machine changed the file, and its copy won: in an hour again
     journal(host, L(`👤 your GitHub account is ${login}, from gh on this machine: the line under what Zeno posts names it. Another one: [owner] github in config.toml`,
       `👤 已从本机的 gh 填入你的 GitHub 账号 ${login}，Zeno 发出内容末尾的标注会写上它。要换成别的，改 config.toml 的 [owner] github`));
-    await _commitPush(`[${host}] owner's GitHub account`);
   });
 }

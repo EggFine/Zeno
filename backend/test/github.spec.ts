@@ -2,7 +2,7 @@ import { afterEach, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { P, loadConfig, signature } from "../src/core";
-import { fillOwnerLogin, githubStarved } from "../src/github";
+import { fillOwnerLogin, githubStarved, withOwnerLogin } from "../src/github";
 
 afterEach(() => { mock.restore(); setSystemTime(); });
 
@@ -31,6 +31,11 @@ test("the owner's GitHub account is filled in from gh where the config still has
   // the one value, and nothing else in the file
   expect(config()).toBe(template.replace('"your-github"', '"octocat"'));
   expect(line()).toContain("@octocat");
+  // the same words elsewhere are not the setting
+  const elsewhere = `[a]\ngithub = "your-github"\n[owner] # you\r\nname = "[x]"\r\ngithub="your-github" # me\r\n[b]\ngithub = "your-github"\n`;
+  expect(withOwnerLogin(elsewhere, "octocat")).toBe(elsewhere.replace('github="your-github"', 'github="octocat"'));
+  const none = `[owner]\nname = "x"\n[b]\ngithub = "your-github"\n`;
+  expect(withOwnerLogin(none, "octocat")).toBe(none);
   await fill("someone-else");
   expect([asked, loadConfig().owner.github]).toEqual([4, "octocat"]);
   // what the owner wrote stays: another account, none at all, or the line left out
