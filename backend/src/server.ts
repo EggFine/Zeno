@@ -742,7 +742,7 @@ export async function handleOwnerMessage(
 export function sayUnhandled(err: unknown, m: { ref?: string; thread?: boolean; channel?: string; re?: string }) {
   console.error(`owner message${m.ref ? ` (${m.ref})` : ""}: ${err}`);
   appendEvent({ from: "hub", kind: "notice", assistant: true, failed: true, ...m,
-    text: L("Something went wrong while handling this message, so nothing may have come of it. Please send it again.", "处理这条消息时出了错，可能没有生效，请再发一次。") });
+    text: L("Something went wrong while handling this message, so it may not have taken effect. Send it again if it is still needed.", "处理这条消息时出了错，可能没有生效。需要的话请再发一次。") });
 }
 
 /** `handleOwnerMessage` for a message that just came in: it ends in something the owner sees, whatever fails on the way. Until

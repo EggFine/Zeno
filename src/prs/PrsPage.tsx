@@ -66,6 +66,7 @@ import {
   mono,
   SearchField,
   Segmented,
+  SendAgain,
   Spinner,
   Switch,
   ThinkingDots,
@@ -733,8 +734,8 @@ export function PrsPage(props: {
     await sendWords(pr, text, act);
   }
 
-  /** Says `text` there, from the box or once more. */
-  async function sendWords(pr: PrItem, text: string, act: boolean) {
+  /** Says `text` there. `again`: not from the box, which keeps what is in it. */
+  async function sendWords(pr: PrItem, text: string, act: boolean, again = false) {
     if (untracked(composerSending)) return;
     composerSending.set(true);
     feedback.set(null);
@@ -768,7 +769,7 @@ export function PrsPage(props: {
           note: text,
         });
         if (!r.ok) {
-          setDraft(pr.id, text);
+          if (!again) setDraft(pr.id, text);
           localChat.update((arr) => arr.filter((x) => x.id !== tempId));
           feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
@@ -780,8 +781,8 @@ export function PrsPage(props: {
         }
       }
     } catch (e) {
-      setDraft(pr.id, text);
-      if (untracked(current)?.id === pr.id) acting.set(act);
+      if (!again) setDraft(pr.id, text);
+      if (!again && untracked(current)?.id === pr.id) acting.set(act);
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -1483,14 +1484,17 @@ export function PrsPage(props: {
       return hist.id === tid && hist.task ? taskConversation(hist.task, said) : said;
     };
     const focusedTask = () => prTaskList().find((t) => t.id === focusedTaskId());
-    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now()); });
+    const heard = () => [...(b.events?.() ?? []), ...chatMessages()];
+    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now(), undefined, heard()); });
     effect(() => {
       const e = waitingFor();
       if (!e) return;
       const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
       cleanup(() => clearTimeout(t));
     });
-    const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now()); });
+    const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now(), undefined, heard()); });
+    /** As on a task's page (App.tsx): sends the message that could not be handled once more. */
+    const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length && !composerSending() ? () => void sendWords(pr(), e.text, false, true) : undefined; };
     const proposal = computed(() => openProposal(chatMessages())?.id);
     // the dots and the answer that takes their place stay above the composer; read further up, the page stays there
     const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${lost()?.event.id}:${proposal()}`);
@@ -1955,6 +1959,9 @@ export function PrsPage(props: {
                               </View>
                               <PrMarkdown text={m().text.trim()} compact />
                               <If when={m().attachments?.length}>{b.files?.(m().attachments!, false)}</If>
+                              <If when={lost()?.told?.id === m().id ? again() : undefined}>
+                                {(retry) => <View style={{ alignSelf: "flex-start", marginTop: 4 }}><SendAgain onPress={retry()} /></View>}
+                              </If>
                               <If when={proposal() === m().id}>
                                 <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
                                   <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!); acting.set(true); composer?.focus(); }} />
@@ -1998,9 +2005,7 @@ export function PrsPage(props: {
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><ThinkingDots /><WaitedFor since={waitingFor()?.ts ?? ""} /></View>
                 </View>
               </If>
-              <If when={!waitingFor() && lost()}>
-                <Unanswered told={!!lost()?.failed} onRetry={lost()?.event.attachments?.length ? undefined : () => { const e = untracked(lost)?.event; if (e) void sendWords(pr(), e.text, !!e.act); }} />
-              </If>
+              <If when={!waitingFor() && lost() && !lost()!.told}><Unanswered why={lost()!.held?.text} /></If>
 
               <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}>

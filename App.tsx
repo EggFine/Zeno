@@ -112,6 +112,7 @@ import {
   scrollbarTheme,
   Spinner,
   ThinkingDots,
+  SendAgain,
   Unanswered,
   WaitedFor,
   toastGlassSurface,
@@ -2109,6 +2110,8 @@ function Message(props: {
   taskRef?: boolean;
   /** The answer's proposed step can still be taken; pressed, it goes to the composer to be confirmed. */
   onAct?: () => ((proposal: string) => void) | undefined;
+  /** It says that the owner's message could not be handled: pressed, that goes out once more. */
+  onRetry?: () => (() => void) | undefined;
 }) {
   const e = props.event;
   if (e.thinking) return <ThinkingRow since={e.ts} />;
@@ -2200,6 +2203,9 @@ function Message(props: {
         )}
         <If when={e.proposal ? props.onAct?.() : undefined}>
           {(act) => <View style={{ alignSelf: "flex-start", marginTop: 6 }}><Button testID={`act-${e.id}`} size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => act()(e.proposal!)} /></View>}
+        </If>
+        <If when={e.failed ? props.onRetry?.() : undefined}>
+          {(retry) => <View style={{ alignSelf: "flex-start", marginTop: 6 }}><SendAgain onPress={retry()} /></View>}
         </If>
         <If when={prHost && prIds().length ? prHost : null}>
           {(host) => <PrRows host={host()} ids={prIds()} />}
@@ -2964,15 +2970,18 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const text = signal("");
   // an answer still to come, looked at again when it would be overdue
   const clockTick = signal(0);
-  const waitingFor = computed(() => { clockTick(); return awaitingAnswer(conversation(), Date.now(), props.id); });
+  const waitingFor = computed(() => { clockTick(); return awaitingAnswer(conversation(), Date.now(), props.id, heard()); });
   effect(() => {
     const e = waitingFor();
     if (!e) return;
     const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
     cleanup(() => clearTimeout(t));
   });
-  const lost = computed(() => { clockTick(); return unanswered(conversation(), Date.now(), props.id); });
-  const waiting = (): TaskRow[] => (waitingFor() ? [{ key: "thinking", thinking: true }] : lost() ? [{ key: `unanswered:${lost()!.event.id}`, unanswered: true }] : []);
+  const lost = computed(() => { clockTick(); return unanswered(conversation(), Date.now(), props.id, heard()); });
+  const waiting = (): TaskRow[] => (waitingFor() ? [{ key: "thinking", thinking: true }] : lost() && !lost()!.told ? [{ key: `unanswered:${lost()!.event.id}`, unanswered: true }] : []);
+  /** Sends the message that could not be handled once more. Not an agreed step, which may have got through before it failed, and
+   *  not one with files, which only the owner can attach again. */
+  const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length ? () => void deliver(e.text, [], false, true) : undefined; };
   const proposal = computed(() => openProposal(conversation(), props.id)?.id);
   let taskComposer: InputRef | undefined;
   /** The box holds an agreed step: sent, it is done rather than discussed. */
@@ -3011,8 +3020,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     files.list.set([]);
     await deliver(v, sent, act);
   }
-  /** Says `v` here, from the box or once more. */
-  async function deliver(v: string, sent: Attachment[], act: boolean) {
+  /** Says `v` here. `again`: not from the box, which keeps what is in it. */
+  async function deliver(v: string, sent: Attachment[], act: boolean, again = false) {
     // reads as sent at once; only a failure brings the words back to the box, with the reason
     const id = `local:${++said}`;
     saying.update((l) => [...l, { id, ts: sentAt(untracked(conversation)), from: "owner", kind: "owner", ref: props.id, thread: true, ...(act ? { act } : {}), text: v, ...(sent.length ? { attachments: sent.map((f) => f.preview) } : {}) }]);
@@ -3024,9 +3033,11 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       const now = untracked(() => t()?.state === "active" && atOnce());
       await props.hub.send(v, props.id, sent, true, undefined, undefined, { ...(now ? { now } : {}), ...(act ? { act } : {}) });
     } catch (e) {
-      text.update((now) => (now.trim() ? `${v}\n${now}` : v));
-      acting.set(act);
-      files.list.update((now) => [...sent, ...now]);
+      if (!again) {
+        text.update((now) => (now.trim() ? `${v}\n${now}` : v));
+        acting.set(act);
+        files.list.update((now) => [...sent, ...now]);
+      }
       note.set(String((e as Error)?.message ?? e));
     }
     saying.update((l) => l.filter((x) => x.id !== id));
@@ -3121,7 +3132,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       </View>
     );
     if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow since={waitingFor()?.ts ?? ""} /></View>;
-    if ("unanswered" in row) return <View style={{ marginTop: 6 }}><Unanswered told={!!lost()?.failed} onRetry={lost()?.event.attachments?.length ? undefined : () => { const e = untracked(lost)?.event; if (e) void deliver(e.text, [], !!e.act); }} /></View>;
+    if ("unanswered" in row) return <View style={{ marginTop: 6 }}><Unanswered why={lost()?.held?.text} /></View>;
     if ("section" in row) return <View style={{ marginTop: 18 }}><SectionHead testID="task-talk-head" label={L("Conversation", "对话")} /></View>;
     if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: 13, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
     const e = row.event;
@@ -3129,6 +3140,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null}
       onAnswer={answer}
       onAct={() => (proposal() === e.id ? confirmAct : undefined)}
+      onRetry={() => (lost()?.told?.id === e.id ? again() : undefined)}
       onReply={() => hint.set(L("Write your instructions in the box below.", "在下面的输入框继续说。"))} />;
   };
   const box = () => (

@@ -262,7 +262,7 @@ export function createDiscussions(o: {
   const keep = (tid: string, x: Parameters<typeof recordDiscussion>[1]) => locked(async () => {
     await _pull();
     if (recordDiscussion(tid, x)) await commit(`discussion ${tid}`);
-  });
+  }).catch((e) => console.error(`discussion ${tid} not recorded: ${e}`)); // it was answered: only its record is missing
   const ask = async (tid: string, text: string, more: { answerOnly?: boolean; question?: string; repo?: string } = {}): Promise<Talk> => {
     const pr = discussedPr(tid, `${text}\n${more.question ?? ""}`);
     return think(tid, text, { answerOnly: more.answerOnly, repo: more.repo || pr.split("#")[0] || undefined, pr: pr ? await prFacts(pr).catch(() => "") : undefined });
@@ -294,7 +294,7 @@ export function createDiscussions(o: {
     const tid = said.reply;
     // "ok, do it" alone says little to whoever does it: the step it agrees to, the last one they saw, goes along
     const agrees = isAck(text) || (text.length < 30 && AGREES.test(text.trim()));
-    const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re).at(-1)?.proposal : undefined;
+    const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re && !e.failed).at(-1)?.proposal : undefined;
     const toChat = () => o.chat(last ? `${text}\n\n(What was proposed just before, in case this agrees to it: ${last})` : text, said);
     const say = (t: string, proposal?: string) => appendEvent({ from: "hub", kind: "notice", assistant: true, ref: tid, thread: true, text: t,
       ...(said.id ? { re: said.id } : {}), ...(proposal ? { proposal } : {}), ...(said.channel ? { channel: said.channel } : {}) });

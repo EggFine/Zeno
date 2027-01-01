@@ -1746,12 +1746,12 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       // other task. The owner is told where it went; the reason goes to the journal and brain.jsonl (stderr is not visible)
       console.error(`chat brain: ${err}`);
       const routed = await routeWithoutModel(store, { text, reply, why: err });
-      note(routed.note, routed.id);
+      note(routed.note, routed.id ?? (thread ? reply : undefined)); // on a task's page only what names the task shows
       await locked(async () => {
         await _pull();
         journal(host, L(`⚠️ chat assistant unavailable (${routed.why}); the owner's message went to ${routed.id ?? "no task"}`, `⚠️ 聊天助手不可用（${routed.why}）；owner 的消息已交给 ${routed.id ?? "无任务"}`));
         await _commitPush(`[${host}] chat assistant unavailable`);
-      });
+      }).catch((e) => console.error(`chat brain: ${e}`)); // the message has gone where the note says
       out = { reply: routed.note, calls: [{ tool: "fallback", args: {}, ok: routed.ok, error: routed.why, result: { id: routed.id, amended: routed.amended } }], rounds: 0, ms: { model: [], total: Date.now() - got }, fallback: true };
     }
     logBrain(m, out, got);

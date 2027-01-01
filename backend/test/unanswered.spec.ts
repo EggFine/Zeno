@@ -1,6 +1,6 @@
 // An owner's message always ends in something they see (server.ts `ownerSaid`), also while a codex run works beside it.
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Model } from "../src/brain";
 import { ownerChat } from "../src/cli";
@@ -22,10 +22,10 @@ test("a question on a task and a chat message are answered while a codex run kee
   for (const d of SANDBOX) mkdirSync(join(FEED, d), { recursive: true });
   const chat = ownerChat({}, "pc", { startSoon: () => {}, model: silent, discuss: async () => ({ mode: "reply", text: "Yes, by two hours." }) });
   setOwnerTask(chat.onMessage);
-  await ownerSaid("Can it be quicker?", T, { thread: true, key: "q1" });
-  expect(to("q1").map((e) => [e.text, !!e.failed])).toEqual([["Yes, by two hours.", false]]);
+  await ownerSaid("Can it be quicker?", T, { thread: true, key: "un-q1" });
+  expect(to("un-q1").map((e) => [e.text, !!e.failed])).toEqual([["Yes, by two hours.", false]]);
   expect(readDoc(P("tasks", "blocked", `${T}.md`)).body).toContain("> Yes, by two hours.");
-  await ownerSaid("Hello", undefined, { key: "q2" });
+  await ownerSaid("Hello", undefined, { key: "un-q2" });
   expect(feed("", 1)[0]!.text).toBe("Hi");
   expect(recentChat("").some((l) => l.includes("The plan is ready"))).toBe(true);
 });
@@ -39,15 +39,15 @@ test("a line cut short costs that one event, not the whole feed", () => {
 
 test("whatever fails on the way, the owner is told where they wrote it", async () => {
   setOwnerTask(async () => { throw new Error("disk full"); });
-  await ownerSaid("Can it be quicker?", T, { thread: true, key: "f1" });
-  expect(to("f1")).toMatchObject([{ from: "hub", failed: true, assistant: true, ref: T, thread: true }]);
-  expect(to("f1")[0]!.text).not.toContain("disk full"); // the reason is for the log
-  await ownerSaid("Hello", undefined, { key: "f2" });
-  expect(to("f2")[0]).toMatchObject({ failed: true });
-  expect(to("f2")[0]!.ref ?? to("f2")[0]!.thread).toBeUndefined(); // in the main chat
+  await ownerSaid("Can it be quicker?", T, { thread: true, key: "un-f1" });
+  expect(to("un-f1")).toMatchObject([{ from: "hub", failed: true, assistant: true, ref: T, thread: true }]);
+  expect(to("un-f1")[0]!.text).not.toContain("disk full"); // the reason is for the log
+  await ownerSaid("Hello", undefined, { key: "un-f2" });
+  expect(to("un-f2")[0]).toMatchObject({ failed: true });
+  expect(to("un-f2")[0]!.ref ?? to("un-f2")[0]!.thread).toBeUndefined(); // in the main chat
   // as does what goes wrong before anybody is asked, a file of the message for one
-  await ownerSaid("See this", T, { thread: true, key: "f3", paths: ["media/1-a.png"], fetch: (() => { throw new Error("no"); }) as never });
-  expect(to("f3")).toMatchObject([{ failed: true, ref: T }]);
+  await ownerSaid("See this", T, { thread: true, key: "un-f3", paths: ["media/1-a.png"], fetch: (() => { throw new Error("no"); }) as never });
+  expect(to("un-f3")).toMatchObject([{ failed: true, ref: T }]);
 });
 
 test("the server takes the message and the page hears of the failure", async () => {
@@ -71,7 +71,27 @@ test("the same for a pull request's conversation and a question from the main ch
   const n = told().length;
   for (let i = 0; i < 200 && told().length === n; i++) await Bun.sleep(5);
   expect(told().at(-1)).toMatchObject({ thread: true });
-  await talks.inChat({ question: "Why?", task: T }, { text: "Why?", id: "c1" });
-  for (let i = 0; i < 200 && !to("c1").some((e) => e.failed); i++) await Bun.sleep(5);
-  expect(to("c1").filter((e) => !e.thinking)).toMatchObject([{ failed: true, ref: T }]);
+  await talks.inChat({ question: "Why?", task: T }, { text: "Why?", id: "un-c1" });
+  for (let i = 0; i < 200 && !to("un-c1").some((e) => e.failed); i++) await Bun.sleep(5);
+  expect(to("un-c1").filter((e) => !e.thinking)).toMatchObject([{ failed: true, ref: T }]);
+});
+
+test("an answer that could not be written down is still the answer, and a yes after a failure keeps the step it agrees to", async () => {
+  const chats: string[] = [], file = P("tasks", "blocked", `${T}.md`), was = readFileSync(file);
+  let broken = false;
+  const talks = createDiscussions({ host: "pc", chat: async (t) => { if (broken) throw new Error("no"); chats.push(t); }, inOrder: (w) => w(), followUp: async () => "", newTask: async () => "T-1", unanswered: async () => ({ note: "" }),
+    think: async (_, t) => {
+      if (/^ok/.test(t)) return { mode: "work", text: "" };
+      rmSync(file); mkdirSync(file); // from here on the record cannot be written
+      return { mode: "reply", text: "Split it.", proposal: "Split the PR in two" };
+    }, prFacts: async () => "" });
+  setOwnerTask((t, o) => talks.onTask(t, { ...o, reply: o.reply! }));
+  try { await ownerSaid("Too big?", T, { thread: true, key: "un-k1" }); } finally { rmSync(file, { recursive: true }); writeFileSync(file, was); }
+  expect(to("un-k1").map((e) => [e.text, !!e.failed])).toEqual([["Split it.", false]]);
+  broken = true;
+  await ownerSaid("ok, do it", T, { thread: true, key: "un-k2" });
+  expect(to("un-k2").map((e) => !!e.failed)).toEqual([true]);
+  broken = false;
+  await ownerSaid("ok, do it", T, { thread: true, key: "un-k3" });
+  expect(chats.at(-1)).toContain("Split the PR in two");
 });

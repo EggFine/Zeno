@@ -375,18 +375,13 @@ export function WaitedFor(props: { since: string }) {
   );
 }
 
-/** In the place of the dots when nothing came of a message. `told`: the hub said so itself, right above. Without `onRetry` (it
- *  came with files, which only the owner can attach again) it asks for it in words. */
-export function Unanswered(props: { told: boolean; onRetry?: () => void }) {
-  return (
-    <View testID="unanswered" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingVertical: 6 }}>
-      <If when={!props.told}>
-        <Text style={{ fontSize: 15, lineHeight: 23, color: colors.muted }}>{props.onRetry ? L("No answer came.", "这条没有等到回复。") : L("No answer came. Please send it again.", "这条没有等到回复，请再发一次。")}</Text>
-      </If>
-      <If when={props.onRetry}>{(retry) => <Button testID="unanswered-retry" size="sm" variant="secondary" label={L("Send again", "再发一次")} onPress={() => retry()()} />}</If>
-    </View>
-  );
+/** In the place of the dots when no answer came so far: why, where the hub said it (`why`), else only that. */
+export function Unanswered(props: { why?: string }) {
+  return <Text testID="unanswered" style={{ paddingVertical: 6, fontSize: 15, lineHeight: 23, color: colors.muted }}>{props.why ?? L("No answer after 5 minutes. It may still be in the queue.", "过了 5 分钟还没有回复，可能还在排队。")}</Text>;
 }
+
+/** Sends the same words once more: nothing came of them. */
+export const SendAgain = (props: { onPress: () => void }) => <Button testID="send-again" size="sm" variant="secondary" label={L("Send again", "再发一次")} onPress={props.onPress} />;
 
 /** A titled section of controls (the demos' sections): `Card`'s look, `note` at its trailing edge. */
 export function Section(props: { title: string; note?: string; style?: ViewStyle; children: JSX.Element }) {
