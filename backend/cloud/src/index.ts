@@ -21,7 +21,7 @@ import { b64dec, b64enc, handleFiles, handleOwnerWrite, handleReadFiles, initFil
 import { SEARCH_ROWS, searchStep } from "../../../src/state/chat-search";
 import { withMemberFile } from "../../../src/state/roles";
 import { FREE, LEAN, SHED, TARGET, latestOnly } from "./budget";
-import { type Ask, askOf } from "./models";
+import { AGENT_CLIS, type Ask, askOf } from "./models";
 import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
 import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
@@ -1182,7 +1182,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/fleet/auth" && m === "POST") { // owner: pin how one machine signs in to a CLI; the primary writes fleet/auth.json
       if (who === "machine") return json({ error: "forbidden" }, 403);
       const { host, cli, mode } = (await req.json().catch(() => ({}))) as { host?: unknown; cli?: unknown; mode?: unknown };
-      if (typeof host !== "string" || !/^[\w.-]{1,64}$/.test(host) || (cli !== "claude" && cli !== "codex") || typeof mode !== "string" || !/^[\w.-]{1,40}$/.test(mode)) return json({ error: "host, cli and mode required" }, 400);
+      if (typeof host !== "string" || !/^[\w.-]{1,64}$/.test(host) || !AGENT_CLIS.includes(String(cli)) || typeof mode !== "string" || !/^[\w.-]{1,40}$/.test(mode)) return json({ error: "host, cli and mode required" }, 400);
       this.toInbox({ type: "auth", host, cli, mode });
       return json({ ok: true });
     }

@@ -3,10 +3,13 @@
 
 /** Claude Code's model aliases: each is the newest of its family, so a choice does not go stale. */
 export const CLAUDE_MODELS = ["fable", "opus", "sonnet", "haiku"];
-/** `claude --effort` and Codex's `model_reasoning_effort`, lowest first. */
+/** The agent CLIs: Claude Code, Codex, and Antigravity (`agy`), which only runs where the owner chose it. */
+export const AGENT_CLIS = ["claude", "codex", "agy"];
+/** `claude --effort`, Codex's `model_reasoning_effort` and `agy --effort`, lowest first. */
 export const EFFORTS: Record<string, string[]> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
   codex: ["minimal", "low", "medium", "high", "xhigh", "max"],
+  agy: ["low", "medium", "high", "xhigh", "max"], // a model offers some of them (`agy models`)
 };
 
 /** A model id as a CLI takes it. It becomes a command-line argument, so nothing a shell could read passes. */
@@ -16,11 +19,21 @@ export const validEffort = (cli: string, e: unknown): e is string => typeof e ==
 export const claudeModel = (m: string): boolean => CLAUDE_MODELS.includes(m) || /claude/i.test(m);
 
 export type RunWith = { model?: string; effort?: string };
+/** The chat assistant also picks its CLI; none = Claude. */
+export type AssistantWith = RunWith & { cli?: string };
 
 /** One CLI's choice as the app saves it; "" goes back to the default. Anything else is left out. */
 export function runWithPatch(cli: string, v: unknown): RunWith {
   const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
   return { ...(x.model === "" || validModel(x.model) ? { model: x.model as string } : {}), ...(x.effort === "" || validEffort(cli, x.effort) ? { effort: x.effort as string } : {}) };
+}
+
+/** The assistant's choice as the app saves it. Its model and thinking level belong to one CLI, so a switch to another one
+ *  (`was`: the one saved so far) drops both unless the same save names new ones. */
+export function assistantPatch(v: unknown, was?: unknown): AssistantWith {
+  const named = (x: unknown) => { const c = (x as AssistantWith | undefined)?.cli; return AGENT_CLIS.includes(c as string) ? c : undefined; };
+  const old = named(was) ?? "claude", cli = named(v) ?? old;
+  return { ...(named(v) ? { cli } : {}), ...(cli !== old ? { model: "", effort: "" } : {}), ...runWithPatch(cli, v) };
 }
 
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, where. */
@@ -36,5 +49,6 @@ export function askOf(v: unknown): Ask | undefined {
   if (/^[\w.-]{1,64}$/.test(s("host"))) out.host = s("host");
   return Object.keys(out).length ? out : undefined;
 }
-/** A chosen model decides the CLI too: "opus" for a member that starts with Codex would otherwise never be used. */
-export const cliOf = (model?: string) => (model ? (claudeModel(model) ? "claude" : "codex") : undefined);
+/** A chosen model decides the CLI too: "opus" for a member that starts with Codex would otherwise never be used.
+ *  Antigravity also lists models of other makers; by name alone only Google's are taken for its own. */
+export const cliOf = (model?: string) => (model ? (claudeModel(model) ? "claude" : /^gemini\b/i.test(model) ? "agy" : "codex") : undefined);

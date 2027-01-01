@@ -43,7 +43,7 @@ test("a choice saved in the app is in force and shown, and can be taken back", a
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: "haiku", effort: "medium" });
     const view = settingsView();
     expect(view.effective.agents.find((a) => a.id === "lead")!.use.claude).toEqual({ model: "haiku", effort: "medium" });
-    expect(view.effective.assistant).toEqual({ model: "opus" });
+    expect(view.effective.assistant).toEqual({ cli: "claude", model: "opus" });
     expect(view.options.models).toMatchObject({ default: "Opus 5.6", assistant: "Sonnet 5.6" });
     await saveSettings({ clis: { members: { lead: { claude: { model: "" } } } } });
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: undefined, effort: "medium" });

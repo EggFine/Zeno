@@ -1,5 +1,5 @@
 // Chat brain: the owner's main channel, ChatGPT-style. Every owner message that isn't a bare decision answer ("D-0012 A")
-// goes to a fast model (Claude Haiku via the local `claude` CLI, on the primary daemon) that runs a short agent loop over
+// goes to a fast model (Claude via the local `claude` CLI on the primary daemon, or another CLI: assistant.ts) that runs a short agent loop over
 // zeno's own tools (backend/cloud/src/tools.ts — the same tools the MCP server offers): it can answer directly, look things up,
 // create/amend/cancel/reprioritise/reassign tasks, answer decisions and write memory. No canned replies: when it has
 // nothing useful to say it posts nothing.
@@ -13,7 +13,7 @@ import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
+import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
 import { cliOf } from "../cloud/src/models";
 import { stopRun } from "./runner";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
@@ -230,7 +230,7 @@ export function memoryLine(text: string, day: string): string {
   return `- ${one}${tagged ? "" : ` _(owner, ${day}, via chat)_`}\n`;
 }
 
-const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, no repo context for the CLI to load
+export const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, no repo context for the CLI to load
 
 /** `claude -p` in stream-json mode, spawned ahead of time so a message only pays for the model call (~1.5 s), not the
  * CLI start (~2 s). One process per conversation (no history carries over); the next one is spawned as this one is used. */
@@ -310,11 +310,17 @@ export class ClaudeModel implements Model {
   warm(system: string) {
     void sharedSecrets(loadConfig()).catch(() => {}).then(() => { const a = this.candidates()[0]; if (a) this.process(a).warm(system); });
   }
-  async open(system: string) {
+  open(system: string) { return onAccount(() => this.candidates(), (a, prompt) => this.process(a).open(prompt), "Claude").open(system); }
+}
+
+/** A conversation on the accounts of one CLI that work, in order: one that hits a limit or has no login is parked, as a task's
+ *  would be, and the next one goes on. */
+export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, system: string) => ReturnType<Model["open"]>, name: string): Model {
+  return { open: async (system) => {
     const cfg = loadConfig();
     await sharedSecrets(cfg).catch(() => {});
-    const models: Model[] = this.candidates().map((a) => ({ open: async (prompt: string) => {
-      const session = await this.process(a).open(prompt);
+    const models: Model[] = list(cfg).filter(usable).map((a) => ({ open: async (prompt: string) => {
+      const session = await open(a, prompt);
       return {
         close: () => session.close(),
         send: async (text: string, pictures?: Picture[]) => {
@@ -327,9 +333,9 @@ export class ClaudeModel implements Model {
         },
       };
     } }));
-    if (!models.length) throw new Error("No Claude account available");
+    if (!models.length) throw new Error(`No ${name} account available`);
     return new FallbackModel(models, undefined, (err) => classify(String(err)) !== null || gatewayRefused(String(err))).open(system);
-  }
+  } };
 }
 
 /** Tries each model in turn: when one fails mid-conversation (timeout, quota, logged out, process died), the next one

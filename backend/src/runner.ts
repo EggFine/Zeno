@@ -1,4 +1,4 @@
-// Builds the prompt for an agent, runs Claude Code / Codex headless, parses the structured result.
+// Builds the prompt for an agent, runs Claude Code / Codex / Antigravity headless, parses the structured result.
 import { leaseHeld, registerAgent, unregisterAgent } from "./bench";
 import { prioritized } from "./priority";
 import { scoped } from "./scope";
@@ -7,17 +7,18 @@ import { quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
 import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { AGY_ANSWER_ONLY, AGY_PROGRESS, AGY_STREAM, agyError, agyInitModel, agyMessages, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage } from "./agy-output";
 import { codexMessage, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readIf, unshim, readTail, recentJournal, signature,
-  promptStdin, DEFAULT_CLAUDE_MODEL,
+  promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL,
 } from "./core";
-import { approvalPrompt, claudeDisallowed } from "./gates";
+import { agyDenied, approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
-import { claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
+import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
 import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
@@ -194,7 +195,7 @@ ${approvalPrompt(meta.gate_override)}
 End your final reply with EXACTLY one fenced \`\`\`json result block, as "# Result" in your instructions describes it: \`status\` and \`summary\` always, the other fields where they apply.${atFollowupLimit(meta, cfg) ? FOLLOWUP_LIMIT_NOTE : ""}`;
 }
 
-/** The whole prompt as one text, for Codex and for a Claude command that does not take the fixed part by itself. It comes
+/** The whole prompt as one text, for Codex, Antigravity and for a Claude command that does not take the fixed part by itself. It comes
  *  first here too: Codex's provider caches what two prompts have in common at their start.
  *  `rules`: the rules.md this run loads by itself (loadedRules); what is in it is not repeated here. */
 export function buildPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
@@ -240,6 +241,7 @@ function ownRules(env: Record<string, string>): string {
 export async function startTask(cli: string, meta: Record<string, string>, body: string, cfg: Cfg, resourceNote: string, limits: RunLimits,
   env: Record<string, string>, account: string, closing = false): Promise<Launch> {
   const own = cli === "claude" && !Array.isArray(cfg.clis?.claude?.command), rules = own ? ownRules(env) : "";
+  if (cli === "agy" && !Array.isArray(cfg.clis?.agy?.command)) return { prompt: `${fixedPrompt(cfg)}\n\n${AGY_PROGRESS}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits)}` };
   if (!own || !await takesFixedPart()) return { prompt: buildPrompt(meta, body, cfg, resourceNote, limits, undefined, rules) };
   const fixed = fixedPrompt(cfg, rules, true), flags = fixedArgs(fixed, rules);
   const same = { agent: meta.agent || "lead", account, model: cfg.clis?.claude?.model || DEFAULT_CLAUDE_MODEL, effort: cfg.clis?.claude?.effort ?? "",
@@ -310,6 +312,14 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
     cmd.push(...mcpArgs);
     return [...cmd, "-"];
   }
+  if (cli === "agy") {
+    // the prompt goes over stdin; the session-only --settings carry the hard gates and let it work outside the run's folder,
+    // ~/.gemini stays as the owner left it
+    const cmd = [...AGY_STREAM];
+    if (c.model) cmd.push("--model", c.model);
+    if (c.effort) cmd.push("--effort", c.effort);
+    return [...cmd, "--settings", agySettingsJson(agyDenied(cfg, gateOverride)), ...mcpArgs];
+  }
   throw new Error(`unknown cli ${cli}`);
 }
 
@@ -350,12 +360,13 @@ export function codexSkillNames(cwd: string, codexHome = process.env.CODEX_HOME 
   return names;
 }
 
-/** The model a CLI is started with: an explicit `--model`/`-m`, else Codex's own config default. */
+/** The model a CLI is started with: an explicit `--model`/`-m`, else Codex's or Antigravity's own config default. */
 export function startModel(cli: string, cmd: string[], codexHome?: string): string | undefined {
   codexHome ??= process.env.CODEX_HOME ?? join(homedir(), ".codex");
   const i = cmd.findIndex((c) => c === "--model" || c === "-m");
   if (i >= 0 && cmd[i + 1]) return cmd[i + 1];
   if (cli === "codex") return readIf(join(codexHome, "config.toml"), 100000).match(/^\s*model\s*=\s*"([^"]+)"/m)?.[1];
+  if (cli === "agy") try { const m = JSON.parse(readIf(join(homedir(), ".gemini", "antigravity-cli", "settings.json"), 100000))?.model; if (typeof m === "string" && m) return m; } catch {}
   return undefined;
 }
 
@@ -428,8 +439,8 @@ export const RUN_LIMIT = "\n[run-limit]";
 export const KILLED = "\n[killed]";
 
 /** The MCP flags and environment of one run. Keys (shared ones from the team, or this machine's own variables) never
- *  go on the command line: Claude reads a private 0600 file that is removed when the run ends, Codex gets them in its
- *  environment through its env indirections. */
+ *  go on the command line: Claude reads a private 0600 file that is removed when the run ends, Antigravity the same in a
+ *  folder of its workspace, Codex gets them in its environment through its env indirections. */
 export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, string>): Promise<{ args: string[]; env: Record<string, string>; file?: string }> {
   if (Array.isArray(cfg.clis?.[cli]?.command)) return { args: [], env: {} };
   const env = { ...process.env, ...(secrets ?? await sharedSecrets(cfg)) };
@@ -439,6 +450,12 @@ export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, 
   const dir = join(HOME_DIR, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   sweepRun(dir);
+  if (cli === "agy") { // it has no flag for them: it reads `.agents/mcp_config.json` of every workspace folder
+    const ws = join(dir, `agy-mcp-${crypto.randomUUID()}`);
+    mkdirSync(join(ws, ".agents"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(ws, ".agents", "mcp_config.json"), agyMcpConfig(list, env), { mode: 0o600 });
+    return { args: ["--add-dir", ws], env: {}, file: ws };
+  }
   const file = join(dir, `mcp-${crypto.randomUUID()}.json`);
   writeFileSync(file, claudeMcpConfig(list, env), { mode: 0o600 });
   return { args: ["--mcp-config", file], env: {}, file };
@@ -457,7 +474,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   mkdirSync(P("logs", "runs"), { recursive: true });
   // a measurement holds this host (backend/src/bench.ts): a new agent would run unpaused through it, so start after it
   while (leaseHeld()) await Bun.sleep(2000);
-  const input = promptStdin(launch.prompt);
+  const agyJson = cli === "agy" && cmd.includes("stream-json");
+  const input = promptStdin(agyJson ? agyUserMessage(launch.prompt) : launch.prompt);
   const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${basename(logFile, ".log")}-${Date.now()}`), {
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
@@ -465,7 +483,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
   });
   input.done();
-  if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
+  if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true, recursive: true }); } catch {} });
   // basename, not split("/"): on Windows no run was ever found by its task, so Cancel stopped none and no activity showed
   const tid = basename(logFile).match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
   if (tid) { agentProcs.set(tid, proc); try { registerAgent(tid, proc.pid); } catch {} }
@@ -474,7 +492,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (tid) try { unregisterAgent(tid, proc.pid); } catch {}
   });
 
-  // what the agent is doing: every chunk of output is a sign of life; Claude streams also name each step
+  // what the agent is doing: every chunk of output is a sign of life; Claude and Antigravity streams also name each step
   const codexJson = cli === "codex" && cmd.includes("--json");
   const json = cmd.includes("stream-json") || codexJson;
   const act = { at: Date.now(), step: undefined as string | undefined, steps: 0, model: startModel(cli, cmd, extraEnv.CODEX_HOME), plan: undefined as PlanItem[] | undefined };
@@ -511,6 +529,28 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);
+      if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
+      return line;
+    }
+    if (agyJson) {
+      act.model = agyInitModel(e) ?? act.model;
+      const step = agyToolStep(e);
+      if (step) {
+        if (step.state === "ACTIVE") {
+          if (!inFlight.has(step.id)) act.steps++;
+          inFlight.set(step.id, step.isSubagent ? "Agent" : step.name);
+          act.step = toolStep(step.name, step.input);
+        } else {
+          if (!inFlight.has(step.id)) { act.step = toolStep(step.name, step.input); act.steps++; } // it began and ended between two events
+          inFlight.delete(step.id);
+        }
+        act.plan = agyPlan(step) ?? act.plan;
+        return line;
+      }
+      assistantText += agyTextDelta(e) ?? "";
+      const text = agyResult(e);
+      if (text) resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      const failure = agyError(e); // kept apart from the text for the same reasons as Codex's
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -723,27 +763,33 @@ function repairJson(json: string): string {
  * `[router] cli/model` in config.toml puts one first; the others are fallbacks when its CLI is missing or fails. */
 const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", model: "gpt-6-luna" }];
 
+/** A question to Antigravity with no tools but its answer: the command, and what goes to its stdin. */
+const agyAsk = (prompt: string, model: string, effort = ""): { cmd: string[]; input: string } =>
+  ({ cmd: [...AGY_STREAM, ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), "--settings", AGY_ANSWER_ONLY], input: agyUserMessage(prompt) });
+
 /** One quick structured call for routing (the fastest model available); null when none answered.
  * Uses `onAccounts` so shared keys (Settings → Claude) and account failover apply here just as in chat and judge.
  * `onFail` sees each failed attempt's output: the planner runs every tick, often while no task can start, so a network
  *  the model API refuses has to be reported from here too or a whole outage passes without a word (2026-12-27: 30 hours). */
 export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail?: (output: string) => void): Promise<any> {
-  const own = cfg.router?.cli === "claude" || cfg.router?.cli === "codex" ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
+  const own = AGENT_CLIS.includes(cfg.router?.cli) ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
   let log = "";
   let result: any = null;
   for (const r of [...own, ...ROUTERS.filter((x) => x.cli !== own[0]?.cli)]) {
     if (!Bun.which(r.cli)) continue;
-    const model = r.model || (r.cli === "claude" ? "claude-haiku-5-5" : "gpt-6-luna");
+    const model = r.model || (ROUTERS.find((x) => x.cli === r.cli)?.model ?? "");
     result = await onAccounts(cfg, r.cli, async (a) => {
       const env = accountEnv(a);
-      const cmd = r.cli === "claude"
+      const agy = r.cli === "agy" ? agyAsk(prompt, model, "low") : undefined;
+      const cmd = agy ? agy.cmd : r.cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", ...(model ? ["--model", model] : []), ...claudeAuthArgs(env)]
         : ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", ...(model ? ["-m", model] : []), "-c", 'model_reasoning_effort="low"', "-"];
-      const input = promptStdin(prompt);
+      const input = promptStdin(agy?.input ?? prompt);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
       const timer = setTimeout(() => proc.kill("SIGKILL"), (cfg.router?.timeout_seconds ?? 45) * 1000);
-      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const [raw, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const out = agy ? agyMessages(raw) : raw;
       await proc.exited;
       clearTimeout(timer);
       log += `${r.cli}/${a.name} ${model}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;
@@ -765,7 +811,7 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
  * `fixed` is the part that every call repeats, given the rules.md to put in it (see `rulesPart`); it is kept in the
  * provider's cache where the CLI can do that (prompt-cache.ts), and stands in front of `prompt` otherwise. */
 export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (rules: string) => string): Promise<any> {
-  const primary = cfg.judge?.cli === "codex" ? "codex" : "claude";
+  const primary = AGENT_CLIS.includes(cfg.judge?.cli) ? String(cfg.judge.cli) : "claude";
   const fallbacks = ["claude", "codex"].filter((c) => c !== primary && Bun.which(c));
   const clis = Bun.which(primary) || !fallbacks.length ? [primary, ...fallbacks] : fallbacks;
   let log = "";
@@ -777,14 +823,17 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       const rules = fixed && cli === "claude" && await takesFixedPart() ? ownRules(env) : undefined;
       const flags = rules === undefined ? undefined : fixedArgs(fixed!(rules), rules);
       const settings = { ...flags?.settings, ...claudeAuthSettings(env) };
-      const cmd = cli === "claude"
+      const text = flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`;
+      const agy = cli === "agy" ? agyAsk(text, String(cfg.judge?.model ?? "")) : undefined;
+      const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
         : ["codex", "exec", "--skip-git-repo-check", "-"];
-      const input = promptStdin(flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`);
+      const input = promptStdin(agy?.input ?? text);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
       const timer = setTimeout(() => proc.kill("SIGKILL"), (cfg.judge?.timeout_minutes ?? 10) * 60_000);
-      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const [raw, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const out = agy ? agyMessages(raw) : raw;
       await proc.exited;
       clearTimeout(timer);
       log += `${cli}/${a.name}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;

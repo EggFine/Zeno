@@ -19,7 +19,8 @@ import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
 import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
-import { type Ask, CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
+import { type Ask, CLAUDE_MODELS, EFFORTS, assistantPatch, runWithPatch } from "../cloud/src/models";
+import { assistantCli, assistantView } from "./assistant";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
@@ -405,7 +406,7 @@ export function settingsView() {
         use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.members?.[a]?.[c])])) })),
       // the model and thinking level of members with no choice of their own, and of the chat assistant
       use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
-      assistant: runWithPatch("claude", cfg.assistant),
+      assistant: assistantView(cfg),
       autonomy: cfg.autonomy?.level ?? "onboarding",
       routines: (cfg.routine ?? []).map(routineView),
       language: isEnglish() ? "en" : "zh",
@@ -422,8 +423,8 @@ export function settingsView() {
       tag_glossary: TAG_GLOSSARY,
       github: { repos: configuredPrRepos(cfg), default_merge_method: defaultMergeMethodOf(cfg) },
     },
-    options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
-      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL) }, members: memberPresets() },
+    options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"], ["agy", "claude"], ["claude", "agy"], ["agy", "codex"], ["codex", "agy"], ["agy"]], autonomy: ["onboarding", "assisted", "autonomous"],
+      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL), assistant_clis: AGENT_CLIS }, members: memberPresets() },
   };
 }
 
@@ -500,7 +501,7 @@ export async function saveSettings(patch: Record<string, unknown>) {
   if ("medic" in clean) clean.medic = switches("medic", "enabled", "push");
   if ("gates" in clean) clean.gates = Array.isArray(sub("gates").extra) ? { extra: blockedCommands(sub("gates").extra) } : {};
   if ("idle" in clean) clean.idle = { ...(typeof sub("idle").enabled === "boolean" ? { enabled: sub("idle").enabled } : {}), ...(minutes(sub("idle").after_minutes, 5, 1440) ? { after_minutes: minutes(sub("idle").after_minutes, 5, 1440) } : {}) };
-  if ("assistant" in clean) clean.assistant = runWithPatch("claude", clean.assistant);
+  if ("assistant" in clean) clean.assistant = assistantPatch(clean.assistant, { cli: assistantCli(loadConfig()) });
   if ("slack" in clean) clean.slack = slackRules(clean.slack);
   if ("discord" in clean) clean.discord = discordRules(clean.discord); // rules only; the bot token is a shared key
   if ("claude_accounts" in clean) clean.claude_accounts = stampSwitchedOn(cur.claude_accounts, accountPrefsPatch(clean.claude_accounts));
@@ -546,7 +547,7 @@ export async function updateFleet(): Promise<string> {
  *  reads before picking an account, so the switch reaches it with its next pull. */
 export async function setHostAuth(host: unknown, cli: unknown, mode: unknown): Promise<string> {
   if (typeof host !== "string" || !/^[\w.-]{1,64}$/.test(host)) return "host required";
-  if (cli !== "claude" && cli !== "codex") return "cli must be claude or codex";
+  if (typeof cli !== "string" || !AGENT_CLIS.includes(cli)) return `cli must be one of ${AGENT_CLIS.join(", ")}`;
   if (!validMode(mode)) return "mode must be auto, oauth, api or an account name";
   await locked(async () => {
     await _pull().catch(() => {});

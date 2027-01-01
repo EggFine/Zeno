@@ -22,7 +22,7 @@ test("nothing to say while nothing waits, or a machine is about to take it", () 
 test("the reason is the one the owner can do something about, with the place to do it", () => {
   expect(zh(waits())!.text).toContain("没有在线的电脑");
   expect(zh(waits(host({ worker_disabled: true })))!.text).toContain("不接任务");
-  expect(zh(waits(host({ stall: "account", clis: [], accounts: [] })))!.text).toContain("没有安装 Claude Code 或 Codex");
+  expect(zh(waits(host({ stall: "account", clis: [], accounts: [] })))!.text).toContain("没有安装 Claude Code、Codex 或 Antigravity");
   expect(zh(waits(host({ stall: "account", accounts: [] })))).toEqual({ text: "没有可用的 AI 账号。添加一个就会开始。", fix: "accounts" });
   expect(zh(waits(host({ stall: "account", accounts: [{ ...ok, state: "login" }] })))!.text).toContain("需要登录");
   expect(zh(waits(host({ stall: "account", accounts: [{ ...ok, state: "cooldown", until: "2026-12-31T06:05:00Z" }] })))!.text).toContain("约 14:05 恢复");

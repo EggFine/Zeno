@@ -2,7 +2,7 @@
 // hub — CLI + daemon for the agent fleet.
 import { plannerPins, relaxablePins } from "./pins";
 import { usageHeartbeat } from "./telemetry";
-import { type Ask, cliOf, runWithPatch } from "../cloud/src/models";
+import { type Ask, cliOf } from "../cloud/src/models";
 import { LICENSES } from "../../src/state/licenses";
 import { intervalMinutes, validEvery } from "../../src/state/schedule";
 import { guestCmd } from "./guest";
@@ -39,14 +39,15 @@ import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
-import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
+import { type Assistant, assistantFor } from "./assistant";
+import { addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrTaskTalk, startMergeQueue } from "./prs";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
-import { CODE, runConfig, setStalled, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
+import { CODE, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
@@ -1361,7 +1362,8 @@ export async function tick(cfg: Cfg, background = false) {
     const s = sample(cfg);
     const max = allowedParallel(s, cfg, running, settling(runStarted.values()));
     if (running >= max) { why = "resources"; stall = `${L("resources", "资源")}: ${running} running, ${max} allowed (mem free ${s.memFreePct}%, disk ${s.diskFreeGB}GB, load ${s.load1}/${s.cores}${s.ownerActive ? L(", owner at this Mac", "，老板正在用这台机器") : ""})`; break; }
-    if (!pickAccount(cfg, ["claude", "codex"].filter((c) => Bun.which(c)))) { why = "account"; stall = L("no usable AI account", "没有可用的 AI 账号"); break; }
+    // Antigravity counts for the tasks that may use it: a signed-in one must not keep this loop claiming what it puts back
+    if (!pickAccount(cfg, defaultClis().filter((c) => Bun.which(c))) && !(Bun.which("agy") && pickAccount(cfg, ["agy"]) && list(P("tasks", "inbox"), /^T-.*\.md$/).some((p) => taskAccount(cfg, readDoc(p).meta)))) { why = "account"; stall = L("no usable AI account", "没有可用的 AI 账号"); break; }
     if ((await githubStarved(cfg)).starved && list(P("tasks", "inbox"), /^T-.*\.md$/).every((p) => GH_HEAVY.has(readDoc(p).meta.agent))) { why = "github"; stall = L("GitHub quota too low for these agents", "GitHub 配额过低，跑不了这些 agent"); break; }
     const excl = running > 0 ? exclusiveRunning(host, runningIds) : null;
     if (excl) { why = "exclusive"; stall = L(`exclusive task ${excl} running`, `独占任务 ${excl} 运行中`); break; }
@@ -1685,21 +1687,9 @@ async function daemon(cfg: Cfg) {
   // the chat model (Settings → Members → Chat assistant), then fallbacks (router.fallback: model names): a stuck or out-of-quota
   // model no longer turns the owner's message into a "chat assistant unavailable" note while another would have answered.
   // Looked up per message, so a choice made in the app applies to the next one.
-  const routerCli = String(cfg.router?.cli ?? "claude");
-  let assistant: { key: string; first: ClaudeModel; model: Model } | null = null;
-  const assistantModel = () => {
-    const c = loadConfig(), own = runWithPatch("claude", c.assistant), effort = own.effort ?? "";
-    const names = [own.model || String(c.router?.model ?? DEFAULT_ASSISTANT_MODEL), ...(Array.isArray(c.router?.fallback) ? c.router.fallback.map(String) : ["claude-haiku-5-5"])];
-    const timeout = (c.router?.timeout_seconds ?? 45) * 1000 * (["high", "xhigh", "max"].includes(effort) ? 3 : 1); // it was asked to take its time
-    const key = JSON.stringify([names, effort, timeout]);
-    if (assistant?.key !== key) {
-      assistant?.first.cool();
-      const all = [...new Set(names)].map((n, i) => new ClaudeModel(n, routerCli, timeout, i ? "" : effort));
-      assistant = { key, first: all[0]!, model: new FallbackModel(all, (from, err) => console.error(`chat brain: model ${names[from]} failed (${err}); trying the next one`)) };
-    }
-    return assistant;
-  };
-  if (isPrimary(cfg, host) && Bun.which(routerCli)) assistantModel().first.warm(systemPrompt());
+  let assistant: Assistant | null = null;
+  const assistantModel = () => (assistant = assistantFor(loadConfig(), assistant));
+  if (isPrimary(cfg, host) && Bun.which(assistantModel().cli)) assistantModel().warm(systemPrompt());
   if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel, ask, now: atOnce }) => {
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
@@ -1722,7 +1712,7 @@ async function daemon(cfg: Cfg) {
     try {
       // nothing has been done yet when a picture is refused (too many pixels, say): the words alone still get an answer
       out = await think(m, store, assistantModel().model, post).catch((e) => {
-        if (!m.pictures.length || !/image|pixel|dimension|too large/i.test(String(e))) throw e;
+        if (!m.pictures.length || (assistantModel().cli !== "agy" && !/image|pixel|dimension|too large/i.test(String(e)))) throw e; // Antigravity reads none, whoever failed after it
         return think({ ...m, pictures: [] }, store, assistantModel().model, post);
       });
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
@@ -1966,8 +1956,9 @@ const HELP = `Zeno — your own AI team
 
   zeno tasks                  the work queue, routines waiting for approval and open decisions
   zeno tick                   one cycle: pull → routines → replies → judge → run tasks → push
-  zeno add "title" [-b body] [-a agent] [-r os:linux (hard)] [--prefer os:macos (soft)] [-w heavy|exclusive] [--host name] [--repo ~/work/x] [-p high] [--cli claude|codex]
+  zeno add "title" [-b body] [-a agent] [-r os:linux (hard)] [--prefer os:macos (soft)] [-w heavy|exclusive] [--host name] [--repo ~/work/x] [-p high] [--cli claude|codex|agy]
   (-w exclusive: starts only on an idle host and nothing else starts there while it runs; -r bench: one per host (more with [host] bench_tasks), beside other tasks)
+  zeno plan "[x] done" "[>] in progress" "[ ] to do"   the to-do list of an agent on Antigravity, which has no tool for one; the app shows it
   zeno bench [--max 20] -- <cmd>  run one measurement with the other agents on this host paused (resumed after)
   zeno decide D-0001 "A"      answer a decision from the terminal (the owner only)
   zeno withdraw D-0001 "why"  take back an open card nobody needs to answer any more; approves nothing, wakes the task that asked
@@ -2029,6 +2020,7 @@ async function main() {
     case "stop": if (!(await stopService())) process.exitCode = 1; return;
     case "tasks": return tasks(cfg);
     case "tick": return tick(cfg);
+    case "plan": return; // the runner reads it off the agent's event stream (backend/src/agy-output.ts)
     case "bench": { process.exitCode = await benchCmd(rest); return; } // zeno bench [--max <min>] -- <cmd…>: one isolated measurement
     case "add": {
       const { values, positionals } = parseArgs({
