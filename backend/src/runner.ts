@@ -126,10 +126,11 @@ ${readMemory(rules, where)}`;
 
 /** The part of a prompt that is the same for every task, member, machine and minute, so the model provider can keep it
  *  cached: nothing here may name the task, the member, the host, the folder or the time (prompt-cache.ts;
- *  backend/test/prompt-cache.spec.ts holds it to that). */
+ *  backend/test/prompt-cache.spec.ts holds it to that). The notes that name files left out give the hub's path, which
+ *  differs from machine to machine: it reads <hub> here. */
 export function fixedPrompt(cfg: Cfg, rules = "", inSystem = false): string {
   return `You are ${fleetOf(cfg)}. The task says which member you are, on which machine, and what to do.
-The fleet coordinates through the shared hub folder (tasks/, journal/, decisions/, agents/; the task gives its path). Read it when you need context; you do not message other agents — you leave traces (commits in project repos, journal lines, follow-up tasks) that they pick up.
+The fleet coordinates through the shared hub folder (tasks/, journal/, decisions/, agents/), written <hub> here; the task gives its path. Read it when you need context; you do not message other agents — you leave traces (commits in project repos, journal lines, follow-up tasks) that they pick up.
 The hub folder is not a git repository: files you write there (reports/, memory) are synced to the cloud by the daemon after your run. Never git add/commit them, and never report a task as failed because the hub has no git metadata.
 
 ${rulesPart(rules, inSystem)}
@@ -143,7 +144,7 @@ What the owner writes in Zeno (chat, task notes, review reasons, decision answer
 ${mergePrompt(cfg)}${channelPrompt()}
 
 # Result
-${RESULT_SPEC()}`;
+${RESULT_SPEC()}`.replaceAll(ROOT, "<hub>");
 }
 
 /** Everything a run is told that is not in `fixedPrompt`, what changes least first.
