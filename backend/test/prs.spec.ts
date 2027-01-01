@@ -516,12 +516,14 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const head = "cafebabe12345678", repo = "longbridge/nsh", number = 88883, pr = `${repo}#${number}`, cfg = { github: { repos: [repo] } };
     const card = P("decisions", "closed", "D-J9983.md"), other = P("decisions", "closed", "D-J9984.md");
     const commit = { committedDate: "2026-12-31T08:00:00Z" };
-    const node = { number, state: "OPEN", commits: { nodes: [{ commit }] }, title: "Give back pictures", headRefOid: head, author: { login: "contrib" }, repository: { nameWithOwner: repo } };
-    setPrRunners({ gh: async (args) => ({ code: 0, err: "", out: args[1] === "graphql" ? JSON.stringify({ data: { r0: { pullRequests: { nodes: [node] } } } })
+    const node = { number, state: "OPEN", title: "Give back pictures", headRefOid: head, author: { login: "contrib" }, repository: { nameWithOwner: repo } };
+    // as GitHub is asked: the list has no commits, only a PR that is opened does
+    setPrRunners({ gh: async (args) => ({ code: 0, err: "", out: args[1] === "graphql" ? JSON.stringify({ data: args.some((a) => a.includes("pullRequest(number:")) ? { d0: { pullRequest: { ...node, commits: { nodes: [{ commit }] } } } } : { r0: { pullRequests: { nodes: [node] } } } })
       : args[1] === "view" ? JSON.stringify({ headRefOid: head, author: { login: "contrib" } }) : "" }) });
     const answered = (p: string, id: string, by: string, about: string) => writeDoc(p, { id, question: "Take it?", answer: "A", answered_by: by, answered: "2026-12-31T09:57:07Z" }, `https://github.com/${about}`);
     const approve = (sha: string) => writeFileSync(ledgerPath(repo, number), `# ${pr}\n\n## 2026-12-31 · T-0001 (reviewer) · head ${sha} · ✅ Approve · round 1\n- D-J9983 A, D-J9984 A\n- check: pass\n`);
-    const seen = async () => { await refreshPrSnapshot(cfg, { force: true }); return getPrSnapshot().items.find((x) => x.id === pr)?.ownerAccepted?.id; };
+    const listed = async () => { await refreshPrSnapshot(cfg, { force: true }); return getPrSnapshot().items.find((x) => x.id === pr)?.ownerAccepted?.id; };
+    const seen = async () => { await listed(); return (await hydratePrDetail(cfg, repo, number))?.ownerAccepted?.id; };
     const press = (reason: string) => ownerOverridePr(cfg, { repo, number, status: "changes_requested", reason, dispatchFix: true });
     try {
       mkdirSync(P("reviews"), { recursive: true });
@@ -537,12 +539,18 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
       expect(await seen()).toBeUndefined(); // pushed after the answer, maybe because of it
       commit.committedDate = "2026-12-31T08:00:00Z";
       expect(await seen()).toBe("D-J9983");
+      expect(await listed()).toBe("D-J9983"); // the next sync keeps it
+      node.headRefOid = "feedface12345678";
+      expect(await listed()).toBeUndefined(); // a new commit, of which nothing is known yet
+      node.headRefOid = head;
+      expect(await listed()).toBe("D-J9983");
 
       await press("");
       expect(getPrSnapshot().items.find((x) => x.id === pr)?.ownerAccepted).toBeUndefined();
       let [task] = openTasks(pr);
       expect(task.body).toContain("**No reason was written.**");
-      expect(task.body).toContain("accepted this same commit on D-J9983");
+      expect(task.body).toContain(`set ${pr} to Changes requested`); // it may be one that was told to stop
+      expect(task.body).toContain("owner's answer to D-J9983");
       rmSync(task.p);
 
       const why = `关窗后重开太慢，"88 ms" 不能接受。${"很长的说明，".repeat(300)}先别合并`;

@@ -786,6 +786,7 @@ export function PrsPage(props: {
     const dispatchFix = status === "changes_requested" && untracked(overrideDispatch);
     // 0ms non-blocking close + honest "Updating…" state until GitHub confirms (never fakes removal then snaps back)
     overrideOpen.set(false);
+    overrideAsked.set(false);
     overrideReason.set("");
     b.onMarkPrOpPending?.(pr.id, "override");
     const undoFix = dispatchFix ? markPrAction(pr, "fix_review") : null;

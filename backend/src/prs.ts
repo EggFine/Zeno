@@ -767,6 +767,16 @@ function ownerAnswerOn(repo: string, number: number, cards: string[], committedA
   }).sort((a, b) => b.at.localeCompare(a.at))[0];
 }
 
+/** When the head commit of each PR was made, by PR. The list does not ask GitHub for it (slow for a hundred PRs), opening one does. */
+const headDates = new Map<string, { head: string; at: string }>();
+
+/** The card an approval of the PR's current head rests on, once the date of that head is known. */
+function ownerAcceptedOn(id: string, head: string, cards: string[], commit: any): PrItem["ownerAccepted"] {
+  if (commit?.committedDate) headDates.set(id, { head, at: String(commit.committedDate) });
+  const known = headDates.get(id), at = id.lastIndexOf("#");
+  return cards.length && known?.head === head ? ownerAnswerOn(id.slice(0, at), Number(id.slice(at + 1)), cards, known.at) : undefined;
+}
+
 export function normalizePrNode(
   node: any,
   opts: {
@@ -806,7 +816,7 @@ export function normalizePrNode(
   });
 
   const commitNode = node.commits?.nodes?.[0]?.commit;
-  const ownerAccepted = ownerAnswerOn(repo, number, parsedLedger.approvedOn, commitNode?.committedDate);
+  const ownerAccepted = ownerAcceptedOn(id, String(node.headRefOid ?? ""), parsedLedger.approvedOn, commitNode);
   const ci = normalizeCi(commitNode?.statusCheckRollup);
   const unresolvedThreads = (node.reviewThreads?.nodes ?? []).filter((t: any) => t && t.isResolved === false).length;
 
@@ -1028,6 +1038,7 @@ export function resetPrCacheForTest() {
   rateLimitedUntilMs = 0;
   inflightRefresh = null;
   inflightDetails.clear();
+  headDates.clear();
 }
 
 function recordOp(op: Omit<PrOp, "at">): PrOp {
@@ -1069,6 +1080,7 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
   const ledger = parseReviewLedger(readLedgerFile(item.repo, item.number) ?? "", item.headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
+  const ownerAccepted = ownerAcceptedOn(item.id, item.headSha, ledger.approvedOn, commitNode);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
   const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
   return {
@@ -1081,6 +1093,7 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     latestReview,
     discussions,
     risks,
+    ownerAccepted,
     detailFetchedAt: now(),
   };
 }
@@ -1793,7 +1806,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
       repo,
       number,
       action: input.dispatchFix ? "fix_review" : "write_review",
-      note: reason ? `Owner requested changes on ${prId}: ${reason}` : noReasonNote(accepted),
+      note: reason ? `Owner requested changes on ${prId}: ${reason}` : noReasonNote(prId, accepted),
     });
     if (act.ok) taskId = act.taskId;
   }
@@ -1802,7 +1815,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
 }
 
 /** What an agent is told when the owner gave no reason; it must not take a guess for the owner's wish. */
-const noReasonNote = (accepted: PrItem["ownerAccepted"]) => `**No reason was written.**${accepted ? ` The owner accepted this same commit on ${accepted.id}, so the press may be a mistake.` : ""}
+const noReasonNote = (prId: string, accepted: PrItem["ownerAccepted"]) => `The owner set ${prId} to Changes requested. This counts over an earlier word that it is approved and that you stop. **No reason was written.**${accepted ? ` The approval of this same commit rests on the owner's answer to ${accepted.id}, so the press may be a mistake: read that answer first.` : ""}
 
 - Points that are already written down and still open (the ledger, a review or a comment on the PR) are what to work on; the summary says that you took them from there.
 - With no such point, change nothing and post nothing on the PR. Ask the owner via \`needs_decision\` what to change, in one short card: say that no reason was written, and give "a mistake, restore the approval" as an option${accepted ? ", first" : ""}.`;
