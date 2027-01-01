@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkpointFallback, checkpointRecoveryBody, due, recordRunLimit, validEvery, waitProgressIsNew } from "../src/cli";
 import { isSigned, matches, P, signature, type Cfg } from "../src/core";
-import { cleanSignature, signatureTemplate } from "../../src/state/signature";
+import { cleanSignature, cutText, signatureTemplate, withoutIcon } from "../../src/state/signature";
 import { dirtyPaths } from "../src/setup";
 import { RUN_LIMIT, buildPrompt, cliCommand, deadlinePrompt, parseResult, runAgent, runLimits, stripImages, planOf } from "../src/runner";
 import { shellBash } from "../src/shell";
@@ -68,22 +68,39 @@ test("capability matching", () => {
   expect(matches({ host: "mbp" }, caps)).toBe(false);
 });
 
+const ICON_LINK = "[<picture><source media='(prefers-color-scheme: dark)' srcset='https://zeno.eggfine.com/signature-dark.png'><img src='https://zeno.eggfine.com/signature.png' width=20 height=16 align=absmiddle alt></picture>Zeno](https://zeno.eggfine.com)";
 test("the signature links Zeno to its site, names the owner and the model, and is written in the team's language", () => {
   const cfg = { owner: { github: "octocat", language: "en" } } as Cfg, zh = { owner: { github: "octocat", language: "zh" } } as Cfg;
-  expect(signature("lead", cfg)).toBe("Done by [Zeno](https://zeno.eggfine.com), @octocat's AI team");
-  expect(signature("lead", cfg, "claude-opus-5-6")).toBe("Done by [Zeno](https://zeno.eggfine.com), @octocat's AI team (Opus 5.6)");
-  expect(signature("lead", zh, "claude-opus-5-6")).toBe("由 @octocat 的 AI 团队 [Zeno](https://zeno.eggfine.com) 完成（Opus 5.6）");
+  expect(signature("lead", cfg)).toBe(`Done by ${ICON_LINK}, @octocat's AI team`);
+  expect(signature("lead", cfg, "claude-opus-5-6")).toBe(`Done by ${ICON_LINK}, @octocat's AI team (Opus 5.6)`);
+  expect(signature("lead", zh, "claude-opus-5-6")).toBe(`由 @octocat 的 AI 团队 ${ICON_LINK} 完成（Opus 5.6）`);
+  // without its icon, for the places that would show the tag
+  expect(signature("lead", cfg, "claude-opus-5-6", false)).toBe("Done by [Zeno](https://zeno.eggfine.com), @octocat's AI team (Opus 5.6)");
+  // a shell leaves it as it is, and a commit message has none of it
+  expect(Bun.spawnSync([shellBash(), "-c", `printf %s "${ICON_LINK}"`]).stdout.toString()).toBe(ICON_LINK);
+  expect([withoutIcon(`a ${ICON_LINK}`), withoutIcon(`${ICON_LINK.replaceAll("'", '"')} <picture><source srcset=d.png><img src=https://x.y/z.png></picture>`)]).toEqual(["a [Zeno](https://zeno.eggfine.com)", "[Zeno](https://zeno.eggfine.com) <picture><source srcset=d.png><img src=https://x.y/z.png></picture>"]);
+  // a comment that is cut for the app's list has all of the tag or none of it
+  const long = `Good.\n\nDone by ${ICON_LINK}`, start = long.indexOf("[<"), end = long.indexOf("</picture>") + "</picture>".length;
+  for (let max = 0; max <= long.length; max++) expect(cutText(long, max)).toBe(max > start + 1 && max < end ? long.slice(0, start) : long.slice(0, max));
+  // and one about the tag loses nothing else
+  const about = `The \`<picture>\` tag needs an \`<img>\`. ${"x".repeat(3000)}`;
+  expect(cutText(about, 2000)).toBe(about.slice(0, 2000));
+  // the site has both pictures, and everything posted so far loads them from those addresses
+  expect([...ICON_LINK.matchAll(/eggfine\.com\/([\w.-]+)'/g)].map(([, file]) => [file, existsSync(join(import.meta.dir, "../../website/public", file!))])).toEqual([["signature-dark.png", true], ["signature.png", true]]);
   expect(`${signature("lead", cfg, "claude-opus-5-6")}${signature("lead", zh, "claude-opus-5-6")}`).not.toContain("·");
   mkdirSync(P("agents"), { recursive: true });
   // the prompt is where agents read it: the run's model has to reach it
-  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("@octocat's AI team (Opus 5.6)");
+  const told = (c: Cfg) => buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", c);
+  expect(told(cfg)).toContain(`\nDone by ${ICON_LINK}, @octocat's AI team (Opus 5.6)\nIts picture shows on GitHub only. Everywhere else (Slack, Discord, email, OKR entries) the line is:\nDone by [Zeno](https://zeno.eggfine.com), @octocat's AI team (Opus 5.6)\nGit commits`);
+  // a line of the owner's own is one for everywhere
+  expect(told({ owner: { ...cfg.owner, signature: "Sent by {zeno}" } } as Cfg)).toContain("after a blank line:\nSent by [Zeno](https://zeno.eggfine.com)\nGit commits");
 });
 
 test("external signature never mentions the template's placeholder login", () => {
   const who = (github?: string, language = "en") => signature("lead", { owner: { github, language } } as Cfg);
   for (const none of ["your-github", undefined, ""]) {
-    expect(who(none)).toContain("Done by [Zeno](https://zeno.eggfine.com), an AI team");
-    expect(who(none, "zh")).toContain("由 AI 团队 [Zeno]");
+    expect(who(none)).toContain(`Done by ${ICON_LINK}, an AI team`);
+    expect(who(none, "zh")).toContain(`由 AI 团队 ${ICON_LINK} 完成`);
   }
   expect(who("@octocat")).toContain("@octocat's AI team");
 });
@@ -100,6 +117,7 @@ test("the owner's own signature is filled in for each message; Zeno's line kept 
   expect(cleanSignature("x".repeat(500))).toHaveLength(200);
   // a review that the agent signed already is not signed twice
   const line = signature("dev", cfg("Sent by my team"));
+  for (const icon of [true, false]) expect(isSigned(`Good.\n\n${signature("dev", cfg(""), "claude-opus-5-6", icon)}`, line)).toBe(true);
   expect([isSigned(`Good.\n\n${line}\n`, line), isSigned("Good.\n\n🤖 [Zeno](https://zeno.eggfine.com) (dev), Opus 5.5 acting for @octocat", line), isSigned("Good.", line)]).toEqual([true, true, false]);
 });
 

@@ -518,7 +518,7 @@ export function settingsShown(v: SettingsView): SettingsView {
     assistant?: RunWith;
     autonomy?: { agents?: Record<string, Autonomy> };
     routines?: Record<string, Partial<Routine> & { deleted?: boolean }>;
-    owner?: { language?: "en" | "zh" };
+    owner?: { language?: "en" | "zh"; signature?: string };
     resources?: { work_dirs?: string[] };
     judge?: { enabled?: boolean };
     idle?: { enabled?: boolean; after_minutes?: number };
@@ -549,6 +549,7 @@ export function settingsShown(v: SettingsView): SettingsView {
     ...(e.assistant ? { assistant: { ...e.assistant, ...current.assistant } } : {}),
     routines: routinesShown(e.routines, current.routines),
     ...(e.language ? { language: current.owner?.language ?? e.language } : {}),
+    ...(e.signature ? { signature: { ...e.signature, text: current.owner?.signature ?? e.signature.text } } : {}),
     ...(e.work ? { work: { timeout_minutes: current.clis?.timeout_minutes ?? e.work.timeout_minutes, work_dirs: current.resources?.work_dirs ?? e.work.work_dirs, judge: current.judge?.enabled ?? e.work.judge,
       idle: { ...e.work.idle, ...current.idle }, blocked: current.gates?.extra ?? e.work.blocked,
       ...(e.work.update ? { update: { ...e.work.update, ...current.update } } : {}), ...(e.work.medic ? { medic: { ...e.work.medic, ...current.medic } } : {}) } } : {}),

@@ -1119,7 +1119,7 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
         document={doc()}
         selectable
         classes={props.classes}
-        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} doc={doc} />}
+        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} ink={props.ink} doc={doc} />}
         onLinkPress={({ url }) => {
           const task = taskTagId(url);
           if (task) taskLink(task);
@@ -4730,8 +4730,8 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <If when={st.view()?.effective.signature}>{(g) => (
             <Wrap title={L("Signature", "尾部标注")}>
               <SignatureEditor testID="signature" settings={st} draft={st.drafts.signature} saved={() => g().text} sample={L("Thanks, the fix is in #477.", "谢谢，已在 #477 修复。")}
-                by={() => ({ zeno: "Zeno", owner: g().owner })} save={(text) => st.save(patches.signature(text))}
-                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。")} />
+                by={() => ({ zeno: "Zeno", mark: `${MARK_AT}Zeno`, owner: g().owner })} save={(text) => st.save(patches.signature(text))}
+                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language. The icon shows on GitHub, with the default line.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。图标只在 GitHub 上、用默认标注时显示。")} />
             </Wrap>
           )}</If>
           <Wrap title={L("Each run", "每次运行")}>
@@ -5237,7 +5237,11 @@ const confirmSignature = async (): Promise<boolean> => (await showAlert({
   ],
 })).action === "edit";
 
-/** The line under what Zeno posts: how it reads under a message, and a field to change it, with a word first where it is Zeno's own. */
+/** Where the preview of a signature draws the mark. */
+const MARK_AT = "\u0000";
+
+/** The line under what Zeno posts: how it reads under a message, a field to change it, with a word first where it is Zeno's own, and
+ *  a button back to the default, which is there (dimmed) also while the default is in use, so that it can be found. */
 function SignatureEditor(props: {
   testID: string; settings: Settings; draft: Signal<string | undefined>; saved: () => string;
   /** The owner's line for everywhere, which one place follows while it has none of its own. */
@@ -5248,32 +5252,47 @@ function SignatureEditor(props: {
   const zh = () => (props.settings.view()?.effective.language ?? lang()) !== "en";
   const inUse = () => props.saved().trim() || props.shared?.().trim() || "";
   const line = (text: string) => signatureLine(text, { agent: agentDisplayName("lead", zh()), model: "Opus 5.6", ...props.by() }, zh());
+  // what is there without a text for this place, with its blanks
+  const standard = () => props.shared?.().trim() || signatureTemplate(zh());
+  // around the mark: one part where the line has none
+  const parts = () => line(cleanSignature(props.draft() ?? inUse()) || standard()).split(MARK_AT);
   const start = async () => {
     if (!untracked(inUse) && !(await confirmSignature())) return;
-    props.draft.set(untracked(inUse) || signatureTemplate(untracked(zh)));
+    props.draft.set(untracked(inUse) || untracked(standard));
   };
-  const send = () => void saveDraft(props.draft, (v) => props.save(cleanSignature(v)));
+  // the default is kept as "", so that it goes on following the language, and here the line for everywhere
+  const send = () => void saveDraft(props.draft, (v) => { const text = cleanSignature(v); return props.save(text === untracked(standard) ? "" : text); });
+  const reset = (isDefault: () => boolean, onPress: () => void) => (
+    <Button testID={`${props.testID}-reset`} size="sm" pill variant="ghost" label={L("Restore default", "恢复默认")} disabled={isDefault() || props.settings.saving() > 0} onPress={onPress} />
+  );
   return (
     <View style={{ gap: 12, paddingHorizontal: touch ? 16 : 14, paddingVertical: 12 }}>
       <View testID={`${props.testID}-preview`} style={{ gap: 4, paddingLeft: 12, borderLeftWidth: 3, borderColor: colors.border }}>
         <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
-        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>{line(props.draft() ?? inUse())}</Text>
+        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>
+          {parts()[0]}
+          <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", width: touch ? 18 : 17 }}><Mark size={touch ? 14 : 13} /></View></If>
+          {parts()[1] ?? ""}
+        </Text>
       </View>
       <If when={props.draft() !== undefined} else={
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
-          <If when={props.saved().trim()}>
-            <Button testID={`${props.testID}-reset`} size="sm" pill variant="ghost" label={L("Put it back", "恢复默认")} disabled={props.settings.saving() > 0} onPress={() => void props.save("")} />
-          </If>
-          <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
+        <View style={{ flexDirection: touch ? "column" : "row", alignItems: touch ? "stretch" : "center", gap: 8 }}>
+          <Text style={{ ...(touch ? {} : { flex: 1, minWidth: 0 }), fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 6 }}>
+            {reset(() => !props.saved().trim(), () => void props.save(""))}
+            <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
+          </View>
         </View>
       }>
-        <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={signatureTemplate(zh())} />
+        <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={standard()} />
         <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
-          "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model. Empty it to put Zeno’s line back.",
-          "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。清空就恢复默认。",
+          "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model.",
+          "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。",
         )}</Text>
-        <DraftActions testID={props.testID} saveID={props.saveID} busy={props.settings.saving() > 0} onSave={send} onDiscard={() => props.draft.set(undefined)} />
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+          {reset(() => props.draft()?.trim() === standard(), () => props.draft.set(untracked(standard)))}
+          <DraftActions testID={props.testID} saveID={props.saveID} busy={props.settings.saving() > 0} onSave={send} onDiscard={() => props.draft.set(undefined)} />
+        </View>
       </If>
     </View>
   );

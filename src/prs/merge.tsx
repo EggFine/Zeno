@@ -7,6 +7,7 @@ import { Dialog, Input as BaseInput } from "nsh/base";
 import { L } from "../state/i18n";
 import { dialogLayer } from "../state/layers";
 import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod } from "../state/prs";
+import { withoutIcon } from "../state/signature";
 import { alpha, Button, CloseButton, colors, FormSheet, Icon, isDark, tints, usesFormSheet } from "../ui";
 import type { PrsHubBridge } from "./PrsPage";
 
@@ -159,7 +160,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
     forget(`${headKey(pr)}cancel_merge`);
     const line = untracked(subject).replace(/\s*\n\s*/g, " ").trim(); // one line, though the sheet's field takes pasted breaks
     // the list carries no descriptions: one that has not arrived is left to GitHub's default, not sent as an empty one
-    const body = untracked(bodyEdit) ?? (pr.body || (pr.detailFetchedAt ? "" : undefined));
+    const body = untracked(bodyEdit) ?? (withoutIcon(pr.body ?? "") || (pr.detailFetchedAt ? "" : undefined));
     const failed = (text: string) => {
       b.onClearPrOpPending?.(pr.id);
       onError?.(text);
@@ -281,7 +282,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
             <BaseInput
               testID="pr-merge-body-input"
               multiline
-              value={(m.bodyEdit() ?? pr().body)}
+              value={m.bodyEdit() ?? withoutIcon(pr().body ?? "")}
               placeholder={L("Add an optional extended description…", "可选的提交详细说明…")}
               class={fieldHint}
               onChange={({ value }) => m.bodyEdit.set(value)}

@@ -16,7 +16,7 @@ test('English and Chinese routes keep correct links, language and metadata', asy
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${site}/`);
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/icon.png');
   await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', `${site}/og.png`);
-  for (const file of ['icon.png', 'og.png']) expect((await page.request.get(`/${file}`)).ok()).toBe(true);
+  for (const file of ['icon.png', 'og.png', 'signature.png', 'signature-dark.png']) expect((await page.request.get(`/${file}`)).ok()).toBe(true);
   await expect(page.getByRole('link', { name: 'Download the IPA for iPhone' })).toHaveAttribute('href', `${latest}/zeno-ios-unsigned.ipa`);
   await expect(page.getByRole('link', { name: 'Download the APK for Android' })).toHaveAttribute('href', `${latest}/zeno-android.apk`);
   await expect(page.locator('#desktop-download')).toHaveAttribute('href', /zeno-(macos-arm64\.zip|windows-x86_64\.zip|linux-x86_64\.tar\.gz)$/);

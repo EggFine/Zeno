@@ -1,4 +1,5 @@
 // Pure PR types and client/server shared helpers (zero NSH / Node imports so backend, Worker and client share them).
+import { withoutIcon } from "./signature";
 
 export type PrReviewStatus = "approved" | "changes_requested" | "needs_decision" | "pending";
 export type PrReviewSource = "github" | "ledger" | "owner" | "none";
@@ -328,7 +329,7 @@ export function prCounts(items: PrItem[]) {
 
 /** Clean short excerpt from a GitHub PR markdown body (2–3 readable lines, skipping HTML comments & boilerplate headers). */
 export function prExcerpt(body: string, maxChars = 220): string {
-  const cleaned = body
+  const cleaned = withoutIcon(body)
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/```[\s\S]*?```/g, "")
     .split("\n")

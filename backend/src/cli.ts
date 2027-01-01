@@ -34,7 +34,7 @@ import { writeUsageReport } from "./usage-report";
 import { checkUnrunnable, supervise, type Withdrawn } from "./supervisor";
 import { collect, LEARN_PROMPT } from "./sessions";
 import { medic } from "./medic";
-import { githubStarved } from "./github";
+import { fillOwnerLogin, githubStarved } from "./github";
 import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
@@ -1341,6 +1341,7 @@ export async function tick(cfg: Cfg, background = false) {
   });
   for (const { id, reason } of withdrawnCards.splice(0)) if (isWithdrawn(id)) void track(tellWithdrawn(id, reason, cfg));
   pruneMediaHourly(cfg);
+  if (primary) await fillOwnerLogin(cfg, host).catch((e) => console.error(`owner's GitHub account: ${e}`));
   await retryLogins(cfg);
   if (primary || pendingLoginIds().size) await handleReplies(cfg, host);
   if (primary) await planInbox(cfg, host);

@@ -1,5 +1,6 @@
 import { expect, open, test } from "nsh/test";
 import { hubMarkdown, parseHubMarkdown } from "../src/state/markdown";
+import { pictureFor, SIGNATURE_ICON } from "../src/state/signature";
 
 const TABLE = "| a | b |\n|---|---|\n| 1 | 2 |";
 
@@ -24,6 +25,16 @@ test("lines around a table still break", () => {
 
 test("a rule under a line is not a table", () => {
   expect(hubMarkdown("title | x\n---\ntext")).toBe("title | x  \n---  \ntext");
+});
+
+test("the icon in Zeno's line is a picture in its link, not a tag in the text", () => {
+  for (const report of [true, false]) expect(parseHubMarkdown(`By [${SIGNATURE_ICON}Zeno](https://zeno.eggfine.com)`, report).blocks).toEqual([{ type: "paragraph", content: [
+    { type: "text", text: "By " },
+    { type: "link", url: "https://zeno.eggfine.com", content: [{ type: "image", src: "https://zeno.eggfine.com/signature.png", width: 20, height: 16, alt: "" }, { type: "text", text: "Zeno" }] },
+  ] }]);
+  // the document has no `<source>`: on a dark page the image itself is the one the tag names for dark
+  const src = "https://zeno.eggfine.com/signature.png", other = "https://x.y/signature.png";
+  expect([pictureFor(src, false), pictureFor(src, true), pictureFor(other, true)]).toEqual([src, SIGNATURE_ICON.match(/srcset='([^']+)'/)![1], other]);
 });
 
 test("a table in a code fence is left alone", () => {

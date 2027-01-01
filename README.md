@@ -196,9 +196,9 @@ With Claude Code these limits are enforced before a command runs. Codex has only
 
 <br>
 
-> Done by [Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)
+> Done by [<picture><source media="(prefers-color-scheme: dark)" srcset="website/public/signature-dark.png"><img src="website/public/signature.png" width="20" height="16" align="absmiddle" alt=""></picture>Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)
 
-It tells people that an AI did this, and which model. It follows the language the team writes in, and you can write your own in Settings, How it works.
+It tells people that an AI did this, whose it is, and which model. The name is filled in once, from the GitHub account `gh` is signed in to on the primary; change it under `[owner] github` in config.toml. The line follows the language the team writes in, and you can write your own in Settings, How it works. The icon shows on GitHub, where text can hold pictures; a line of your own goes out as you wrote it.
 
 </details>
 

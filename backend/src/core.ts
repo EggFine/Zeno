@@ -12,7 +12,7 @@ import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
-import { type SignedBy, signatureLine } from "../../src/state/signature";
+import { SIGNATURE_ICON, type SignedBy, signatureLine, withoutIcon } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -971,9 +971,9 @@ export function precedents(n = 30): string {
     .map((meta) => `- ${meta.id} [${meta.agent}] Q: ${meta.question}\n  → **${meta.answer}** (by ${meta.answered_by})`).join("\n");
 }
 
-/** The GitHub login `backend/templates/config.toml` ships with. It is a real account, so signing "@your-github" pings a stranger
- *  on every comment an instance posts before its owner edits [owner] github. */
-const TEMPLATE_GITHUB = "your-github";
+/** The GitHub login `backend/templates/config.toml` ships with, until `fillOwnerLogin` (github.ts) finds the owner's. It is a real
+ *  account, so signing "@your-github" would ping a stranger on every comment. */
+export const TEMPLATE_GITHUB = "your-github";
 
 /** The Claude model Zeno runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Zeno
  *  update moves every install that did not pin a model; the template leaves it unset for that reason. */
@@ -1014,13 +1014,16 @@ export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
   const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
   return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
 }
-/** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30). */
-export const signature = (agent: string, cfg: Cfg, model?: string): string => signed(cfg, { zeno: ZENO_LINK, owner: ownerLogin(cfg), agent, model });
+/** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30).
+ *  Zeno's own has the icon; `icon: false` leaves it out, for mail and other places that would show the tag. */
+export const signature = (agent: string, cfg: Cfg, model?: string, icon = true): string =>
+  signed(cfg, { zeno: ZENO_LINK, ...(icon ? { mark: ZENO_MARK } : {}), owner: ownerLogin(cfg), agent, model });
 const ZENO_LINK = "[Zeno](https://zeno.eggfine.com)";
-/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link. */
+const ZENO_MARK = ZENO_LINK.replace("[", `[${SIGNATURE_ICON}`);
+/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link, with or without the icon. */
 export function isSigned(text: string, line: string): boolean {
   const last = text.trimEnd().split("\n").at(-1)!.trim();
-  return last === line || last.includes(ZENO_LINK);
+  return last === line || withoutIcon(last).includes(ZENO_LINK);
 }
 
 /** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */
