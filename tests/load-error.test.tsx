@@ -20,10 +20,10 @@ test("it tries again on a press, and once each time the connection is back", asy
   await app.waitUntil(() => reads() === "2");
   await app.wait(300);
   expect(reads()).toBe("2");
-  await app.press("id:down"); await app.press("id:up");
+  await app.press("id:up");
   await app.waitUntil(() => reads() === "3");
   // nothing failed: nothing is read again
-  await app.press("id:clear"); await app.press("id:down"); await app.press("id:up");
+  await app.press("id:clear"); await app.press("id:up");
   await app.wait(100);
   expect(reads()).toBe("3");
   expect([app.shows("id:gone"), app.count("id:gone-retry")]).toEqual([true, 0]);

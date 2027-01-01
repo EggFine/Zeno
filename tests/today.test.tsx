@@ -230,6 +230,24 @@ test("another answer takes the place of one that did not get through", async () 
   expect(app.count("text:/Couldn’t send/")).toBe(0);
 });
 
+test("words of one's own take the place of an answer that did not get through too; a bare letter is for the card it was typed at", async () => {
+  let down = true;
+  const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, net: {
+    [`POST ${URL}/api/messages`]: (r: any) => { if (down) return { status: 503, body: {} }; const m = JSON.parse(r.body); posts.push(m); return { body: { id: `o${m.client_id}`, ts: ts(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, client_id: m.client_id } }; },
+  } });
+  await app.waitFor("id:ask-card-D-0002"); await app.press("id:opt-D-0002-A"); await app.waitFor("id:ask-card-D-0001");
+  await app.type("id:composer", "B"); // begun on D-0001, before D-0002 comes back in front of it
+  await app.waitFor("id:unsent-D-0002", { timeout: 8000 });
+  down = false;
+  await app.press("id:send"); await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
+  expect(posts[0]).toMatchObject({ text: "B", reply_to: "D-0001" });
+  await app.press("id:other-D-0002"); await app.type("id:composer", "Call it something else");
+  await app.press("id:send"); await app.waitUntil(() => posts.length === 2, { timeout: 8000 });
+  await app.wait(300);
+  expect(posts.map((p) => p.text)).toEqual(["B", "Call it something else"]);
+  expect(app.count("text:/Couldn’t send/")).toBe(0);
+});
+
 test("it opens on what this device showed last, and on quiet places where that is nothing: never on the welcome of an empty team", async () => {
   const slow = (body: unknown) => ({ body, delay: 1500 }), status = { tasks: {}, active: [active], decisions: [open2[1]], recent: [], hosts: [host] };
   const net = { [`GET ${URL}/api/feed`]: slow({ events: [second] }), [`GET ${URL}/api/status`]: slow(status) };

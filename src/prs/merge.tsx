@@ -6,7 +6,7 @@ import { computed, effect, Keyboard, signal, Text, untracked, View } from "nsh";
 import { Dialog, Input as BaseInput } from "nsh/base";
 import { L } from "../state/i18n";
 import { dialogLayer } from "../state/layers";
-import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, isPrTesting, prLedgerRejection, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
+import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prStanding, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
 import { withoutIcon } from "../state/signature";
 import { alpha, Button, CloseButton, colors, FormSheet, Icon, isDark, tints, usesFormSheet } from "../ui";
 import type { PrsHubBridge } from "./PrsPage";
@@ -260,7 +260,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
       </If>
       <If when={pr().ci.state === "pending"}>
         <Text testID="pr-merge-testing" style={{ fontSize: usesFormSheet ? 14 : 12.5, lineHeight: usesFormSheet ? 20 : 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: usesFormSheet ? 16 : 0 }}>
-          {(isPrTesting(pr()) ? prStandingLabel("testing") : L("Tests still running", "测试还在跑"))
+          {(prStanding(pr()) === "testing" ? prStandingLabel("testing") : L("Tests still running", "测试还在跑"))
             + L(". If the repository requires them, it merges once they pass; if not, right away.", "。仓库要求测试通过的话，通过后再合并，否则马上合并。")}
         </Text>
       </If>

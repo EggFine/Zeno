@@ -136,7 +136,7 @@ import {
   SearchField,
   Kbd,
   LoadError,
-  online,
+  connections,
   Separator,
   size,
   statusColor,
@@ -391,6 +391,11 @@ const STALE_AFTER = 60_000;
 const accountKeyOf = (url: string) => `hub.account:${url}`;
 /** Where this device keeps what Today showed last, for the next start: the dashboard and the cards that waited. */
 const todayKeyOf = (url: string) => `hub.today:${url}`;
+const prsKeyOf = (url: string) => `hub.prs.cache:${url}`;
+/** What the last owner of a server saw there: none of it stays on a device they signed out of. */
+const forgetServer = (url: string) => Promise.all([accountKeyOf(url), todayKeyOf(url), prsKeyOf(url)].map((key) => Storage.removeItem(key)));
+/** A message the server answered with an error. */
+class SendError extends Error { constructor(text: string, readonly status: number) { super(text); } }
 const TODAY_SAVE_MS = 5_000;
 
 function createHub(cfg: Config) {
@@ -417,7 +422,7 @@ function createHub(cfg: Config) {
     if (saved && saved !== DEMO_EMAIL && !untracked(account)) account.set(saved);
   })();
   const headers = { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" };
-  const prsCacheKey = `hub.prs.cache:${cfg.url}`;
+  const prsCacheKey = prsKeyOf(cfg.url);
   let disposed = false;
   let socket: Socket | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -484,7 +489,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
     if (fromServer) settlePrOps(next);
     prs.set(next);
-    if (!isDemo(cfg.url)) {
+    if (!isDemo(cfg.url) && !disposed) {
       try {
         void Storage.setItem(prsCacheKey, JSON.stringify({ ...next, refreshing: false }));
       } catch {
@@ -723,8 +728,8 @@ function createHub(cfg: Config) {
       met = true;
       lastFrame = Date.now();
       conn.set("live");
-      links.update((n) => n + 1);
-      loadStatus(); // whatever changed while disconnected; from here on the hub pushes it
+      // whatever changed while disconnected; from here on the hub pushes it. What waits for the connection goes by it too.
+      void loadStatus().then(() => { if (!disposed) links.update((n) => n + 1); });
       loadPrs();
     };
     ws.onmessage = (m: { data: unknown }) => {
@@ -770,7 +775,7 @@ function createHub(cfg: Config) {
       body: JSON.stringify({ text, ...(clientId ? { client_id: clientId } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}), ...how }),
     });
     if (r.status === 401) conn.set("unauthorized");
-    if (!r.ok) throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
+    if (!r.ok) throw new SendError(L(`Send failed (${r.status})`, `发送失败（${r.status}）`), r.status);
     const ev = (await r.json()) as HubEvent;
     if (ev?.id) events.update((evs) => merge(evs, [ev]));
     return ev?.id;
@@ -1835,10 +1840,10 @@ function SendStatusPill(props: { state: SendState }) {
 }
 
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
-type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask; /** The card an option was pressed on, and that option. */ card?: { ref: string; choice: string } };
+type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask; /** The card an option was pressed on, and that option; `open`: the hub listed it as open then. */ card?: { ref: string; choice: string; open?: boolean }; /** It went out once more by itself, or the server refused it: from here on only a press sends it. */ byHand?: boolean };
 
 /** The card a message on its way answers, pressed or in words. */
-const cardOf = (o: Outgoing): string | null => o.card?.ref ?? (/^[DLP]-/.test(o.ref ?? "") ? o.ref : o.text.match(/^([DLP]-[A-Z]?\d{4}) \S/)?.[1] ?? null);
+const cardOf = (o: Pick<Outgoing, "text" | "ref" | "card">): string | null => o.card?.ref ?? (/^[DLP]-/.test(o.ref ?? "") ? o.ref : o.text.match(/^([DLP]-[A-Z]?\d{4}) \S/)?.[1] ?? null);
 
 /** From this window width on, the app lays out for a desktop or tablet rather than a phone. */
 const WIDE = 860;
@@ -3029,14 +3034,18 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const lastRun = computed(() => { const r = older()?.runs ?? t()?.runs ?? []; const x = r[r.length - 1]; return x && t()?.state !== "active" && x.summary ? x : null; });
   const timeline = computed(() => rows(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
-  const answering = signal<ReadonlySet<string>>(new Set());
-  const settled = computed(() => new Set([...answeredIds(heard()), ...answering()]));
+  const answering = signal<ReadonlyMap<string, Outgoing>>(new Map());
+  const settled = computed(() => new Set([...answeredIds(heard()), ...answering().keys()]));
+  /** The same answer pressed again keeps its id: one whose reply was lost counts once. */
+  const answerIds = new Map<string, string>();
   function answer(ref: string, choice: string) {
     if (untracked(settled).has(ref)) return;
-    answering.update((s) => new Set(s).add(ref));
-    props.hub.send(`${ref} ${choice}`, ref, [], true)
+    const text = `${ref} ${choice}`, id = answerIds.get(text) ?? `local:${crypto.randomUUID()}`;
+    answerIds.set(text, id);
+    answering.update((m) => new Map(m).set(ref, { id, ts: new Date().toISOString(), text, ref, files: [], state: "sending", card: { ref, choice } }));
+    props.hub.send(text, ref, [], true, id)
       .catch((err) => note.set(String((err as Error)?.message ?? err)))
-      .finally(() => answering.update((s) => { const next = new Set(s); next.delete(ref); return next; }));
+      .finally(() => answering.update((m) => { const next = new Map(m); next.delete(ref); return next; }));
   }
   const text = signal("");
   // an answer still to come, looked at again when it would be overdue
@@ -3198,6 +3207,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if (e.from === "owner") return <OwnerBubble hub={props.hub} event={e} about={props.id} />;
     return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null}
       onAnswer={answer}
+      going={(ref) => answering().get(ref)}
       onAct={() => (proposal() === e.id ? confirmAct : undefined)}
       onReply={() => hint.set(L("Write your instructions in the box below.", "在下面的输入框继续说。"))} />;
   };
@@ -9077,23 +9087,31 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (!o || o.state === "sending") return;
     const { text, ref, files, channel, ask: who, card } = o;
     // pressed on a card settled elsewhere meanwhile (another device, a withdrawal): nothing is left to answer
-    if (card && answeredIds(untracked(hub.events)).has(card.ref)) return void outbox.update((l) => l.filter((x) => x.id !== id));
+    const st = untracked(hub.status);
+    if (card && (answeredIds(untracked(hub.events)).has(card.ref) || (card.open && st && !waiting(st).some((d) => d.id === card.ref)))) return void outbox.update((l) => l.filter((x) => x.id !== id));
     if (o.state === "failed" && untracked(statusId) === id) statusId.set(null); // retried: nothing to say until it is known
     outbox.update((l) => l.map((x) => (x.id === id ? { ...x, state: "sending" } : x)));
     try {
       markSent(await hub.send(text, ref, files, false, id, channel, who ? { ask: who } : {}));
       delivered.update((d) => [...d.slice(-50), o]); // until the hub's own event arrives
       outbox.update((o) => o.filter((x) => x.id !== id));
-    } catch {
-      outbox.update((o) => o.map((x) => (x.id === id ? { ...x, state: "failed" } : x)));
+    } catch (e) {
+      const refused = e instanceof SendError && e.status >= 400 && e.status < 500;
+      outbox.update((o) => o.map((x) => (x.id === id ? { ...x, state: "failed", ...(refused ? { byHand: true } : {}) } : x)));
       // its bubble says so too, but the reader up in the history cannot see it
       if (!untracked(atEnd) && untracked(outbox).some((x) => x.id === id) && (channel ?? null) === untracked(scope)) statusId.set(id);
     }
   }
-  // Connected again: what did not get through goes out once more. The hub knows each message by its id, so none counts twice.
+  // Connected again: an answer that did not get through goes out once more by itself, and only once. The hub knows each
+  // message by its id, so none counts twice. Files would be stored anew with every try: those wait for a press.
   effect(() => {
     if (!hub.links()) return;
-    untracked(() => { for (const o of unsent()) void deliver(o.id); });
+    untracked(() => {
+      const again = unsent().filter((o) => cardOf(o) && !o.files.length && !o.byHand).map((o) => o.id);
+      if (!again.length) return;
+      outbox.update((l) => l.map((o) => (again.includes(o.id) ? { ...o, byHand: true } : o)));
+      for (const id of again) void deliver(id);
+    });
   });
   // Commands: a draft of "/<query>" lists the built-in and saved commands; Return runs the first one.
   const slash = () => slashQuery(draft());
@@ -9110,6 +9128,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     else if (c.text) void send(c.text, null);
   }
 
+  /** The card on screen as the message was begun: a bare "B" is for that one, also when another came up before it was sent. */
+  let begunOn: string | null = null;
+  effect(() => { begunOn = draft() ? begunOn ?? untracked(target) : null; });
+  /** An answer that did not get through is replaced by the next one to the same card, not sent as well. */
+  const replaceUnsent = (ref: string | null) => { if (ref) outbox.update((l) => l.filter((o) => o.state !== "failed" || cardOf(o) !== ref)); };
+
   function submit() {
     if (speech() !== "off") stopDictation(true);
     if (slash() != null && commands().length && !attachments().length) return runCommand(pickedCommand()!);
@@ -9118,7 +9142,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (!v && !files.length) return;
     const who = !replyTo() && askSummary(ask()) ? ask() : undefined;
     // A bare choice ("1", "B", "1,3", "全部") answers the decision the keyboard is on, never becomes a new task.
-    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? target() : null);
+    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? begunOn ?? target() : null);
     draft.set("");
     replyTo.set(null);
     attachments.set([]);
@@ -9127,6 +9151,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     askOpen.set(false);
     inputHeight.set(28);
     const id = `local:${crypto.randomUUID()}`;
+    replaceUnsent(cardOf({ text: v, ref: r }));
     composerSent.add(id);
     send(v, r, id, files, false, who);
   }
@@ -9254,13 +9279,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const answer = (ref: string, c: string) => {
     if (untracked(answeredAll).has(ref)) return; // a second press before the card has locked
     clearNotification(ref);
-    outbox.update((l) => l.filter((o) => o.state !== "failed" || cardOf(o) !== ref)); // the one that did not get through is replaced, not sent too
-    return send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c });
+    replaceUnsent(ref);
+    return send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c, open: waiting(untracked(hub.status)).some((d) => d.id === ref) });
   };
-  /** A card that has only just come up on Today takes no answer yet: the press was meant for the one before it. */
-  let cardSince = 0;
-  const cardShown = computed(() => { const w = queue().find((x) => x.ref === target()); return w ? `${w.ref}:${w.event?.id ?? ""}` : ""; });
-  effect(() => { if (cardShown()) cardSince = Date.now(); });
+  /** A card that has only just taken another's place on Today takes no answer yet: the press was meant for the one before it. */
+  let cardSince = 0, cardBefore: string | null = null;
+  effect(() => {
+    const ref = target();
+    if (ref && cardBefore && ref !== cardBefore && ref !== untracked(chosen)) cardSince = Date.now(); // one the owner turned to is meant
+    cardBefore = ref;
+  });
   const answerToday = (ref: string, c: string) => { if (Date.now() - cardSince >= CARD_SETTLE_MS) return answer(ref, c); };
   /** The answer that can still be taken back on Today, the newest first. */
   const lastAnswer = computed(() => outbox().findLast((o) => !!o.card && o.state === "held"));
@@ -10865,7 +10893,7 @@ function Connected(props: { config: Config; openRef: string | null; onExpired: (
   effect(() => {
     if (hub.conn() === "unauthorized") props.onExpired();
   });
-  effect(() => online.set(hub.conn() === "live"));
+  effect(() => connections.set(hub.links()));
   return (
     <Chat
       hub={hub}
@@ -10951,7 +10979,8 @@ function App() {
   async function forget(message: Say | null) {
     await Storage.removeItem(KEYS.token);
     // whoever signs in next on this server may be another owner
-    for (const at of [untracked(config)?.url, await Storage.getItem(REAL.url)]) if (at) { await Storage.removeItem(accountKeyOf(at)); await Storage.removeItem(todayKeyOf(at)); }
+    const servers = [untracked(config)?.url, await Storage.getItem(REAL.url)].filter((at): at is string => !!at);
+    await Promise.all(servers.map(forgetServer));
     await Storage.removeItem(REAL.url);
     await Storage.removeItem(REAL.token);
     await Storage.removeItem(REAL.email);
@@ -10959,6 +10988,8 @@ function App() {
     email.set((await Storage.getItem(KEYS.email)) ?? untracked(email));
     notice.set(message);
     config.set(null);
+    // once more with the connection closed: it may have kept its page again in between
+    await Promise.all(servers.map(forgetServer));
   }
   return (
     // Windows, signed in: the chat's own tint lies over the window's Acrylic, which an opaque fill here would hide.

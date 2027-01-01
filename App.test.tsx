@@ -1011,7 +1011,7 @@ describe("channel", () => {
     await app.waitUntil(() => posts.length === 1);
     expect(posts[0]).toMatchObject({ text: "D-0001 B" });
     expect(app.shows("id:ask-card-D-0001")).toBe(false);
-    expect(app.shows("id:replied-D-0001")).toBe(true);
+    await app.waitFor("id:replied-D-0001"); // once the hub has it
   });
 
   test("a next-steps menu takes several items at once", async () => {
