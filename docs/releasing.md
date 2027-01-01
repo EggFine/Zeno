@@ -31,6 +31,11 @@ To make the keys of a fork of your own: `nsh keygen root`, `nsh keygen release`,
 `gh workflow run release.yml --ref <branch>` builds every package and publishes nothing; only a tag does. Without the Android
 secrets such a run signs the Android app with a debug key.
 
+## After the first release
+
+Two places say that the first release is not out yet, and have to change once it is: the note under "Install" in both READMEs,
+and `released` in `website/src/layouts/Home.astro`.
+
 ## App stores
 
 Zeno is in no store. `nsh.json` has no App Store or Microsoft Store app ID, and its `windows` identity is a placeholder:
