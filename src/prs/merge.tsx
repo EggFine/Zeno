@@ -217,12 +217,13 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
 // brighter than `muted`, which falls under 4.5:1 on the sheet's glass; so is a hint than `faint`.
 export const fieldLabel = (): TextStyle => usesFormSheet
   ? { fontSize: 13, lineHeight: 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: 16 }
-  : { fontSize: 13, fontWeight: "600", color: colors.text };
+  : { fontSize: 13, fontWeight: "500", color: colors.muted };
 export const fieldHint = usesFormSheet ? "placeholder:text-muted-foreground" : "placeholder:text-faint";
 export const fieldBox = (): ViewStyle => ({
   borderRadius: usesFormSheet ? 20 : 10,
   borderCurve: "continuous",
-  backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)",
+  // a sheet's fields are its system's quiet fills; the app's own dialog has the fields of every other form
+  ...(usesFormSheet ? { backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)" } : { backgroundColor: colors.field, borderWidth: 1, borderColor: colors.fieldBorder }),
   paddingHorizontal: usesFormSheet ? 16 : 12,
   paddingVertical: usesFormSheet ? 13 : 10,
 });
