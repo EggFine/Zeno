@@ -21,7 +21,7 @@ test("the assistant runs on the CLI chosen for it, else on the first that is ins
   expect(assistantCli({ assistant: { cli: "sh" } } as any, on("claude"))).toBe("claude");
   expect(assistantCli({ router: { cli: "codex" } } as any, on("claude", "codex"))).toBe("codex");
   // a wrapper of Claude Code answers with the model named for it, as before
-  expect(pick({ router: { cli: "claude-work", model: "our-model", fallback: [] } })).toEqual(["claude our-model"]);
+  expect(pick({ router: { cli: "claude-work", model: "our-model", fallback: ["our-small"] } })).toEqual(["claude our-model", "claude our-small"]);
   expect(assistantView({ assistant: { cli: "codex", model: "gpt-6-luna", effort: "minimal" } } as any)).toEqual({ cli: "codex", model: "gpt-6-luna", effort: "minimal" });
 });
 
@@ -76,7 +76,7 @@ function onMachine(clis: Record<string, string>, code: string): any {
 posix("with Claude Code under another name, nobody else answers uninvited", () => {
   const cli = `import { assistantCli } from "./src/assistant"; console.log(JSON.stringify(assistantCli({ router: { cli: "claude-work" } })));`;
   expect(onMachine({ "claude-work": "", codex: "", agy: "" }, cli)).toBe("claude");
-  expect(onMachine({ codex: "", agy: "" }, cli)).toBe("codex");
+  expect(onMachine({ claude: "", agy: "" }, cli)).toBe("claude"); // the wrapper is gone
 });
 
 posix("Codex starts without the MCP servers of the owner's own work", () => {

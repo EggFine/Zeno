@@ -155,6 +155,7 @@ test("agy failures: a refused region and a missing sign-in are auth, a quota is 
   const classify = (out: string) => classifyFor(agy, out);
   // another maker's CLI may still work from here: the task moves on to it
   expect(classify(agyMessages(RESULT_REGION))).toBe("auth");
+  expect(classify('```json\n{"status":"failed","summary":"npm publish: authentication required"}\n```')).toBeNull(); // its task's words
   // what another tool says in a task's output is no sign-in of Claude's
   for (const out of ["npm publish failed: authentication required", "You are not signed in to Vercel", "authentication failed or timed out"]) expect(classifyFor(claude, out)).toBeNull();
   expect(classify("Error: No valid authentication found (none). Starting login...")).toBe("auth");

@@ -433,15 +433,21 @@ export function gatewayRefused(output: string): boolean {
   return /API Error: 403 Forbidden[ \t]*(?=["\\\r\n]|$)/.test(tail) && !NETWORK.test(tail);
 }
 
+/** What Antigravity says itself, apart from the report of its task: its error lines, and what follows the exit code. */
+function agySays(output: string): string {
+  const tail = output.slice(-4000), exit = tail.search(/^\[exit \d+\]/m);
+  return [...(exit < 0 ? tail : tail.slice(0, exit)).split("\n").filter((l) => /^error: /i.test(l)), exit < 0 ? "" : tail.slice(exit)].join("\n");
+}
+
 /** Google turning down the account or the region. Signing in again does not change it, and it says nothing of the CLIs of
  *  other makers: park this one and fail over, unlike a network that Anthropic or OpenAI refuses (`NETWORK`). */
-const agyRefused = (a: Account, output: string) => a.cli === "agy" && (networkBlocked(output) || /not eligible for Antigravity/i.test(output.slice(-4000)));
+const agyRefused = (a: Account, output: string) => a.cli === "agy" && (networkBlocked(agySays(output)) || /not eligible for Antigravity/i.test(agySays(output)));
 
 /** `classify` for a run on a known account. A gateway that refuses this machine says nothing about the other accounts,
  *  which do not go through it: park this one and fail over. Unrecognised, the run woke the medic and used up the task's
  *  attempts while working subscriptions sat idle (T-J1006). On a direct login the same 403 stays unclassified. */
 export function classifyFor(a: Account, output: string): Failure {
-  if (agyRefused(a, output) || (a.cli === "agy" && AGY_AUTH.test(output.slice(-4000)))) return "auth";
+  if (agyRefused(a, output) || (a.cli === "agy" && AGY_AUTH.test(agySays(output)))) return "auth";
   return classify(output) ?? (gatewayRefused(output) && usesGateway(a) ? "auth" : null);
 }
 
@@ -592,7 +598,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
     st.needs_login = true;
   }
   save(s);
-  if (kind === "auth" && !gateway && !sharedToken && loginRetryDue(st)) await startLogin(a, cfg);
+  if (kind === "auth" && !turnedDown && !gateway && !sharedToken && loginRetryDue(st)) await startLogin(a, cfg);
   await alertIfAllExhausted(cfg);
 }
 

@@ -13,6 +13,8 @@ import { type AssistantWith, cliOf, runWithPatch, validModel } from "../cloud/sr
 
 /** Claude Code's command: `[router] cli` may name a wrapper of it. */
 const claudeCommand = (cfg: Cfg) => (cfg.router?.cli && !AGENT_CLIS.includes(cfg.router.cli) ? String(cfg.router.cli) : "claude");
+/** The CLI that runs a model named without one: a wrapper of Claude Code runs every name given to it. */
+const runs = (cfg: Cfg, model?: string) => (model && claudeCommand(cfg) !== "claude" ? "claude" : cliOf(model));
 const installedFor = (cfg: Cfg) => (cli: string) => !!Bun.which(cli === "claude" ? claudeCommand(cfg) : cli);
 type Choice = { cli: string; model: string; effort: string };
 
@@ -20,8 +22,9 @@ type Choice = { cli: string; model: string; effort: string };
 export function assistantCli(cfg: Cfg, has = installedFor(cfg)): string {
   const own = cfg.assistant ?? {}, router = cfg.router ?? {};
   if (AGENT_CLIS.includes(own.cli)) return own.cli;
-  if (validModel(own.model)) return cliOf(own.model)!;
-  return [claudeCommand(cfg) !== "claude" ? "claude" : router.cli, validModel(router.model) ? cliOf(router.model) : undefined, ...AGENT_CLIS].find((c) => AGENT_CLIS.includes(c) && has(c)) ?? "claude";
+  if (validModel(own.model)) return runs(cfg, own.model)!;
+  if (claudeCommand(cfg) !== "claude") return "claude"; // also when it is missing: nobody else was asked for
+  return [router.cli, validModel(router.model) ? cliOf(router.model) : undefined, ...AGENT_CLIS].find((c) => AGENT_CLIS.includes(c) && has(c)) ?? "claude";
 }
 
 /** What the app shows as chosen. */
@@ -35,10 +38,10 @@ export function assistantView(cfg: Cfg): AssistantWith {
  *  small Claude model and Codex, where somebody signed in to them. */
 export function assistantChoices(cfg: Cfg, has = installedFor(cfg), ready = (cli: string) => has(cli) && accounts(cfg, cli).some((a) => !signedOut(a))): Choice[] {
   const cli = assistantCli(cfg, has), own = runWithPatch(cli, cfg.assistant), router = cfg.router ?? {};
-  const first: Choice = { cli, model: own.model || (router.model && (cliOf(router.model) === cli || (cli === "claude" && claudeCommand(cfg) !== "claude")) ? String(router.model) : cli === "claude" ? DEFAULT_ASSISTANT_MODEL : ""),
+  const first: Choice = { cli, model: own.model || (runs(cfg, router.model) === cli ? String(router.model) : cli === "claude" ? DEFAULT_ASSISTANT_MODEL : ""),
     // Codex's own setting is made for long work: a chat answer does not wait for it
     effort: own.effort || (cli === "codex" ? "low" : "") };
-  const named = Array.isArray(router.fallback) ? router.fallback.filter(validModel).map((model: string) => ({ cli: cliOf(model)!, model, effort: "" })).filter((c: Choice) => has(c.cli)) : undefined;
+  const named = Array.isArray(router.fallback) ? router.fallback.filter(validModel).map((model: string) => ({ cli: runs(cfg, model)!, model, effort: "" })).filter((c: Choice) => has(c.cli)) : undefined;
   const spare = named ?? [{ cli: "claude", model: "claude-haiku-5-5", effort: "" }, { cli: "codex", model: "", effort: "low" }].filter((c) => (c.cli === cli ? c.cli === "claude" : ready(c.cli)));
   return [first, ...spare].filter((c, i, all) => all.findIndex((x) => x.cli === c.cli && x.model === c.model) === i);
 }
