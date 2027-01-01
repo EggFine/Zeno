@@ -112,8 +112,10 @@ export function taskConversation(task: TaskInfo, events: HubEvent[]): HubEvent[]
   // The notice that reported a run repeats its summary, with the task title on the line before it and
   // "Waiting on"/"等待: …" after it when the run parked; compare inside the event text too, or the result shows twice.
   const shown = (text: string) => { const s = text.trim(); return !!s && (same(s) || all.some((e) => e.text.includes(s))); };
-  if (task.request && !same(task.request)) {
-    const { text, attachments } = requestAttachments(task.request);
+  // what the owner typed on a pull request reaches the agent with the PR's address above it
+  const request = task.request?.replace(/^Owner instruction for https:\/\/\S+ \([^)\n]*\):\n\n/, "");
+  if (request && !same(request) && !same(task.request!)) {
+    const { text, attachments } = requestAttachments(request);
     all.push({
       id: `request:${task.id}`, ts: task.created ?? task.started ?? events[0]?.ts ?? "1970-01-01T00:00:00Z",
       from: "owner", kind: "owner", ref: task.id, text, ...(attachments.length ? { attachments } : {}),

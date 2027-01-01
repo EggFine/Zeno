@@ -130,11 +130,12 @@ export function taskPrs(meta: Record<string, string | undefined>, ...results: st
 const summaryPrs = (text: string) => { const all = prLinks(text); return all.length > 3 ? [] : all; };
 /** `prs` of a task after a run: what it had, and what this run worked on. A result that does not say leaves its summary's links. */
 export function addTaskPrs(had: string | undefined, said: unknown, summary = ""): string | undefined {
-  const now = Array.isArray(said)
-    ? said.flatMap((x) => (typeof x !== "string" ? [] : PR_ID.test(x.trim()) ? [x.trim().toLowerCase()] : prLinks(x)))
-    : summaryPrs(summary);
+  const named = Array.isArray(said) ? said.flatMap((x) => (typeof x !== "string" ? [] : PR_ID.test(x.trim()) ? [x.trim().toLowerCase()] : prLinks(x))) : [];
+  const none = Array.isArray(said) && !said.length;
+  // a list nobody can read ("#9") says as little as no list
+  const now = named.length || none ? named : summaryPrs(summary);
   const all = [...new Set([...(had ?? "").split(",").map((x) => x.trim()).filter((x) => PR_ID.test(x)), ...now])];
-  return all.slice(-40).join(",") || (Array.isArray(said) ? "none" : had || undefined);
+  return all.slice(-40).join(",") || (none ? "none" : had || undefined);
 }
 
 /** A task as the app shows it. Cancelled tasks live in rejected/, next to routine copies nobody approved. */

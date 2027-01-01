@@ -35,3 +35,11 @@ test("a message sent now sorts after everything shown, though the device's clock
   expect(sentAt([{ ts: "2026-12-23T00:59:00.000Z" }], now)).toBe("2026-12-23T01:00:00.000Z");
   expect(sentAt([{ ts: "2026-12-23T01:01:30.000Z" }, { ts: "bad" }], now)).toBe("2026-12-23T01:01:30.001Z");
 });
+
+test("what the owner typed on a pull request shows once, without the address the agent gets above it", () => {
+  const task = { id: "T-1006", title: "PR #7", agent: "lead", created: "2026-11-08T01:00:00Z",
+    request: "Owner instruction for https://github.com/acme/web/pull/7 (acme/web#7, head `aaaa`):\n\nPlease rebase it" } as TaskInfo;
+  expect(taskConversation(task, []).map((e) => e.text)).toEqual(["Please rebase it"]);
+  const said: HubEvent = { id: "said", ts: "2026-11-08T01:00:00Z", from: "owner", kind: "owner", ref: "T-1006", text: "Please rebase it" };
+  expect(taskConversation(task, [said]).map((e) => e.id)).toEqual(["said"]);
+});

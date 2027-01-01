@@ -647,9 +647,9 @@ export function resolveReviewStatus(opts: {
 
 type LocalPrLinks = {
   tasks: Map<string, PrLinkedTask[]>;
-  reports: Map<string, PrPrivateReport[]>;
+  reports: Map<string, TaskReport[]>;
   decisions: Map<string, string>;
-  task?: (id: string) => PrLinkedTask | undefined;
+  task?: (id: string, before?: string) => PrLinkedTask | undefined;
 };
 
 let cachedLinks: { at: number; value: LocalPrLinks } | null = null;
@@ -659,7 +659,8 @@ const PR_REF_RE = /\b([\w.-]+\/[\w.-]+)#(\d+)\b/g;
 const extractKeys = (text: string): string[] =>
   [...new Set([...prLinks(text), ...[...text.matchAll(PR_REF_RE)].map((m) => `${m[1].toLowerCase()}#${m[2]}`)])];
 
-type IndexedTask = { stamp: string; item: PrLinkedTask; keys: string[]; reports: PrPrivateReport[] };
+type IndexedTask = { stamp: string; created?: string; item: PrLinkedTask; keys: string[]; reports: TaskReport[] };
+type TaskReport = PrPrivateReport & { taskId?: string };
 /** Task files as last read, by path: there are thousands of finished ones and they hardly change, so each is read once. */
 const taskIndex = new Map<string, IndexedTask>();
 /** Finished tasks older than this are not searched for PRs; one that a PR itself names (its branch, its ledger) still is found. */
@@ -682,7 +683,8 @@ function indexTask(path: string, state: string, st = statSync(path)): IndexedTas
     if (!named.length && REPO_RE.test(repo)) named = [...title.matchAll(/(?:^|[\s(])#(\d+)\b/g)].map((m) => `${repo}#${m[1]}`);
     keys = [...new Set([...keys, ...named])];
   }
-  if (!keys.length && !meta.prs) keys = extractKeys(body.slice(0, 1800));
+  // the request alone: a result whose links did not count (a digest) is not read again
+  if (!keys.length && !meta.prs) keys = extractKeys(body.split(/^## Run /m, 1)[0].slice(0, 1800));
   const summary = lastRun?.summary?.trim().slice(0, 400);
   const action = taskPrAction(meta);
   const item: PrLinkedTask = {
@@ -695,22 +697,26 @@ function indexTask(path: string, state: string, st = statSync(path)): IndexedTas
     ...(summary ? { summary } : {}),
   };
   // Private internal reports referenced in the task body or run summary
-  const reports: PrPrivateReport[] = [];
+  const reports: TaskReport[] = [];
   const subtitle = `${id}, ${meta.agent ?? "agent"}`;
   if (keys.length) {
-    for (const m of body.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) reports.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle });
-    for (const m of body.matchAll(/(\/media\/[\p{L}\p{M}\p{N}_.-]+\.m(?:arkdown|d))\b/giu)) reports.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle });
+    for (const m of body.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) reports.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle, taskId: id });
+    for (const m of body.matchAll(/(\/media\/[\p{L}\p{M}\p{N}_.-]+\.m(?:arkdown|d))\b/giu)) reports.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle, taskId: id });
   }
-  const entry = { stamp, item, keys, reports };
+  const entry = { stamp, created: meta.created, item, keys, reports };
   taskIndex.set(path, entry);
   return entry;
 }
 
-/** A task by its id, wherever it is. */
-function linkedTaskById(id: string): PrLinkedTask | undefined {
+/** A task by its id, wherever it is; with `before`, only one that was there by then. */
+function linkedTaskById(id: string, before?: string): PrLinkedTask | undefined {
   for (const state of ["active", "inbox", "waiting", "blocked", "done", "failed"]) {
     const p = P("tasks", state, `${id}.md`);
-    try { if (existsSync(p)) return indexTask(p, state).item; } catch { /* moved meanwhile */ }
+    try {
+      if (!existsSync(p)) continue;
+      const t = indexTask(p, state);
+      return before && Date.parse(t.created ?? "") > Date.parse(before) ? undefined : t.item;
+    } catch { /* moved meanwhile */ }
   }
 }
 
@@ -727,7 +733,7 @@ async function scanLocalPrLinks(): Promise<LocalPrLinks> {
     return cachedLinks.value;
   }
   const tasks = new Map<string, PrLinkedTask[]>();
-  const reports = new Map<string, PrPrivateReport[]>();
+  const reports = new Map<string, TaskReport[]>();
   const decisions = new Map<string, string>();
   const there = new Set<string>();
   let read = 0;
@@ -772,7 +778,7 @@ export function normalizePrNode(
   opts: {
     ownerGithub: string;
     involvesMe: boolean;
-    links: { tasks: Map<string, PrLinkedTask[] | PrLinkedTask>; reports?: Map<string, PrPrivateReport[]>; decisions: Map<string, string>; task?: LocalPrLinks["task"] };
+    links: { tasks: Map<string, PrLinkedTask[] | PrLinkedTask>; reports?: Map<string, TaskReport[]>; decisions: Map<string, string>; task?: LocalPrLinks["task"] };
     readLedger?: (repo: string, number: number) => string | null;
     nowMs?: number;
   },
@@ -835,10 +841,11 @@ export function normalizePrNode(
       ? [rawTaskEntry]
       : [];
   // The task whose branch this is, from the moment the PR opens: agents push as the owner, to `agent/<task>-…`. Anyone
-  // else can name a branch the same, so only on the owner's PRs. And the tasks that reviewed it, from the ledger.
+  // else can name a branch the same, so only on the owner's PRs; and another team of the owner's counts its tasks from 1
+  // too, so only a task older than the PR. And the tasks that reviewed it, from the ledger.
   const own = !!opts.ownerGithub && author.toLowerCase() === opts.ownerGithub.toLowerCase();
   const branchTask = own ? String(node.headRefName ?? "").match(/(?:^|[^A-Za-z0-9])(T-[A-Z]?\d{4,})(?![A-Za-z0-9])/)?.[1] : undefined;
-  const ownTask = branchTask ? named.find((t) => t.id === branchTask) ?? opts.links.task?.(branchTask) : undefined;
+  const ownTask = branchTask ? named.find((t) => t.id === branchTask) ?? opts.links.task?.(branchTask, String(node.createdAt ?? "")) : undefined;
   const reviewers = [...new Set(parsedLedger.rounds.map((r) => r.taskId).filter((t): t is string => !!t))]
     .filter((t) => t !== branchTask && !named.some((x) => x.id === t)).map((t) => opts.links.task?.(t)).filter((t): t is PrLinkedTask => !!t);
   const related = [...named.filter((t) => t !== ownTask), ...reviewers].sort(byTaskOrder);
@@ -858,7 +865,9 @@ export function normalizePrNode(
   for (const rp of parsedLedger.reportPaths) {
     pushReport({ path: rp, name: basename(rp), kind: rp.startsWith("/media/") ? "media" : "file", subtitle: rp });
   }
-  for (const tr of opts.links.reports?.get(id) ?? []) pushReport(tr);
+  // of the tasks shown: a PR many tasks worked on would carry all their reports in every snapshot
+  const shown = new Set(linkedTasks.map((t) => t.id));
+  for (const tr of opts.links.reports?.get(id) ?? []) if (!tr.taskId || shown.has(tr.taskId)) pushReport({ path: tr.path, name: tr.name, kind: tr.kind, subtitle: tr.subtitle });
 
   // Build concise execution story ("经过") combining internal review rounds & task runs
   const story: PrStoryItem[] = [];

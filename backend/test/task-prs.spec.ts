@@ -19,6 +19,9 @@ test("the PRs of a task: what its runs reported, else its title's and results' l
   expect(taskPrs({ title: url, prs: "none" }, url)).toEqual([]);
   expect(addTaskPrs("none", [url], "")).toBe("eggfine/hypergo#9585");
   expect(addTaskPrs("a/b#3", [], url)).toBe("a/b#3");
+  // a list that names nothing is no list
+  expect(addTaskPrs(undefined, ["#9"], url)).toBe("eggfine/hypergo#9585");
+  expect(addTaskPrs(undefined, [{ url }], "done")).toBeUndefined();
   // nobody said, and the text links many: a digest
   const many = [1, 2, 3, 4].map((n) => `https://github.com/a/b/pull/${n}`).join(" ");
   expect(addTaskPrs(undefined, undefined, many)).toBeUndefined();
@@ -58,4 +61,23 @@ test("a PR finds the task whose branch it is, only on the owner's PRs, and the t
   expect(on(11)).toEqual(["T-8002", "T-8003"]);
   expect(on(12)).toEqual([]);
   expect(on(13)).toEqual([]);
+});
+
+test("a digest is on none of the PRs it lists, and a branch of another team's task finds no task of this one", async () => {
+  const url = (n: number) => `https://github.com/eggfine/hypergo/pull/${n}`;
+  const run = (text: string) => `\n\n## Run 2026-12-28T10:00:00Z · studio · claude\n**done** — ${text}\n`;
+  writeDoc(P("tasks", "done", "T-8005.md"), { id: "T-8005", title: "Daily report" }, `Sum up the day.${run([14, 15, 16, 17, 18].map(url).join(" "))}`);
+  writeDoc(P("tasks", "done", "T-8006.md"), { id: "T-8006", title: "look into it" }, `Look at ${url(14)}${run("nothing to do")}`);
+  writeDoc(P("tasks", "active", "T-8007.md"), { id: "T-8007", title: "something else", created: "2026-12-28T00:00:00Z" }, "x");
+  const on = await load(node(14, "alice", "fix"), node(15, "eggfine", "agent/T-8007-fix"));
+  expect(on(14)).toEqual(["T-8006"]); // its request names it
+  expect(on(15)).toEqual([]); // opened the day before this T-8007 was made
+});
+
+test("a PR carries the reports of the tasks it shows, not of every task that ever named it", async () => {
+  for (let i = 10; i < 40; i++) writeDoc(P("tasks", "done", `T-81${i}.md`), { id: `T-81${i}`, title: "round", prs: "eggfine/hypergo#19", finished: `2026-12-27T00:${i}:00Z` }, `see reports/T-81${i}/notes.md`);
+  await load(node(19, "alice", "fix"));
+  const reports = (await refreshPrSnapshot({ owner: { github: "eggfine" }, github: { repos: ["eggfine/hypergo"] } }, { force: true })).items.find((x) => x.number === 19)!.privateReports ?? [];
+  expect(reports.map((r) => r.path)).toEqual(Array.from({ length: 10 }, (_, i) => `reports/T-81${30 + i}/notes.md`));
+  expect(Object.keys(reports[0])).not.toContain("taskId");
 });
