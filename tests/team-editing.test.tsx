@@ -26,8 +26,8 @@ function server(log: Log, o: { conflict?: string; older?: boolean; events?: unkn
     [`PUT ${URL}/api/settings`]: async (r: any) => { const p = body(r); log.puts.push(p); await log.hold; current = deep(current, p); return { body: view() }; },
     [`GET ${URL}/api/files/read?*`]: (r: any) => { const p = decodeURIComponent(r.url.split("path=")[1]); return files[p] === undefined ? { status: 404, body: { error: "not found" } } : { body: { path: p, content: files[p] } }; },
     [`GET ${URL}/api/files/list?*`]: (r: any) => { const pre = decodeURIComponent(r.url.split("prefix=")[1]); return { body: { files: Object.keys(files).filter((f) => f.startsWith(pre)).map((path) => ({ path, updated: "2026-12-01T00:00:00Z" })) } }; },
-    [`POST ${URL}/api/files/write`]: (r: any) => {
-      const w = body(r); log.writes.push(w);
+    [`POST ${URL}/api/files/write`]: async (r: any) => {
+      const w = body(r); log.writes.push(w); await log.hold;
       if (conflict !== undefined) { files[w.path] = conflict; conflict = undefined; return { status: 409, body: { error: "changed meanwhile", content: files[w.path] } }; }
       const id = w.path.match(/^agents\/([\w-]+)\/profile/)?.[1];
       if (w.content === null) { delete files[w.path]; agents = agents.filter((a) => a.id !== id); return { body: { ok: true } }; }
@@ -44,6 +44,7 @@ function server(log: Log, o: { conflict?: string; older?: boolean; events?: unkn
 const WIDE = { width: 1200, height: 900, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
 const settings = async (log: Log, tab: string, o = {}) => {
   const app = await open("../App.tsx", { storage: STORAGE, network: server(log, o), ...WIDE });
+  await app.waitFor("id:user-menu");
   await app.press("id:user-menu"); await app.press("id:settings"); await app.press(`id:settings-tab-${tab}`);
   return app;
 };
@@ -182,8 +183,46 @@ test("a primary from before this offers no edits it would drop", async () => {
   app.dispose();
 });
 
+/** Opens a memory file for editing, and presses Save on `text` without an answer until `release`. */
+async function savingRule(text: string) {
+  const log = newLog(), app = await settings(log, "rules");
+  await app.press("id:settings-rules"); await app.press("id:rule-memory/principles.md"); await app.press("id:rule-edit");
+  let release!: () => void;
+  log.hold = new Promise((done) => (release = done));
+  await app.clear("id:rule-text"); await app.type("id:rule-text", text);
+  await app.press("id:rule-save");
+  await app.waitUntil(() => log.writes.length === 1);
+  return { log, app, release };
+}
+
+test("what is typed in a memory file while it is being saved is kept, and saved next", async () => {
+  const { log, app, release } = await savingRule("- Mine.");
+  await app.type("id:rule-text", "\n- More.");
+  release();
+  await app.waitUntil(() => app.enabled("id:rule-save"));
+  expect(app.value("id:rule-text")).toBe("- Mine.\n- More.");
+  await app.press("id:rule-save");
+  await app.waitUntil(() => !app.shows("id:rule-text"));
+  expect(log.writes.map((w) => [w.content, w.was])).toEqual([["- Mine.", "# Principles\n\n- Be plain.\n"], ["- Mine.\n- More.", "- Mine."]]);
+  await app.waitFor("text:More.");
+  app.dispose();
+});
+
+test("Cancel while a memory file is being saved leaves the page on what was saved", async () => {
+  const { app, release } = await savingRule("- Mine.");
+  await app.press("id:rule-cancel");
+  expect(app.enabled("id:rule-edit")).toBe(false); // what it would start from is about to change
+  release();
+  await app.waitFor("text:Mine.");
+  expect(app.shows("id:rule-text")).toBe(false);
+  await app.press("id:rule-edit");
+  expect(app.value("id:rule-text")).toBe("- Mine.");
+  app.dispose();
+});
+
 for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`${layout}: memory is edited in place; a change the team made meanwhile is shown, not lost`, async () => {
   const log = newLog(), app = await open("../App.tsx", { storage: STORAGE, network: server(log, { conflict: "# Principles\n\n- The team wrote this.\n" }), ...size });
+  await app.waitFor(layout === "wide" ? "id:user-menu" : "id:page-team-open");
   if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); await app.press("id:settings-rules"); }
   else { await app.press("id:page-team-open"); await app.press("text:Rules & memory"); }
   await app.press("id:rule-memory/principles.md");

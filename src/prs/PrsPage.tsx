@@ -749,6 +749,13 @@ export function PrsPage(props: {
     };
     localChat.update((arr) => [...arr, optimistic]);
     chatToEnd();
+    /** It could not be sent: its words come back to the box, above what was typed since. */
+    const giveBack = () => {
+      const now = drafts.get(pr.id) ?? "";
+      setDraft(pr.id, now.trim() ? `${text}\n${now}` : text);
+      if (act && untracked(current)?.id === pr.id) acting.set(true);
+      localChat.update((arr) => arr.filter((x) => x.id !== tempId));
+    };
 
     try {
       if (targetTaskId && b.onSendToTask) {
@@ -762,8 +769,7 @@ export function PrsPage(props: {
           note: text,
         });
         if (!r.ok) {
-          setDraft(pr.id, text);
-          localChat.update((arr) => arr.filter((x) => x.id !== tempId));
+          giveBack();
           feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
         }
@@ -774,9 +780,7 @@ export function PrsPage(props: {
         }
       }
     } catch (e) {
-      setDraft(pr.id, text);
-      if (untracked(current)?.id === pr.id) acting.set(act);
-      localChat.update((arr) => arr.filter((x) => x.id !== tempId));
+      giveBack();
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
       composerSending.set(false);

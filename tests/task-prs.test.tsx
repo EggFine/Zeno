@@ -15,7 +15,7 @@ const pr = {
 const WIDE = { width: 1280, height: 860, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
 type App = Awaited<ReturnType<typeof open>>;
 const go = async (app: App, ...at: string[]) => { for (const x of at) { await app.waitFor(x); await app.press(x); } };
-const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unknown> } = {}) => {
+const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unknown>; pr?: Record<string, unknown>; network?: Record<string, unknown> } = {}) => {
   const task = { ...done, ...o.task };
   return open("../App.tsx", {
     storage: { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" }, locale: "en-US", ...(o.size ?? WIDE),
@@ -24,12 +24,13 @@ const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unk
       [`GET ${URL}/api/feed?*`]: { body: { events: [] } },
       [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [task], hosts: [] } },
       [`GET ${URL}/api/settings`]: { status: 500 },
-      [`GET ${URL}/api/prs`]: { body: { items: [pr], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
+      [`GET ${URL}/api/prs`]: { body: { items: [{ ...pr, ...o.pr }], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
       [`GET ${URL}/api/tasks?*`]: { body: { tasks: [task], total: 1 } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { ...task, request: "Please fix the login page", runs: [{ ts: at(12), host: "studio", cli: "claude", status: "done", summary: "The login page works again." }], decisions: [], events: [
         { id: "x1", ts: at(40), from: "lead@studio", kind: "notice", ref: "T-0005", thread: true, text: "Found the cause.", attachments: ["/media/1731000000000-report.md", "/media/1731000000000-trace.log"] },
         { id: "x2", ts: at(30), from: "owner", kind: "owner", ref: "T-0005", thread: true, text: "", attachments: ["/media/1731000000000-login.pdf"] },
       ] } },
+      ...o.network,
     },
   } as any);
 };
@@ -78,3 +79,19 @@ test("a task without pull requests has no such part", async () => {
   await app.waitFor("id:task-title");
   expect(app.count("id:task-prs")).toBe(0);
 });
+
+for (const [name, to, linkedTasks] of [["in its task's conversation", "messages", pr.linkedTasks], ["before it has a task", "prs/action", []]] as const)
+  test(`a message about a pull request that could not be sent (${name}) comes back above what was typed since`, async () => {
+    let fail!: () => void, asked = 0;
+    const held = new Promise<void>((done) => (fail = done));
+    const app = await start({ pr: { linkedTasks }, network: { [`POST ${URL}/api/${to}`]: async () => { asked++; await held; return { status: 500, body: { error: "down" } }; } } });
+    await go(app, "id:page-prs-open", "text:Fix login");
+    await app.waitFor("id:pr-composer-input");
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await app.press("id:pr-composer-send");
+    await app.waitUntil(() => asked === 1);
+    await app.type("id:pr-composer-input", "And fast?");
+    fail();
+    await app.waitUntil(() => app.value("id:pr-composer-input") !== "And fast?");
+    expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
+  });

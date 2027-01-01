@@ -8107,13 +8107,16 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
     if ("error" in r) error.set(r.error); else if (r.text === null) error.set(L("This file no longer exists.", "这个文件已经不在了。")); else file.set(r.text);
   });
   async function save() {
-    if (draft() === undefined || busy()) return;
+    const sent = draft();
+    if (sent === undefined || busy()) return;
     busy.set(true);
-    const r = await writeFile(props.hub, props.path, draft()!, file());
+    const r = await writeFile(props.hub, props.path, sent, file());
     busy.set(false);
-    note.set(r.error);
     if (r.now !== undefined) file.set(r.now);
-    if (!r.error) { file.set(draft()!); draft.set(undefined); }
+    if (!r.error) file.set(sent);
+    // meanwhile the owner may have typed on, which stays to be saved next, or pressed Cancel
+    if (draft() !== undefined) note.set(r.error);
+    if (!r.error && draft() === sent) draft.set(undefined);
   }
   return (
     <Scroll testID="rule-doc" style={{ flex: 1, backgroundColor: colors.background }} contentStyle={pageContent} keyboardShouldPersistTaps="handled">
@@ -8122,7 +8125,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <Text style={{ flex: 1, minWidth: 0, fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
             <If when={file() !== null && editableDoc(props.path) && draft() === undefined}>
-              <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} onPress={() => { note.set(""); draft.set(file()!); }} />
+              <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} disabled={busy()} onPress={() => { note.set(""); draft.set(file()!); }} />
             </If>
           </View>
           <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint }}>{props.path}</Text>
