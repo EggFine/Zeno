@@ -23,6 +23,8 @@ function start(o: { events?: any[]; decisions?: any[]; status?: any; net?: any; 
 }
 const first = card("D-0001", 30, "Upgrade now?\n\nIt changes the lock file.\n\nRecommended: B", ["A: Later", "B: Upgrade"]);
 const second = card("D-0002", 20, "Which name?\n\nBoth are free. Recommended: A", ["A: Zeno", "B: Zenon"], {});
+/** A card takes no answer in its first moment on the page. */
+const settled = (app: { wait: (ms: number) => Promise<unknown> }) => app.wait(450);
 const open2 = [{ id: "D-0001", kind: "decision", question: "Upgrade now?", held: true }, { id: "D-0002", kind: "decision", question: "Which name?", task: "T-0007", held: true }];
 
 test("the newest thing comes first; the others are a press away, round and round, by button and by key", async () => {
@@ -47,7 +49,7 @@ test("number keys answer the card on the page, and only there", async () => {
   await app.keyboard.press("1"); await app.wait(200);
   expect(posts).toEqual([]);
   // j first brings the card back to the screen
-  await app.keyboard.press("j"); await app.waitFor("id:ask-card-D-0002");
+  await app.keyboard.press("j"); await app.waitFor("id:ask-card-D-0002"); await settled(app);
   await app.keyboard.press("2");
   await app.waitUntil(() => posts.length === 1);
   expect(posts[0]).toMatchObject({ text: "D-0002 B" });
@@ -69,7 +71,7 @@ test("a question older than what this device holds still shows, and can be answe
   await app.waitFor("id:ask-card-D-0001");
   expect(app.texts("id:focus-title")[0]).toBe("Upgrade now?");
   expect(app.count("id:opt-D-0001-A")).toBe(0);
-  await app.press("id:ignore-D-0001");
+  await settled(app); await app.press("id:ignore-D-0001");
   await app.waitUntil(() => posts.length === 1);
   await app.waitFor("id:all-clear");
 });
@@ -139,8 +141,8 @@ test("phone: four tabs, the numbers on them, and the way from a question in the 
   expect(app.accessibility("id:page-today-open")?.selected).toBe(false);
   await app.press("id:go-D-0001"); await app.waitFor("id:page-today");
   expect(app.accessibility("id:page-today-open")?.selected).toBe(true);
-  await app.press("id:opt-D-0001-B");
-  await app.waitUntil(() => posts.length === 1);
+  await settled(app); await app.press("id:opt-D-0001-B");
+  await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
   await app.waitUntil(() => app.count("id:page-today-count") === 0);
   await app.press("id:page-chat-open"); await app.waitFor("id:replied-D-0001");
   expect(app.texts("id:replied-D-0001")[0]).toMatch(/Upgrade/);
@@ -180,4 +182,66 @@ test("a task's Done and Cancel are in reach at every width, once: in the page be
   await app.setViewport(1280, 820); await app.waitFor("id:task-talk");
   await app.keyboard.press("mod+b"); await app.waitUntil(() => !app.shows("id:talk"));
   expect(both()).toEqual([1, 1]);
+});
+
+test("an answer can be taken back where it was given; the card that takes its place takes no answer at first", async () => {
+  const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, posts });
+  await app.waitFor("id:ask-card-D-0002"); await settled(app);
+  await app.press("id:opt-D-0002-A"); await app.waitFor("id:ask-card-D-0001");
+  await app.press("id:opt-D-0001-A"); // the second press of a double one
+  expect([app.count("id:ask-card-D-0001"), app.texts("id:today-undo")[0]]).toEqual([1, "Chose “Zeno”Undo"]);
+  await app.press("id:today-undo-press"); await app.waitFor("id:ask-card-D-0002");
+  expect([app.count("id:today-undo"), posts.length]).toEqual([0, 0]);
+  await settled(app); await app.press("id:opt-D-0002-B"); await app.waitFor("id:today-undo");
+  await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
+  expect(posts[0]).toMatchObject({ text: "D-0002 B" });
+  expect(app.count("id:today-undo")).toBe(0);
+});
+
+test("an answer that does not get through brings its card back to the front, to send again or answer otherwise", async () => {
+  let down = true;
+  const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, net: {
+    [`POST ${URL}/api/messages`]: (r: any) => { if (down) return { status: 503, body: {} }; const m = JSON.parse(r.body); posts.push(m); return { body: { id: `o${m.client_id}`, ts: ts(0), from: "owner", kind: "owner", text: m.text, client_id: m.client_id } }; },
+  } });
+  await app.press("id:focus-next"); await app.waitFor("id:ask-card-D-0001"); await settled(app);
+  await app.press("id:opt-D-0001-B"); await app.waitFor("id:ask-card-D-0002");
+  expect([app.count("id:replied-D-0001"), app.texts("id:going-D-0001")[0]]).toEqual([0, "Chose “Upgrade”, sending"]); // the conversation beside it
+  await app.waitFor("id:unsent-D-0001", { timeout: 8000 });
+  expect([app.texts("id:focus-nth")[0], app.texts("id:page-today-count")[0], app.count("id:going-D-0001")]).toEqual(["1 of 2", "2", 0]);
+  expect(app.shows("text:Not sent: Chose “Upgrade”")).toBe(true);
+  down = false;
+  await app.press("id:resend-D-0001"); await app.waitUntil(() => posts.length === 1);
+  expect(posts[0]).toMatchObject({ text: "D-0001 B" });
+  await app.waitFor("id:replied-D-0001");
+});
+
+test("another answer takes the place of one that did not get through", async () => {
+  let down = true;
+  const posts: any[] = [], app = await start({ events: [first], decisions: [open2[0]], net: {
+    [`POST ${URL}/api/messages`]: (r: any) => { if (down) return { status: 503, body: {} }; const m = JSON.parse(r.body); posts.push(m); return { body: { id: `o${m.client_id}`, ts: ts(0), from: "owner", kind: "owner", text: m.text, client_id: m.client_id } }; },
+  } });
+  await app.waitFor("id:ask-card-D-0001"); await settled(app);
+  await app.press("id:opt-D-0001-B"); await app.waitFor("id:unsent-D-0001", { timeout: 8000 });
+  down = false;
+  await settled(app); await app.press("id:opt-D-0001-A");
+  await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
+  await app.wait(300);
+  expect(posts.map((p) => p.text)).toEqual(["D-0001 A"]);
+  expect(app.count("text:/Couldn’t send/")).toBe(0);
+});
+
+test("it opens on what this device showed last, and on quiet places where that is nothing: never on the welcome of an empty team", async () => {
+  const slow = (body: unknown) => ({ body, delay: 1500 }), status = { tasks: {}, active: [active], decisions: [open2[1]], recent: [], hosts: [host] };
+  const net = { [`GET ${URL}/api/feed`]: slow({ events: [second] }), [`GET ${URL}/api/status`]: slow(status) };
+  const app = await start({ net });
+  await app.waitFor("id:today-reading");
+  expect(app.count("id:welcome")).toBe(0);
+  await app.waitFor("id:ask-card-D-0002");
+  expect([app.count("id:today-reading"), app.count("id:welcome")]).toEqual([0, 0]);
+  await app.waitUntil(() => !!app.storage()[`hub.today:${URL}`], { timeout: 8000 });
+  const saved = app.storage()[`hub.today:${URL}`]!;
+  app.dispose();
+  const again = await open("../App.tsx", { storage: { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1", [`hub.today:${URL}`]: saved }, ...WIDE, network: {} } as any);
+  await again.waitFor("id:opt-D-0002-A"); // the whole card, with nothing from the server
+  expect([again.shows("id:doing-T-0007"), again.count("id:welcome")]).toEqual([true, 0]);
 });

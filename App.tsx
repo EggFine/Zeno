@@ -130,6 +130,7 @@ import {
   IconButton,
   Indicator,
   TaskMark,
+  Skeleton,
   type IndicatorStatus,
   Input as TextField,
   SearchField,
@@ -386,6 +387,9 @@ const STALE_AFTER = 60_000;
 
 /** Where the signed-in email of a server is kept between starts. */
 const accountKeyOf = (url: string) => `hub.account:${url}`;
+/** Where this device keeps what Today showed last, for the next start: the dashboard and the cards that waited. */
+const todayKeyOf = (url: string) => `hub.today:${url}`;
+const TODAY_SAVE_MS = 5_000;
 
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
@@ -394,6 +398,14 @@ function createHub(cfg: Config) {
   const conn = signal<Conn>("connecting");
   const blockedIp = signal("");
   const loaded = signal(false);
+  /** The dashboard was asked for once and answered, or did not come: what is missing by then is not merely late. */
+  const asked = signal(false);
+  /** Connections made so far: each new one sends again what did not get through. `conn` stays "live" over a short drop. */
+  const links = signal(0);
+  /** The cards Today showed last time, until the feed has been read. */
+  const kept = signal<HubEvent[]>([]);
+  /** The feed has been read from the server. */
+  const fed = signal(false);
   /** The signed-in email. The server tells it: a pairing link signs a device in without one being typed. The last one is
    *  kept for the next start, and the one typed at an email sign-in stands in on a server too old to tell. */
   const account = signal(isDemo(cfg.url) ? DEMO_EMAIL : "");
@@ -516,6 +528,38 @@ function createHub(cfg: Config) {
     }).catch(() => {});
   }
 
+  // Today opens on what this device showed last, not on an empty page; what the server sends replaces it
+  const todayKey = todayKeyOf(cfg.url);
+  if (!isDemo(cfg.url)) {
+    void Storage.getItem(todayKey).then((raw) => {
+      if (disposed || !raw) return;
+      try {
+        const seen = JSON.parse(raw) as { status: Status; cards: HubEvent[] };
+        if (!Array.isArray(seen.status?.hosts) || !Array.isArray(seen.status.active) || !Array.isArray(seen.status.decisions) || !Array.isArray(seen.cards)) return;
+        if (!untracked(fed)) kept.set(seen.cards);
+        if (!untracked(status)) status.set(seen.status);
+      } catch {
+        /* corrupt cache */
+      }
+    }).catch(() => {});
+    let save: ReturnType<typeof setTimeout> | undefined;
+    const write = () => {
+      clearTimeout(save);
+      save = undefined;
+      const st = untracked(status);
+      if (disposed || !st || !untracked(fed)) return;
+      const open = new Set(st.decisions.map((d) => d.id));
+      void Storage.setItem(todayKey, JSON.stringify({ status: st, cards: untracked(events).filter((e) => isAsk(e) && open.has(e.ref!)) })).catch(() => {});
+    };
+    effect(() => {
+      if (!status() || !fed()) return;
+      events();
+      save ??= setTimeout(write, TODAY_SAVE_MS);
+    });
+    effect(() => { if (lifecycle() !== "active" && save) write(); });
+    cleanup(() => clearTimeout(save));
+  }
+
   const last = () => {
     const evs = untracked(events);
     return evs.length ? evs[evs.length - 1].ts : "";
@@ -537,6 +581,8 @@ function createHub(cfg: Config) {
       if (untracked(conn) === "blocked") conn.set("connecting");
       if (!r.ok || !Array.isArray(body.events)) throw new Error(String(r.status));
       events.update((evs) => merge(evs, body.events));
+      fed.set(true);
+      kept.set([]);
     } catch {
       trouble.set(status >= 400 ? status : 0);
       const c = untracked(conn);
@@ -556,6 +602,8 @@ function createHub(cfg: Config) {
       if (next.account && next.account !== untracked(account)) { account.set(next.account); void Storage.setItem(accountKey, next.account); }
     } catch {
       /* the feed reports the connection */
+    } finally {
+      asked.set(true);
     }
   }
 
@@ -673,6 +721,7 @@ function createHub(cfg: Config) {
       met = true;
       lastFrame = Date.now();
       conn.set("live");
+      links.update((n) => n + 1);
       loadStatus(); // whatever changed while disconnected; from here on the hub pushes it
       loadPrs();
     };
@@ -799,7 +848,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -1784,7 +1833,10 @@ function SendStatusPill(props: { state: SendState }) {
 }
 
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
-type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask };
+type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask; /** The card an option was pressed on, and that option. */ card?: { ref: string; choice: string } };
+
+/** The card a message on its way answers, pressed or in words. */
+const cardOf = (o: Outgoing): string | null => o.card?.ref ?? (/^[DLP]-/.test(o.ref ?? "") ? o.ref : o.text.match(/^([DLP]-[A-Z]?\d{4}) \S/)?.[1] ?? null);
 
 /** From this window width on, the app lays out for a desktop or tablet rather than a phone. */
 const WIDE = 860;
@@ -1904,6 +1956,16 @@ function chosenText(e: HubEvent, choice: string | null): string {
   if (!choice) return L("Replied", "已回复");
   const c = choicesOf(e).find((x) => x.toUpperCase() === choice.toUpperCase());
   return c && /^[A-Z]$/i.test(c) ? optionText(e, c) : answerText(`${e.ref} ${choice}`);
+}
+
+/** An answer on its way, in a few words: what was chosen, else what was written. */
+function choseText(o: Outgoing, e?: HubEvent): string {
+  if (!o.card) return firstLine(o.text.replace(/^[DLP]-[A-Z]?\d{4} /, ""));
+  const { choice, ref } = o.card;
+  if (choice === IGNORE) return L("Left to the team", "交给团队定");
+  const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "";
+  if (words && words !== choice) return L(`Chose “${words}”`, `已选 ${words}`);
+  return answerText(`${ref} ${choice}`);
 }
 
 function answerText(t: string): string {
@@ -2105,6 +2167,8 @@ function Message(props: {
   onToggleRead?: () => void;
   /** In the main chat: a message about a task carries a light line naming the task and its state, pressed to open it. */
   taskRef?: boolean;
+  /** An answer to this card that is on its way: nobody has it yet, so the card does not say it was answered. */
+  going?: (ref: string) => Outgoing | undefined;
   /** The answer's proposed step can still be taken; pressed, it goes to the composer to be confirmed. */
   onAct?: () => ((proposal: string) => void) | undefined;
 }) {
@@ -2136,6 +2200,7 @@ function Message(props: {
   );
   const done = () => !!e.ref && props.answered().has(e.ref);
   const picked = () => (e.ref && done() ? answerOf(props.events?.() ?? props.hub.events(), e.ref) : null);
+  const going = () => (ask && done() && !picked() ? props.going?.(e.ref!) : undefined);
   const withdrawn = () => (ask && done() ? withdrawalOf(props.events?.() ?? props.hub.events(), e.ref!) : undefined);
   if (e.task) return <NewTaskCard hub={props.hub} task={e.task} ts={e.ts} />;
   if (isHubLine(e) && !ask && !e.attachments?.length)
@@ -2178,7 +2243,9 @@ function Message(props: {
               <View role="button" testID={`ask-open-${e.ref}`} accessibilityState={{ expanded: open() }} onPress={() => open.update((v) => !v)} hoverStyle={{ opacity: 0.8 }} style={{ gap: 4, cursor: "pointer" }}>
                 <Text style={{ fontSize: 15, lineHeight: 22, color: colors.muted }}>{question}</Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <If when={withdrawn()} else={<><Icon name="check" size={14} tint={colors.text} /><Text testID={`replied-${e.ref}`} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{chosenText(e, picked())}</Text></>}>
+                  <If when={withdrawn()} else={<If when={going()} else={<><Icon name="check" size={14} tint={colors.text} /><Text testID={`replied-${e.ref}`} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{chosenText(e, picked())}</Text></>}>
+                    {(o) => <Text testID={`going-${e.ref}`} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{L(`${choseText(o(), e)}, sending`, `${choseText(o(), e)}，正在发送`)}</Text>}
+                  </If>}>
                     <Text testID={`withdrawn-${e.ref}`} style={{ fontSize: 14, color: colors.muted }}>{L("Withdrawn", "已撤回")}</Text>
                   </If>
                   <Icon name={open() ? "chevron-up" : "chevron-down"} size={12} tint={colors.faint} />
@@ -2590,6 +2657,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
           </Text>
         </If>
         <If when={!searched() && total() === 0 && !loading()}><Text style={{ fontSize: 14, color: colors.faint }}>{L("No tasks yet", "还没有任务")}</Text></If>
+        <If when={loading() && total() === null && !error()}><View style={{ marginTop: 8 }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} boxed rows={6} /></View></If>
         <Each of={groupByDay(tasks(), (t) => t.updated ?? "")} key={(g) => g.key}>
           {(g) => (
         <View>
@@ -3586,7 +3654,7 @@ const desktopChrome = hasWindow && (platform.os === "macos" || platform.os === "
 let decideLink: (ref: string, card?: HubEvent) => void = () => {};
 
 /** One thing that waits for the owner: the card the team sent, or only its question where that is older than the app's feed. */
-type Waiting = { ref: string; question: string; event?: HubEvent; task?: string };
+type Waiting = { ref: string; question: string; event?: HubEvent; task?: string; /** The answer given to it, which did not get through. */ unsent?: Outgoing };
 
 /** A task's right-click menu: pause it, go on, or end it, without opening it. */
 function taskMenu(hub: Hub, id: string): JSX.Element {
@@ -3630,9 +3698,12 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
   );
 }
 
+/** How long a card on Today has been in place before it takes an answer. */
+const CARD_SETTLE_MS = 400;
+
 /** The thing that waits for the owner now, with room to read it and its answers to press. */
 function FocusCard(props: {
-  hub: Hub; item: Waiting; nth: string; more: boolean; onNext: () => void;
+  hub: Hub; item: Waiting; nth: string; more: boolean; onNext: () => void; onRetry: (o: Outgoing) => void;
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; selection: Map<string, Signal<Set<string>>>;
 }) {
   const ref = props.item.ref, e = props.item.event;
@@ -3653,6 +3724,13 @@ function FocusCard(props: {
         <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
         <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: 13.5, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
       </View>
+      <If when={props.item.unsent}>{(o) => (
+        <View testID={`unsent-${ref}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 14, paddingRight: 6, paddingVertical: 6, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: tints.danger }}>
+          <Icon name="alert-triangle" size={15} tint={colors.danger} />
+          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e)}`, `没发出去：${choseText(o(), e)}`)}</Text>
+          <Button testID={`resend-${ref}`} size="sm" variant="secondary" label={L("Retry", "重试")} onPress={() => props.onRetry(o())} />
+        </View>
+      )}</If>
       <Text testID="focus-title" style={{ userSelect: "text", fontSize: title.length > 48 ? 20 : isWide() ? 26 : 23, lineHeight: title.length > 48 ? 28 : isWide() ? 34 : 30, fontWeight: "600", letterSpacing: -0.3, color: colors.text }}>{title}</Text>
       <If when={refs.length}>
         <View testID="focus-links" style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4, marginTop: -6 }}>
@@ -3692,6 +3770,7 @@ function Today(props: {
   hub: Hub; /** The conversation, whose message box says what is wrong with the connection, is not on screen. */ alone: () => boolean; queue: () => Waiting[]; target: () => string | null; onNext: () => void; selection: Map<string, Signal<Set<string>>>;
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; onMachine: (host: string) => void;
   onAccounts: () => void; onStart: (text: string) => void; onPrs: () => void; onReports: () => void; onSignIn: () => void;
+  /** The answer that can still be taken back. */ last: () => Outgoing | undefined; onUndo: (o: Outgoing) => void; onRetry: (o: Outgoing) => void;
 }) {
   const s = () => props.hub.status();
   const at = () => Math.max(0, props.queue().findIndex((w) => w.ref === props.target()));
@@ -3705,6 +3784,8 @@ function Today(props: {
   const lately = () => (today().length ? today() : ended()).slice(0, 6);
   const waitsFor = computed(() => whyQueued(props.hub));
   /** Nothing has been done here yet, or something the team needs is missing. */
+  /** Nothing is known yet: no page kept on this device, and the server has not answered. */
+  const reading = () => !now() && !s() && !(props.hub.loaded() && props.hub.asked());
   const fresh = () => !now() && (!s() || setupMissing(s()).length > 0 || (!active().length && !rest().length));
   const trouble = () => ["offline", "unauthorized", "blocked"].includes(props.hub.conn());
   const ready = () => prCounts(props.hub.prs().items);
@@ -3715,7 +3796,9 @@ function Today(props: {
       <Text style={{ fontSize: 13.5, color: colors.muted }}>{value}</Text><Icon name="chevron" size={14} tint={colors.faint} />
     </ListRow>
   );
+  const taken = () => { const o = props.last(); return o ? { o, text: choseText(o, props.hub.events().find((e) => e.ref === o.card!.ref && isAsk(e)) ?? props.hub.kept().find((e) => e.ref === o.card!.ref)) } : null; };
   return (
+    <View style={{ flex: 1 }}>
     <Scroll testID="today" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 26, paddingHorizontal: isWide() ? 32 : 16, paddingTop: isWide() ? 4 : 12, paddingBottom: 32 }}>
         <If when={props.alone() && trouble()}>
@@ -3727,7 +3810,7 @@ function Today(props: {
             <If when={props.hub.conn() === "unauthorized"}><Button size="sm" variant="primary" label={L("Sign in again", "重新登录")} onPress={props.onSignIn} /></If>
           </View>
         </If>
-        <If when={fresh()} else={
+        <If when={reading()} else={<If when={fresh()} else={
           <If when={now()} else={
             <View testID="all-clear" style={{ gap: 6, padding: isWide() ? 26 : 18, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
               <Text style={{ fontSize: 22, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
@@ -3735,11 +3818,13 @@ function Today(props: {
             </View>
           }>
             <Each of={now() ? [now()!] : []} key={(w) => `${w.ref}:${w.event?.id ?? ""}`}>
-              {(w) => <FocusCard hub={props.hub} item={w()} nth={nth()} more={props.queue().length > 1} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
+              {(w) => <FocusCard hub={props.hub} item={w()} nth={nth()} more={props.queue().length > 1} onRetry={props.onRetry} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
             </Each>
           </If>
         }>
           <Welcome hub={props.hub} onAccounts={props.onAccounts} onStart={props.onStart} />
+        </If>}>
+          <Skeleton testID="today-reading" label={L("Loading", "正在读取")} card rows={3} />
         </If>
 
         <If when={active().length}>
@@ -3817,6 +3902,18 @@ function Today(props: {
         </If>
       </View>
     </Scroll>
+    {/* the answer just given, while it can be taken back: over the page's foot, so nothing moves for it */}
+    <If when={taken()}>
+      {(t) => (
+        <View style={{ position: "absolute", left: 16, right: 16, bottom: isWide() ? 20 : 12, alignItems: "center", pointerEvents: "box-none" }}>
+          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2) }}>
+            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
+            <Button testID="today-undo-press" variant="ghost" size="sm" label={L("Undo", "撤回")} onPress={() => props.onUndo(t().o)} />
+          </View>
+        </View>
+      )}
+    </If>
+    </View>
   );
 }
 
@@ -8526,10 +8623,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     thinkingTick();
     return merge(settleThinking(hub.events(), Date.now()).filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
   });
+  /** What did not get through. An answer among it has settled nothing: its card waits again. */
+  const unsent = computed(() => outbox().filter((o) => o.state === "failed"));
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
-  const answered = computed(() => answeredIds(merge(hub.events(), shown())));
+  const answered = computed(() => {
+    const lost = new Set(unsent().map((o) => o.id));
+    return answeredIds(merge(hub.events(), lost.size ? shown().filter((e) => !lost.has(e.id)) : shown()));
+  });
   // every view's pending replies, not just this one's: the Today page takes cards from all channels
-  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox(), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))]));
+  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))]));
   // a different hub or a sign-out starts with no reports kept from the last one
   cleanup(clearDocCache);
   const readerWide = signal(false);
@@ -8674,12 +8776,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const queue = computed((): Waiting[] => {
     const done = answeredAll(), cards = new Map<string, HubEvent>(), own = carried();
     if (own?.ref && !done.has(own.ref)) cards.set(own.ref, own);
-    for (const e of pending()) if (!done.has(e.ref!)) cards.set(e.ref!, e);
+    for (const e of [...hub.kept(), ...pending()]) if (!done.has(e.ref!)) cards.set(e.ref!, e);
     const st = hub.status(), open = waiting(st).filter((d) => !done.has(d.id)), ids = new Set(open.map((d) => d.id));
     const recent = Date.now() - 10 * 60_000;
     const out: Waiting[] = [...cards.values()].filter((e) => !st || ids.has(e.ref!) || e.ref === own?.ref || e.kind === "login" || Date.parse(e.ts) > recent)
       .map((e) => ({ ref: e.ref!, event: e, question: askLine(e.text) || e.ref!, task: open.find((d) => d.id === e.ref)?.task }));
-    return [...out.reverse(), ...open.filter((d) => !cards.has(d.id)).map((d) => ({ ref: d.id, question: d.question || d.id, task: d.task })).reverse()];
+    const all: Waiting[] = [...out.reverse(), ...open.filter((d) => !cards.has(d.id)).map((d) => ({ ref: d.id, question: d.question || d.id, task: d.task })).reverse()];
+    // an answer that did not get through is the first thing to see to
+    const lost = new Map(unsent().flatMap((o) => { const ref = cardOf(o); return ref ? [[ref, o] as const] : []; }));
+    return lost.size ? [...all.filter((w) => lost.has(w.ref)), ...all.filter((w) => !lost.has(w.ref))].map((w) => ({ ...w, unsent: lost.get(w.ref) })) : all;
   });
   /** The one the Today page shows and the keys act on: the one picked, else the newest. */
   const target = computed(() => { const q = queue(), c = chosen(); return q.find((w) => w.ref === c)?.ref ?? q[0]?.ref ?? null; });
@@ -8850,10 +8955,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
   // Back at the end, the message itself is in sight.
   effect(() => { if (atEnd()) untracked(() => statusId.set(null)); });
-  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false, who?: Ask) {
+  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false, who?: Ask, card?: Outgoing["card"]) {
     const ts = sentAt(untracked(shown));
     const channel = untracked(scope) ?? undefined;
-    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel, ...(who ? { ask: who } : {}) }]);
+    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel, ...(who ? { ask: who } : {}), ...(card ? { card } : {}) }]);
     // answering a card is a quiet act: the reader stays where the card is. Reading further up, the
     // reader stays too, and a status above the composer says at once that the message is in the timeline.
     if (!silent) {
@@ -8906,7 +9011,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   async function deliver(id: string) {
     const o = outbox().find((x) => x.id === id);
     if (!o || o.state === "sending") return;
-    const { text, ref, files, channel, ask: who } = o;
+    const { text, ref, files, channel, ask: who, card } = o;
+    // pressed on a card settled elsewhere meanwhile (another device, a withdrawal): nothing is left to answer
+    if (card && answeredIds(untracked(hub.events)).has(card.ref)) return void outbox.update((l) => l.filter((x) => x.id !== id));
     if (o.state === "failed" && untracked(statusId) === id) statusId.set(null); // retried: nothing to say until it is known
     outbox.update((l) => l.map((x) => (x.id === id ? { ...x, state: "sending" } : x)));
     try {
@@ -8919,6 +9026,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       if (!untracked(atEnd) && untracked(outbox).some((x) => x.id === id) && (channel ?? null) === untracked(scope)) statusId.set(id);
     }
   }
+  // Connected again: what did not get through goes out once more. The hub knows each message by its id, so none counts twice.
+  effect(() => {
+    if (!hub.links()) return;
+    untracked(() => { for (const o of unsent()) void deliver(o.id); });
+  });
   // Commands: a draft of "/<query>" lists the built-in and saved commands; Return runs the first one.
   const slash = () => slashQuery(draft());
   const commands = () => { const q = slash(); return q == null ? [] : commandItems(settings.view(), q).slice(0, 8); };
@@ -9078,8 +9190,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const answer = (ref: string, c: string) => {
     if (untracked(answeredAll).has(ref)) return; // a second press before the card has locked
     clearNotification(ref);
-    return send(`${ref} ${c}`, null, undefined, [], true);
+    outbox.update((l) => l.filter((o) => o.state !== "failed" || cardOf(o) !== ref)); // the one that did not get through is replaced, not sent too
+    return send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c });
   };
+  /** A card that has only just come up on Today takes no answer yet: the press was meant for the one before it. */
+  let cardSince = 0;
+  const cardShown = computed(() => { const w = queue().find((x) => x.ref === target()); return w ? `${w.ref}:${w.event?.id ?? ""}` : ""; });
+  effect(() => { if (cardShown()) cardSince = Date.now(); });
+  const answerToday = (ref: string, c: string) => { if (Date.now() - cardSince >= CARD_SETTLE_MS) return answer(ref, c); };
+  /** The answer that can still be taken back on Today, the newest first. */
+  const lastAnswer = computed(() => outbox().findLast((o) => !!o.card && o.state === "held"));
 
   function pick(ref: string) {
     clearNotification(ref);
@@ -9226,7 +9346,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const e = queue().find((w) => w.ref === target())?.event;
     if (!e || top().name !== "today") return;
     const c = choicesOf(e)[n];
-    if (c) answer(e.ref!, c);
+    if (c) answerToday(e.ref!, c);
   }
   /** 记忆: from the account menu in place; from settings on top (back returns to settings). */
   const openRules = (fromSettings = false) => {
@@ -9463,6 +9583,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           event={row.event}
                           answered={answered}
                           target={target}
+                          going={(ref) => outbox().find((o) => o.state !== "failed" && cardOf(o) === ref)}
                           onAnswer={answer}
                           onReply={reply}
                           onAct={() => (/^T-/.test(row.event.ref ?? "") && openProposal(hub.events(), row.event.ref)?.id === row.event.id ? (what) => discussTask(row.event.ref!, what) : undefined)}
@@ -9952,7 +10073,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const content = (r: Route) => {
     switch (r.name) {
       case "today": return (
-        <Today hub={hub} alone={() => !aside()} queue={queue} target={target} onNext={() => step(1)} selection={proposalSelection} onAnswer={answer} onReply={reply} onTask={openTask} onMachine={openHost}
+        <Today hub={hub} alone={() => !aside()} queue={queue} target={target} onNext={() => step(1)} selection={proposalSelection} onAnswer={answerToday} onReply={reply} onTask={openTask} onMachine={openHost}
+          last={lastAnswer} onUndo={(o) => { if (undo(o.id)) chosen.set(o.card!.ref); }} onRetry={(o) => void deliver(o.id)}
           onAccounts={() => openSettingsAt("claude")} onStart={(text) => { draft.set(text); focusTeam(); }} onPrs={openPrs} onReports={() => show({ name: "reports" })} onSignIn={props.onConnection} />
       );
       case "channel": return channelPage();
@@ -10764,7 +10886,7 @@ function App() {
   async function forget(message: Say | null) {
     await Storage.removeItem(KEYS.token);
     // whoever signs in next on this server may be another owner
-    for (const at of [untracked(config)?.url, await Storage.getItem(REAL.url)]) if (at) await Storage.removeItem(accountKeyOf(at));
+    for (const at of [untracked(config)?.url, await Storage.getItem(REAL.url)]) if (at) { await Storage.removeItem(accountKeyOf(at)); await Storage.removeItem(todayKeyOf(at)); }
     await Storage.removeItem(REAL.url);
     await Storage.removeItem(REAL.token);
     await Storage.removeItem(REAL.email);
