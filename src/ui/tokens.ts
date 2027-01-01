@@ -3,12 +3,15 @@
  * Colors live in `theme.ts` (from `theme.json`); components in `controls.tsx` read only these.
  */
 import type { TextStyle, ViewStyle } from "nsh";
-import { platform } from "nsh";
+import { platform, safeArea } from "nsh";
 import { alpha, colors } from "./theme";
 import { clearComposerGlass } from "./glass";
 
 /** A touch screen: 44-point targets. */
 export const touch = !(platform.idiom === "desktop" || platform.idiom === "mac");
+
+/** The room at the foot of a page that reaches the foot of the screen: `least`, and clear of the home indicator. */
+export const footRoom = (least: number) => Math.max(least, safeArea().bottom + 16);
 
 /**
  * Sizes: one scale for every control, as gpui-kit's `Size`: a `md` control (a button, an icon button, a field, a
