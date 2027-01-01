@@ -2,6 +2,7 @@
 import { copy } from '../lib/copy';
 import Base from './Base.astro';
 import Mark from './Mark.astro';
+import Steps from './Steps.astro';
 interface Props { language: 'en' | 'zh-CN' }
 const { language } = Astro.props;
 const t = copy[language];
@@ -33,6 +34,17 @@ const panels = [
 ];
 const halves = Array.from({ length: 9 }, (_, i) => 100 / 2 ** i);
 const a = t.app, ui = t.ui;
+// True once a version is out: every download above and the installers take the app from the latest release.
+const released = false;
+// The app's own icons for its pages, from Lucide (THIRD-PARTY-NOTICES.md).
+const icons = [
+  '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/>',
+  '<circle cx="18" cy="18" r="3"/><circle cx="6" cy="6" r="3"/><path d="M13 6h3a2 2 0 0 1 2 2v7M6 9v12"/>',
+  '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4M10 9H8M16 13H8M16 17H8"/>',
+  '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  '<circle cx="12" cy="12" r="3"/><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/>',
+];
 ---
 <Base language={language} title={`Zeno — ${t.title}`} description={t.description} path={language === 'en' ? '' : 'zh-CN/'} translated>
   <section class="hero shell" aria-labelledby="hero-title">
@@ -67,31 +79,35 @@ const a = t.app, ui = t.ui;
         <p>{requirements}{downloads?.map(({ label, href }) => <a href={href}>{label}</a>)} <a href={`${repo}#install`}>{t.guide}</a></p>
       </div>
     </div>)}
+    {!released && <p class="unreleased">{t.unreleased}</p>}
     <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
   </section>
 
   <figure class="app shell" role="img" aria-label={a.label}>
     <div class="app-window" aria-hidden="true">
-      <div class="app-side">
-        <p class="app-name"><Mark small class="app-mark" />Zeno</p>
-        <p class="app-item selected">{a.channel}</p><p class="app-item">{a.memory}</p>
-        <p class="app-group">{a.needs}</p><p class="app-item"><i class="dot open"></i><span>{a.decide}</span></p>
-        <p class="app-group">{a.running}</p>{a.tasks.map(([name, time]) => <p class="app-item"><i class="dot"></i><span>{name}</span><small>{time}</small></p>)}
-        <p class="app-group">{a.recent}</p>{a.done.map(([name, time]) => <p class="app-item"><i class="dot done"></i><span>{name}</span><small>{time}</small></p>)}
+      <div class="app-rail">
+        <Mark small class="app-mark" />
+        {a.nav.map((name, i) => <p class:list={['rail-item', { selected: i === 0 }]}><svg viewBox="0 0 24 24" set:html={icons[i]} />{i === 0 && <b>2</b>}<span>{name}</span></p>)}
       </div>
       <div class="app-main">
-        <p class="app-bar">{a.channel}<small><i class="dot"></i>{a.live}</small></p>
-        <div class="app-chat">
-          <p class="bubble">{a.ask}</p>
-          <div class="message"><b>{a.lead}<small>11:20</small></b><p>{a.split}</p></div>
-          <div class="message"><b>{a.release}<small>11:46</small></b><p>{a.ready}</p>
-            <div class="decision">
-              <p class="decision-head">D-0012<span class="decision-replied">{a.replied}</span></p>
-              <p class="decision-question">{a.question}</p>
-              <ol>{a.options.map(([key, label, hint], index) => <li class:list={{ chosen: index === 0 }}><b>{key}</b><span>{label}</span>{hint && <em>{hint}</em>}</li>)}</ol>
-            </div>
-          </div>
+        <p class="app-bar">{a.nav[0]}</p>
+        <div class="decision">
+          <p class="decision-head">{a.asked}<span>{a.count}</span></p>
+          <p class="decision-question">{a.question}</p>
+          <p class="decision-why">{a.why}</p>
+          <ol>{a.options.map(([key, label, hint], i) => <li class:list={{ chosen: i === 0 }}><b>{key}</b><span>{label}</span>{hint && <em>{hint}</em>}</li>)}</ol>
+          <p class="decision-more">{a.more.map(text => <span>{text}</span>)}</p>
         </div>
+        <p class="app-group">{a.running}</p>
+        <div class="app-tasks">{a.tasks.map(([name, time, steps, at, now]) => <div><p><b>{name}</b><small>{time}</small></p><Steps of={Number(steps)} at={Number(at)} /><small>{now}</small></div>)}</div>
+        <p class="app-group">{a.finished}</p>
+        <ul class="app-done">{a.done.map(([name, who, time]) => <li><svg viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5" /></svg><span>{name}</span><small>{who}</small><small>{time}</small></li>)}</ul>
+      </div>
+      <div class="app-talk">
+        <p class="talk-head"><b>{a.talk}</b><small>{a.talkNote}</small></p>
+        <p class="bubble">{a.ask}</p>
+        <div class="message"><b>{a.lead}<small>11:20</small></b><p>{a.split}</p></div>
+        <div class="message"><b>{a.release}<small>11:46</small></b><p class="talk-ask"><span>{a.question}</span><small>{a.decide}</small></p></div>
         <p class="app-compose">{a.compose}</p>
       </div>
     </div>
@@ -103,7 +119,7 @@ const a = t.app, ui = t.ui;
   </section>
 
   <section class="less" aria-labelledby="less-title"><div class="shell">
-    <div class="less-text"><h2 id="less-title">{t.less}</h2><div><p>{t.lessText}</p><p>{t.lessName}</p></div></div>
+    <div class="less-text"><h2 id="less-title">{t.less}</h2><div><p>{t.lessText}</p><p>{t.lessEnd}</p></div></div>
     <figure role="img" aria-label={t.lessChart}>
       <div class="halves" aria-hidden="true">{halves.map((height, i) => <i style={`--h: ${height}%; --i: ${i}`}></i>)}</div>
       <figcaption aria-hidden="true"><span>{t.lessFrom}</span><span>{t.lessTo}</span></figcaption>
@@ -113,10 +129,12 @@ const a = t.app, ui = t.ui;
   <section class="section shell" aria-labelledby="see-title">
     <h2 id="see-title">{t.see}</h2>
     <div class="panels">
-      <article><div class="panel-ui" aria-hidden="true"><ol class="trail">{ui.task.map(([who, what]) => <li><small>{who}</small><span>{what}</span></li>)}</ol></div><h3>{t.panels.task[0]}</h3><p>{t.panels.task[1]}</p></article>
+      <article><div class="panel-ui" aria-hidden="true"><div class="plan"><p>{ui.task.at}</p><Steps of={ui.task.steps.length} at={3} /><ol>{ui.task.steps.map((step, i) => <li class={i < 2 ? 'done' : i === 2 ? 'now' : ''}><i></i>{step}</li>)}</ol></div></div><h3>{t.panels.task[0]}</h3><p>{t.panels.task[1]}</p></article>
+      <article><div class="panel-ui" aria-hidden="true"><div class="pr"><ul class="pr-tabs">{ui.prs.tabs.map((name, i) => <li class:list={{ on: i === 0 }}>{name}</li>)}</ul><p class="pr-title">{ui.prs.title}</p><dl>{ui.prs.facts.map(([name, value]) => <div><dt>{name}</dt><dd>{value}</dd></div>)}</dl><p class="pr-merge">{ui.prs.merge}</p></div></div><h3>{t.panels.prs[0]}</h3><p>{t.panels.prs[1]}</p></article>
       <article><div class="panel-ui" aria-hidden="true"><ul class="rows">{ui.team.map(([name, job, says]) => <li><span>{name}<small>{job}</small></span><em>{says}</em></li>)}</ul></div><h3>{t.panels.team[0]}</h3><p>{t.panels.team[1]}</p></article>
       <article><div class="panel-ui" aria-hidden="true"><ul class="rows notes">{ui.memory.map(line => <li><span>{line}</span></li>)}</ul></div><h3>{t.panels.memory[0]}</h3><p>{t.panels.memory[1]}</p></article>
       <article><div class="panel-ui" aria-hidden="true"><ul class="rows">{ui.routines.map(([name, when, on]) => <li><span>{name}<small>{when}</small></span><i class:list={['switch', { on }]}></i></li>)}</ul></div><h3>{t.panels.routines[0]}</h3><p>{t.panels.routines[1]}</p></article>
+      <article><div class="panel-ui" aria-hidden="true"><div class="phone">{[[ui.phone.question, ui.phone.recommended, ui.phone.now], [ui.phone.done, ui.phone.doneNote, '19:02']].map(([title, body, time]) => <div class="note"><span class="note-icon"><Mark small /></span><p><b>{title}<small>{time}</small></b><span>{body}</span></p></div>)}</div></div><h3>{t.panels.phone[0]}</h3><p>{t.panels.phone[1]}</p></article>
     </div>
   </section>
 

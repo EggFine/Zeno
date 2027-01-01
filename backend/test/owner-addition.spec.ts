@@ -23,7 +23,7 @@ const setup = `
   mock.module("./src/github", () => ({ ...github, githubStarved: async () => ({ starved: false }) }));
   let runs = []; // one step per expected run: what happens while it runs, then its output
   const prompts = [], gates = [];
-  mock.module("./src/runner", () => ({ ...runner, runAgent: async (_cli, prompt, _cwd, _cfg, _log, gate) => {
+  mock.module("./src/runner", () => ({ ...runner, runAgent: async (_cli, { prompt }, _cwd, _cfg, _log, gate) => {
     prompts.push(prompt); gates.push(gate);
     assert.ok(runs.length, "one run too many");
     return runs.shift()();

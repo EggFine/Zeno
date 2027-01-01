@@ -75,7 +75,7 @@ test("a task on a worker starts with local copies, its file keeps the primary's 
     mock.module("./src/resources", () => ({ ...resources, sample: () => ({ loadRatio: 0 }), allowedParallel: () => 1, canRunHeavy: () => true, ensureDisk: async () => {} }));
     mock.module("./src/github", () => ({ ...github, githubStarved: async () => ({ starved: false }) }));
     let prompt = "", onDownload = async () => {};
-    mock.module("./src/runner", () => ({ ...runner, runAgent: async (_cli, p) => {
+    mock.module("./src/runner", () => ({ ...runner, runAgent: async (_cli, { prompt: p }) => {
       prompt = p;
       return "\`\`\`json\\n" + JSON.stringify({ status: "done", summary: "ok" }) + "\\n\`\`\`";
     } }));

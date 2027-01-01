@@ -81,6 +81,7 @@ export function computeMetrics(days = 7, { persist = true } = {}) {
     .filter((card) => card.kind === "menu" && card.answered_by === "system" && card.superseded_by)
     .map((card) => [card.id, card.superseded_by]));
   const per: Record<string, { done: number; failed: number; blocked: number; minutes: number[] }> = {};
+  const tokens = { input: 0, cached: 0 };
   for (const folder of ["done", "failed", "blocked"] as const)
     for (const p of list(P("tasks", folder), /^T-.*\.md$/)) {
       const { meta: m, body } = readDoc(p);
@@ -91,6 +92,8 @@ export function computeMetrics(days = 7, { persist = true } = {}) {
       if (folder === "done" && replacement && body.trimEnd().endsWith(`: menu ${m.decision} superseded by ${replacement}; closed without running.`)) continue;
       const a = (per[m.agent || "generalist"] ??= { done: 0, failed: 0, blocked: 0, minutes: [] });
       a[folder]++;
+      tokens.input += Number(m.input_tokens) || 0;
+      tokens.cached += Number(m.cached_tokens) || 0;
       if (m.started && m.finished) a.minutes.push((Date.parse(m.finished) - Date.parse(m.started)) / 60e3);
     }
   const decisions = closedCards.filter((m) => Date.parse(m.answered ?? "") > since);
@@ -131,6 +134,9 @@ export function computeMetrics(days = 7, { persist = true } = {}) {
     routines_starved: routinesAwaitingApproval(cfg),
     routines_missing_capabilities: missingRoutineCapabilities(cfg),
     window_days: days, generated: new Date().toISOString(), code: codeState(), agents,
+    // what the tasks sent to their models, and how much of it the provider had cached (backend/src/prompt-cache.ts):
+    // a long task reads well over 90% from the cache; a fall means that something early in the prompt began to change
+    input_tokens: { total: tokens.input, cached_percent: tokens.input ? Math.round((100 * tokens.cached) / tokens.input) : null },
     decisions: { total: decisions.length, open: openCards.length,
       oldest_open_days: openAges.length ? Math.round((Date.now() - Math.min(...openAges)) / 86400e3) : 0, by_judge: byWho(/^judge/), by_owner: byWho(/^owner\(/), owner_overrides_of_judge: byWho(/override/),
       owner_accepted_recommendation: rubberStamp },

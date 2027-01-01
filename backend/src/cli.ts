@@ -18,8 +18,8 @@ import { notify, openDecisionIds, pollReplies } from "./notify";
 import { type Brief, briefFor } from "./briefing";
 import { startScopes } from "./scope";
 import { reapTaskTmp, taskTmpEnv } from "./tasktmp";
-import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, buildPrompt, parseResult, quickAsk, runAgent, runLimits, startModel } from "./runner";
-import { loadedRules, maybeCompactMemory, writeRules } from "./rules";
+import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, type Launch, parseResult, quickAsk, runAgent, type RunLimits, runLimits, startModel, startTask } from "./runner";
+import { maybeCompactMemory, writeRules } from "./rules";
 import { answersFollowUp, backoffMinutes, CHECKED_FALLBACK_MIN, CHECKPOINT_NOTE, isNoChangeRoutine, MAX_WAKES, moveTarget, sameWaitAgain, tooManyWakes, VERIFY_CAP, waitMeta, waitReason } from "./waits";
 import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
@@ -228,7 +228,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     body += ownerAdded();
     if (stop === "steer") {
       runStarted.set(meta.id, meta.started);
-      meta = latest;
+      meta = { ...latest, input_tokens: meta.input_tokens!, cached_tokens: meta.cached_tokens! };
       steerNote = `\n\n> You were working on this when the owner said something new (the last "Owner follow-up" above), so your run was stopped on purpose for you to hear it. Go on from where it got to, with their words taken in. Your workspace is as you left it and the log of the stopped run is ${log}: check what is already done (git status, your branch, commits, PRs, comments you posted) and don't redo it. If they only asked something, answer it in the summary and finish the rest of the task as well.\n`;
       writeDoc(path, meta, body);
       journal(host, L(`💬 ${meta.id} stopped to hear you and goes on with it`, `💬 ${meta.id} 已停下手头的步骤，带着你的话接着做`));
@@ -299,21 +299,23 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     const workCfg = limits.checkpointMinutes
       ? { ...runCfg, clis: { ...runCfg.clis, timeout_minutes: limits.workMinutes } }
       : runCfg;
-    // Claude reads rules.md on its own (~/.claude/CLAUDE.md); a custom command may not, so it gets the rules in the prompt.
-    // Rewritten first: a hub file that changed since the last sync would not be found in it, and be sent twice again.
-    const rules = () => {
-      if (cli !== "claude" || Array.isArray(cfg.clis?.claude?.command)) return "";
-      try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }
-      return loadedRules(accountEnv(acct).CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR);
+    const start = (body: string, c: Cfg, l: RunLimits, closing = false) =>
+      startTask(cli, { ...promptMeta, gate_override: meta.gate_override }, body, c, b.note, l, accountEnv(acct), acct.name, closing);
+    /** How much of what the task sent came out of the model provider's cache, over all its runs (`zeno metrics`). */
+    const countTokens = ({ usage }: Launch) => {
+      if (!usage?.total) return;
+      meta.input_tokens = String(Number(meta.input_tokens ?? 0) + usage.total);
+      meta.cached_tokens = String(Number(meta.cached_tokens ?? 0) + usage.cached);
     };
+    const launch = await start(promptBody, runCfg, limits);
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while its attachments came down
     if (stopped.has(meta.id)) { // or stopped it
       const next = await takeStop(log);
       if (next === "over") return;
       if (next === "again") { hop--; continue; }
     }
-    out = await runAgent(cli, buildPrompt({ ...promptMeta, gate_override: meta.gate_override }, promptBody, cfg, b.note, limits, undefined, rules()), cwd, workCfg, log, !!meta.gate_override,
-      { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+    out = await runAgent(cli, launch, cwd, workCfg, log, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+    countTokens(launch);
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while it ran
     // stopped with its result already out: the result counts, and a follow-up runs it again below
     if (stopped.has(meta.id) && parseResult(out).status === "failed") {
@@ -353,8 +355,9 @@ async function processTask(path: string, cfg: Cfg, host: string) {
           checkpointAt: new Date(hardAt).toISOString(),
           hardAt: new Date(hardAt).toISOString(),
         };
-        const checkpointOut = await runAgent(cli, buildPrompt({ ...promptMeta, gate_override: meta.gate_override }, checkpointBody, checkpointCfg, b.note, checkpointLimits, undefined, rules()),
-          cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+        const checkpointLaunch = await start(checkpointBody, checkpointCfg, checkpointLimits, true);
+        const checkpointOut = await runAgent(cli, checkpointLaunch, cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+        countTokens(checkpointLaunch);
         if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; }
         const checkpoint = parseResult(checkpointOut);
         if (stopped.has(meta.id) && checkpoint.status === "failed") {

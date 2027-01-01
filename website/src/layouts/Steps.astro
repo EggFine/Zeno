@@ -1,0 +1,6 @@
+---
+// A task's progress as the app draws it: one bar for each step of its plan, filled up to the one it is on.
+interface Props { of: number; at: number }
+const { of, at } = Astro.props;
+---
+<span class="bars">{Array.from({ length: of }, (_, i) => <i class:list={{ on: i < at }}></i>)}</span>

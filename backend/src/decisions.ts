@@ -1,11 +1,11 @@
 // Decisions: agent asks → AI judge (owner's precedents & principles) → only unprecedented taste calls reach the owner.
 import { existsSync, unlinkSync, appendFileSync, writeFileSync } from "node:fs";
 import {
-  type Cfg, L, P, agentName, journal, list, newTask, nextId, now, precedents, readPolicies, readMemory, readDoc, readTail, today, writeDoc,
+  type Cfg, L, P, agentName, journal, list, newTask, nextId, now, precedents, readDoc, readTail, today, writeDoc,
 } from "./core";
 import { notify } from "./notify";
 import { pendingInbound } from "./server";
-import { ask, codexSkillNames, unmentionSkills, type Result } from "./runner";
+import { ask, codexSkillNames, rulesPart, unmentionSkills, type Result } from "./runner";
 import { judgeMayDecide, retireParkedCopy } from "./autonomy";
 import { isMergeCard, mergeHeadline, mergesPr } from "./waits";
 
@@ -120,34 +120,31 @@ export async function judge(id: string, cfg: Cfg): Promise<Verdict | null> {
   if (cfg.judge?.enabled === false) return { verdict: "hold", reason: "judge disabled" };
   const { meta, body } = readDoc(P("decisions", "open", `${id}.md`));
   if (meta.kind === "menu") return { verdict: "hold", reason: "next-steps menu is always the owner's call" };
-  const shared = `You are the owner's JUDGE. You apply the owner's recorded taste and past rulings to questions raised by their AI agent fleet.
+  const fixed = (rules: string) => `You are the owner's JUDGE. You apply the owner's recorded taste and past rulings to questions raised by their AI agent fleet.
 Decide one of:
 - "decided": the owner has clearly answered this kind of question before (precedent or principle). Give the answer and cite where.
 - "sent_back": the question is malformed, lacks info the agent could get itself, or is covered by policy the agent should just follow. Say what to do.
 - "hold": it needs a genuinely new judgment call, is high-stakes/irreversible beyond precedent, or you are not confident. Wait for the human.
 Be conservative: when in doubt, "hold". Never decide anything involving money, credentials, production data deletion, or messages committing the owner personally.
 
-# Owner principles & profile
-${readMemory()}
-
-# Fleet policy
-${readPolicies()}
-
-# Corrections the owner made to past judge rulings (highest priority)
+${rulesPart(rules, !!rules)}`;
+  const past = `# Corrections the owner made to past judge rulings (highest priority)
 ${readTail(P("memory", "judge-feedback.md"), 6000) || "(none)"}
 
 # Past decisions
 ${precedents(60) || "(none)"}
 
 `;
-  const prompt = `${unmentionSkills(shared, codexSkillNames(P()))}# Question ${id} from agent ${meta.agent} (task ${meta.task})
+  const prompt = `You are the owner's JUDGE: rule on the question below.
+
+${unmentionSkills(past, codexSkillNames(P()))}# Question ${id} from agent ${meta.agent} (task ${meta.task})
 ${meta.question}
 Recommendation: ${meta.recommendation}
 ${body}
 
 Always fill "answer" with the option/answer you would pick yourself, even when the verdict is "hold" (it is recorded to measure your accuracy; the owner still decides).
 Reply with only a \`\`\`json block: {"verdict": "...", "answer": "...", "reason": "...", "cite": "D-xxxx or principle"}`;
-  return ask(prompt, cfg, P("logs", "runs", `${id}-judge.log`));
+  return ask(prompt, cfg, P("logs", "runs", `${id}-judge.log`), fixed);
 }
 
 /** Leading option letter(s)/number(s) of an answer ("B: merge…" → "B"; "1,3" → "1,3"; "A,B" → "A,B"); free text → whole text, lower-cased.

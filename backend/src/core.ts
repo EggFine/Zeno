@@ -394,10 +394,14 @@ export function newTask(title: string, body = "", o: TaskOpts = {}): string {
 
 export const which = (bin: string) => Bun.which(bin) !== null;
 
+/** Where `bin` is on the PATH as it is now, which is the one a spawn goes by; by itself `Bun.which` keeps to the PATH that
+ *  this process started with (Windows, Bun 1.5). */
+export const onPath = (bin: string) => Bun.which(bin, { PATH: process.env.PATH ?? "" });
+
 /** The argv to spawn for `cmd`. On Windows an npm-installed CLI (`codex`) is a `.cmd` shim, and Bun refuses to pass an
  *  argument holding `"` (the TOML strings of `-c approval_policy="never"` or an MCP server) through cmd.exe, so every
  *  Codex run crashed before it started. Run the shim's Node entry point directly instead; anything else is unchanged. */
-export function unshim(cmd: string[], platform: string = process.platform, find: (bin: string) => string | null = Bun.which): string[] {
+export function unshim(cmd: string[], platform: string = process.platform, find: (bin: string) => string | null = onPath): string[] {
   if (platform !== "win32" || !cmd.length) return cmd;
   const bin = find(cmd[0]!);
   if (!bin || !/\.(cmd|bat)$/i.test(bin)) return cmd;
@@ -861,7 +865,7 @@ export const MEMORY_KEEP = ["focus.md", "owner.md", "principles.md"];
  *  whole. At 16000 most of it was cut, and a machine whose Claude does not load rules.md broke rules nobody had shown it:
  *  12 of 47 NSH PRs from that machine named no model in their commits, 1 of 41 from one that loads it (T-17529, 2026-12-28). */
 export const MEMORY_BUDGET = 28000;
-export const readMemory = (loaded = "") => readAll(P("memory"), MEMORY_BUDGET, loaded ? [] : MEMORY_KEEP, loaded);
+export const readMemory = (loaded = "", where?: string) => readAll(P("memory"), MEMORY_BUDGET, loaded ? [] : MEMORY_KEEP, loaded, where);
 
 /** policies/ for every task and judge prompt. autonomy.md holds the must-ask list and the hard limits, and it sorts first by
  *  name, so once the folder outgrew the old 12000-character window it was the file cut away whole (15.5k on 2026-12-20,
@@ -870,7 +874,7 @@ export const readMemory = (loaded = "") => readAll(P("memory"), MEMORY_BUDGET, l
  *  whole rules were missing from every prompt. */
 export const POLICY_KEEP = ["autonomy.md"];
 export const POLICY_BUDGET = 40000;
-export const readPolicies = (loaded = "") => readAll(P("policies"), POLICY_BUDGET, POLICY_KEEP, loaded);
+export const readPolicies = (loaded = "", where?: string) => readAll(P("policies"), POLICY_BUDGET, where ? [] : POLICY_KEEP, loaded, where);
 
 /** Append-only logs (merged by line union across hosts) and archives of superseded entries: never inlined into a prompt
  *  or rules.md, only named, so they do not crowd out the files in force. */
@@ -883,8 +887,9 @@ export const isMemoryArchive = (name: string) => /archive/i.test(name);
  *  Logs and archives are skipped (named only). A kept file that is cut loses its end, not its start: principles.md opens
  *  with its standing rules, and a tail cut had left every prompt with only its closing statistics (T-12079).
  *  `loaded` is text the reader already has (rules.md, see loadedRules in rules.ts): a file found whole in it is named
- *  instead of repeated, except the kept ones. */
-export function readAll(dir: string, tail = 12000, keep: string[] = [], loaded = ""): string {
+ *  instead of repeated, except the kept ones; `where` says where the reader has it. */
+export function readAll(dir: string, tail = 12000, keep: string[] = [], loaded = "",
+  where = "in your user instructions (~/.claude/CLAUDE.md imports rules.md, where each starts with its path in brackets)"): string {
   const rank = (name: string) => keep.indexOf(name); // -1 for the rest: they stay first, in name order
   const skipped: string[] = [];
   const known: string[] = [];
@@ -897,7 +902,7 @@ export function readAll(dir: string, tail = 12000, keep: string[] = [], loaded =
   const parts = files.map((p) => ({ name: basename(p), text: `### ${basename(p)}\n${readFileSync(p, "utf8").trim()}` }))
     .sort((a, b) => rank(a.name) - rank(b.name));
   const skipNote = (skipped.length ? `[not inlined (logs and archives): ${skipped.join(", ")}; read them in ${dir}]\n` : "")
-    + (known.length ? `[in force, already in your user instructions (~/.claude/CLAUDE.md imports rules.md, where each starts with its path in brackets): ${known.join(", ")}; if you do not see them there, read them in ${dir} before you start]\n` : "");
+    + (known.length ? `[in force, already ${where}: ${known.join(", ")}; if you do not see them there, read them in ${dir} before you start]\n` : "");
   const joined = parts.map((x) => x.text).join("\n\n");
   if (joined.length <= tail) return skipNote + joined;
   const cut = joined.length - tail;

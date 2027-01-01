@@ -12,8 +12,8 @@ parser.add_argument('--version', required=True)
 parser.add_argument('--build', type=int, required=True)
 parser.add_argument('--channel', choices=['direct', 'store'], default='direct')
 args = parser.parse_args()
-if not re.fullmatch(r'\d+\.\d+\.\d+', args.version) or args.build < 3:
-    parser.error('use a stable semantic version and a build greater than the existing Store build 2')
+if not re.fullmatch(r'\d+\.\d+\.\d+', args.version) or args.build < 1:
+    parser.error('use a stable semantic version and a build of 1 or more')
 path = args.config
 config = json.loads(path.read_text())
 config.update(id='com.eggfine.zeno', version=args.version, build=args.build)

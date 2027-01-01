@@ -14,9 +14,9 @@ class ReleaseMetadataTest(unittest.TestCase):
             original = json.loads(CONFIG.read_text())
             (app / 'nsh.json').write_text(json.dumps(original))
             for channel in ('store', 'direct'):
-                subprocess.run(['python3', str(SCRIPT), '--app', directory, '--config', str(app / 'nsh.json'), '--version', '1.0.1', '--build', '3', '--channel', channel], check=True)
+                subprocess.run(['python3', str(SCRIPT), '--app', directory, '--config', str(app / 'nsh.json'), '--version', '1.0.1', '--build', '1', '--channel', channel], check=True)
                 config = json.loads((app / 'nsh.json').read_text())
-                self.assertEqual((config['id'], config['version'], config['build']), ('com.eggfine.zeno', '1.0.1', 3))
+                self.assertEqual((config['id'], config['version'], config['build']), ('com.eggfine.zeno', '1.0.1', 1))
                 self.assertEqual(config['capabilities'], original['capabilities'])
                 self.assertEqual(config.get('updater'), original['updater'] if channel == 'direct' else None)
                 self.assertIn('"1.0.1"', (app / 'version.ts').read_text())
@@ -28,7 +28,7 @@ class ReleaseMetadataTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             app = Path(directory)
             (app / 'nsh.json').write_text(CONFIG.read_text())
-            for version, build in [('1.0.1', '2'), ('dev', '3')]:
+            for version, build in [('1.0.1', '0'), ('dev', '1')]:
                 result = subprocess.run(['python3', str(SCRIPT), '--app', directory, '--config', str(app / 'nsh.json'), '--version', version, '--build', build], capture_output=True)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual((app / 'nsh.json').read_text(), CONFIG.read_text())

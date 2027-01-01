@@ -153,6 +153,20 @@ for (const width of [320, 360, 768, 1440]) {
   });
 }
 
+test('the app is drawn as its Today page, in the language of the page', async ({ page }) => {
+  for (const [route, today, question, running] of [['./', 'Today', 'Publish this week’s release?', 'In progress'], ['./zh-CN/', '今天', '发布本周的版本吗？', '正在做']] as const) {
+    await page.goto(route);
+    const app = page.locator('.app-window');
+    await expect(app.locator('.rail-item')).toHaveCount(6);
+    await expect(app.locator('.rail-item.selected span')).toHaveText(today);
+    await expect(app.locator('.decision-question')).toHaveText(question);
+    await expect(app.locator('.decision li.chosen')).toHaveCount(1);
+    await expect(app.locator('.app-group').first()).toHaveText(running);
+    await expect(page.locator('.panels article')).toHaveCount(6);
+    expect(await page.locator('main').innerText()).not.toContain('\u00b7'); // Zeno's copy has no middle dots
+  }
+});
+
 test('each bar is half the one before, and the last is still there', async ({ page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.goto('./');
