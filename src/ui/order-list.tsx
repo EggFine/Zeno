@@ -91,15 +91,17 @@ export function OrderList(props: OrderListProps) {
     mine.set(next);
     void props.onOrder(next).catch(() => {}).then(() => { if (mark === saves) mine.set(null); });
   }
+  // nothing else changes the list while a row is held: letting go saves the order as it was picked up
   const move = (id: string, by: number) => {
+    if (untracked(dragged)) return;
     const list = [...untracked(used)], i = list.indexOf(id), to = i + by;
     if (i < 0 || to < 0 || to >= list.length) return;
     list.splice(i, 1);
     list.splice(to, 0, id);
     save(list);
   };
-  const add = (id: string) => save([...untracked(used), id]);
-  const remove = (id: string) => { if (untracked(used).length > least()) { if (untracked(open) === id) open.set(""); save(untracked(used).filter((x) => x !== id)); } };
+  const add = (id: string) => { if (!untracked(dragged)) save([...untracked(used), id]); };
+  const remove = (id: string) => { if (!untracked(dragged) && untracked(used).length > least()) { if (untracked(open) === id) open.set(""); save(untracked(used).filter((x) => x !== id)); } };
 
   /** The other rows make room for where the dragged one would land. */
   const makeRoom = (next: string[]) => {
@@ -183,7 +185,7 @@ export function OrderList(props: OrderListProps) {
             onPress={on() && !props.settings ? undefined : press}
             style={{ flex: 1, minWidth: 0, alignSelf: "stretch", flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 7, cursor: "default" }}
           >
-            <If when={on()}>
+            <If when={on() || nth() > 0}>
               <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: nth() === 1 ? colors.text : alpha(colors.text, isDark() ? 0.14 : 0.1), alignItems: "center", justifyContent: "center" }}>
                 <Text testID={testID("place")} style={{ fontSize: 11.5, fontWeight: "600", color: nth() === 1 ? colors.background : colors.text }}>{nth() ? String(nth()) : ""}</Text>
               </View>

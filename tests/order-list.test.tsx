@@ -148,5 +148,11 @@ test("while a row is held the numbers say the order it would make, and letting i
   await app.drop();
   await app.waitUntil(() => puts.length === 2);
   expect(puts[1]).toEqual(saved(["codex"]));
+  await app.wait(300);
+  await app.dragAndHold("id:ai-lead-grip-agy", { y: -300 });
+  await app.waitUntil(() => order(app).join() === "agy,codex"); // one on its way onto the list has its number too
+  await app.drop();
+  await app.waitUntil(() => puts.length === 3);
+  expect(puts[2]).toEqual(saved(["agy", "codex"]));
   app.dispose();
 });
