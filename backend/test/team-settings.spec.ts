@@ -74,10 +74,12 @@ test("the owner writes, changes and deletes a routine of their own", async () =>
 
 test("how the team works: its language, limits, folders and blocks are cleaned and take effect", async () => {
   const v = await saveSettings({ owner: { language: "en", github: "evil" }, clis: { timeout_minutes: 5, claude: { command: ["sh"] } }, resources: { work_dirs: ["~/code", "D:\\work", "relative", "~/code"], disk_min_gb: 0 },
-    judge: { enabled: false, model: "x" }, idle: { enabled: true, after_minutes: 1, mode: "explore" }, gates: { extra: ["kubectl delete", "Bash(terraform apply:*)", "bad\nline"], agent_merge: ["a/b"] } });
+    judge: { enabled: false, model: "x" }, idle: { enabled: true, after_minutes: 1, mode: "explore" }, gates: { extra: ["kubectl delete", "Bash(terraform apply:*)", "bad\nline"], agent_merge: ["a/b"] },
+    update: { auto: false, check_minutes: 1 }, medic: { enabled: "no", timeout_minutes: 1 } });
   expect(v.current).toEqual({ owner: { language: "en" }, clis: { claude: {}, timeout_minutes: 10 }, resources: { work_dirs: ["~/code", "D:\\work"] }, judge: { enabled: false }, idle: { enabled: true, after_minutes: 5 },
-    gates: { extra: ["Bash(kubectl delete:*)", "Bash(terraform apply:*)"] } });
-  expect(v.effective.work).toEqual({ timeout_minutes: 10, work_dirs: ["~/code", "D:\\work"], judge: false, idle: { enabled: true, after_minutes: 5 }, blocked: ["Bash(kubectl delete:*)", "Bash(terraform apply:*)"] });
+    gates: { extra: ["Bash(kubectl delete:*)", "Bash(terraform apply:*)"] }, update: { auto: false }, medic: {} });
+  expect(v.effective.work).toEqual({ timeout_minutes: 10, work_dirs: ["~/code", "D:\\work"], judge: false, idle: { enabled: true, after_minutes: 5 }, blocked: ["Bash(kubectl delete:*)", "Bash(terraform apply:*)"],
+    update: { auto: false }, medic: { enabled: true, push: false } });
   expect([isEnglish(), v.effective.language, agentName("lead")]).toEqual([true, "en", "Lead"]);
   expect([workDirs("x"), blockedCommands([])]).toEqual([[], []]);
 });

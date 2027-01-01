@@ -10,6 +10,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
 import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
+import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
 
 /** Framework code (this repo, self-updating). */
@@ -492,6 +493,7 @@ export type HostBeat = { host: string; caps: string[]; seen: string; busy: numbe
   /** Tags this machine should have but leaves out of `caps` for now, each with the reason. */ paused?: Record<string, string>;
   /** When each paused tag was paused, in the server's time like `seen`; older heartbeats omit it. */ paused_since?: Record<string, string>;
   /** True when this host has disabled task execution; older heartbeats omit it. */ worker_disabled?: boolean;
+  /** Why it starts none of the work that is queued; omitted while it does. */ stall?: Stall;
   /** The zeno code this host runs: its commit and that commit's page. */ rev?: string; rev_url?: string;
   /** Its private IPv4 address on the local network; absent when none can be found. */ lan?: string;
   /** How this host is doing with the owner's latest "update every machine". */ update?: UpdateState;
@@ -575,6 +577,10 @@ let beatAccounts: ((cfg: Cfg) => unknown[]) | null = null;
 /** accounts.ts imports core, so it hands its reporter in instead of being imported here. */
 export const setBeatAccounts = (fn: (cfg: Cfg) => unknown[]) => { beatAccounts = fn; };
 
+/** Why this machine starts none of the work that is queued (src/state/queue.ts has the words for the owner); undefined when it does. */
+let stalled: Stall | undefined;
+export const setStalled = (why: Stall | undefined) => { stalled = why; };
+
 /** The heartbeat's `seen` is stamped in the server's time: other machines judge "online" by it, and a machine with a
  *  wrong clock otherwise drops off the fleet while it runs (T-12561). */
 export function heartbeat(cfg: Cfg, busy: number, stats?: unknown) {
@@ -583,7 +589,7 @@ export function heartbeat(cfg: Cfg, busy: number, stats?: unknown) {
   const host = hostName(cfg);
   const f = P("fleet", "hosts", `${host}.json`);
   mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stats, ...runningRev(), lan: lanAddress(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
+  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stall: stalled, stats, ...runningRev(), lan: lanAddress(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
 }
 
 /** Caps of every machine that has ever written a heartbeat, paused ones included. Offline hosts stay listed, so a routine

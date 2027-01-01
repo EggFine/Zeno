@@ -14,6 +14,7 @@ prefer_wait_minutes = 10              # soft 'prefer' waits at most this long fo
 # host_priority = { "my-linux-pc" = 10, "my-laptop" = -5 }  # higher-priority machines take tasks first while online with free CPU/memory; unlisted = 0
 
 [update]
+auto = true                           # false: a machine updates only when you ask (Settings → Version → Update all machines)
 check_minutes = 30                    # self-update framework code (git ff + bun test, auto-rollback)
 busy_hours = 6                        # a machine that is never idle checks after this long, then restarts once its running tasks finish
 
@@ -93,8 +94,8 @@ quiet_hours = "23:30-08:30"           # no menus at night (tasks keep running)
 # name = "chatgpt-pro"   # isolated CODEX_HOME
 
 [medic]                               # AI self-repair (hub fix; auto on install/update/daemon failures)
-enabled = true
-push = true                           # framework fixes → branch + PR on the Zeno repo
+enabled = true                        # false: only when you run `zeno fix` (Settings → Version)
+push = false                          # true: a fix to Zeno's own code is also pushed as a branch with a PR on the Zeno repo
 timeout_minutes = 30
 
 [judge]

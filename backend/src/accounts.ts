@@ -14,7 +14,7 @@ const HOME = join(HOME_DIR, "accounts");
 const STATE = join(HOME, "state.json");
 
 export type Account = { cli: string; name: string; dir: string; default?: boolean; auth?: "oauth" | "api";
-  /** A named account from Settings → Keys: the <NAME> of its CLAUDE_ACCOUNT_<NAME>_* keys. */ shared?: string };
+  /** A named account from Settings, AI accounts: the <NAME> of its CLAUDE_ACCOUNT_<NAME>_* keys. */ shared?: string };
 type AState = { cooldown_until?: string; needs_login?: boolean; last_error?: string; login_id?: string; token?: string; cred?: number; told?: string; login_fails?: number; login_tried?: number; key?: string;
   /** When the cooldown was last set, on the server's clock: compared with the owner's switch-on time (AccountPref.on_at). */ limited_at?: string };
 type State = { accounts: Record<string, AState>; seq: number; alerted?: Record<string, string>; modes?: Record<string, AuthMode> };
@@ -131,7 +131,7 @@ export function byPriority(list: Account[], cfg: Cfg): Account[] {
   return list.map((a, i) => ({ a, i })).sort((x, y) => prio(y.a) - prio(x.a) || api(x.a) - api(y.a) || x.i - y.i).map((x) => x.a);
 }
 
-/** Named Claude accounts the owner added in Settings → Keys, shared by every machine:
+/** Named Claude accounts the owner added in Settings, AI accounts, shared by every machine:
  *  CLAUDE_ACCOUNT_<NAME>_TOKEN (a `claude setup-token` subscription token), or
  *  CLAUDE_ACCOUNT_<NAME>_API_KEY with an optional CLAUDE_ACCOUNT_<NAME>_BASE_URL (an API key, at a gateway or not). */
 export const NAMED = /^CLAUDE_ACCOUNT_([A-Z0-9]+(?:_[A-Z0-9]+)*?)_(TOKEN|API_KEY|BASE_URL)(?:_([2-9]|[1-9]\d))?$/;
@@ -176,7 +176,7 @@ function baseAccounts(cfg: Cfg, cli: string): Account[] {
   return [primary];
 }
 
-/** Claude API credentials, in order: the team's shared keys set once in Zeno's Settings → Keys (every machine), then
+/** Claude API credentials, in order: the team's shared keys set once in Zeno's Settings, AI accounts (every machine), then
  *  this machine's ~/.claude/settings.json, where underscore-prefixed entries are the owner's parked fallback.
  *  A shared key always comes with its own base URL (or none): a machine's gateway URL never pairs with a shared key. */
 export const CLAUDE_KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"] as const;
@@ -191,7 +191,7 @@ export function claudeApiEnv(dir = join(homedir(), ".claude"), shared: Record<st
   } catch { return {}; }
 }
 
-/** The subscription login: a `claude setup-token` token shared in Settings → Keys (one login, every machine),
+/** The subscription login: a `claude setup-token` token shared in Settings, AI accounts (one login, every machine),
  *  else the one this machine's assisted login saved. */
 export function claudeOAuthToken(a: Account, shared: Record<string, string> = cachedSecrets()): string | undefined {
   return shared.CLAUDE_CODE_OAUTH_TOKEN || load().accounts[key(a)]?.token;
@@ -270,7 +270,7 @@ export function parseKeychainMdat(out: string): number {
   return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) : 0;
 }
 
-/** Which Settings → Keys credential an account runs with (a fingerprint, never the secret); "" for a machine's own login.
+/** Which Settings, AI accounts credential an account runs with (a fingerprint, never the secret); "" for a machine's own login.
  *  When it changes (the owner added or replaced a shared token or key), an old login flag or limit no longer applies. */
 export function sharedKeyId(a: Account, shared: Record<string, string> = cachedSecrets()): string {
   if (a.cli !== "claude") return "";
@@ -285,7 +285,7 @@ export function usable(a: Account): boolean {
   // Before the first fetch every shared key looks removed: each restart (and each `zeno` command) dropped the limits,
   // and the next batch of tasks spent three minutes per account finding out again (T-17686).
   if (secretsLoaded() && (s.needs_login || s.cooldown_until) && (s.key ?? "") !== sharedKeyId(a)) {
-    // A subscription parked for login before the owner shared a setup-token in Settings → Keys stayed parked for good:
+    // A subscription parked for login before the owner shared a setup-token in Settings, AI accounts stayed parked for good:
     // the shared token never touches .credentials.json, and setup-token cannot replace it. Try the new credential now.
     all.accounts[key(a)] = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined, login_fails: undefined, key: undefined };
     save(all);
@@ -489,7 +489,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
   st.cred = credStamp(a);
   st.key = sharedKeyId(a);
   const gateway = kind === "auth" && usesGateway(a);
-  // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings → Keys helps.
+  // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings, AI accounts helps.
   const sharedToken = kind === "auth" && !gateway && !!st.key;
   if (kind === "quota") {
     st.cooldown_until = quotaCooldownUntil(st.cooldown_until, output);
@@ -525,7 +525,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       const other = cliName(OTHER_CLI[a.cli] ?? "claude");
       const where = a.cli === "claude" ? "~/.claude/settings.json (ANTHROPIC_BASE_URL / ANTHROPIC_AUTH_TOKEN)" : "~/.codex/config.toml ([model_providers.*]: experimental_bearer_token / env_key / base_url)";
       if (refused) void notify(L(`${cliName(a.cli)} (${host}): the API gateway refuses this machine (403 Forbidden), most likely because it is not on the company network. Tasks go to the other accounts for now. Connect the VPN on that machine, or have its IP allowed on the gateway.`,
-        `${cliName(a.cli)}（${host}）：API 网关拒绝了这台机器（403 Forbidden），多半是因为它不在公司网络里，任务暂时交给其他账户。请在那台机器上连接 VPN，或在网关放行它的 IP。`), cfg, { kind: "notice" });
+        `${cliName(a.cli)}（${host}）：API 网关拒绝了这台机器（403 Forbidden），多半是因为它不在公司网络里，任务暂时交给其他账号。请在那台机器上连接 VPN，或在网关放行它的 IP。`), cfg, { kind: "notice" });
       else void notify([L(`${cliName(a.cli)} (${host}) authenticates through an API gateway and the gateway rejected the token. Tasks go to ${other} for now. No login link will be sent: replace the token in ${where}.`,
         `${cliName(a.cli)}（${host}）使用 API 网关鉴权，网关拒绝了令牌，任务暂时交给 ${other}。这里不适用 OAuth 登录，不会再发登录链接；请更换 ${where} 里的令牌。`)].join("\n"), cfg, { kind: "notice" });
     }
@@ -534,9 +534,9 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
     const day = new Date().toISOString().slice(0, 10);
     if (st.told !== `shared:${day}`) {
       st.told = `shared:${day}`;
-      journal(host, `🔑 ${key(a)} shared token rejected → parked until it is replaced in Settings → Keys`);
-      void notify(L(`Claude (${host}) was refused with the subscription token shared in Settings → Keys. Tasks go to the other accounts for now. Replace the token in Settings → Keys (claude setup-token); every machine picks it up at once.`,
-        `Claude（${host}）用「设置 → 密钥」里共享的订阅令牌被拒绝，任务暂时交给其他账户。请在「设置 → 密钥」换一个令牌（用 claude setup-token 生成），各机器会立刻改用新令牌。`), cfg, { kind: "notice" });
+      journal(host, `🔑 ${key(a)} shared token rejected → parked until it is replaced in Settings, AI accounts`);
+      void notify(L(`Claude (${host}) was refused with the subscription token shared in Settings, AI accounts. Tasks go to the other accounts for now. Replace the token in Settings, AI accounts (claude setup-token); every machine picks it up at once.`,
+        `Claude（${host}）用设置 的 AI 账号里共享的订阅令牌被拒绝，任务暂时交给其他账号。请在设置 的 AI 账号换一个令牌（用 claude setup-token 生成），各机器会立刻改用新令牌。`), cfg, { kind: "notice" });
     }
   } else {
     if (!st.needs_login) {
@@ -584,8 +584,8 @@ async function alertIfAllExhausted(cfg: Cfg) {
     const st = load().accounts[key(a)] ?? {};
     return L(`• ${key(a)}: ${st.needs_login ? "needs login" : st.cooldown_until ? `out of quota, back around ${new Date(st.cooldown_until).toLocaleTimeString()}` : "?"}`, `• ${key(a)}：${st.needs_login ? "需要登录" : st.cooldown_until ? `额度用尽，约 ${new Date(st.cooldown_until).toLocaleTimeString()} 恢复` : "?"}`);
   });
-  await notify([L(`All AI accounts on ${hostName(cfg)} are unavailable, the fleet is paused:`, `${hostName(cfg)} 上所有 AI 账户都不可用，fleet 暂停中：`), ...lines,
-    L(`Options: reply with a login code to finish a pending login, or add an account under [[accounts]] in config.local.toml.`, `可以：回复登录码完成待登录账户，或在 config.local.toml 的 [[accounts]] 加一个账户。`)].join("\n"), cfg);
+  await notify([L(`All AI accounts on ${hostName(cfg)} are unavailable, so the team is paused:`, `${hostName(cfg)} 上所有 AI 账号都不可用，团队先暂停：`), ...lines,
+    L("You can finish a sign-in that is waiting, or add an account in Settings, AI accounts.", "可以完成还没做完的登录，或者在 设置 的 AI 账号 里加一个账号。")].join("\n"), cfg);
 }
 
 // ------------------------------------------------------------------ remote-assisted login
@@ -647,7 +647,7 @@ export async function startLogin(a: Account, cfg: Cfg) {
     if (url && !sent && (needsCode || code || buf.length > 2000 || /enter|code/i.test(buf))) {
       sent = true;
       await notify([
-        L(`🔑 *${id}*: the ${a.cli} account "${a.name}" on ${host} needs to log in again`, `🔑 *${id}*：${host} 上的 ${a.cli} 账户「${a.name}」需要重新登录`),
+        L(`🔑 *${id}*: the ${a.cli} account "${a.name}" on ${host} needs to log in again`, `🔑 *${id}*：${host} 上的 ${a.cli} 账号「${a.name}」需要重新登录`),
         L(`1. Open: ${url}`, `1. 打开：${url}`),
         code ? L(`2. Enter the device code: \`${code}\` (takes effect automatically, no reply needed)`, `2. 输入设备码：\`${code}\`（完成后会自动生效，无需回复）`) : L(`2. After logging in, put the code the page gives you in the box below. In Slack or Discord, reply \`${id} <code>\``, `2. 登录后把页面给出的授权码填到下面的框里。在 Slack 或 Discord 里就回复 \`${id} <授权码>\``),
       ].join("\n"), cfg);
@@ -724,7 +724,7 @@ export async function retryLogins(cfg: Cfg) {
   for (const cli of ["claude", "codex"]) for (const a of accounts(cfg, cli)) {
     const st = s.accounts[key(a)];
     if (!st?.needs_login || pending.size || !Bun.which(cli)) continue;
-    // a shared token is replaced in Settings → Keys, a login here cannot; `st.key` says it ran on one while they are not read yet
+    // a shared token is replaced in Settings, AI accounts, a login here cannot; `st.key` says it ran on one while they are not read yet
     if (sharedKeyId(a) || (st.key && !secretsLoaded())) continue;
 
     if (usesGateway(a)) {
@@ -770,6 +770,16 @@ export function accountIdentity(a: Account, shared: Record<string, string> = cac
   return undefined;
 }
 
+/** Whether Codex has a login on this machine: its own file, a key in the environment or a gateway; a keyring cannot be looked into. */
+export function codexSignedIn(a: Account, env: Record<string, string | undefined> = process.env, home = homedir()): boolean {
+  if (usesGateway(a) || env.OPENAI_API_KEY || env.CODEX_API_KEY) return true;
+  const dir = a.default ? env.CODEX_HOME || join(home, ".codex") : a.dir;
+  if (existsSync(join(dir, "auth.json"))) return true;
+  try { return /^\s*cli_auth_credentials_store\s*=\s*"(?!file)/m.test(readFileSync(join(dir, "config.toml"), "utf8")); } catch { return false; }
+}
+/** An account nobody has signed in to yet: listed, so that it can be signed in to, but not as one that works. */
+const signedOut = (a: Account) => !!a.default && !a.shared && a.auth !== "api" && (a.cli === "codex" ? !codexSignedIn(a) : a.cli === "claude" && !claudeSignedIn(a));
+
 export type AccountInfo = { cli: string; name: string; label?: string; priority?: number; auth: "oauth" | "api"; mode: AuthMode; identity?: string; active?: boolean;
   state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string };
 
@@ -786,7 +796,7 @@ export function accountsInfo(cfg: Cfg): AccountInfo[] {
       const cool = !!st.cooldown_until && Date.parse(st.cooldown_until) > Date.now();
       const pref = accountPrefs(cfg)[prefKey(a)];
       return { cli: a.cli, name: a.name, label: pref?.label || undefined, priority: pref?.priority, auth: a.auth ?? (usesGateway(a) ? "api" : "oauth"), mode, identity: accountIdentity(a),
-        active: !!using && key(using) === key(a), state: !enabled(a, cfg) ? "off" : st.needs_login ? "login" : cool ? "cooldown" : "ok", until: cool ? st.cooldown_until : undefined };
+        active: !!using && key(using) === key(a), state: !enabled(a, cfg) ? "off" : st.needs_login || signedOut(a) ? "login" : cool ? "cooldown" : "ok", until: cool ? st.cooldown_until : undefined };
     });
   });
 }

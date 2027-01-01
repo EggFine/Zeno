@@ -300,7 +300,7 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
   if (bad.length) return fail(L(`Entries that cannot be parsed: ${bad.join(" ")}`, `有无法识别的项：${bad.join(" ")}`));
   if (value) { // this machine must still reach the Worker afterwards, or nothing it does would arrive any more
     const mine = (await fetch(`${base(cfg)}/cdn-cgi/trace`, { signal: AbortSignal.timeout(15_000) }).then((r) => r.text()).catch(() => "")).match(/^ip=(.+)$/m)?.[1]?.trim();
-    if (mine && !ipAllowed(mine, nets)) return fail(L(`The primary's public IP ${mine} is not in the new list: it could not reach the Worker any more.`, `主控机 ${host} 的出口 IP ${mine} 不在新名单里，保存后它会连不上 Worker。`));
+    if (mine && !ipAllowed(mine, nets)) return fail(L(`The primary's public IP ${mine} is not in the new list: it could not reach the Worker any more.`, `主机 ${host} 的出口 IP ${mine} 不在新名单里，保存后它会连不上 Worker。`));
   }
   const dir = join(CODE, "backend", "cloud");
   const account = process.env.CLOUDFLARE_ACCOUNT_ID || cfg.cloud?.account;

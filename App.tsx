@@ -64,8 +64,10 @@ type MenuButtonItem = { id: string; label: string; icon?: string; disabled?: boo
 type MenuButtonProps = { testID?: string; accessibilityLabel?: string; title?: string; items: MenuButtonItem[]; onSelect: (event: { id: string }) => void; style?: ViewStyle; children?: JSX.Element };
 const MenuButton = (nshBase as { MenuButton?: (props: MenuButtonProps) => JSX.Element }).MenuButton;
 import { createSettingsToast, SettingsToast } from "./src/settings/settings-toast";
-import { agentDisplayName, avatarOf } from "./src/state/avatars";
-import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
+import { agentDisplayName } from "./src/state/avatars";
+import { queueReason, type QueueReason, setupMissing } from "./src/state/queue";
+import { searchWords } from "./src/state/chat-search";
+import { memberId, describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
 import { formatEvery, parseEvery, type Schedule, validClock, WEEKDAYS } from "./src/state/schedule";
 import { badgeCount } from "./src/state/badge";
 import { attachmentName, docTitle, isDoc, isImage, recentDocs, shortName } from "./src/state/files";
@@ -514,18 +516,26 @@ function createHub(cfg: Config) {
     return evs.length ? evs[evs.length - 1].ts : "";
   };
 
+  /** The HTTP status the server last failed with; 0 when it did not answer at all. */
+  const trouble = signal(0);
+  let met = false; // connected at least once: a short drop then waits for a second failure before it is told
   async function loadFeed() {
     const since = last();
+    let status = 0;
     try {
       const r = await hubFetch(`${cfg.url}/api/feed${since ? `?since=${encodeURIComponent(since)}` : ""}`, { headers });
+      status = r.status;
       if (r.status === 401) return conn.set("unauthorized");
-      const body = (await r.json()) as { events: HubEvent[] };
+      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[] };
       const ip = ipBlocked(r.status, body);
       if (ip) { blockedIp.set(ip); return conn.set("blocked"); } // retried with the socket: the device may change networks
       if (untracked(conn) === "blocked") conn.set("connecting");
+      if (!r.ok || !Array.isArray(body.events)) throw new Error(String(r.status));
       events.update((evs) => merge(evs, body.events));
     } catch {
-      /* the socket's retries decide when this counts as offline */
+      trouble.set(status >= 400 ? status : 0);
+      const c = untracked(conn);
+      if (!disposed && c !== "unauthorized" && c !== "blocked" && c !== "offline" && (!met || failures >= 2)) conn.set("offline");
     } finally {
       loaded.set(true);
     }
@@ -651,6 +661,7 @@ function createHub(cfg: Config) {
     socket = ws;
     ws.onopen = () => {
       failures = 0;
+      met = true;
       lastFrame = Date.now();
       conn.set("live");
       loadStatus(); // whatever changed while disconnected; from here on the hub pushes it
@@ -779,7 +790,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -1761,8 +1772,6 @@ function SendStatusPill(props: { state: SendState }) {
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
 type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask };
 
-/** Each agent's own color and mark, the same everywhere it appears (stable by its id). */
-const MARKS = ["★", "◆", "▲", "●", "✦", "☾", "✿", "♪"];
 /** From this window width on, the app lays out for a desktop or tablet rather than a phone. */
 const WIDE = 860;
 /**
@@ -1779,46 +1788,24 @@ const isWide = () => {
 /** The room the PR page needs for its list (336) beside a detail that still reads; under it, one at a time (an iPad upright). */
 const PRS_BOTH = 336 + 320;
 
-function persona(from: string): { tint: string; mark: string } {
-  const id = from.split("@")[0].toLowerCase();
+/** Each member's own color, the same everywhere and under its former names (stable by its id). */
+function personaTint(from: string): string {
   let h = 0;
-  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-  return { tint: token(`agent-${(h % 8) + 1}` as "agent-1"), mark: MARKS[(h >>> 3) % MARKS.length] };
+  for (const ch of memberId(from)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return token(`agent-${(h % 8) + 1}` as "agent-1");
 }
 
+/** Who says it: the first letter of their name in their own color. */
 function Avatar(props: { from: string; small?: boolean; testID?: string }) {
-  // The hub speaks as 顺风耳 (avatars.ts); the grey dot only if a hub sender ever has no avatar.
-  const hubbed = isHub(props.from) && avatarOf(props.from) === null;
-  const p = persona(props.from);
+  const tint = personaTint(props.from);
   const box = props.small ? 22 : 36;
   return (
     <View
       testID={props.testID}
       accessibilityLabel={displayName(props.from)}
-      style={{
-        width: box,
-        height: box,
-        borderRadius: box / 2,
-        flexShrink: 0,
-        alignItems: "center",
-        justifyContent: "center",
-        backgroundColor: hubbed ? colors.raised : alpha(p.tint, 0.16),
-      }}
+      style={{ width: box, height: box, borderRadius: box / 2, flexShrink: 0, alignItems: "center", justifyContent: "center", backgroundColor: alpha(tint, 0.16) }}
     >
-      <If when={hubbed} else={
-        <If when={avatarOf(props.from) !== null} else={<>
-          <Text style={{ fontSize: props.small ? 12 : 16, fontWeight: "700", color: p.tint }}>{displayName(props.from).slice(0, 1).toUpperCase()}</Text>
-          <If when={!props.small}>
-            <View style={{ position: "absolute", right: -3, bottom: -3, width: 17, height: 17, borderRadius: 9, alignItems: "center", justifyContent: "center", backgroundColor: colors.background }}>
-              <Text style={{ fontSize: 10, lineHeight: 12, color: p.tint }}>{p.mark}</Text>
-            </View>
-          </If>
-        </>}>
-          <Image src={avatarOf(props.from) ?? ""} style={{ width: box, height: box, borderRadius: box / 2 }} />
-        </If>
-      }>
-        <View style={{ width: props.small ? 8 : 12, height: props.small ? 8 : 12, borderRadius: 6, backgroundColor: colors.muted }} />
-      </If>
+      <Text style={{ fontSize: props.small ? 12 : 16, fontWeight: "700", color: tint }}>{[...(props.from === "owner" ? L("You", "你") : displayName(props.from))][0]?.toUpperCase() ?? "?"}</Text>
     </View>
   );
 }
@@ -2671,6 +2658,86 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
   );
 }
 
+/** The words around the first match, on one line. */
+function excerpt(text: string, words: string[]): string {
+  const flat = text.replace(/```[\w-]*|^\s*(?:#{1,6}|>+)\s+|\*\*|`/gm, " ").replace(/\s+/g, " ").trim(), low = flat.toLowerCase();
+  const at = Math.min(...words.map((w) => low.indexOf(w)).filter((i) => i >= 0), flat.length);
+  const from = at === flat.length ? 0 : Math.max(0, at - 36);
+  return `${from ? "…" : ""}${flat.slice(from, from + 160)}${flat.length > from + 160 ? "…" : ""}`;
+}
+
+/** Search what was said: the server looks back step by step, newest first, and the owner decides how far. */
+function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => boolean; onShow: (id: string) => void; onTask: (id: string) => void }) {
+  const query = signal(""), searched = signal(""), error = signal("");
+  const found = signal<HubEvent[]>([]), next = signal<string | null>(null), back = signal(""), loading = signal(false);
+  const open = signal<ReadonlySet<string>>(new Set());
+  let asked = 0;
+  async function load(reset: boolean) {
+    const q = reset ? untracked(query).trim() : untracked(searched), mine = ++asked;
+    if (reset) { searched.set(q); found.set([]); next.set(null); back.set(""); open.set(new Set()); }
+    error.set("");
+    if (!q) return loading.set(false);
+    loading.set(true);
+    const r = await props.hub.api("GET", `/api/feed/search?q=${encodeURIComponent(q)}${reset ? "" : `&before=${encodeURIComponent(untracked(next) ?? "")}`}`);
+    if (mine !== asked) return;
+    loading.set(false);
+    if (!r.ok) return error.set(r.status === 404 ? L("The server runs an older Zeno. Update it in Settings, Version, to search.", "服务器上的 Zeno 版本较旧，在 设置 的 版本 里更新后才能搜索。") : r.status ? L(`Couldn’t search (${r.status})`, `搜索失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器"));
+    found.update((list) => [...list, ...((r.data.events as HubEvent[] | undefined) ?? [])]);
+    next.set((r.data.next as string | null | undefined) ?? null);
+    if (typeof r.data.back === "string") back.set(r.data.back);
+  }
+  const since = () => (back() ? dayLabel(dayKey(back())) : "");
+  const toggle = (id: string) => open.update((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
+  return (
+    <Scroll testID="chat-search" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
+        {/* on Return, not on every keystroke: each step reads up to a thousand messages on the server */}
+        <SearchField testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
+          placeholder={L("Search what was said", "搜索说过的话")} clearLabel={L("Clear search", "清除搜索")} loading={loading()} hint={query().trim() !== searched()} />
+        <If when={error()}><Text testID="chat-search-error" style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
+        <Each of={found()} key={(e) => e.id}>
+          {(e) => {
+            const shown = () => open().has(e().id), task = () => (/^T-[A-Z]?\d{4,}$/.test(e().ref ?? "") ? e().ref! : "");
+            return (
+              <View testID="chat-hit" style={{ gap: 8, paddingHorizontal: 10, paddingVertical: 10, marginHorizontal: -10, borderRadius: 10 }}>
+                <View role="button" testID={`chat-hit-${e().id}`} accessibilityState={{ expanded: shown() }} onPress={() => toggle(e().id)} hoverStyle={{ opacity: 0.8 }} style={{ flexDirection: "row", gap: 10, cursor: "pointer" }}>
+                  <Avatar from={e().from} small />
+                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                    <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{e().from === "owner" ? L("You", "你") : displayName(e().from)}</Text>
+                      <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(e().ts)}</Text>
+                    </View>
+                    <If when={!shown()}><Text style={{ fontSize: 14, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{excerpt(e().text, searchWords(searched())) || (e().attachments ?? []).map(attachmentName).join(L(", ", "，"))}</Text></If>
+                  </View>
+                </View>
+                <If when={shown()}>
+                  {/* only to read: an old card takes no answer from here */}
+                  <View testID={`chat-full-${e().id}`} style={{ gap: 10, paddingLeft: 32 }}>
+                    <Text selectable style={{ fontSize: 14.5, lineHeight: 22, color: colors.text }}>{e().text}</Text>
+                    <View style={{ flexDirection: "row", gap: 8 }}>
+                      <If when={props.here(e().id)}><Button size="sm" variant="secondary" label={L("Show in the chat", "在会话中查看")} onPress={() => props.onShow(e().id)} testID={`chat-show-${e().id}`} /></If>
+                      <If when={task()}><Button size="sm" variant="secondary" label={L("Open the task", "打开任务")} onPress={() => props.onTask(task())} testID={`chat-task-${e().id}`} /></If>
+                    </View>
+                  </View>
+                </If>
+              </View>
+            );
+          }}
+        </Each>
+        <If when={searched() && !loading() && !error()}>
+          <Text testID="chat-search-reach" style={{ fontSize: 13, color: colors.faint }}>
+            {next() ? (found().length ? L(`Searched back to ${since()}`, `已经找到 ${since()}`) : L(`Nothing since ${since()}`, `${since()} 以来没有找到`))
+              : found().length ? L("That is all of it", "全部找完了") : L(`Nobody said “${searched()}”`, `没有找到“${searched()}”`)}
+          </Text>
+        </If>
+        <If when={next()}>
+          <View style={{ alignSelf: "flex-start" }}><Button testID="chat-search-more" size="sm" variant="secondary" label={L("Look further back", "继续往前找")} loading={loading()} disabled={loading()} onPress={() => void load(false)} /></View>
+        </If>
+      </View>
+    </Scroll>
+  );
+}
+
 /** Files attached to a message being written (pasted, dropped, picked); one set per composer. */
 function createAttachments() {
   const list = signal<Attachment[]>([]);
@@ -2831,7 +2898,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
   );
 }
 
-function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boolean; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
+function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boolean; onAccounts: () => void; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
   // a task past the status snapshot's newest few is read on its own
   const older = signal<(TaskInfo & { decisions?: string[]; events?: HubEvent[] }) | null>(null);
   const missing = signal(false);
@@ -3017,6 +3084,9 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
         <If when={outputs().length ? outputs() : null}>
           {(paths) => <TaskOutputs hub={props.hub} paths={paths()} />}
+        </If>
+        <If when={t()!.state === "inbox" ? whyQueued(props.hub) : null}>
+          {(r) => <View style={{ marginTop: 16, paddingHorizontal: 14, paddingVertical: 11, borderRadius: radius.inset, backgroundColor: tints.warn }}><QueueNote testID="task-queue-why" reason={r()} onAccounts={props.onAccounts} /></View>}
         </If>
         <If when={t()!.state === "nohost"}>
           <View testID="task-nohost" style={{ marginTop: 16, paddingHorizontal: 14, paddingVertical: 11, borderRadius: radius.inset, backgroundColor: tints.warn }}>
@@ -3353,6 +3423,100 @@ function SideHeading(props: { title: string; count?: number | string; accent?: b
   );
 }
 
+/** Why the queue stands still, as the machines report it. */
+const whyQueued = (hub: Hub): QueueReason | null => queueReason(hub.status(), lang() === "zh", clock);
+
+/** The reason queued work does not start, with the way to the settings that help. */
+function QueueNote(props: { reason: QueueReason; small?: boolean; onAccounts: () => void; testID: string }) {
+  return (
+    <View testID={props.testID} style={{ gap: props.small ? 4 : 8 }}>
+      <Text style={{ fontSize: props.small ? 12.5 : 14, lineHeight: props.small ? 18 : 21, color: props.small ? colors.warn : colors.text }}>{props.reason.text}</Text>
+      <If when={props.reason.fix}>
+        <View style={{ flexDirection: "row" }}><Button size="sm" variant="secondary" label={L("Open AI accounts", "打开 AI 账号")} onPress={props.onAccounts} testID={`${props.testID}-fix`} /></View>
+      </If>
+    </View>
+  );
+}
+
+/** What is wrong with the connection, as far as the server tells. */
+const troubleText = (hub: Hub): string => (hub.trouble() >= 500
+  ? L(`The server has a problem (${hub.trouble()}). Trying again…`, `服务器出错了（${hub.trouble()}），正在重试…`)
+  : hub.status() ? L("Lost connection to Zeno. Reconnecting…", "与 Zeno 的连接断开了，正在重连…") : L("Can’t reach Zeno. Trying again…", "连不上 Zeno，正在重试…"));
+
+const STARTERS = () => [
+  L("Look through my code folders and describe each project in one line", "看看我的代码文件夹里有哪些项目，每个用一句话介绍"),
+  L("List the outdated or vulnerable dependencies of a repository: ", "列出一个仓库里过期或有漏洞的依赖："),
+  L("Look at the open issues and pick the three to fix first: ", "看看没关闭的 issue，挑出最该先修的三个："),
+];
+
+/** The chat before its first message: what a new team still needs, and then how to begin. */
+function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: string) => void }) {
+  const status = () => props.hub.status();
+  const missing = computed(() => setupMissing(status()));
+  const lost = () => props.hub.conn() === "offline" && !status();
+  const online = () => (status()?.hosts ?? []).map((h) => h.host).join(L(", ", "、"));
+  const steps = () => [
+    { id: "machine", done: L(`Online: ${online()}`, `在线：${online()}`), label: L("A computer that stays on", "一台常开的电脑"), hint: L("Turn on the computer Zeno is installed on. Just installed? It shows up within two minutes.", "打开装了 Zeno 的电脑。刚装好的话，两分钟内会出现。") },
+    { id: "cli", done: L("Found", "已找到"), label: L("Claude Code or Codex on it", "电脑上有 Claude Code 或 Codex"), hint: L("Install one of them on that computer. Zeno finds it by itself.", "在那台电脑上安装其中一个，Zeno 会自己找到它。"),
+      act: { label: L("How to install", "怎么安装"), run: () => void openUrl("https://claude.com/claude-code") } },
+    { id: "account", done: L("Ready", "可以用了"), label: L("An AI account", "一个 AI 账号"), hint: L("Add a subscription token or an API key once; every computer uses it.", "填一次订阅令牌或 API key，所有电脑共用。"),
+      act: { label: L("Add an account", "添加账号"), run: props.onAccounts } },
+  ] as { id: string; done: string; label: string; hint: string; act?: { label: string; run: () => void } }[];
+  const setup = () => !!status() && missing().length > 0;
+  const text = { fontSize: 16, lineHeight: 24, color: colors.muted, textAlign: "center" } as const;
+  return (
+    <View testID="welcome" style={{ alignItems: "center", paddingTop: isWide() ? 120 : 64, paddingBottom: 32, gap: 12 }}>
+      <Mark size={44} />
+      <Text style={{ fontSize: 30, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
+      <Text style={text}>{lost() ? (props.hub.trouble() >= 500 ? L("The server answers with an error. Your messages show here once it works again.", "服务器返回了错误，恢复后这里会显示你的消息。") : L("Check this device’s network. Your messages show here once it is connected.", "请检查这台设备的网络，连上后这里会显示你的消息。"))
+        : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。需要你拍板时，会在这里问你。")}</Text>
+      <If when={setup()}>
+        <View testID="setup-steps" style={{ width: "100%", maxWidth: 460, marginTop: 12, borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
+          <Each of={steps()} key={(x) => x.id}>
+            {(x, i) => {
+              const done = () => !missing().includes(x().id as "machine");
+              const next = () => missing()[0] === x().id;
+              return (
+                <View testID={`setup-${x().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderTopWidth: i() ? 0.5 : 0, borderTopColor: surfaceEdge() }}>
+                  <View style={{ width: 20, height: 20, marginTop: 1, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: done() ? tints.up : alpha(colors.text, 0.08) }}>
+                    <If when={done()} else={<Text style={{ fontSize: 12, fontWeight: "600", color: next() ? colors.text : colors.faint }}>{String(i() + 1)}</Text>}><Icon name="check" size={12} tint={colors.up} /></If>
+                  </View>
+                  <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
+                    <Text style={{ fontSize: 15, lineHeight: 21, fontWeight: "500", color: done() || next() ? colors.text : colors.muted }}>{x().label}</Text>
+                    <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{done() ? x().done : x().hint}</Text>
+                  </View>
+                  <If when={!done() && next() && x().act}><Button size="sm" label={x().act?.label ?? ""} onPress={() => x().act?.run()} testID={`setup-${x().id}-go`} /></If>
+                </View>
+              );
+            }}
+          </Each>
+        </View>
+      </If>
+      <If when={status() && !missing().length}>
+        <View style={{ width: "100%", maxWidth: 460, marginTop: 12, gap: 8 }}>
+          <Each of={STARTERS()} key={(x) => x}>
+            {(x, i) => (
+              <View testID={`starter-${i()}`} role="button" onPress={() => props.onStart(x())} hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.09 : 0.06) }}
+                style={{ paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032), cursor: "pointer" }}>
+                <Text style={{ fontSize: 14, lineHeight: 20, color: colors.text }}>{x().replace(/[:：]\s*$/, "")}</Text>
+              </View>
+            )}
+          </Each>
+        </View>
+      </If>
+      <If when={!touch && !lost()}>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
+          <Kbd keys="/" />
+          <Text style={{ fontSize: 14, color: colors.faint }}>{L("Start typing", "开始输入")}</Text>
+          <View style={{ width: 12 }} />
+          <Kbd keys="?" />
+          <Text style={{ fontSize: 14, color: colors.faint }}>{L("All shortcuts", "全部快捷键")}</Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 function SideEmpty(props: { text: string }) {
   return <Text style={{ fontSize: 13.5, color: colors.faint, paddingHorizontal: 20, paddingVertical: 6 }}>{props.text}</Text>;
 }
@@ -3429,6 +3593,10 @@ function Sidebar(props: {
   onTasks: () => void;
   reports: () => boolean;
   onReports: () => void;
+  search: () => boolean;
+  onSearch: () => void;
+  /** Settings at its AI accounts, which a queue without one needs. */
+  onAccounts: () => void;
   channels: Channels;
   channel: () => string | null;
   onChannel: (slug: string) => void;
@@ -3443,6 +3611,11 @@ function Sidebar(props: {
   onReadAll: () => void;
   onRestart: () => void;
 }) {
+  /** An empty list is only empty once the server has said so. */
+  const none = (text: string) => (props.hub.status() ? text : props.hub.conn() === "offline" ? L("Shown once connected", "连上后显示") : L("Loading…", "读取中…"));
+  const waitsFor = computed(() => whyQueued(props.hub));
+  /** Counts of tasks that have no list above: the queue has one once its tasks are known. */
+  const unlisted = () => queue().filter((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准") && !(q[0] === L("Queued", "排队") && (s()?.recent ?? []).some((t) => isQueued(t.state))));
   /** Archived channels stay folded under one row; the open one stays in place so the selection doesn't vanish. */
   const s = () => props.hub.status();
   const prStats = computed(() => prCounts(props.hub.prs().items));
@@ -3533,7 +3706,7 @@ function Sidebar(props: {
             )}
           </Each>
           <If when={!waits().length}>
-            <SideEmpty text={L("Nothing to do. The team is on it.", "没有待办，团队在自己推进")} />
+            <SideEmpty text={none(L("Nothing to decide", "没有要你决定的事"))} />
           </If>
 
           <SideHeading title={L("In progress", "进行中")} count={s()?.active.length || undefined} />
@@ -3547,11 +3720,12 @@ function Sidebar(props: {
             )}
           </Each>
           <If when={!s()?.active.length}>
-            <SideEmpty text={L("Idle", "空闲")} />
+            <SideEmpty text={none(L("Idle", "空闲"))} />
           </If>
 
           <If when={(s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)).length}>
             <SideHeading testID="side-queued" open={queuedOpen} title={L("Queued", "排队")} count={(s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)).length} />
+            <If when={waitsFor()}>{(r) => <View style={{ paddingHorizontal: 20, paddingBottom: 6 }}><QueueNote testID="side-queue-why" reason={r()} small onAccounts={props.onAccounts} /></View>}</If>
             <Each of={queuedOpen() ? (s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)) : []} key={(a) => a.id}>
               {(a) => (
                                 <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`} menu={taskItems(a().id)}>
@@ -3588,10 +3762,14 @@ function Sidebar(props: {
             )}
           </Each>
           <If when={!s()?.hosts.length}>
-            <SideEmpty text={L("No machines online", "没有在线机器")} />
+            <SideEmpty text={none(L("No machines online", "没有在线机器"))} />
           </If>
 
           <SideHeading title={L("More", "其他")} />
+          <SidebarRow onPress={props.onSearch} selected={props.search()} title={L("Search messages", "搜索聊天记录")}>
+            <Icon name="search" size={15} tint={props.search() ? colors.text : colors.faint} />
+            <Text testID="sidebar-search" style={{ ...rowText(), fontSize: 13.5, color: props.search() ? colors.text : colors.muted }}>{L("Search messages", "搜索聊天记录")}</Text>
+          </SidebarRow>
           <SidebarRow onPress={props.onTasks} selected={props.tasks()} title={L("All tasks", "全部任务")}>
             <Icon name="layers" size={15} tint={props.tasks() ? colors.text : colors.faint} />
             <Text style={{ ...rowText(), fontSize: 13.5, color: props.tasks() ? colors.text : colors.muted }}>{L("All tasks", "全部任务")}</Text>
@@ -3601,9 +3779,9 @@ function Sidebar(props: {
             <Text testID="sidebar-reports" style={{ ...rowText(), fontSize: 13.5, color: props.reports() ? colors.text : colors.muted }}>{L("Reports", "报告")}</Text>
           </SidebarRow>
 
-          <If when={queue().some((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准"))}>
+          <If when={unlisted().length}>
             <Text style={{ fontSize: 13, color: colors.faint, paddingHorizontal: 20, paddingTop: 18, fontVariant: ["tabular-nums"] }}>
-              {queue().filter((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准")).map((q) => `${q[0]} ${q[1]}`).join(L(", ", "，"))}
+              {unlisted().map((q) => `${q[0]} ${q[1]}`).join(L(", ", "，"))}
             </Text>
           </If>
         </View>
@@ -3688,7 +3866,7 @@ function UserMenu(props: { hub: Hub; onSettings: () => void; onRules: () => void
   const triggerWidth = signal(220);
   const triggerStyle = (): ViewStyle => ({ ...(menuShown() ? hovered() : {}), width: "100%", flexDirection: "row", alignItems: "center", gap: 8, minHeight: touch ? 44 : 36, paddingLeft: 10, paddingRight: 10, borderRadius: radius.control, borderCurve: "continuous" });
   const triggerContent = () => <>
-    <Text testID="user-account" style={{ flex: 1, fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账户")}</Text>
+    <Text testID="user-account" style={{ flex: 1, fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
     <Icon name="chevron-up" size={12} tint={colors.faint} />
   </>;
   if (ios) {
@@ -3727,7 +3905,7 @@ function UserMenu(props: { hub: Hub; onSettings: () => void; onRules: () => void
             <If when={page() === "language"} else={
               <View style={{ gap: 16 }}>
                 <View style={{ gap: 2, paddingHorizontal: 20, paddingTop: 4 }}>
-                  <Heading text={account() || L("Account", "账户")} />
+                  <Heading text={account() || L("Account", "账号")} />
                   <If when={revealed() && email()}>
                     <Text style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
                   </If>
@@ -3795,7 +3973,7 @@ function UserMenu(props: { hub: Hub; onSettings: () => void; onRules: () => void
       <View style={touch ? undefined : { width: Math.max(180, triggerWidth() - 10) }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: touch ? 12 : 10, paddingHorizontal: m.padX, paddingTop: touch ? 12 : 6, paddingBottom: touch ? 24 : 7 }}>
         <View style={{ flex: 1, minWidth: 0, gap: touch ? 4 : 1 }}>
-          <Text style={{ fontSize: m.name, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账户")}</Text>
+          <Text style={{ fontSize: m.name, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
           <If when={revealed() && email()}>
             <Text style={{ fontSize: m.mail, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
           </If>
@@ -3970,8 +4148,8 @@ function PriorityInput(props: { host: string; value: number; onChange: (value: n
 /** Marks the fleet's primary wherever machines are listed. */
 function PrimaryBadge(props: { host: string }) {
   return (
-    <View testID={`primary-${props.host}`} accessibilityLabel={L(`${props.host} is the primary`, `${props.host} 是主控机`)}>
-      <Badge label={L("Primary", "主控机")} variant="info" size="sm" />
+    <View testID={`primary-${props.host}`} accessibilityLabel={L(`${props.host} is the primary`, `${props.host} 是主机`)}>
+      <Badge label={L("Primary", "主机")} variant="info" size="sm" />
     </View>
   );
 }
@@ -4182,7 +4360,7 @@ function CodexModelField(props: { settings: Settings; who: string }) {
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
       <Field label={L("Codex model", "Codex 模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={`model-codex-${props.who}`}
         placeholder={L("Default: what Codex uses on the machine", "默认：跟随机器上 Codex 的设置")}
-        hint={ok() ? L("A model id, as `codex -m` takes it", "填模型 ID，和 `codex -m` 的写法一样") : L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")} />
+        hint={ok() ? L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样") : L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")} />
       <If when={draft() !== undefined && draft() !== saved()}>
         <DraftActions testID={`model-codex-${props.who}`} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
       </If>
@@ -4443,6 +4621,25 @@ function RoutineRows(props: { settings: Settings }) {
 }
 
 /** Settings → How it works: the limits and habits of the whole team, for both layouts (`Wrap` draws a group). */
+/** Whether the machines keep themselves up to date and repair themselves. */
+function CareSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+  const st = props.settings, Wrap = props.Wrap, w = () => st.view()?.effective.work;
+  return (
+    <If when={w()?.update && w()?.medic}>
+      <Wrap title={L("On their own", "自动更新和修复")}>
+        <SettingsRow first label={L("Update automatically", "自动更新")} description={L("When idle, a machine looks for a new version of Zeno and installs it. Off: only when you press Update all machines.", "机器空闲时自己检查并安装新版 Zeno。关掉后，只在你点「更新所有机器」时更新。")}
+          control={<Switch testID="care-update" label={L("Update automatically", "自动更新")} checked={w()!.update!.auto} onChange={(on) => void st.save({ update: { auto: on } })} />} />
+        <SettingsRow label={L("Repair automatically", "自动修复")} description={L("When an update, a start or a run of Zeno itself fails, an AI looks for the cause on that machine and fixes it. It uses your AI quota.", "Zeno 自己更新、启动或运行失败时，让 AI 在那台机器上找原因并修好。会用你的 AI 额度。")}
+          control={<Switch testID="care-repair" label={L("Repair automatically", "自动修复")} checked={w()!.medic!.enabled} onChange={(on) => void st.save({ medic: { enabled: on } })} />} />
+        <If when={w()!.medic!.enabled}>
+          <SettingsRow label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} description={L("A fix to Zeno’s own code also becomes a branch and a pull request there, in your GitHub name. Off: it stays on the machine until the next update.", "修了 Zeno 自己的代码时，用你的 GitHub 身份推分支、开 PR。关掉则只留在本机，到下次更新为止。")}
+            control={<Switch testID="care-push" label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} checked={w()!.medic!.push} onChange={(on) => void st.save({ medic: { push: on } })} />} />
+        </If>
+      </Wrap>
+    </If>
+  );
+}
+
 function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap;
   const w = () => st.view()?.effective.work;
@@ -5356,9 +5553,10 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("version")}>
-            <Group title={L("Version", "版本")} hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主控机同时重新发布线上。")}>
+            <Group title={L("Version", "版本")} hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主机同时重新发布线上。")}>
               <VersionRows hub={props.hub} onMachine={props.onMachine} />
             </Group>
+            <CareSettings settings={props.settings} Wrap={Group} />
             </If>
             <If when={on("rules")}>
             <Group title={L("Memory", "规则与记忆")} hint={L("The rules the team works by, your preferences, member profiles and past decisions. You can change them.", "团队做事依据的规则、你的偏好、成员档案和决策先例。可以修改。")}>
@@ -5538,7 +5736,7 @@ async function updateAllMachines(hub: Hub) {
   if (fleetLine(hub)?.busy) return;
   const r = await showAlert({
     title: L("Update all machines?", "更新所有机器？"),
-    description: L("Each machine pulls the latest code and restarts. Idle machines update now; busy ones restart when their tasks finish. The primary also redeploys the server.", "每台机器拉取最新代码后重启：空闲的马上更新，有任务在跑的等跑完再重启。主控机同时重新发布线上。"),
+    description: L("Each machine pulls the latest code and restarts. Idle machines update now; busy ones restart when their tasks finish. The primary also redeploys the server.", "每台机器拉取最新代码后重启：空闲的马上更新，有任务在跑的等跑完再重启。主机同时重新发布线上。"),
     actions: [
       { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
       { id: "update", label: L("Update", "更新") },
@@ -5733,13 +5931,13 @@ const MCP_HINT = () => L(
 );
 /** Shared keys the task runner reads itself (backend/src/accounts.ts), shown as their own section rather than as MCP keys. */
 const CLAUDE_KEYS = [
-  { name: "CLAUDE_CODE_OAUTH_TOKEN", label: () => L("Claude login", "Claude 登录"), hint: () => L("Token from `claude setup-token` (valid one year)", "`claude setup-token` 输出的令牌（一年有效）") },
+  { name: "CLAUDE_CODE_OAUTH_TOKEN", label: () => L("Claude login", "Claude 登录"), hint: () => L("Token from claude setup-token (valid one year)", "claude setup-token 输出的令牌（一年有效）") },
   { name: "ANTHROPIC_API_KEY", label: () => "API Key", hint: () => L("Used when the subscription runs out", "订阅额度用尽时使用") },
   { name: "ANTHROPIC_BASE_URL", label: () => "Base URL", hint: () => L("Optional, for a gateway or proxy", "可选，用于网关或代理") },
 ];
 const ACCOUNTS_HINT = () => L(
-  "Every AI account the machines can use: Claude and Codex alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with `claude setup-token`); Codex uses each machine's own `codex login`. A task that does not ask for a CLI uses Claude accounts before Codex.",
-  "这里管理各机器能用的所有 AI 账号，Claude 与 Codex 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 `claude setup-token` 获取）；Codex 使用各机器自己的 `codex login`。任务未指定 CLI 时，先用 Claude 账号，再用 Codex。",
+  "Every AI account the machines can use: Claude and Codex alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex uses each machine's own codex login. A task that does not ask for a CLI uses Claude accounts before Codex.",
+  "这里管理各机器能用的所有 AI 账号，Claude 与 Codex 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 使用各机器自己的 codex login。任务未指定 CLI 时，先用 Claude 账号，再用 Codex。",
 );
 
 /** One row of the Accounts list. `pref` is its key in settings.json (claude_accounts): "default" / "api" for the
@@ -5999,7 +6197,7 @@ function AccountRows(props: { settings: Settings }) {
           options={[{ value: "oauth", label: L("Claude subscription", "Claude 订阅") }, { value: "api", label: "Claude API Key" }] as const} />
         <If when={kind() === "oauth"}>
           <Field label={L("Token", "令牌")} value={token()} onChange={token.set} testID="account-token"
-            hint={L("Run `claude setup-token` and paste what it prints", "运行 `claude setup-token`，粘贴输出的令牌")} />
+            hint={L("Run claude setup-token and paste what it prints", "运行 claude setup-token，粘贴输出的令牌")} />
         </If>
         <If when={kind() === "api"}>
           <Field label="API Key" value={key()} onChange={key.set} testID="account-key"
@@ -6037,7 +6235,7 @@ function AccountRows(props: { settings: Settings }) {
             </View>
           </If>
           <If when={cur()?.cli === "codex"}>
-            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Codex signs in on each machine with `codex login`; nothing to paste here.", "Codex 在各机器上用 `codex login` 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
           </If>
         </If>
         <Field label={L("Priority", "优先级")} value={prio()} onChange={(v) => { prio.set(v); note.set(""); }} placeholder="0" keyboardType="number-pad" maxLength={3} testID="account-priority"
@@ -6110,7 +6308,7 @@ const SECRETS_HINT = () => L(
 
 const ALLOW_HINT = () => L(
   "Only these networks can open Zeno (the app, the web page and the machines). Edit, then Save: the primary updates the server within a minute. A range such as 1.2.3.0/24 covers a whole network; phones on mobile data often change IPv6 addresses, so add their /64.",
-  "只有这些网络能打开 Zeno（客户端、网页和各台机器）。编辑后点保存，主控机会在一分钟内更新线上。可以写网段，如 1.2.3.0/24；手机流量的 IPv6 地址常变，写它的 /64 网段。",
+  "只有这些网络能打开 Zeno（客户端、网页和各台机器）。编辑后点保存，主机会在一分钟内更新线上。可以写网段，如 1.2.3.0/24；手机流量的 IPv6 地址常变，写它的 /64 网段。",
 );
 
 type AllowView = { entries: { value: string; mine: boolean }[]; on: boolean; ip: string; machines: string[]; pending: { value: string; at: number; error?: string } | null };
@@ -6190,7 +6388,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
       <If when={pending()}>
         <SetRow
           label={pending()?.error ? L("Not applied", "没有生效") : L("Applying…", "正在生效…")}
-          detail={pending()?.error ?? L("Waiting for the primary to update the server", "等主控机更新线上")}
+          detail={pending()?.error ?? L("Waiting for the primary to update the server", "等主机更新线上")}
           tone={pending()?.error ? "danger" : undefined}
           leading={pending()?.error ? undefined : <Spinner size={14} tint={colors.muted} />}
           testID="allow-pending"
@@ -6415,7 +6613,7 @@ function SecretRows(props: { settings: Settings }) {
           <SettingsItem first={i() === 0} testID={`secret-row-${k().name}`} onPress={() => open(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
             <View accessibilityLabel={L(`Replace key ${k().name}`, `替换密钥 ${k().name}`)} style={{ flex: 1, minWidth: 0, gap: 3 }}>
               <Text style={{ fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{k().name}</Text>
-              <Text style={{ fontSize: 12.5, color: colors.faint }}>{L(`Set ${new Date(k().updated).toLocaleDateString()}`, `设置于 ${new Date(k().updated).toLocaleDateString()}`)}</Text>
+              <Text style={{ fontSize: 12.5, color: colors.faint }}>{L(`Set ${dayLabel(dayKey(k().updated))}`, `${dayLabel(dayKey(k().updated))}设置`)}</Text>
             </View>
             <SetSecretMark />
           </SettingsItem>
@@ -6823,7 +7021,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     // through the cloud: the primary checks and pushes the result with the settings; read them again until it is there
     for (let i = 0; i < 20 && (props.view().check?.at ?? "") <= before; i++) { await new Promise((ok) => setTimeout(ok, 1500)); props.reload(); }
     checking.set(false);
-    if ((props.view().check?.at ?? "") <= before) note.set(L("The primary machine did not answer. Is it online?", "主控机没有回应，它在线吗？"));
+    if ((props.view().check?.at ?? "") <= before) note.set(L("The primary machine did not answer. Is it online?", "主机没有回应，它在线吗？"));
   };
   const time = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
@@ -7009,7 +7207,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
     { id: "intent", title: L("2. Turn on Message Content Intent", "2. 开启 Message Content Intent"), hint: L("Bot page → Privileged Gateway Intents. Without it Zeno cannot read questions", "Bot 页 → Privileged Gateway Intents，不开就读不到消息内容"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
   ];
   return (
-    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主控机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
           <W title="Discord" hint={L(
@@ -7028,7 +7226,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                 <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，解答 ${v().replied} 条`)
                     : v().state === "error" ? discordError(v().error)
-                    : v().state === "setup" && saved() ? L("Token saved. The primary machine connects within a minute or two", "令牌已保存，主控机一两分钟内连上")
+                    : v().state === "setup" && saved() ? L("Token saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
                     : v().state === "setup" ? L("Finish steps 1–4 below", "完成下方第 1–4 步")
                     : L("Turn it on, then connect your bot below", "开启后，在下方连接你的 Bot")}
                 </Text>
@@ -7056,7 +7254,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             <SettingsItem testID="discord-key-DISCORD_BOT_TOKEN" onPress={() => openKey("DISCORD_BOT_TOKEN")} style={{ flexDirection: "row", alignItems: "center" }}>
               <View accessibilityLabel={L("Bot token", "Bot 令牌")} style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${new Date(has("DISCORD_BOT_TOKEN")!.updated).toLocaleDateString()}`, `设置于 ${new Date(has("DISCORD_BOT_TOKEN")!.updated).toLocaleDateString()}`) : DISCORD_KEYS[0]!.hint()}</Text>
+                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}`, `${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}设置`) : DISCORD_KEYS[0]!.hint()}</Text>
               </View>
               <If when={has("DISCORD_BOT_TOKEN")} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey("DISCORD_BOT_TOKEN")} testID="discord-key-set" />}>
                 <SetSecretMark />
@@ -7174,7 +7372,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   const saveSignature = () => void saveDraft(signature, (v) => save(patches.slack({ signature: v })));
   const create = () => { const m = sv()?.manifest; if (m) void openUrl(slackCreateUrl(m)).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器"))); };
   return (
-    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主控机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
           <W title="Slack" hint={L(
@@ -7194,7 +7392,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
                 <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，代答 ${v().replied} 条`)
                     : v().state === "error" ? slackError(v().error)
-                    : v().state === "setup" && saved() ? L("Tokens saved. The primary machine connects within a minute or two", "令牌已保存，主控机一两分钟内连上")
+                    : v().state === "setup" && saved() ? L("Tokens saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
                     : v().state === "setup" ? L("Finish steps 1–3 below", "完成下方第 1–3 步")
                     : L("Turn it on, then connect your workspace below", "开启后，在下方连接你的工作区")}
                 </Text>
@@ -7223,7 +7421,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
                 <SettingsItem testID={`slack-key-${k().name}`} onPress={() => openKey(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View accessibilityLabel={k().label()} style={{ flex: 1, minWidth: 0, gap: 3 }}>
                     <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
-                    <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${new Date(has(k().name)!.updated).toLocaleDateString()}`, `设置于 ${new Date(has(k().name)!.updated).toLocaleDateString()}`) : k().hint()}</Text>
+                    <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${dayLabel(dayKey(has(k().name)!.updated))}`, `${dayLabel(dayKey(has(k().name)!.updated))}设置`) : k().hint()}</Text>
                   </View>
                   <If when={has(k().name)} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey(k().name)} testID={`slack-key-set-${k().name}`} />}>
                     <SetSecretMark />
@@ -7547,9 +7745,10 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         </Section>
       </If>
       <If when={is("version")}>
-        <Section hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主控机同时重新发布线上。")}>
+        <Section hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主机同时重新发布线上。")}>
           <VersionRows hub={props.hub} onMachine={(host) => props.onOpen({ name: "host", host })} />
         </Section>
+        <CareSettings settings={props.settings} Wrap={Section} />
       </If>
       <If when={is("licenses")}>
         <Section hint={LICENSES_HINT()}>
@@ -7951,6 +8150,7 @@ const SHORTCUTS = (): [string, string][] => [
   ["Esc", L("Cancel reply / leave the message box / close", "取消回复 / 离开输入框 / 关闭")],
   [keymap.label("shift+escape"), L("Maximize / restore report reader", "放大 / 还原阅读栏")],
   [keymap.label("mod+,"), L("Team settings", "团队设置")],
+  [keymap.label("mod+shift+f"), L("Search messages", "搜索聊天记录")],
   [keymap.label("mod+shift+p"), "Pull Requests"],
   [keymap.label("mod+b"), L("Show / hide sidebar", "显示 / 隐藏侧栏")],
   [keymap.label("mod+shift+l"), L("Toggle light / dark", "切换浅色 / 深色")],
@@ -8019,6 +8219,7 @@ type Route =
   | { name: "routine"; routine: string }
   | { name: "rules" }
   | { name: "tasks" }
+  | { name: "search" }
   | { name: "prs" }
   | { name: "pr"; id: string }
   | { name: "reports" }
@@ -8166,7 +8367,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** A task: from a machine's page it goes on top (back returns to the machine), else in place. */
   const openTask = (id: string) => {
     const t = untracked(top);
-    if (t.name === "host" || t.name === "tasks" || t.name === "prs" || t.name === "pr" || t.name === "reports" || (t.name === "channel" && untracked(scope))) { drawer.set(false); nav.push({ name: "task", id }); }
+    if (t.name === "host" || t.name === "tasks" || t.name === "search" || t.name === "prs" || t.name === "pr" || t.name === "reports" || (t.name === "channel" && untracked(scope))) { drawer.set(false); nav.push({ name: "task", id }); }
     else show({ name: "task", id });
   };
   taskLink = openTask;
@@ -8483,8 +8684,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const TaskActButtons = (p: { acts: TaskActs }) => (
     <If when={!p.acts.busy} else={<Text style={{ fontSize: 13, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: macHead() ? 4 : 6 }}>
-        <IconButton testID="finish-task" size={macHead() ? "sm" : undefined} label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
-        <IconButton testID="cancel-task" size={macHead() ? "sm" : undefined} label={L("Cancel task", "取消任务")} icon="close" onPress={() => p.acts.cancel()} />
+        <If when={wide()} else={<>
+          <IconButton testID="finish-task" label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
+          <IconButton testID="cancel-task" label={L("Cancel task", "取消任务")} icon="stop" onPress={() => p.acts.cancel()} />
+        </>}>
+          {/* words: a ✕ here sat right beside the window's own, which closes the app */}
+          <Button testID="finish-task" size="sm" variant="secondary" label={L("Mark as done", "标记完成")} onPress={() => p.acts.finish()} />
+          <Button testID="cancel-task" size="sm" variant="danger" label={L("Cancel task", "取消任务")} onPress={() => p.acts.cancel()} />
+          <View style={{ width: 8 }} />
+        </If>
       </View>
     </If>
   );
@@ -8768,6 +8976,20 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     // back from another page the channel lays out first
     setTimeout(() => toCard(ref, 4), back ? 120 : 0);
   }
+  /** A message found by the search, in its place in the conversation. */
+  function showMessage(id: string) {
+    drawer.set(false);
+    jumping = id;
+    atEnd.set(false);
+    nav.popToRoot();
+    scope.set(null);
+    setTimeout(() => {
+      const at = shown().findIndex((e) => e.id === id);
+      if (at >= 0 && shown().length - at > untracked(limit)) limit.set(shown().length - at);
+      if (jumping === id) jumping = null;
+      scrollTimeline(timeline().findIndex((row) => "event" in row && row.event.id === id));
+    }, 160);
+  }
   /** Virtualized cards can be off screen; locate the row by identity instead of measuring a view. */
   function toCard(ref: string, tries: number) {
     const at = shown().findIndex((e) => e.ref === ref && isAsk(e));
@@ -8890,6 +9112,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (fromSettings) { drawer.set(false); nav.push({ name: "rules" }); }
     else show({ name: "rules" });
   };
+  const openSettingsAt = (tab: "github" | "claude") => {
+    drawer.set(false);
+    if (wide()) {
+      settings.tab.set(tab);
+      if (hasWindow && untracked(settingsOpen)) Window.get("settings")?.focus();
+      else settingsOpen.set(true);
+    } else nav.push({ name: "settings", section: tab });
+  };
   const openTeam = () => {
     if (wide()) {
       drawer.set(false);
@@ -8942,6 +9172,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   keymap.bind("mod+,", openTeam, { when: "always" });
   keymap.bind("mod+b", () => setSidebarOpen(!untracked(sidebarOpen)), { when: "always" });
   keymap.bind("mod+shift+p", openPrs, { when: "always" });
+  keymap.bind("mod+shift+f", () => show({ name: "search" }), { when: "always" });
   keymap.bind("mod+shift+l", toggleTheme, { when: "always" });
   keymap.bind(
     {
@@ -9002,6 +9233,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       onPrs={openPrs}
       tasks={() => top().name === "tasks"}
       onTasks={() => show({ name: "tasks" })}
+      search={() => top().name === "search"}
+      onSearch={() => show({ name: "search" })}
+      onAccounts={() => openSettingsAt("claude")}
       reports={() => top().name === "reports"}
       onReports={() => show({ name: "reports" })}
       channels={channels}
@@ -9070,20 +9304,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   </View>
                 </If>
                 <If when={hub.loaded() && shown().length === 0}>
-                  <View style={{ alignItems: "center", paddingTop: wide() ? 120 : 64, paddingBottom: 32, gap: 12 }}>
-                    <Mark size={44} />
-                    <Text style={{ fontSize: 30, fontWeight: "600", color: colors.text, letterSpacing: -0.4 }}>{greeting()}</Text>
-                    <Text style={{ fontSize: 16, lineHeight: 24, color: colors.muted, textAlign: "center" }}>{L("The team works in the background. Decisions that need you appear here.", "团队在后台运转。需要你拍板的事会出现在这里。")}</Text>
-                    <If when={!touch}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
-                        <Kbd keys="/" />
-                        <Text style={{ fontSize: 14, color: colors.faint }}>{L("Start typing", "开始输入")}</Text>
-                        <View style={{ width: 12 }} />
-                        <Kbd keys="?" />
-                        <Text style={{ fontSize: 14, color: colors.faint }}>{L("All shortcuts", "全部快捷键")}</Text>
-                      </View>
-                    </If>
-                  </View>
+                  <Welcome hub={hub} onAccounts={() => openSettingsAt("claude")} onStart={(text) => { draft.set(text); composer?.focus(); }} />
                 </If>
               </View>}
             >
@@ -9239,7 +9460,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 >
                   <If when={hub.conn() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
                   <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
-                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : L("Lost connection to Zeno. Reconnecting…", "与 Zeno 的连接断开了，正在自动重连…")}
+                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
                   </Text>
                   <If when={hub.conn() === "unauthorized"}>
                     <Button size="sm" label={L("Sign in again", "重新登录")} variant="danger" onPress={props.onConnection} />
@@ -9476,6 +9697,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "team": return wide() ? L("Team settings", "团队设置") : L("Settings", "设置");
       case "task": return L("Task", "任务");
       case "tasks": return L("All tasks", "全部任务");
+      case "search": return L("Search messages", "搜索聊天记录");
       case "prs": return "Pull Requests";
       case "pr": return r.id.slice(r.id.lastIndexOf("/") + 1).replace("#", " #");
       case "reports": return L("Reports", "报告");
@@ -9599,13 +9821,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     onOpenDocFile: (path) => nav.push({ name: "doc", path }),
     onOpenMediaDoc: (path, name) => reading.set({ src: mediaUrl(hub.cfg.url, hub.cfg.token, path), name, at: readerAt() }),
     onOpenDecision: (id) => { nav.popToRoot(); pick(id); },
-    onOpenGithubSettings: () => {
-      if (wide()) {
-        settings.tab.set("github");
-        if (hasWindow && untracked(settingsOpen)) Window.get("settings")?.focus();
-        else settingsOpen.set(true);
-      } else nav.push({ name: "settings", section: "github" });
-    },
+    onOpenGithubSettings: () => openSettingsAt("github"),
     onToast: settings.toast.show,
   };
   // Merging from a message: the same confirmation as on the PR's page, over the conversation.
@@ -9626,8 +9842,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const content = (r: Route) => {
     switch (r.name) {
       case "channel": return channelPage();
-      case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
+      case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} onAccounts={() => openSettingsAt("claude")} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
       case "tasks": return <TaskHistory hub={hub} wide={wide()} onTask={openTask} />;
+      case "search": return <ChatSearch hub={hub} wide={wide()} here={(id) => shown().some((e) => e.id === id)} onShow={showMessage} onTask={openTask} />;
       case "prs": return (
         <PrsPage
           wide={prsBoth()}

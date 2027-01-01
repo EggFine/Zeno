@@ -3,6 +3,7 @@
 // the device, so it serves App Store review, screenshots and UI work without anyone's real server.
 // `scripts/demo-server.ts` serves the same hub over HTTP and WebSocket for local development of the real network path.
 import { L } from "./i18n";
+import { searchStep } from "./chat-search";
 import { withMemberFile } from "./roles";
 import type { Ask, HubEvent, Status, TaskInfo, SettingsView } from "./hub";
 import type { Channel } from "./channels";
@@ -643,7 +644,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         ],
         autonomy: "assisted" as never,
         language: L("en", "zh") as "en" | "zh",
-        work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [] },
+        work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [], update: { auto: true }, medic: { enabled: true, push: false } },
         use: { claude: {}, codex: {} },
         assistant: {},
         routines: [
@@ -808,6 +809,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         const since = q("since");
         return ok({ events: events.filter((e) => !since || e.ts > since).slice(-300) });
       }
+      case "GET /api/feed/search": return ok(searchStep([...events].reverse().filter((e) => !q("before") || e.ts < q("before")!).map((event) => ({ at: event.ts, event })), q("q") ?? ""));
       case "GET /api/status": return ok(status());
       case "GET /api/prs": {
         const repos = demoRepos;

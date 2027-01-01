@@ -14,7 +14,7 @@
 //   GET  /api/files/list?prefix=  · GET /api/files/read?path=   → read-only rules & memory (same shape as the Worker)
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, join } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
@@ -25,6 +25,7 @@ import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
 import { describeMember } from "../../src/state/roles";
 import { validEvery } from "../../src/state/schedule";
+import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, TASK_ACTS, taskHistory, taskInfo } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
 import { localStore } from "./brain";
@@ -138,6 +139,18 @@ export function feed(since?: string, limit = 300): Event[] {
   const files = readdirSync(FEED_DIR).sort().slice(-7);
   const evs = files.flatMap((f) => readFileSync(join(FEED_DIR, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Event));
   return evs.filter((e) => !since || e.ts > since).slice(-limit);
+}
+
+/** Every message the local feed still has, newest first. */
+function* said(before = ""): Generator<{ at: string; event: Event }> {
+  if (!existsSync(FEED_DIR)) return;
+  for (const f of readdirSync(FEED_DIR).filter((x) => x.endsWith(".jsonl")).sort().reverse()) {
+    if (before && f.slice(0, 10) > before.slice(0, 10) && f > `${before.slice(0, 10)}~`) continue;
+    for (const line of readFileSync(join(FEED_DIR, f), "utf8").split("\n").filter(Boolean).reverse()) {
+      const event = JSON.parse(line) as Event;
+      if (!before || event.ts < before) yield { at: event.ts, event };
+    }
+  }
 }
 
 /** The channel's last few hours as plain lines, oldest first: what a new chat message ("不行", "这个细节记下来") refers to.
@@ -302,7 +315,7 @@ export function status() {
 }
 
 // ---------------------------------------------------------------- settings (UI-adjustable, shared via data repo)
-const SETTABLE = ["clis", "assistant", "autonomy", "routines", "host", "idle", "judge", "resources", "notify_prefs", "commands", "media_days", "mcp_servers", "fleet", "slack", "discord", "claude_accounts", "github", "owner", "gates"]; // claude_accounts: { <account>: { label, priority, enabled } }; whitelisted (fleet: only host_priority and host_tags; slack: only its rules, never a token; github: repos & default_merge_method) top-level keys
+const SETTABLE = ["clis", "assistant", "autonomy", "routines", "host", "idle", "judge", "resources", "notify_prefs", "commands", "media_days", "mcp_servers", "fleet", "slack", "discord", "claude_accounts", "github", "owner", "gates", "update", "medic"]; // claude_accounts: { <account>: { label, priority, enabled } }; whitelisted (fleet: only host_priority and host_tags; slack: only its rules, never a token; github: repos & default_merge_method) top-level keys
 
 /** What a member is called and does, from its profile (src/state/roles.ts). */
 export function agentRole(agent: string): { name: string; custom?: string; title: string; about?: string } {
@@ -396,7 +409,8 @@ export function settingsView() {
       routines: (cfg.routine ?? []).map(routineView),
       language: isEnglish() ? "en" : "zh",
       work: { timeout_minutes: Number(cfg.clis?.timeout_minutes) || 60, work_dirs: cfg.resources?.work_dirs ?? ["~/work"], judge: cfg.judge?.enabled !== false,
-        idle: { enabled: cfg.idle?.enabled === true, after_minutes: cfg.idle?.after_minutes ?? 20 }, blocked: cfg.gates?.extra ?? [] },
+        idle: { enabled: cfg.idle?.enabled === true, after_minutes: cfg.idle?.after_minutes ?? 20 }, blocked: cfg.gates?.extra ?? [],
+        update: { auto: cfg.update?.auto !== false }, medic: { enabled: cfg.medic?.enabled !== false, push: cfg.medic?.push === true } },
       max_parallel: cfg.host?.max_parallel ?? null,
       media_days: mediaDays(cfg),
       slack: { ...slackStatus(), rules: slackRules(cfg.slack ?? {}, true), manifest: SLACK_MANIFEST },
@@ -478,6 +492,9 @@ export async function saveSettings(patch: Record<string, unknown>) {
   if ("owner" in clean) clean.owner = sub("owner").language === "en" || sub("owner").language === "zh" ? { language: sub("owner").language } : {};
   if ("judge" in clean) clean.judge = typeof sub("judge").enabled === "boolean" ? { enabled: sub("judge").enabled } : {};
   if ("resources" in clean) clean.resources = Array.isArray(sub("resources").work_dirs) ? { work_dirs: workDirs(sub("resources").work_dirs) } : {};
+  const switches = (k: string, ...names: string[]) => Object.fromEntries(names.filter((n) => typeof sub(k)[n] === "boolean").map((n) => [n, sub(k)[n]]));
+  if ("update" in clean) clean.update = switches("update", "auto"); // how often it looks stays in config.toml
+  if ("medic" in clean) clean.medic = switches("medic", "enabled", "push");
   if ("gates" in clean) clean.gates = Array.isArray(sub("gates").extra) ? { extra: blockedCommands(sub("gates").extra) } : {};
   if ("idle" in clean) clean.idle = { ...(typeof sub("idle").enabled === "boolean" ? { enabled: sub("idle").enabled } : {}), ...(minutes(sub("idle").after_minutes, 5, 1440) ? { after_minutes: minutes(sub("idle").after_minutes, 5, 1440) } : {}) };
   if ("assistant" in clean) clean.assistant = runWithPatch("claude", clean.assistant);
@@ -542,6 +559,23 @@ export async function setHostAuth(host: unknown, cli: unknown, mode: unknown): P
   return "ok";
 }
 const AMEND_MS = 5 * 60_000;
+
+/** The pictures of a message for the chat assistant to look at: files it came with (never another path someone wrote in it),
+ *  at most four, and of the types and the size the model takes. */
+export function picturesIn(text: string, root = ATTACH_DIR): { type: string; data: string }[] {
+  const out: { type: string; data: string }[] = [];
+  for (const [, path] of (text.match(/\nAttached files from the owner [^\n]*\n([\s\S]*)$/)?.[1] ?? "").matchAll(/^- (.+)$/gm)) {
+    if (out.length >= 4) break;
+    const f = resolve(path!.trim());
+    if (!f.startsWith(resolve(root) + sep)) continue;
+    try {
+      if (statSync(f).size > 3_750_000) continue; // 5 MB once encoded
+      const bytes = readFileSync(f), type = sniffImage(bytes);
+      if (/^image\/(png|jpeg|gif|webp)$/.test(type)) out.push({ type, data: bytes.toString("base64") });
+    } catch { /* gone, or a folder */ }
+  }
+  return out;
+}
 
 // ---------------------------------------------------------------- the owner's images (attachments of a chat message)
 // Downloaded next to the data repo (not into it: the repo syncs through git / the Worker's files API, which is no place
@@ -760,6 +794,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         return mediaResponse(req, file, file.type, basename(f));
       }
       if (url.pathname === "/api/feed") return json({ events: feed(url.searchParams.get("since") ?? undefined) });
+      if (url.pathname === "/api/feed/search") return json(searchStep(said(url.searchParams.get("before") ?? ""), url.searchParams.get("q") ?? ""));
       if (url.pathname === "/api/status") return json(status());
       if (url.pathname === "/api/prs" && req.method === "GET") return json(getPrSnapshot());
       if (url.pathname === "/api/prs/refresh" && req.method === "POST") {
