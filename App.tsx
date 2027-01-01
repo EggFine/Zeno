@@ -4536,6 +4536,8 @@ async function confirmLearning(): Promise<boolean> {
   });
   return r.action === "on";
 }
+/** Who does a routine, by name; undefined where there is no member to pick (learning, the usage report). */
+const routineMember = (r: Routine) => (r.agent ? displayName(r.agent) : undefined);
 /** Turns a routine on or off; one that reads the owner's history says what it reads first. */
 async function switchRoutine(settings: Settings, r: Routine, on: boolean) {
   if (on && r.kind === "learn" && !(await confirmLearning())) return;
@@ -4584,7 +4586,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
     void props.name;
     untracked(() => {
       const r = routine();
-      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent ?? "lead");
+      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent || "lead");
       when.set(r ? parseEvery(r.every) : { kind: "daily", at: "09:00" });
     });
   });
@@ -4642,8 +4644,8 @@ function RoutineRows(props: { settings: Settings }) {
             <View testID={`routine-edit-${r().name}`} role={canEditTeam(st) ? "button" : undefined} onPress={canEditTeam(st) ? () => editing.set(r().name) : undefined} hoverStyle={{ opacity: 0.8 }} style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
                 <Text style={{ fontSize: 13, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
-                <If when={r().agent && r().kind !== "usage-report"}>
-                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{displayName(r().agent)}</Text>
+                <If when={r().kind !== "usage-report" && routineMember(r())}>
+                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{routineMember(r())}</Text>
                 </If>
               </View>
               <If when={r().desc}>
@@ -7635,7 +7637,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       <SetRow
                         first={i() === 0}
                         label={r().title ?? r().name}
-                        detail={displayName(r().agent)}
+                        detail={routineMember(r())}
                         value={routineValue(r())}
                         chevron
                         onPress={() => props.onOpen({ name: "routine", routine: r().name })}
@@ -7841,7 +7843,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
       <If when={routine()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such routine", "没有这个例行任务")}</Text>}>
         {(r) => (
           <>
-            <Section hint={[r().desc, r().agent && L(`Done by ${displayName(r().agent)}.`, `由「${displayName(r().agent)}」执行。`)].filter(Boolean).join("\n")}>
+            <Section hint={[r().desc, routineMember(r()) && L(`Done by ${routineMember(r())}.`, `由「${routineMember(r())}」执行。`)].filter(Boolean).join("\n")}>
               <SetRow
                 first
                 label={L("Enabled", "启用")}
