@@ -1,5 +1,5 @@
-// What the app's badge and the tray count: the hub's open cards, not the ask events in the feed. No UI, no I/O,
-// so the repository's bun tests can run it (hub.ts reaches the client's signals through i18n).
+// What the app's badge, the tray and the number in a push count: the hub's open cards, not the ask events in the feed. No UI,
+// no I/O, so the Worker and the repository's bun tests can run it (hub.ts reaches the client's signals through i18n).
 
 /** A card as /api/status reports it (the shape of Status.decisions). */
 type Card = { id: string; kind: string; held: boolean };
@@ -17,4 +17,15 @@ export const isWaiting = (d: Card) => d.held || d.kind === "proposals";
 export function badgeCount(status: { decisions: Card[] } | null, answered: Set<string>, asks: number): number {
   if (!status) return asks;
   return status.decisions.filter((d) => isWaiting(d) && !answered.has(d.id)).length;
+}
+
+/**
+ * The number a push puts on the icon: the same cards, plus the one the push brings when the dashboard does not list it yet.
+ * It comes a few seconds before the dashboard that has it, and a 0 would take the badge off the icon.
+ */
+export function pushBadge(status: { decisions?: Card[] } | null, ev?: { kind: string; ref?: unknown }): number {
+  const decisions = status?.decisions ?? [];
+  const listed = badgeCount({ decisions }, new Set(), 0);
+  const brings = ["decision", "menu", "proposals"].includes(ev?.kind ?? "") && !decisions.some((d) => d.id === ev!.ref && isWaiting(d));
+  return listed + (brings ? 1 : 0);
 }
