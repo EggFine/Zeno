@@ -395,7 +395,7 @@ const PR_INDEX_FIELDS = `
   headRepository { nameWithOwner }
   repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
   labels(first: 10) { nodes { name } }
-  latestOpinionatedReviews(last: 5) { nodes { state submittedAt author { login } commit { oid } } }
+  latestOpinionatedReviews(last: 5, writersOnly: true) { nodes { state submittedAt author { login } commit { oid } } }
 `;
 
 /** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
@@ -576,7 +576,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
 
 /** Authoritative review status:
  *  1. Owner override in trusted local ledger (matching current head)
- *  2. Real GitHub review state (`reviewDecision` or `latestOpinionatedReviews` from non-authors)
+ *  2. Real GitHub review state (`reviewDecision` or `latestOpinionatedReviews` of people who can push, not the author)
  *  3. Trusted local `reviews/` ledger matching current `headSha` (handles owner's own PRs where GitHub forbids self-approve)
  *  Never trusts the spoofable GitHub `Approved` / `Request Changes` label! */
 export function resolveReviewStatus(opts: {
@@ -636,11 +636,13 @@ export function resolveReviewStatus(opts: {
     }
   }
 
-  // Pushed to since every Request Changes on it: the review has the next move.
-  const asked = realReviews.filter((r) => String(r.state ?? "").toUpperCase() === "CHANGES_REQUESTED");
-  const answered = status === "changes_requested" && source === "github" && asked.length > 0 && asked.every((r) => r.commit?.oid && r.commit.oid !== opts.headSha);
+  // Pushed to since every review that says so: after Request Changes the review has the next move, an Approve is for other code.
+  const verdict = status === "changes_requested" ? "CHANGES_REQUESTED" : status === "approved" ? "APPROVED" : "";
+  const given = realReviews.filter((r) => String(r.state ?? "").toUpperCase() === verdict);
+  const pushedSince = source === "github" && given.length > 0 && given.every((r) => r.commit?.oid && r.commit.oid !== opts.headSha)
+    && !(status === "approved" && opts.ledger?.verdict === "approve" && opts.ledger.matchesHead); // the ledger has seen this commit
   const stale = Boolean(
-    opts.unreviewedHead || answered ||
+    opts.unreviewedHead || pushedSince ||
     (opts.ledger && opts.ledger.verdict !== "note" && !opts.ledger.matchesHead && source !== "github" && source !== "owner"),
   );
   const hasApprovedLabel = (opts.labels ?? []).some((l) => l.toLowerCase() === "approved");
