@@ -950,8 +950,8 @@ function loadDiskCacheOnce() {
     const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
-        // details from before they came with the commit's date are fetched again when the PR is opened
-        items: parsed.items.map((x) => (x.headCommittedAt ? x : { ...x, detailFetchedAt: undefined })),
+        // details from before they came with the commit's date count as old: kept, and fetched again when the PR is opened
+        items: parsed.items.map((x) => (x.headCommittedAt || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
