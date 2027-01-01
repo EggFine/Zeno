@@ -41,6 +41,12 @@ test("members are called what they do, or what the owner calls them; old senders
   expect([memberSlug("Data analyst", []), memberSlug("数据分析", ["member-2"]), memberSlug("Lead", [])]).toEqual(["data-analyst", "member-3", "lead-2"]);
 });
 
+test("a routine nobody in the team does says so with an empty agent, which the 1.0.0 phone app needs", () => {
+  const agents = Object.fromEntries(settingsView().effective.routines.map((r: any) => [r.name, r.agent]));
+  expect([agents["usage-report"], agents["security-check"]]).toEqual(["", expect.any(String)]);
+  expect(Object.values(agents).filter((a) => typeof a !== "string")).toEqual([]);
+});
+
 test("routines that come with Zeno are off until the owner turns them on, and then need no approval", async () => {
   const on = () => settingsView().effective.routines.filter((r: any) => r.enabled).map((r: any) => r.name);
   expect(on()).toEqual(["sweep"]); // one of the owner's own config.toml keeps running

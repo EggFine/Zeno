@@ -234,3 +234,25 @@ test("the code of an AI account's sign-in goes into its card, with no number to 
   expect(posts[0].text).toBe("L-0007 abc#def");
   app.dispose();
 });
+
+/** Learning and the usage report have no member: the server leaves `agent` out. */
+for (const [layout, size] of [["wide", WIDE], ["phone", PHONE], ["android", { ...PHONE, platform: "android" }]] as const) test(`${layout}: a routine nobody in the team does is listed and opened without an error`, async () => {
+  const net = server(newLog()), get = net[`GET ${URL}/api/settings`] as () => any;
+  const network = { ...net, [`GET ${URL}/api/settings`]: () => { const r = get(); delete r.body.effective.routines[1].agent; return r; } };
+  const app = await open("../App.tsx", { storage: STORAGE, network, ...size });
+  if (layout === "wide") {
+    await app.waitFor("id:user-menu"); await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-routines");
+    await app.waitFor("id:routine-add");
+    expect([app.shows("id:routine-daily-report"), app.shows("id:routine-learn-ceo"), app.count("id:settings-note")]).toEqual([true, true, 0]);
+    await app.press("id:routine-edit-learn-ceo"); await app.waitFor("id:routine-editor");
+  } else {
+    await app.waitFor("id:page-team-open"); await app.press("id:page-team-open"); await app.press("id:settings-section-routines");
+    await app.waitFor("id:routine-add");
+    expect([app.texts("id:routine-row-daily-report").join(""), app.texts("id:routine-row-learn-ceo").join("")]).toEqual(["Daily reportLeadOff", "Learn how I workOff"]);
+    expect(app.count("id:settings-note")).toBe(0);
+    await app.press("id:routine-row-learn-ceo"); await app.waitFor("id:phone-routine");
+    expect(app.texts("id:phone-routine").join(" ")).not.toContain("Done by");
+  }
+  expect(app.count("id:settings-note")).toBe(0);
+  app.dispose();
+});

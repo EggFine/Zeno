@@ -411,8 +411,9 @@ export type SettingsView = {
   options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string }; members?: MemberPreset[] };
 };
 
-/** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own. */
-export type Routine = { name: string; title?: string; desc?: string; every: string; agent: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
+/** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own.
+ *  `agent` is absent when Zeno itself does it. */
+export type Routine = { name: string; title?: string; desc?: string; every: string; agent?: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
 /** A ready-made member the team does not have yet. */
 export type MemberPreset = { id: string; name: string; about?: string; text: string };
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, for which repository and where. */

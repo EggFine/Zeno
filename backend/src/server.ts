@@ -350,11 +350,12 @@ const ROUTINE_INFO: Record<string, [en: string, zh: string, descEn: string, desc
   "nightly-health": ["Nightly build check", "每晚构建检查", "Builds and tests the latest main and files a task for each regression", "在最新 main 上构建和测试，发现回归就建任务"],
   "macos-check": ["Build on macOS", "macOS 构建检查", "Builds and tests the core repositories on macOS", "在 macOS 上构建并测试 Core 仓库，报告平台相关的失败"],
 };
-/** A routine as the app lists and edits it. `prompt` only where there is one to edit (the usage report is code, learning is fixed). */
+/** A routine as the app lists and edits it. `prompt` only where there is one to edit (the usage report is code, learning is fixed).
+ *  `agent` is "" where nobody in the team does it: the 1.0.0 phone app shows an error on the whole list when it is missing. */
 function routineView(r: any) {
   const info = ROUTINE_INFO[r.name], en = isEnglish();
   const desc = r.desc || (info ? info[en ? 2 : 3] : String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120));
-  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: r.every, agent: r.agent, enabled: r.enabled !== false,
+  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: r.every, agent: r.agent ?? "", enabled: r.enabled !== false,
     ...(r.kind ? { kind: r.kind } : {}), ...(r.custom ? { custom: true } : {}), ...(!r.kind && r.prompt ? { prompt: String(r.prompt) } : {}) };
 }
 /** The changes to routines the app may save (core.ts ROUTINE_FIELDS), and new ones (`custom`), each cleaned. "" gives a field back
