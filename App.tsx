@@ -160,6 +160,7 @@ import {
   menuRowHover,
   ListRow,
   SettingsGroup,
+  SettingsHint,
   cardEdge,
   SettingsItem,
   SettingsRow,
@@ -260,6 +261,7 @@ import {
   type RuleGroup,
   RULE_PREFIXES,
   groupRules,
+  fileTitle,
   stripFrontMatter,
   type HostInfo,
   type Command,
@@ -482,8 +484,8 @@ function createHub(cfg: Config) {
             kind: entry.kind,
             ok: false,
             message: entry.kind === "merge"
-              ? L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请检查主机状态或刷新确认。`)
-              : L(`Review update timed out for ${id}. Check host status or refresh.`, `${id} 状态改判超时，请检查主机状态或刷新确认。`),
+              ? L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请看主机是否在线，或刷新确认。`)
+              : L(`Review update timed out for ${id}. Check host status or refresh.`, `${id} 更改评审超时，请看主机是否在线，或刷新确认。`),
             at: nowMs,
           });
         }
@@ -634,7 +636,7 @@ function createHub(cfg: Config) {
           refreshing: false,
           error: L(
             "This hub doesn't support Pull Requests yet. Deploy the updated Worker & restart the primary host.",
-            "当前连接的服务端尚未支持 Pull Requests 接口，请部署新版云端 Worker 并更新主机服务。",
+            "云端的 Zeno 版本较旧，还看不了 PR。请更新云端和主机。",
           ),
         }));
       }
@@ -668,7 +670,7 @@ function createHub(cfg: Config) {
           refreshing: false,
           error: L(
             "This hub doesn't support Pull Requests yet. Deploy the updated Worker & restart the primary host.",
-            "当前连接的服务端尚未支持 Pull Requests 接口，请部署新版云端 Worker 并更新主机服务。",
+            "云端的 Zeno 版本较旧，还看不了 PR。请更新云端和主机。",
           ),
         }));
       } else {
@@ -2717,7 +2719,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         </If>
         <If when={!typed() && !searched() && !state() && total() === 0 && !loading()}><Empty testID="tasks-empty" icon="layers" text={L("No tasks yet", "还没有任务")} detail={L("What you ask the team for is listed here.", "你交给团队的事会列在这里。")} /></If>
         <If when={loading() && total() === null && !error()}><View style={{ marginTop: 8 }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} rows={8} /></View></If>
-        <Each of={groupByDay(listed(), (t) => t.updated ?? "")} key={(g) => g.key}>
+        <Each of={groupByDay(listed(), (t) => t.updated ?? "", 1)} key={(g) => g.key}>
           {(g) => (
         <View>
           <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
@@ -2990,7 +2992,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
                 selected={priority() || (t().priority ?? "normal")} value={PRIORITY().find((o) => o.id === (priority() || (t().priority ?? "normal")))?.label ?? ""} onPick={(id) => priority.set(id)} />} />
             </If>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 8 }}>
-              <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its machine.", "会先停下，再按新的设置接着做。换机器时，还没推送的改动会留在原来那台上。") : ""}</Text>
+              <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its computer.", "会先停下，再按新的设置接着做。换电脑时，还没推送的改动会留在原来那台上。") : ""}</Text>
               <Button testID="change-apply" size="sm" pill variant="primary" label={ended() ? L("Try again", "重试") : L("Apply", "应用")} disabled={!!busy() || (!changed() && !priority())} onPress={() => void apply()} />
             </View>
           </View>
@@ -3221,7 +3223,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         <If when={t()!.state === "nohost"}>
           <View testID="task-nohost" style={{ marginTop: 16, paddingHorizontal: 14, paddingVertical: 11, borderRadius: radius.inset, backgroundColor: tints.warn }}>
             <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.text }}>
-              {L(`No ${needsLabel(t()!.needs)} is online, and other idle machines can’t take it. It starts automatically once one comes online; cancel it if you no longer need it.`, `现在没有在线的 ${needsLabel(t()!.needs)}，其他机器闲着也接不了它。有 ${needsLabel(t()!.needs)} 上线后会自动开始；用不上的话可以取消。`)}
+              {L(`No ${needsLabel(t()!.needs)} is online, and other idle computers can’t take it. It starts automatically once one comes online; cancel it if you no longer need it.`, `现在没有在线的 ${needsLabel(t()!.needs)}，其他电脑闲着也接不了它。有 ${needsLabel(t()!.needs)} 上线后会自动开始；用不上的话可以取消。`)}
             </Text>
           </View>
         </If>
@@ -3521,10 +3523,10 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                         )}
                       </Each>
                       <If when={pending() === c()}>
-                        <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("Switching… the machine picks it up with its next sync.", "切换中…机器下次同步时生效。")}</Text>
+                        <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("Switching… the computer picks it up with its next sync.", "切换中…电脑下次同步时生效。")}</Text>
                       </If>
                       <If when={stuck()}>
-                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: textSize.note, color: colors.danger }}>{L("The pinned account can't run right now, so this machine runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台机器不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
+                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: textSize.note, color: colors.danger }}>{L("The pinned account can't run right now, so this computer runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台电脑不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
                       </If>
                     </SettingsItem>
                   );
@@ -3624,7 +3626,7 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
       <Mark size={44} />
       <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
       <Text style={text}>{lost() ? (props.hub.trouble() >= 500 ? L("The server answers with an error. Your messages show here once it works again.", "服务器返回了错误，恢复后这里会显示你的消息。") : L("Check this device’s network. Your messages show here once it is connected.", "请检查这台设备的网络，连上后这里会显示你的消息。"))
-        : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。需要你拍板时，会在这里问你。")}</Text>
+        : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。等你决定时，会在这里问你。")}</Text>
       <If when={setup()}>
         <View testID="setup-steps" style={{ width: "100%", maxWidth: 460, marginTop: 12, borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
           <Each of={steps()} key={(x) => x.id}>
@@ -3677,17 +3679,17 @@ async function confirmEndTask(id: string, done: boolean, running: boolean): Prom
   const r = done
     ? await showAlert({
       title: L("Mark this task as done?", "把这个任务标记为完成？"),
-      description: running ? L("The running agent will be stopped and the task marked done.", "正在运行的 agent 会被停下，任务记为完成。") : L("The task will be marked done and won’t run again.", "任务记为完成，不再执行。"),
+      description: running ? L("Whoever works on it stops, and the task is marked done.", "正在做的成员会停下，任务记为完成。") : L("The task will be marked done and won’t run again.", "任务记为完成，不再执行。"),
       actions: [
-        { id: "keep", label: L("Back", "返回"), role: "cancel" },
+        { id: "keep", label: L("Cancel", "取消"), role: "cancel" },
         { id: "end", label: L("Mark as done", "标记完成") },
       ],
     })
     : await showAlert({
       title: L("Cancel this task?", "取消这个任务？"),
-      description: running ? L("The running agent will be stopped. Changes it already made stay in the repository.", "正在运行的 agent 会被停下，已经做了的改动保留在仓库里。") : L("This task won’t run again.", "这个任务不会再执行。"),
+      description: running ? L("Whoever works on it stops. Changes already made stay in the repository.", "正在做的成员会停下，已经做了的改动保留在仓库里。") : L("This task won’t run again.", "这个任务不会再执行。"),
       actions: [
-        { id: "keep", label: L("Keep", "不取消"), role: "cancel" },
+        { id: "keep", label: L("Don’t cancel", "不取消"), role: "cancel" },
         { id: "end", label: L("Cancel task", "取消任务"), role: "destructive" },
       ],
     });
@@ -3878,7 +3880,7 @@ function Today(props: {
         <If when={props.alone() && trouble()}>
           <View testID="today-connection" style={{ ...gap, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12 }}>
             <Text style={{ flex: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
-              : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在允许名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
+              : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在 IP 白名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
                 : troubleText(props.hub)}</Text>
             <If when={props.hub.conn() === "blocked"}><Button size="sm" label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(props.hub.blockedIp())} /></If>
             <If when={props.hub.conn() === "unauthorized"}><Button size="sm" variant="primary" label={L("Sign in again", "重新登录")} onPress={props.onSignIn} /></If>
@@ -3903,7 +3905,7 @@ function Today(props: {
 
         <If when={active().length}>
           <View testID="today-active">
-            <PartHead text={L("In progress", "正在做")} />
+            <PartHead text={L("In progress", "进行中")} />
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
               <Each of={active()} key={(t) => t.id}>{(t) => {
                 const plan = () => t().activity?.plan ?? [];
@@ -3921,7 +3923,7 @@ function Today(props: {
 
         <If when={queued().length}>
           <View testID="today-queued">
-            <PartHead text={L("Queued", "排队")} detail={String(queued().length)} />
+            <PartHead text={L("Queued", "排队中")} detail={String(queued().length)} />
             <If when={waitsFor()}>{(r) => <View style={{ ...gap, paddingHorizontal: 18, paddingVertical: 14, marginBottom: 6 }}><QueueNote testID="side-queue-why" reason={r()} onAccounts={props.onAccounts} /></View>}</If>
             <Each of={queued()} key={(t) => t.id}>{(t) => (
               <ListRow testID={`queued-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title} menu={taskMenu(props.hub, t().id)}>
@@ -3959,7 +3961,7 @@ function Today(props: {
         {/* a phone's tabs are four: the other two pages are reached from here */}
         <If when={!isWide()}>
           <View style={{ gap: 8 }}>
-            {more("today-prs", "git-pr", "Pull Requests", ready().ready ? L(`${ready().ready} ready`, `${ready().ready} 个可合并`) : "", props.onPrs)}
+            {more("today-prs", "git-pr", "PR", ready().ready ? L(`${ready().ready} ready`, `${ready().ready} 个可合并`) : "", props.onPrs)}
             {more("today-reports", "document", L("Reports", "报告"), "", props.onReports)}
           </View>
         </If>
@@ -4490,11 +4492,11 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
 }
 const TAGS_HINT = () => L(
   "Badges show what each machine reported (detected: android, ios, xcode, docker). Add tags it can't detect, comma-separated; tasks that require a tag only run on machines that have it. \"-tag\" hides a wrong detected one.",
-  "标签是机器实际上报的能力（自动探测 android、ios、xcode、docker）。探测不到的能力在输入框里补，逗号分隔；要求某个标签的任务只派给有这个标签的机器。写 \"-标签\" 可去掉误判的探测结果。",
+  "标签是电脑实际上报的能力（自动探测 android、ios、xcode、docker）。探测不到的能力在输入框里补，逗号分隔；要求某个标签的任务只派给有这个标签的电脑。写 \"-标签\" 可去掉误判的探测结果。",
 );
 const PRIORITY_HINT = () => L(
   "Higher takes tasks first. While a higher machine is online, can run the task and isn't overloaded, others wait up to 10 minutes. 0 by default; a task's required or named machine still wins.",
-  "数字大的机器先接任务：它在线、能跑这个任务且不忙时，其他机器最多等 10 分钟。默认 0；任务指定的机器或硬性要求仍然优先。",
+  "数字大的电脑先接任务：它在线、能跑这个任务且不忙时，其他电脑最多等 10 分钟。默认 0；任务指定的电脑或硬性要求仍然优先。",
 );
 
 /** A shared stepper for the per-machine parallel limit. */
@@ -4502,7 +4504,7 @@ function ParallelInput(props: { value: number; onChange: (value: number) => void
   return (
     <NumberField
       testID="parallel"
-      accessibilityLabel={L("Tasks each machine runs at once", "每台机器同时运行的任务数")}
+      accessibilityLabel={L("Tasks each computer runs at once", "每台电脑同时运行的任务数")}
       value={props.value}
       min={1}
       max={32}
@@ -4645,7 +4647,7 @@ function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange:
       row("agent", L("Member", "谁来做"), v.effective.agents.map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about ?? a.title }))),
       ...(m ? [row("model", L("Model", "模型"), m.claude.map((id) => ({ id, label: modelName(id) }))), row("effort", L("Thinking", "思考等级"), (m.efforts.claude ?? []).map((id) => ({ id, label: effortLabel(id) })))] : []),
       ...(props.repo && repos.length ? [row("repo", L("Repository", "仓库"), repos.map((id) => ({ id, label: id })))] : []),
-      ...(hosts.length > 1 ? [row("host", L("Machine", "机器"), hosts.map((h) => ({ id: h.host, label: h.host })))] : []),
+      ...(hosts.length > 1 ? [row("host", L("Computer", "电脑"), hosts.map((h) => ({ id: h.host, label: h.host })))] : []),
     ];
   };
   const text = (r: { key: keyof Ask; options: DropdownOption[] }) => r.options.find((o) => o.id === (props.value[r.key] ?? ""))?.label ?? props.value[r.key]!;
@@ -4677,7 +4679,7 @@ function ModelField(props: { settings: Settings; who: string; cli: string }) {
   return (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
       <Field label={L("Model", "模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={id()}
-        placeholder={L(`Default: what ${name()} uses on the machine`, `默认：跟随机器上 ${name()} 的设置`)}
+        placeholder={L(`Default: what ${name()} uses on the computer`, `默认：跟随电脑上 ${name()} 的设置`)}
         hint={!ok() ? L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")
           : props.cli === "agy" ? L("A model id, as agy models lists it", "填模型 ID，和 agy models 列出的写法一样") : L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样")} />
       <If when={draft() !== undefined && draft() !== saved()}>
@@ -4763,7 +4765,7 @@ function MemberEditor(props: { settings: Settings; id: string | null; onClose: (
   }
   return (
     <FormDialog testID="member-editor" open={props.id !== null} onClose={props.onClose} width={600} scroll
-      title={isNew() ? L("New member", "新增成员") : L(`Edit ${displayName(props.id ?? "")}`, `编辑「${displayName(props.id ?? "")}」`)}
+      title={isNew() ? L("New member", "添加成员") : L(`Edit ${displayName(props.id ?? "")}`, `编辑「${displayName(props.id ?? "")}」`)}
       action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "member-save" }}
       note={note()}>
       <If when={isNew() && presets().length}>
@@ -4799,9 +4801,9 @@ async function removeMember(settings: Settings, id: string) {
 async function confirmLearning(): Promise<boolean> {
   const r = await showAlert({
     title: L("Let it read your AI history?", "允许读取你的 AI 对话记录？"),
-    description: L("On every machine of the team it reads what you typed in Claude Code (~/.claude/projects) and Codex (~/.codex/sessions), from all projects. Keys and tokens are masked, and the extract stays on that machine. What it learns, such as how you decide and what you like, goes into the team's memory, which syncs through your own Cloudflare account and is sent to the AI with each task.",
-      "它会在团队的每台机器上，读取你在 Claude Code（~/.claude/projects）和 Codex（~/.codex/sessions）里输入过的内容，包括所有项目。密钥和令牌会打码，摘录只留在那台机器上。学到的东西，比如你怎么判断、喜欢什么，会写进团队记忆：记忆经过你自己的 Cloudflare 账号同步，并随每个任务发给 AI。"),
-    actions: [{ id: "on", label: L("Turn on", "开启") }, { id: "no", label: L("Not now", "先不开"), role: "cancel" }],
+    description: L("On every computer of the team it reads what you typed in Claude Code (~/.claude/projects) and Codex (~/.codex/sessions), from all projects. Keys and tokens are masked, and the extract stays on that computer. What it learns, such as how you decide and what you like, goes into the team's memory, which syncs through your own Cloudflare account and is sent to the AI with each task.",
+      "它会在团队的每台电脑上，读取你在 Claude Code（~/.claude/projects）和 Codex（~/.codex/sessions）里输入过的内容，包括所有项目。密钥和令牌会打码，摘录只留在那台电脑上。学到的东西，比如你怎么判断、喜欢什么，会写进团队记忆：记忆经过你自己的 Cloudflare 账号同步，并随每个任务发给 AI。"),
+    actions: [{ id: "on", label: L("Turn on", "开启") }, { id: "no", label: L("Cancel", "取消"), role: "cancel" }],
   });
   return r.action === "on";
 }
@@ -4876,7 +4878,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
   }
   return (
     <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580}
-      title={isNew() ? L("New routine", "新建例行任务") : routine()?.title ?? L("Routine", "例行任务")}
+      title={isNew() ? L("New routine", "添加例行任务") : routine()?.title ?? L("Routine", "例行任务")}
       subtitle={isNew() ? L("Something the team does by itself, again and again.", "让团队自己定期去做的事。") : fixed() ? routine()?.desc : undefined}
       aside={isNew() || fixed() ? undefined : routine()?.custom
         ? <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="routine-delete" />
@@ -4933,7 +4935,7 @@ function RoutineRows(props: { settings: Settings }) {
         )}
       </Each>
       <If when={canEditTeam(st)}>
-        <SetRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "新建例行任务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="routine-add" />
+        <SetRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "添加例行任务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="routine-add" />
       </If>
       <RoutineEditor settings={st} name={editing()} onClose={() => editing.set(null)} />
     </>
@@ -4942,17 +4944,17 @@ function RoutineRows(props: { settings: Settings }) {
 
 /** Settings → How it works: the limits and habits of the whole team, for both layouts (`Wrap` draws a group). */
 /** Whether the machines keep themselves up to date and repair themselves. */
-function CareSettings(props: { settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function CareSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap, w = () => st.view()?.effective.work;
   return (
     <If when={w()?.update && w()?.medic}>
       <Wrap title={L("On their own", "自动更新和修复")}>
-        <SettingsRow first label={L("Update automatically", "自动更新")} description={L("When idle, a machine looks for a new version of Zeno and installs it. Off: only when you press Update all machines.", "机器空闲时自己检查并安装新版 Zeno。关掉后，只在你点「更新所有机器」时更新。")}
+        <SettingsRow first label={L("Update automatically", "自动更新")} description={L("When idle, a computer looks for a new version of Zeno and installs it. Off: only when you press Update all computers.", "电脑空闲时自己检查并安装新版 Zeno。关掉后，只在你点「更新所有电脑」时更新。")}
           control={<Switch testID="care-update" label={L("Update automatically", "自动更新")} checked={w()!.update!.auto} onChange={(on) => void st.save({ update: { auto: on } })} />} />
-        <SettingsRow label={L("Repair automatically", "自动修复")} description={L("When an update, a start or a run of Zeno itself fails, an AI looks for the cause on that machine and fixes it. It uses your AI quota.", "Zeno 自己更新、启动或运行失败时，让 AI 在那台机器上找原因并修好。会用你的 AI 额度。")}
+        <SettingsRow label={L("Repair automatically", "自动修复")} description={L("When an update, a start or a run of Zeno itself fails, an AI looks for the cause on that computer and fixes it. It uses your AI quota.", "Zeno 自己更新、启动或运行失败时，让 AI 在那台电脑上找原因并修好。会用你的 AI 额度。")}
           control={<Switch testID="care-repair" label={L("Repair automatically", "自动修复")} checked={w()!.medic!.enabled} onChange={(on) => void st.save({ medic: { enabled: on } })} />} />
         <If when={w()!.medic!.enabled}>
-          <SettingsRow label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} description={L("A fix to Zeno’s own code also becomes a branch and a pull request there, in your GitHub name. Off: it stays on the machine until the next update.", "修了 Zeno 自己的代码时，用你的 GitHub 身份推分支、开 PR。关掉则只留在本机，到下次更新为止。")}
+          <SettingsRow label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} description={L("A fix to Zeno’s own code also becomes a branch and a pull request there, in your GitHub name. Off: it stays on the computer until the next update.", "修了 Zeno 自己的代码时，用你的 GitHub 身份推分支、开 PR。关掉则只留在本机，到下次更新为止。")}
             control={<Switch testID="care-push" label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} checked={w()!.medic!.push} onChange={(on) => void st.save({ medic: { push: on } })} />} />
         </If>
       </Wrap>
@@ -4960,7 +4962,7 @@ function CareSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
   );
 }
 
-function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap;
   const w = () => st.view()?.effective.work;
   const dirs = signal<string | undefined>(undefined), blocked = signal<string | undefined>(undefined);
@@ -4987,8 +4989,8 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <Wrap title={L("How the team works with you", "团队怎么配合你")}>
             <SettingsRow first label={L("Language", "团队用的语言")} description={L("What the team writes to you in. It follows the app’s language when you change that.", "团队写给你的内容用什么语言。切换应用语言时会一起改。")}
               control={<Segmented<string> accessibilityLabel={L("The team’s language", "团队用的语言")} value={st.view()!.effective.language ?? "zh"} onChange={(id) => void st.save(patches.language(id as "en" | "zh"))} options={LANGS.map((l) => ({ value: l.id, label: l.label, testID: `team-lang-${l.id}` }))} />} />
-            <SettingsRow label={L("Decide small things for me", "小事替我拍板")} description={L("An AI answers a member’s question when your past decisions make the answer clear. Off: every question comes to you.", "成员的问题，如果从你以前的决定能看出答案，就由 AI 代答。关掉后，每个问题都来问你。")}
-              control={<Switch testID="work-judge" label={L("Decide small things for me", "小事替我拍板")} checked={x().judge} onChange={(on) => void st.save({ judge: { enabled: on } })} />} />
+            <SettingsRow label={L("Decide small things for me", "小事替我决定")} description={L("An AI answers a member’s question when your past decisions make the answer clear. Off: every question comes to you.", "成员的问题，如果从你以前的决定能看出答案，就由 AI 代答。关掉后，每个问题都来问你。")}
+              control={<Switch testID="work-judge" label={L("Decide small things for me", "小事替我决定")} checked={x().judge} onChange={(on) => void st.save({ judge: { enabled: on } })} />} />
             <SettingsRow label={L("Suggest next steps when idle", "没事做时建议下一步")} description={L("With nothing left to do, it sends you a short list to pick from. Each list uses some quota.", "手上没活时，列几件可以直接开干的事让你选。每次会用一些额度。")}
               control={<Switch testID="work-idle" label={L("Suggest next steps when idle", "没事做时建议下一步")} checked={x().idle.enabled} onChange={(on) => void st.save({ idle: { enabled: on } })} />} />
             <If when={x().idle.enabled}>
@@ -5005,7 +5007,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <Wrap title={L("Each run", "每次运行")}>
             <SettingsRow first label={L("At most", "一轮最长")} description={L("A task that needs longer saves where it is and goes on in another run.", "到时间还没做完，会先保存进度，再开一轮接着做。")}
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
-            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every machine. The team looks for your repositories there.", "每行一个，所有机器共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
+            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every computer. The team looks for your repositories there.", "每行一个，所有电脑共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
           </Wrap>
           <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Claude and Antigravity are stopped before they run a blocked command. Codex has no such stop: it only has its instructions to go by.", "Claude 和 Antigravity 会在执行前被拦下。Codex 没有这道拦截，只靠工作说明约束。")}>
             <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
@@ -5057,7 +5059,7 @@ function MemberRows(props: { settings: Settings }) {
       )}
     </Each>
     <If when={canEditTeam(st)}>
-      <SetRow label={L("Add a member", "新增成员")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="member-add" />
+      <SetRow label={L("Add a member", "添加成员")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="member-add" />
     </If>
     <MemberEditor settings={st} id={editing()} onClose={() => editing.set(null)} />
     </>
@@ -5243,7 +5245,7 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
     <View style={{ gap: 22 }}>
       <Group
         title={L("This device", "本设备通知")}
-        hint={systemNotifications() ? L("While Zeno is running, decisions that need you appear as system notifications. Click one to jump to it.", "Zeno 运行时，需要你拍板的事会发系统通知，点开直接到这一条。") : L("Decisions that need you are pushed to your phone. You can pick an option right from the notification.", "需要你拍板的事推送到手机；通知上可以直接选择选项。")}
+        hint={systemNotifications() ? L("While Zeno is running, decisions that need you appear as system notifications. Click one to jump to it.", "Zeno 运行时，等你决定的事会发系统通知，点开直接到这一条。") : L("Decisions that need you are pushed to your phone. You can pick an option right from the notification.", "等你决定的事推送到手机；通知上可以直接选择选项。")}
       >
         <SettingsItem first style={{ gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -5530,7 +5532,7 @@ const confirmSignature = async (): Promise<boolean> => (await showAlert({
     "这行字会告诉对方内容出自 AI，也顺便介绍一下 Zeno。如果你觉得 Zeno 好用，欢迎留着它。",
   ),
   actions: [
-    { id: "keep", label: L("Not now", "先不换"), role: "cancel" },
+    { id: "keep", label: L("Cancel", "取消"), role: "cancel" },
     { id: "edit", label: L("Continue", "继续修改") },
   ],
 })).action === "edit";
@@ -5622,7 +5624,7 @@ const SETTINGS_TABS = () => [
   ["version", L("Version", "版本"), "package"],
   ["rules", L("Rules & memory", "规则与记忆"), "scroll"],
   ["licenses", L("Open source licenses", "开源许可"), "document"],
-  ["account", L("Account", "账号与连接"), "user"],
+  ["account", L("Account", "账号"), "user"],
 ] as const;
 type SettingsTab = ReturnType<typeof SETTINGS_TABS>[number][0];
 
@@ -5775,7 +5777,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                   </If>
 
                   <If when={on("routines")}>
-                  <Group title={L("Routines", "例行任务")} hint={ROUTINES_HINT()}>
+                  <Group hint={ROUTINES_HINT()}>
                     <RoutineRows settings={props.settings} />
                   </Group>
                   </If>
@@ -5785,15 +5787,15 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                   <Group title={L("Concurrency", "任务并发")}>
                     <SettingsRow
                       first
-                      label={L("Tasks each machine runs at once", "每台机器同时运行的任务数")}
+                      label={L("Tasks each computer runs at once", "每台电脑同时运行的任务数")}
                       control={<ParallelInput value={e().max_parallel ?? 2} onChange={(value) => save(patches.maxParallel(value))} />}
                     />
                   </Group>
                   <If when={(e().hosts ?? []).length > 0}>
-                  <Group title={L("Machine tags", "机器标签")} hint={TAGS_HINT()}>
+                  <Group title={L("Computer tags", "电脑标签")} hint={TAGS_HINT()}>
                     <HostTagRows hosts={e().hosts ?? []} settings={props.settings} />
                   </Group>
-                  <Group title={L("Machine priority", "机器优先级")} hint={PRIORITY_HINT()}>
+                  <Group title={L("Computer priority", "电脑优先级")} hint={PRIORITY_HINT()}>
                     <HostPriorityRows hosts={e().hosts ?? []} settings={props.settings} row={(host, i, input, primary) => (
                       <SettingsItem first={i === 0} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -5811,7 +5813,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </If>
             </If>
             <If when={on("commands")}>
-              <Group title={L("Commands", "常用指令")} hint={L("Type / in the message box to use one. Built-in commands perform an action; ones you add send a message to the team.", "在输入框里输入 / 选用。内置指令执行操作，你添加的指令把一段话发给团队。")}>
+              <Group hint={L("Type / in the message box to use one. Built-in commands perform an action; ones you add send a message to the team.", "在输入框里输入 / 选用。内置指令执行操作，你添加的指令把一段话发给团队。")}>
                 <CommandRows settings={props.settings} />
               </Group>
             </If>
@@ -5821,7 +5823,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("claude")}>
-            <Group title={L("AI accounts", "AI 账号")} hint={ACCOUNTS_HINT()}>
+            <Group hint={ACCOUNTS_HINT()}>
               <AccountRows settings={props.settings} />
             </Group>
             </If>
@@ -5856,14 +5858,14 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("version")}>
-            <Group title={L("Version", "版本")} hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主机同时重新发布线上。")}>
+            <Group hint={L("The code each computer runs. Updating makes every computer pull the latest code, and the primary also redeploys the server.", "每台电脑运行的代码。更新会让所有电脑拉取最新代码，主机同时重新发布线上。")}>
               <VersionRows hub={props.hub} onMachine={props.onMachine} />
             </Group>
             <CareSettings settings={props.settings} Wrap={Group} />
             </If>
             <If when={on("rules")}><RulesList inline hub={props.hub} onOpen={props.onRule} /></If>
             <If when={on("licenses")}>
-            <Group title={L("Open source licenses", "开源许可")} hint={LICENSES_HINT()}>
+            <Group hint={LICENSES_HINT()}>
               <LicenseRows />
             </Group>
             </If>
@@ -5882,7 +5884,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                 }
               />
             </Group>
-            <Group title={L("Account", "账号与连接")} hint={L("You stay signed in on this device and reconnect automatically next time.", "登录状态保存在这台设备上，下次打开自动连接。")}>
+            <Group title={L("This device", "这台设备")} hint={L("You stay signed in on this device and reconnect automatically next time.", "登录状态保存在这台设备上，下次打开自动连接。")}>
               <SettingsItem first style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", gap: 10 }}>
                 <View style={{ flex: props.wide ? 1 : undefined, flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />
@@ -5994,7 +5996,7 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
           : touch ? { backgroundColor: groupedCard() }
           : { borderWidth: 0.5, borderColor: alpha(colors.text, 0.12), backgroundColor: colors.surface }) }}>{props.children}</View>
       <If when={props.hint}>
-        <Text style={{ paddingHorizontal: 32, fontSize: textSize.note, lineHeight: 18, color: colors.faint }}>{props.hint}</Text>
+        <SettingsHint text={props.hint!} style={{ paddingHorizontal: 32, fontSize: textSize.note, lineHeight: 19, color: colors.faint }} />
       </If>
     </View>
   );
@@ -6026,8 +6028,8 @@ const fleetLine = (hub: Hub, now = Date.now()): { text: string; busy: boolean; t
 async function updateAllMachines(hub: Hub) {
   if (fleetLine(hub)?.busy) return;
   const r = await showAlert({
-    title: L("Update all machines?", "更新所有机器？"),
-    description: L("Each machine pulls the latest code and restarts. Idle machines update now; busy ones restart when their tasks finish. The primary also redeploys the server.", "每台机器拉取最新代码后重启：空闲的马上更新，有任务在跑的等跑完再重启。主机同时重新发布线上。"),
+    title: L("Update all computers?", "更新所有电脑？"),
+    description: L("Each computer pulls the latest code and restarts. Idle computers update now; busy ones restart when their tasks finish. The primary also redeploys the server.", "每台电脑拉取最新代码后重启：空闲的马上更新，有任务在跑的等跑完再重启。主机同时重新发布线上。"),
     actions: [
       { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
       { id: "update", label: L("Update", "更新") },
@@ -6053,8 +6055,8 @@ function CommandRows(props: { settings: Settings }) {
     <>
       <SettingsRow
         first
-        label={L("/Update all machines", "/更新所有机器")}
-        description={L("Make every machine pull the latest code and restart", "让所有机器拉取最新代码并重启")}
+        label={L("/Update all computers", "/更新所有电脑")}
+        description={L("Make every computer pull the latest code and restart", "让所有电脑拉取最新代码并重启")}
         testID="command-row-builtin"
         control={<Badge label={L("Built-in", "内置")} size="sm" pill />}
       />
@@ -6070,7 +6072,7 @@ function CommandRows(props: { settings: Settings }) {
         )}
       </Each>
       <SettingsRow
-        label={L("New command", "新建指令")}
+        label={L("New command", "添加指令")}
         leading={<Icon name="plus" size={15} tint={colors.info} />}
         onPress={() => open()}
         testID="command-new"
@@ -6121,7 +6123,7 @@ function CommandEditor(props: { settings: Settings }) {
       open={ed.editing() !== undefined}
       onClose={ed.close}
       width={540}
-      title={ed.isNew() ? L("New command", "新建指令") : L("Edit command", "编辑指令")}
+      title={ed.isNew() ? L("New command", "添加指令") : L("Edit command", "编辑指令")}
       subtitle={ed.isNew() ? L("A message you send often, one / away in the message box.", "常发的一段话，在输入框里输入 / 即可选用。") : `/${ed.editing()}`}
       aside={
         <If when={!ed.isNew()}>
@@ -6152,8 +6154,8 @@ function CommandEditor(props: { settings: Settings }) {
 }
 
 const MCP_HINT = () => L(
-  "Tools every agent on every machine can use. A remote server that uses OAuth: Sign in once here. Never paste a key into a server: add it under Keys below and write ${NAME} where it goes.",
-  "所有机器上的每个成员都能用的工具。用 OAuth 的远程服务，在这里登录一次即可。不要把密钥直接填进服务：在下方「密钥」里添加，再在需要的位置写 ${NAME}。",
+  "Tools every member can use, on every computer.\n\nA remote server that uses OAuth: sign in once here. Never paste a key into a server: add it under Keys below and write ${NAME} where it goes.",
+  "每个成员在每台电脑上都能用的工具。\n\n用 OAuth 的远程服务，在这里登录一次即可。不要把密钥直接填进服务：在下方「密钥」里添加，再在需要的位置写 ${NAME}。",
 );
 /** Shared keys the task runner reads itself (backend/src/accounts.ts), shown as their own section rather than as MCP keys. */
 const CLAUDE_KEYS = [
@@ -6162,8 +6164,8 @@ const CLAUDE_KEYS = [
   { name: "ANTHROPIC_BASE_URL", label: () => "Base URL", hint: () => L("Optional, for a gateway or proxy", "可选，用于网关或代理") },
 ];
 const ACCOUNTS_HINT = () => L(
-  "Every AI account the machines can use: Claude, Codex and Antigravity alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex and Antigravity use each machine's own sign-in (codex login, agy login). A task that does not ask for a CLI uses Claude accounts before Codex; Antigravity is only used where you chose it.",
-  "这里管理各机器能用的所有 AI 账号，Claude、Codex 和 Antigravity 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各机器自己的登录（codex login、agy login）。任务未指定 CLI 时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
+  "The AI accounts the team works with. The one with the highest priority goes first; when its quota runs out, the next takes over.\n\nAn account is used again as soon as its quota resets. Turn off “Use this account” in its editor to pause it on every computer. Claude accounts are entered once here and shared by every computer (get a subscription token with claude setup-token); Codex and Antigravity use each computer's own sign-in (codex login, agy login). A task that does not ask for one uses Claude accounts before Codex; Antigravity is only used where you chose it.",
+  "团队干活用的 AI 账号。优先级数字大的先用，额度用完就换下一个。\n\n额度恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可以暂停它，所有电脑都不再用。Claude 账号在这里填一次，所有电脑共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各电脑自己的登录（codex login、agy login）。任务没有指定时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
 );
 
 /** One row of the Accounts list. `pref` is its key in settings.json (claude_accounts): "default" / "api" for the
@@ -6232,8 +6234,8 @@ function AccountRows(props: { settings: Settings }) {
     void st.revealSecrets(names).then((v) => { if (peeked !== stamp) return; peek.set(v); if (names.length && !Object.keys(v).length) peeked = ""; });
   });
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
-  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each machine's own login", "Codex，各机器自己的登录")
-    : r.cli === "agy" ? L("Antigravity, each machine's own sign-in", "Antigravity，各机器自己的登录")
+  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each computer's own login", "Codex，各电脑自己的登录")
+    : r.cli === "agy" ? L("Antigravity, each computer's own sign-in", "Antigravity，各电脑自己的登录")
     : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
   /** "Claude, API Key, Host" for an API account with its own host. */
   const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
@@ -6242,7 +6244,7 @@ function AccountRows(props: { settings: Settings }) {
   const statusOf = (r: AccountRow): { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] => {
     if (!on(r)) return [{ label: L("Paused", "已暂停"), variant: "neutral", testID: "paused" }];
     const xs = st.hostAccounts().filter((a) => a.cli === r.cli && (a.cli === "claude" ? a.name : `${a.cli}.${a.name}`) === r.pref);
-    const where = (hs: string[]) => (hs.length === 1 ? hs[0] : L(`${hs.length} machines`, `${hs.length} 台`));
+    const where = (hs: string[]) => (hs.length === 1 ? hs[0] : L(`${hs.length} computers`, `${hs.length} 台`));
     const hostsOf = (f: (a: (typeof xs)[number]) => boolean) => [...new Set(xs.filter(f).map((a) => a.host))];
     const out: { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] = [];
     const login = hostsOf((a) => a.state === "login");
@@ -6356,7 +6358,7 @@ function AccountRows(props: { settings: Settings }) {
     if (!r) return;
     const res = await showAlert({
       title: L("Delete Host?", "删除 Host？"),
-      description: L("Machines call the official Anthropic API with this key within a minute.", "各机器一分钟内改用这个 Key 直连 Anthropic 官方 API。"),
+      description: L("Computers call the official Anthropic API with this key within a minute.", "各电脑一分钟内改用这个 Key 直连 Anthropic 官方 API。"),
       actions: [{ id: "cancel", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label: L("Delete", "删除"), role: "destructive" }],
     });
     if (res.action !== "delete") return;
@@ -6367,7 +6369,7 @@ function AccountRows(props: { settings: Settings }) {
   const remove = async (r: AccountRow) => {
     const res = await showAlert({
       title: L(`Delete account ${shown(r)}?`, `删除账号 ${shown(r)}？`),
-      description: L("Machines stop using it at their next key refresh (within a minute).", "各机器在下次刷新密钥时（一分钟内）停止使用它。"),
+      description: L("Computers stop using it at their next key refresh (within a minute).", "各电脑在下次刷新密钥时（一分钟内）停止使用它。"),
       actions: [{ id: "cancel", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label: L("Delete", "删除"), role: "destructive" }],
     });
     if (res.action === "delete") { open.set(false); for (const k of r.keys) await st.putSecret(k, null); }
@@ -6410,7 +6412,7 @@ function AccountRows(props: { settings: Settings }) {
         open={open()}
         onClose={() => open.set(false)}
         title={editing() ? L("Edit account", "编辑账号") : L("Add account", "添加账号")}
-        subtitle={cur() ? kindText(cur()!) : L("Every machine can use it; pick it on a machine's page.", "所有机器都能使用，在机器详情页选择。")}
+        subtitle={cur() ? kindText(cur()!) : L("Every computer can use it; pick it on a computer's page.", "所有电脑都能使用，在电脑详情页选择。")}
         aside={
           <If when={cur()?.keys.length}>
             <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => { const r = cur(); if (r) void remove(r); }} testID="account-delete" />
@@ -6464,10 +6466,10 @@ function AccountRows(props: { settings: Settings }) {
             </View>
           </If>
           <If when={cur()?.cli === "codex"}>
-            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Codex signs in on each computer with codex login; nothing to paste here.", "Codex 在各电脑上用 codex login 登录，这里不需要填写令牌。")}</Text>
           </If>
           <If when={cur()?.cli === "agy"}>
-            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Antigravity signs in on each machine with agy login; nothing to paste here.", "Antigravity 在各机器上用 agy login 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Antigravity signs in on each computer with agy login; nothing to paste here.", "Antigravity 在各电脑上用 agy login 登录，这里不需要填写令牌。")}</Text>
           </If>
         </If>
         <Field label={L("Priority", "优先级")} value={prio()} onChange={(v) => { prio.set(v); note.set(""); }} placeholder="0" keyboardType="number-pad" maxLength={3} testID="account-priority"
@@ -6476,7 +6478,7 @@ function AccountRows(props: { settings: Settings }) {
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <Text style={{ fontSize: textSize.note, color: colors.text }}>{L("Use this account", "使用这个账号")}</Text>
-              <Text style={{ fontSize: textSize.small, color: colors.faint }}>{L("Off pauses it on every machine until switched back on.", "关闭后所有机器暂停使用，直到重新打开。")}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.faint }}>{L("Off pauses it on every computer until switched back on.", "关闭后所有电脑暂停使用，直到重新打开。")}</Text>
             </View>
             <Switch testID="account-enabled" label={L("Use this account", "使用这个账号")} checked={enabledDraft()} onChange={enabledDraft.set} />
           </View>
@@ -6534,13 +6536,13 @@ function SetSecretMark() {
 }
 
 const SECRETS_HINT = () => L(
-  "Entered once here, used by every machine. Stored encrypted in your own cloud, never in the team's data; this app can replace or delete a key but never show it again. A machine's own environment variable is used when no key here has that name.",
-  "在这里填一次，所有机器都能用。加密保存在你自己的云端，不进团队数据；客户端只能替换或删除，无法再查看。这里没有的名字，才使用机器自己的同名环境变量。",
+  "Entered once here, used by every computer. A saved key can be replaced or deleted, never shown again.\n\nStored encrypted in your own cloud, never in the team's data. A computer's own environment variable is used when no key here has that name.",
+  "在这里填一次，所有电脑都能用。保存后只能替换或删除，不能再查看。\n\n加密保存在你自己的云端，不进团队数据。这里没有的名字，才使用电脑自己的同名环境变量。",
 );
 
 const ALLOW_HINT = () => L(
-  "Only these networks can open Zeno (the app, the web page and the machines). Edit, then Save: the primary updates the server within a minute. A range such as 1.2.3.0/24 covers a whole network; phones on mobile data often change IPv6 addresses, so add their /64.",
-  "只有这些网络能打开 Zeno（客户端、网页和各台机器）。编辑后点保存，主机会在一分钟内更新线上。可以写网段，如 1.2.3.0/24；手机流量的 IPv6 地址常变，写它的 /64 网段。",
+  "Only these networks can open Zeno: the app, the web page and the computers. A change takes up to a minute after Save.\n\nA range such as 1.2.3.0/24 covers a whole network. Phones on mobile data often change IPv6 addresses, so add their /64.",
+  "只有这些网络能打开 Zeno，包括客户端、网页和各台电脑。点保存后一分钟内生效。\n\n可以写网段，如 1.2.3.0/24。手机流量的 IPv6 地址常变，写它的 /64 网段。",
 );
 
 type AllowView = { entries: { value: string; mine: boolean }[]; on: boolean; ip: string; machines: string[]; pending: { value: string; at: number; error?: string } | null };
@@ -6591,7 +6593,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
     const msg = String(r?.data.error ?? L(`Couldn’t save (${r?.status ?? "offline"})`, `保存失败（${r?.status ?? "离线"}）`));
     if (r?.data.code === "machines") {
       const a = await showAlert({
-        title: L("Shut out a machine?", "要挡住机器吗？"), description: msg,
+        title: L("Shut out a computer?", "要挡住电脑吗？"), description: msg,
         actions: [{ id: "cancel", label: L("Cancel", "取消"), role: "cancel" }, { id: "save", label: L("Save anyway", "仍然保存"), role: "destructive" }],
       });
       if (a.action === "save") return save(true);
@@ -6706,10 +6708,10 @@ function McpRows(props: { settings: Settings }) {
               </View>
               <Text style={{ fontFamily: MONO, fontSize: textSize.small, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{s().type === "http" ? s().url : joinCommand([s().command ?? "", ...(s().args ?? [])])}</Text>
               <If when={missingKeys(s()).length}>
-                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Not in Keys (each machine needs it set): ${missingKeys(s()).join(", ")}`, `「密钥」里没有，需各机器自行设置：${missingKeys(s()).join("、")}`)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Not in Keys (each computer needs it set): ${missingKeys(s()).join(", ")}`, `「密钥」里没有，需各电脑自行设置：${missingKeys(s()).join("、")}`)}</Text>
               </If>
               <If when={canSignIn(s()) && signedIn(s().name)}>
-                <Text testID={`mcp-oauth-state-${s().name}`} style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Signed in for every machine", "已登录，所有机器共用")}</Text>
+                <Text testID={`mcp-oauth-state-${s().name}`} style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Signed in for every computer", "已登录，所有电脑共用")}</Text>
               </If>
             </View>
             <If when={canSignIn(s())}>
@@ -6803,7 +6805,7 @@ function McpEditor(props: { settings: Settings }) {
       width={540}
       scroll
       title={isNew() ? L("Add MCP server", "添加 MCP 服务") : L("Edit MCP server", "编辑 MCP 服务")}
-      subtitle={isNew() ? L("Every agent on every machine can use its tools.", "所有机器上的成员都能使用它的工具。") : d.editing()}
+      subtitle={isNew() ? L("Every agent on every computer can use its tools.", "所有电脑上的成员都能使用它的工具。") : d.editing()}
       aside={
         <If when={!isNew()}>
           <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="mcp-delete" />
@@ -6823,7 +6825,7 @@ function McpEditor(props: { settings: Settings }) {
         when={d.type() === "http"}
         else={
           <>
-            <Field label={L("Command", "命令")} value={d.command()} onChange={edit(d.command.set)} placeholder="npx -y @modelcontextprotocol/server-github" testID="mcp-command" hint={L("Each machine runs it, so it must be installed there.", "每台机器各自运行，需要在机器上可用。")} />
+            <Field label={L("Command", "命令")} value={d.command()} onChange={edit(d.command.set)} placeholder="npx -y @modelcontextprotocol/server-github" testID="mcp-command" hint={L("Each computer runs it, so it must be installed there.", "每台电脑各自运行，需要在电脑上可用。")} />
             <PairsField label={L("Environment", "环境变量")} value={d.env()} onChange={edit(d.env.set)} placeholder={"GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_TOKEN}"} hint={L("One KEY=value per line.", "每行一个 KEY=value。")} testID="mcp-env" />
           </>
         }
@@ -6895,7 +6897,7 @@ function SecretEditor(props: { settings: Settings }) {
       open={d.editing() !== undefined}
       onClose={close}
       title={isNew() ? L("Add key", "添加密钥") : known() ? (stored() ? L(`Replace ${known()!.label()}`, `替换 ${known()!.label()}`) : L(`Set ${known()!.label()}`, `设置 ${known()!.label()}`)) : L("Replace key", "替换密钥")}
-      subtitle={isNew() ? L("Every machine can use it; it is never shown again after saving.", "所有机器都能使用，保存后不再显示。") : d.editing()}
+      subtitle={isNew() ? L("Every computer can use it; it is never shown again after saving.", "所有电脑都能使用，保存后不再显示。") : d.editing()}
       mono={!isNew()}
       aside={
         <If when={!isNew() && stored()}>
@@ -6997,7 +6999,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
       </Each>
       <SetRow
         first={!hosts().length}
-        label={summary()?.busy ? L("Updating…", "正在更新…") : L("Update all machines", "更新所有机器")}
+        label={summary()?.busy ? L("Updating…", "正在更新…") : L("Update all computers", "更新所有电脑")}
         detail={summary()?.tone === "bad" ? undefined : summary()?.text}
         below={<If when={summary()?.tone === "bad"}><Text testID="update-fleet-error" style={{ fontSize: textSize.note, lineHeight: 18, color: colors.danger }}>{summary()!.text}</Text></If>}
         tone="accent"
@@ -7244,7 +7246,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     const r = await props.hub.api("POST", "/api/slack/check");
     if (!r.ok) {
       checking.set(false);
-      note.set(r.status === 404 ? L("The server runs an older Zeno: update all machines to check", "服务端的 Zeno 版本较旧：更新所有机器后才能检查")
+      note.set(r.status === 404 ? L("The server runs an older Zeno: update all computers to check", "服务端的 Zeno 版本较旧：更新所有电脑后才能检查")
         : L(`Could not start the check (${r.status || "offline"})`, `无法开始检查（${r.status || "离线"}）`));
       return;
     }
@@ -7252,7 +7254,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     // through the cloud: the primary checks and pushes the result with the settings; read them again until it is there
     for (let i = 0; i < 20 && (props.view().check?.at ?? "") <= before; i++) { await new Promise((ok) => setTimeout(ok, 1500)); props.reload(); }
     checking.set(false);
-    if ((props.view().check?.at ?? "") <= before) note.set(L("The primary machine did not answer. Is it online?", "主机没有回应，它在线吗？"));
+    if ((props.view().check?.at ?? "") <= before) note.set(L("The primary computer did not answer. Is it online?", "主机没有回应，它在线吗？"));
   };
   const time = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
@@ -7323,7 +7325,7 @@ const DISCORD_PORTAL = "https://discord.com/developers/applications";
 
 /** Settings → Discord: connect a bot of your own in four steps, pick the channels Zeno watches, and the reply rules.
  *  Like Settings → Slack, but Zeno speaks as its own bot to a community, not as the owner. */
-function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const { view, save } = props.settings;
   const draft = props.settings.drafts.repo;
   const currentRepos = () => {
@@ -7367,7 +7369,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     <View style={{ gap: 22 }}>
       <Wrap
         title={L("Repositories", "关联仓库")}
-        hint={L("Only open PRs from these repositories are tracked and shown in the Pull Requests switcher (in this order).", "仅跟踪以下仓库的 Open PR，并按此顺序显示在 Pull Requests 的项目切换菜单中。")}
+        hint={L("Only open PRs from these repositories are tracked and shown in the Pull Requests switcher (in this order).", "只看这些仓库里打开的 PR，并按这个顺序排在 PR 页的仓库菜单里。")}
       >
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -7410,7 +7412,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
   );
 }
 
-function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings;
   const { view, save } = st;
   void st.loadSecrets();
@@ -7438,10 +7440,10 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
     { id: "intent", title: L("2. Turn on Message Content Intent", "2. 开启 Message Content Intent"), hint: L("Bot page → Privileged Gateway Intents. Without it Zeno cannot read questions", "Bot 页 → Privileged Gateway Intents，不开就读不到消息内容"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
   ];
   return (
-    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={dv()} else={<W><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary computer runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
-          <W title="Discord" hint={L(
+          <W hint={L(
             "Zeno joins your community servers as a bot. It reads the channels you pick, answers technical questions with a cited source, and sends you a daily digest of topics, feedback, open questions and likely bugs. No AI runs while the channels are quiet.",
             "Zeno 以 Bot 身份加入你的社区服务器，只读取你选定的频道：技术问题附上出处直接解答，每天给你一份汇总，包括讨论话题、反馈、未回答的问题和可能的 Bug。频道没有新消息时不运行 AI。",
           )}>
@@ -7457,7 +7459,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                 <Text style={{ fontSize: textSize.small, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，解答 ${v().replied} 条`)
                     : v().state === "error" ? discordError(v().error)
-                    : v().state === "setup" && saved() ? L("Token saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
+                    : v().state === "setup" && saved() ? L("Token saved. The primary computer connects within a minute or two", "令牌已保存，主机一两分钟内连上")
                     : v().state === "setup" ? L("Finish steps 1–4 below", "完成下方第 1–4 步")
                     : L("Turn it on, then connect your bot below", "开启后，在下方连接你的 Bot")}
                 </Text>
@@ -7469,7 +7471,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
             "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your machines; Zeno never shows it again.",
-            "在你自己的开发者账号下建一个 Bot，只加入你邀请它的服务器。权限只要查看频道、读取消息历史、发送消息和在子区发送消息。令牌加密保存，只给你的机器使用，保存后不再显示。",
+            "在你自己的开发者账号下建一个 Bot，只加入你邀请它的服务器。权限只要查看频道、读取消息历史、发送消息和在子区发送消息。令牌加密保存，只给你的电脑使用，保存后不再显示。",
           )}>
             <Each of={steps()} key={(s) => s.id}>
               {(s, i) => (
@@ -7577,7 +7579,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
 
 /** Settings → Slack: turn it on, connect the workspace in three steps, and set what Zeno may answer by itself.
  *  `Wrap` is the page's section (Group on wide pages, Section on phones). */
-function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings;
   const { view, save } = st;
   void st.loadSecrets();
@@ -7590,12 +7592,12 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
   const create = () => { const m = sv()?.manifest; if (m) void openUrl(slackCreateUrl(m)).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器"))); };
   return (
-    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={sv()} else={<W><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary computer runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
-          <W title="Slack" hint={L(
+          <W hint={L(
             "Zeno watches your DMs, @mentions and threads you replied in. It answers facts it can check by itself and brings everything else to you as a decision with a drafted reply. No AI runs while Slack is quiet.",
-            "Zeno 关注你的私信、@你的消息和你回复过的讨论串。能查证的事实它直接代答，其余的整理成决策卡，附上建议回复交给你选。Slack 没有新消息时不运行 AI。",
+            "Zeno 关注你的私信、@你的消息和你回复过的讨论串。能查证的事实它直接代答，其余的整理成卡片，附上建议回复交给你选。Slack 没有新消息时不运行 AI。",
           )}>
             <SettingsItem first testID="slack-status" style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -7610,7 +7612,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
                 <Text style={{ fontSize: textSize.small, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，代答 ${v().replied} 条`)
                     : v().state === "error" ? slackError(v().error)
-                    : v().state === "setup" && saved() ? L("Tokens saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
+                    : v().state === "setup" && saved() ? L("Tokens saved. The primary computer connects within a minute or two", "令牌已保存，主机一两分钟内连上")
                     : v().state === "setup" ? L("Finish steps 1–3 below", "完成下方第 1–3 步")
                     : L("Turn it on, then connect your workspace below", "开启后，在下方连接你的工作区")}
                 </Text>
@@ -7625,7 +7627,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           </W>
           <W title={L("Connect your workspace", "连接工作区")} hint={L(
             "A Slack app of your own, created from Zeno's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your machines; Zeno never shows them again.",
-            "用 Zeno 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的机器使用，保存后不再显示。",
+            "用 Zeno 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的电脑使用，保存后不再显示。",
           )}>
             <SettingsItem first testID="slack-step-create" onPress={create} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -7651,7 +7653,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           </W>
           <W title={L("Automatic replies", "自动代答")} hint={L(
             "Zeno answers by itself only with facts it checked or decisions you already made, never agreeing, promising, naming dates or money for you, once per thread, and not after you replied. These rules are enforced in code. Everything else waits for you.",
-            "只有查证过的事实或你已有的决策先例才会代答；不替你同意、承诺，不提日期和金额；每个讨论串最多一次，你回复过就不再代答。这些规则由程序强制执行，其余一律等你决定。",
+            "只有查证过的事实或你以前的决定才会代答；不替你同意、承诺，不提日期和金额；每个讨论串最多一次，你回复过就不再代答。这些规则由程序强制执行，其余一律等你决定。",
           )}>
             <SettingsItem first testID="slack-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
@@ -7670,7 +7672,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           </W>
           <W title={L("Where it may answer", "允许代答的地方")} hint={L(
             "DMs are always allowed. Add the channels where Zeno may also answer for you; anywhere else it only brings you a decision.",
-            "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成决策卡交给你。",
+            "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成卡片交给你。",
           )}>
             <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))}
               onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, (list, said) => save(patches.slack({ channels: list }), said))} />
@@ -7789,7 +7791,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
             <Text testID="settings-account" style={{ fontSize: Math.max(12, Math.min(17, Math.floor((windowSize().width - 158) / (0.6 * accountTitleOf(props.hub).length)))), fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
-              <Text testID="settings-conn" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
+              <Text testID="settings-conn" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号")}</Text>
             </View>
           </View>
           <Icon name="chevron" size={16} tint={colors.faint} />
@@ -7861,7 +7863,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
-                  <If when={canEditTeam(props.settings)}><SetRow label={L("Add a member", "新增成员")} tone="accent" onPress={() => adding.set("member")} testID="member-add" /></If>
+                  <If when={canEditTeam(props.settings)}><SetRow label={L("Add a member", "添加成员")} tone="accent" onPress={() => adding.set("member")} testID="member-add" /></If>
                 </Section>
               </If>
               <If when={is("routines")}>
@@ -7879,14 +7881,14 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
-                  <If when={canEditTeam(props.settings)}><SetRow first={!e().routines.length} label={L("Add a routine", "新建例行任务")} tone="accent" onPress={() => adding.set("routine")} testID="routine-add" /></If>
+                  <If when={canEditTeam(props.settings)}><SetRow first={!e().routines.length} label={L("Add a routine", "添加例行任务")} tone="accent" onPress={() => adding.set("routine")} testID="routine-add" /></If>
                 </Section>
               </If>
               <MemberEditor settings={props.settings} id={adding() === "member" ? "" : null} onClose={() => adding.set(null)} />
               <RoutineEditor settings={props.settings} name={adding() === "routine" ? "" : null} onClose={() => adding.set(null)} />
               <If when={is("parallel")}>
                 <WorkSettings settings={props.settings} Wrap={Section} />
-                <Section hint={L("Tasks each machine runs at once, 1 to 32.", "每台机器同时运行的任务数，1 到 32。")}>
+                <Section hint={L("Tasks each computer runs at once, 1 to 32.", "每台电脑同时运行的任务数，1 到 32。")}>
                   <SetRow
                     first
                     label={L("At once", "同时运行")}
@@ -7894,10 +7896,10 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                   />
                 </Section>
                 <If when={(e().hosts ?? []).length > 0}>
-                  <Section title={L("Machine tags", "机器标签")} hint={TAGS_HINT()}>
+                  <Section title={L("Computer tags", "电脑标签")} hint={TAGS_HINT()}>
                     <HostTagRows hosts={e().hosts ?? []} settings={props.settings} />
                   </Section>
-                  <Section title={L("Machine priority", "机器优先级")} hint={PRIORITY_HINT()}>
+                  <Section title={L("Computer priority", "电脑优先级")} hint={PRIORITY_HINT()}>
                     <HostPriorityRows hosts={e().hosts ?? []} settings={props.settings} row={(host, i, input, primary) => <SetRow first={i === 0} label={host} badge={primary ? <PrimaryBadge host={host} /> : undefined} trailing={input} />} />
                   </Section>
                 </If>
@@ -7939,7 +7941,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         </Section>
       </If>
       <If when={is("version")}>
-        <Section hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主机同时重新发布线上。")}>
+        <Section hint={L("The code each computer runs. Updating makes every computer pull the latest code, and the primary also redeploys the server.", "每台电脑运行的代码。更新会让所有电脑拉取最新代码，主机同时重新发布线上。")}>
           <VersionRows hub={props.hub} onMachine={(host) => props.onOpen({ name: "host", host })} />
         </Section>
         <CareSettings settings={props.settings} Wrap={Section} />
@@ -8133,7 +8135,7 @@ function RulesList(props: { hub: Hub; /** In the settings window, whose page scr
       if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
       lists[pre] = (r.data.files as DataFile[] | undefined) ?? [];
     }
-    groups.set(groupRules(lists));
+    groups.set(groupRules(lists, displayName));
   }
   void load();
   return (
@@ -8220,7 +8222,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(32) }}>
         <PageHeader style={{ marginBottom: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.title, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.title, fontWeight: "600", color: colors.text }}>{/^agents\//.test(props.path) ? groupRules({ "agents/": [{ path: props.path, size: 0 }] }, displayName)[2]!.items[0]?.title ?? props.path : fileTitle(props.path.split("/").pop()!.replace(/\.md$/, ""))}</Text>
             <If when={file() !== null && editableDoc(props.path) && draft() === undefined}>
               <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} onPress={() => { note.set(""); draft.set(file()!); }} />
             </If>
@@ -8351,14 +8353,14 @@ const SHORTCUTS = (): [string, string][] => [
   ["Shift+Enter", L("New line", "换行")],
   [`${keymap.label("mod+enter")}`, L("Send (anytime)", "发送（任何时候）")],
   [`/ | ${keymap.label("mod+k")}`, L("Focus the message box", "聚焦输入框")],
-  [`1 – 9 | ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选择当前决策的选项")],
-  [`J / K | ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一个 / 上一个待决策")],
-  [`R | ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前决策（其他指示）")],
+  [`1 – 9 | ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选当前这件事的选项")],
+  [`J / K | ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一件 / 上一件等你决定的事")],
+  [`R | ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前这件事（其他指示）")],
   [`G | ${keymap.label("alt+g")}`, L("Back to bottom", "回到底部")],
   ["Esc", L("Cancel reply / leave the message box / close", "取消回复 / 离开输入框 / 关闭")],
   [keymap.label("shift+escape"), L("Maximize / restore report reader", "放大 / 还原阅读栏")],
   [keymap.label("mod+,"), L("Team settings", "团队设置")],
-  [keymap.label("mod+shift+f"), L("Search messages", "搜索聊天记录")],
+  [keymap.label("mod+shift+f"), L("Search messages", "搜索会话")],
   [keymap.label("mod+shift+p"), "Pull Requests"],
   [keymap.label("mod+b"), L("Show / hide the conversation", "显示 / 隐藏右边的会话")],
   [keymap.label("mod+shift+l"), L("Toggle light / dark", "切换浅色 / 深色")],
@@ -9596,7 +9598,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           <If when={shown().length === 0}>
                             <View testID="channel-empty" style={{ gap: 6, paddingVertical: 16 }}>
                               <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L(`This is the start of #${scoped()?.name ?? row.head}`, `这里是 #${scoped()?.name ?? row.head} 的开始`)}</Text>
-                              <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.muted }}>{L("Results and decisions for this topic land here. What you say here stays here, out of the main chat.", "这个话题的结果和决策会出现在这里。在这里说的话只留在这里，不进主会话。")}</Text>
+                              <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.muted }}>{L("Results and decisions for this topic land here. What you say here stays here, out of the main chat.", "这个话题的结果和决定会出现在这里。在这里说的话只留在这里，不进主会话。")}</Text>
                             </View>
                           </If>
                         </View>
@@ -9713,7 +9715,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 <View style={{ gap: 6, paddingHorizontal: 14, paddingVertical: 10, ...noticeGlass(radius.inset) }}>
                   <Text style={{ fontSize: textSize.note, color: colors.danger }}>
                     {L(`This device's public IP ${hub.blockedIp()} isn't on the Worker's allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect (or on the host); Zeno reconnects by itself.`,
-                      `这台设备的出口 IP ${hub.blockedIp()} 不在允许名单（HUB_ALLOW_IPS）里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Zeno 会自动重连。`)}
+                      `这台设备的出口 IP ${hub.blockedIp()} 不在 IP 白名单里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Zeno 会自动重连。`)}
                   </Text>
                   <View style={{ flexDirection: "row" }}>
                     <Button label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(hub.blockedIp())} />
@@ -9915,7 +9917,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     <If when={!replyTo()}>
                       <View testID="send-options" role="button" accessibilityLabel={L(`Who does it and how: ${askSummary(ask()) || "the assistant decides"}`, `交给谁、怎么做：${askSummary(ask()) || "由助手决定"}`)}
                         accessibilityState={{ expanded: askOpen() }}
-                        tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the machine", "选谁来做、用什么模型、哪个仓库、哪台机器")} />}
+                        tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the computer", "选谁来做、用什么模型、哪个仓库、哪台电脑")} />}
                         onPress={() => { if (!untracked(settings.view)) settings.load(); askOpen.update((v) => !v); }}
                         hoverStyle={hovered()}
                         style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: corner.round, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
@@ -9972,11 +9974,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "team": return L("Settings", "设置");
       case "task": return L("Task", "任务");
       case "tasks": return L("Tasks", "任务");
-      case "search": return L("Search messages", "搜索聊天记录");
+      case "search": return L("Search messages", "搜索会话");
       case "prs": return "Pull Requests";
       case "pr": return r.id.slice(r.id.lastIndexOf("/") + 1).replace("#", " #");
       case "reports": return L("Reports", "报告");
-      case "host": return L(`Machine ${r.host}`, `机器 ${r.host}`);
+      case "host": return L(`Computer ${r.host}`, `电脑 ${r.host}`);
       case "notify": return L("Notifications", "通知");
       case "settings": return phoneSectionTitle(r.section);
       case "member": return memberName(r.id);
@@ -10024,7 +10026,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>
           <View role="button" testID="channel-picker" accessibilityLabel={L("Choose a channel", "选择频道")} hoverStyle={{ opacity: 0.75 }} style={{ flexShrink: 1, minWidth: 0, gap: 1, cursor: "pointer" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text testID="talk-title" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{scope() ? `# ${scoped()?.name ?? scope()}` : L("Talk to the team", "和团队说话")}</Text>
+              <Text testID="talk-title" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{scope() ? `# ${scoped()?.name ?? scope()}` : L("Talk to the team", "会话")}</Text>
               <If when={reads.main().length && !scope()}><Count testID="channel-unread" accessibilityLabel={L(`${reads.main().length} unread`, `${reads.main().length} 条未读`)} value={reads.main().length} /></If>
               <Icon name="chevron-down" size={13} tint={colors.faint} />
             </View>
@@ -10091,7 +10093,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       </View>
       <If when={actsOf(p.route)}>{(a) => <TaskActButtons acts={a()} />}</If>
       <If when={p.route === CHANNEL}><ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker></If>
-      <If when={!wide() && p.route === TODAY}><IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" /></If>
+      <If when={!wide() && p.route === TODAY}><IconButton icon="search" label={L("Search messages", "搜索会话")} onPress={() => show({ name: "search" })} testID="today-search" /></If>
       <If when={roomy() && !talkOpen() && !["team", "reports"].includes(p.route.name)}>
         <IconButton icon="chat" label={L("Show the conversation", "显示会话")} shortcut={keymap.label("mod+b")} onPress={() => setTalkOpen(true)} testID="talk-show" />
       </If>
@@ -10231,7 +10233,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             // a PR's bar holds its number and a button too: a short way back
             headerBackTitle={at().name === "prs" && platform.os === "ios" ? "PRs" : backTitle(at())}
             // iOS draws the bar's trailing buttons itself: today's search, a task's Done and Cancel
-            ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
+            ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索会话"), onPress: () => show({ name: "search" }) }] }
               : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [{ key: "task-menu", symbol: "ellipsis", label: L("More", "更多"), menu: [
                 ...(actsOf(at())!.can ? [{ label: actsOf(at())!.can === "resume" ? L("Go on", "继续") : L("Pause", "暂停"), symbol: actsOf(at())!.can === "resume" ? "play" : "pause", onSelect: () => actsOf(at())?.control() }] : []),
                 { label: L("Mark as done", "标记完成"), symbol: "checkmark", onSelect: () => actsOf(at())?.finish() },
@@ -10243,7 +10245,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               systemHeader && folded(at()) ? <FoldedTitle folded={folded(at())!} stacked /> : prBarOf(at())?.title?.()
             }
             headerRight={systemHeader && at() === CHANNEL ? <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker>
-              : systemHeader && at() === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" />
+              : systemHeader && at() === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索会话")} onPress={() => show({ name: "search" })} testID="today-search" />
               : systemHeader && actsOf(at()) ? <TaskActButtons acts={actsOf(at())!} /> : prBarOf(at())?.right()}
             // the page's own opaque fill is the system window's color (macOS's neutral #1e1e1e when dark), not the theme's: it
             // would hide the pane's fill and sit lighter than the cards on it
@@ -10326,7 +10328,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               motion={reduceMotion() ? { duration: 0 } : undefined}
               style={{ width: "100%", maxWidth: 520 }}>
               <Toast testID="decision-notification" transitionStatus="present" swipeDirection="up"
-                accessibilityLabel={L(`New decision ${t().ref}: ${t().text}`, `新决策 ${t().ref}：${t().text}`)}
+                accessibilityLabel={L(`New decision ${t().ref}: ${t().text}`, `等你决定 ${t().ref}：${t().text}`)}
                 onDismissRequest={() => toast.set(null)}
                 style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14) }}>
                 <BaseButton testID="toast" accessibilityLabel={L(`View ${t().ref}`, `查看 ${t().ref}`)}
@@ -10548,7 +10550,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
       const r = await postJson(`${server()}/api/auth/start`, { email: e });
       if (r.status === 429) throw new Said(() => String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
       const ip = ipBlocked(r.status, r.data);
-      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
+      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在 IP 白名单里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
       if (r.data.error === "totp_not_setup") throw new Said(() => L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
       if (r.status === 403) throw new Said(() => L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
       if (r.status === 503) throw new Said(() => L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));

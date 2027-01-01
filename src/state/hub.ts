@@ -667,7 +667,7 @@ export type Command = { name: string; text: string };
 export type CommandItem = { id: string; name: string; detail: string; action?: "update-fleet"; text?: string };
 
 export const BUILTIN_COMMANDS = (): CommandItem[] => [
-  { id: "builtin:update-fleet", name: L("Update all machines", "更新所有机器"), detail: L("Every machine pulls the latest code and restarts", "所有机器拉取最新代码并重启"), action: "update-fleet" },
+  { id: "builtin:update-fleet", name: L("Update all computers", "更新所有电脑"), detail: L("Every computer pulls the latest code and restarts", "所有电脑拉取最新代码并重启"), action: "update-fleet" },
 ];
 
 /** The owner's saved commands, as settings hold them (anything malformed is left out). */
@@ -694,8 +694,8 @@ export function slashQuery(draft: string): string | null {
 const NOTIFY_KIND_IDS = ["decision", "menu", "proposals", "login", "result"] as const;
 export type NotifyKind = (typeof NOTIFY_KIND_IDS)[number];
 export const NOTIFY_KINDS = (): [NotifyKind, string][] => [
-  ["decision", L("Decisions", "决策")],
-  ["menu", L("Menus", "菜单")],
+  ["decision", L("Waiting for you", "等你决定")],
+  ["menu", L("Suggested next steps", "下一步建议")],
   ["proposals", L("Proposals", "待批任务")],
   ["login", L("Login", "登录")],
   ["result", L("Results", "结果通知")],
@@ -744,35 +744,43 @@ export const RULE_PREFIXES = ["policies/", "memory/", "agents/", "decisions/clos
 const stem = (p: string) => p.slice(p.lastIndexOf("/") + 1).replace(/\.md$/i, "");
 
 /** The four groups of the 团队规则与记忆 list, from what /api/files/list returned for each prefix. */
-export function groupRules(lists: Record<string, DataFile[]>): RuleGroup[] {
+export function groupRules(lists: Record<string, DataFile[]>, roleName: (id: string) => string = (id) => id): RuleGroup[] {
   const md = (pre: string) => (lists[pre] ?? []).filter((f) => /\.md$/i.test(f.path));
   const day = (f: DataFile) => (f.updated ? dayKey(f.updated) : ""); // the file's own day, local like the chat
   const plain = (f: DataFile, title = stem(f.path)) => ({ path: f.path, title, detail: day(f) });
   const agents = md("agents/")
     .map((f) => f.path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i))
     .filter((m): m is RegExpMatchArray => !!m)
-    .map((m) => ({ path: m[0], title: `${m[1]} ${m[2].toLowerCase() === "profile" ? L("profile", "档案") : L("memory", "记忆")}`, detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
-  const memory = md("memory/").map((f) => plain(f, f.path.slice("memory/".length).replace(/\.md$/i, "")));
+    .map((m) => ({ path: m[0], title: m[2].toLowerCase() === "profile" ? L(`${roleName(m[1]!)}’s profile`, `${roleName(m[1]!)}的档案`) : L(`${roleName(m[1]!)}’s memory`, `${roleName(m[1]!)}的记忆`), detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
+  const memory = md("memory/").map((f) => plain(f, fileTitle(f.path.slice("memory/".length).replace(/\.md$/i, ""))));
   const newest = (a: DataFile, b: DataFile) => ((b.updated ?? "") < (a.updated ?? "") ? -1 : (b.updated ?? "") > (a.updated ?? "") ? 1 : a.path < b.path ? 1 : -1);
   const decisions = [...md("decisions/closed/")].sort(newest).map((f) => plain(f));
   return [
-    { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, f.path.slice("policies/".length).replace(/\.md$/i, ""))), older: [] },
+    { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, fileTitle(f.path.slice("policies/".length).replace(/\.md$/i, "")))), older: [] },
     { key: "memory", title: L("My preferences", "我的偏好"), hint: L("Your preferences, principles and lessons the team has noted. Archives hold superseded entries.", "团队记下的你的偏好、原则和教训。归档里是被替换的旧条目。"), items: memory.filter((it) => !isArchived(it.path)), older: memory.filter((it) => isArchived(it.path)) },
-    { key: "agents", title: "Agents", hint: L("Each member's profile and memory.", "每个成员的档案和记忆。"), items: agents, older: [] },
-    { key: "decisions", title: L("Precedents", "决策先例"), hint: L("Settled decisions, newest first; similar questions follow them.", "已经拍板的决策，最新的在前，之后同类问题照此处理。"), items: decisions.slice(0, RECENT_PRECEDENTS), older: decisions.slice(RECENT_PRECEDENTS) },
+    { key: "agents", title: L("Members", "成员"), hint: L("Each member's profile and memory.", "每个成员的档案和记忆。"), items: agents, older: [] },
+    { key: "decisions", title: L("Precedents", "以前的决定"), hint: L("Settled decisions, newest first; similar questions follow them.", "已经定下来的事，最新的在前，以后同类的事照着做。"), items: decisions.slice(0, RECENT_PRECEDENTS), older: decisions.slice(RECENT_PRECEDENTS) },
   ];
 }
 
 /** The markdown body without its YAML front matter. */
 export const stripFrontMatter = (s: string) => s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 
+/** What the files the team starts with are about, for a reader; one it added later goes by its own name. */
+export const fileTitle = (stem: string): string => ({
+  gates: L("What to ask you first", "哪些事先问你"), autonomy: L("What to ask you first", "哪些事先问你"), review: L("How changes are reviewed", "怎么评审改动"), verification: L("How results are checked", "怎么检查结果"),
+  orchestration: L("How work is split", "怎么分工"), experiments: L("How new things are tried", "怎么试新东西"),
+  preferences: L("Your preferences", "你的偏好"), taste: L("Your taste", "你的喜好"), principles: L("How you decide", "你怎么做决定"), owner: L("About you", "关于你"), focus: L("What matters now", "现在的重点"),
+  projects: L("Your projects", "你的各个项目"), lessons: L("Lessons learned", "学到的教训"),
+} as Record<string, string>)[stem] ?? stem;
+
 /** A task's hard requirement as words: "os:windows" → "Windows 机器". */
 export function needsLabel(needs = ""): string {
   const os: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "Mac", darwin: "Mac", ios: "iOS", android: "Android" };
   const parts = needs.split(",").map((x) => x.trim()).filter(Boolean);
   const o = parts.find((x) => x.startsWith("os:"));
-  if (o && parts.length === 1) return L(`${os[o.slice(3)] ?? o.slice(3)} machine`, `${os[o.slice(3)] ?? o.slice(3)} 机器`);
-  return L(`A machine with ${parts.join(" + ")}`, `有 ${parts.join(" + ")} 的机器`);
+  if (o && parts.length === 1) return L(`${os[o.slice(3)] ?? o.slice(3)} computer`, `${os[o.slice(3)] ?? o.slice(3)} 电脑`);
+  return L(`A computer with ${parts.join(" + ")}`, `有 ${parts.join(" + ")} 的电脑`);
 }
 
 /** Not finished and not running now: queued, waiting on sub-tasks or something slow, or waiting for a machine that can run it. */
@@ -794,13 +802,13 @@ export function updateLine(h: HostInfo, request: string | undefined, now = Date.
     if (age > UPDATE_SHOWN_MS) return null;
     return age < UPDATE_SILENT_MS
       ? { text: L("Waiting for a reply…", "等待响应…"), tone: "busy", busy: true }
-      : { text: L("No reply: it may run an old version that doesn't report progress; update it by hand on that machine once", "没有响应：可能还在运行不会汇报进度的旧版本，需要在这台机器上手动更新一次"), tone: "bad", busy: false };
+      : { text: L("No reply: it may run an old version that doesn't report progress; update it by hand on that computer once", "没有响应：可能还在运行不会汇报进度的旧版本，需要在这台电脑上手动更新一次"), tone: "bad", busy: false };
   }
   const settled = ["done", "current", "failed"].includes(u.state);
   if (settled && now - Date.parse(u.ts) > UPDATE_SHOWN_MS) return null;
   switch (u.state) {
     case "updating": return { text: L("Pulling and testing the new code…", "正在拉取并测试新代码…"), tone: "busy", busy: true };
-    case "waiting": return { text: `${u.detail ?? L("Restarting once running tasks finish", "等运行中的任务跑完后重启")}…`, tone: "busy", busy: true };
+    case "waiting": return { text: `${u.detail ?? L("Restarting once running tasks finish", "等进行中的任务做完后重启")}…`, tone: "busy", busy: true };
     case "restarting": return { text: L("Restarting…", "正在重启…"), tone: "busy", busy: true };
     case "deploying": return { text: L("Redeploying…", "正在重新发布线上…"), tone: "busy", busy: true };
     case "done": return { text: L(`Updated to ${u.detail ?? h.rev?.slice(0, 7) ?? "latest"}`, `已更新到 ${u.detail ?? h.rev?.slice(0, 7) ?? "最新"}`), tone: "ok", busy: false };
@@ -818,8 +826,8 @@ export function requestLine(req: FleetRequest | null | undefined, s: Status | nu
   if (!req) return null;
   if (req.error) return now - req.since < UPDATE_SHOWN_MS ? { text: L(`Couldn't start the update: ${req.error}. Try again.`, `没能发起更新：${req.error}，请重试。`), tone: "bad", busy: false } : null;
   if (s?.update?.at && s.update.at !== req.prev) return null; // the hub has it: each machine's line takes over
-  if (now - req.since > UPDATE_SILENT_MS) return { text: L("The primary machine hasn't picked up the request yet: check that it is online, then try again.", "主机还没接到更新请求：请确认它在线后重试。"), tone: "bad", busy: false };
-  return { text: L("Asking every machine to update…", "正在通知所有机器更新…"), tone: "busy", busy: true };
+  if (now - req.since > UPDATE_SILENT_MS) return { text: L("The primary computer hasn't picked up the request yet: check that it is online, then try again.", "主机还没接到更新请求：请确认它在线后重试。"), tone: "bad", busy: false };
+  return { text: L("Asking every computer to update…", "正在通知所有电脑更新…"), tone: "busy", busy: true };
 }
 
 /** The fleet's update as one line: "正在更新：1/3 完成", or null when nothing is on the way. */

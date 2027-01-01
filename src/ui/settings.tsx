@@ -3,8 +3,9 @@
  *
  * The type is `tokens.ts`'s: section headers, row labels and control values take `controlFont`, descriptions `textSize.small`.
  */
-import type { JSX, ViewStyle } from "nsh";
-import { platform, Text, View } from "nsh";
+import type { JSX, TextStyle, ViewStyle } from "nsh";
+import { platform, signal, Text, View } from "nsh";
+import { L } from "../state/i18n";
 import { Radio, RadioGroup } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { alpha, colors, isDark } from "./theme";
@@ -21,10 +22,31 @@ export const cardEdge = () => alpha(colors.text, isDark() ? 0.08 : 0.07);
 /** The card's surface fill: clean borderless Nex / macOS System Settings elevation. */
 export const cardFill = () => (isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)");
 
+/** What a group of settings is about, in a line or two. What stands after an empty line in `text` is folded until asked for. */
+export function SettingsHint(props: { text: string; style: TextStyle & { paddingHorizontal: number } }) {
+  const open = signal(false);
+  const parts = () => props.text.split("\n\n");
+  const look = () => { const { paddingHorizontal: _, ...text } = props.style; return text; };
+  return (
+    <View style={{ gap: 4, paddingHorizontal: props.style.paddingHorizontal }}>
+      <Text style={look()}>{parts()[0]}</Text>
+      <If when={parts().length > 1}>
+        <If when={open()} else={
+          <View role="button" testID="hint-more" accessibilityLabel={L("Learn more", "了解更多")} onPress={() => open.set(true)} style={{ alignSelf: "flex-start", cursor: "pointer" }} hoverStyle={{ opacity: 0.75 }} hitSlop={8}>
+            <Text style={{ ...look(), color: colors.text, fontWeight: "500" }}>{L("Learn more", "了解更多")}</Text>
+          </View>
+        }>
+          <Text style={look()}>{parts().slice(1).join("\n\n")}</Text>
+        </If>
+      </If>
+    </View>
+  );
+}
+
 /**
  * A titled group of settings items on one inset-grouped card, matching Nex's `Section` + `Card`.
  */
-export function SettingsGroup(props: { title: string; subtitle?: string; hint?: string; aside?: JSX.Element; testID?: string; children: JSX.Element }) {
+export function SettingsGroup(props: { /** Left out where the page's own title says it. */ title?: string; subtitle?: string; hint?: string; aside?: JSX.Element; testID?: string; children: JSX.Element }) {
   const title = () => (
     <View style={{ paddingHorizontal: rowInset, gap: 2 }}>
       <Text role="header" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>
@@ -53,11 +75,7 @@ export function SettingsGroup(props: { title: string; subtitle?: string; hint?: 
       >
         {props.children}
       </View>
-      {props.hint ? (
-        <Text style={{ paddingHorizontal: rowInset, fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>
-          {props.hint}
-        </Text>
-      ) : null}
+{props.hint ? <SettingsHint text={props.hint} style={{ paddingHorizontal: rowInset, fontSize: textSize.small, lineHeight: touch ? 18 : 17, color: colors.muted }} /> : null}
     </View>
   );
 }

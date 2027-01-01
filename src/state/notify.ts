@@ -8,7 +8,7 @@ export type NotifyEvent = { kind: string; from?: unknown; text?: unknown; priori
 
 const KINDS = ["decision", "menu", "proposals", "login", "notice"];
 const TITLES: Record<string, [string, string]> = {
-  decision: ["Needs your call", "需要你拍板"],
+  decision: ["Needs your call", "等你决定"],
   menu: ["Pick the next step", "可以选下一步"],
   proposals: ["New proposals", "新的提议"],
   login: ["Login reminder", "登录提醒"],

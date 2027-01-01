@@ -10,7 +10,7 @@ export const taskStates = (): Record<string, [label: string, color: string, sign
   const waits = statusColor("waiting");
   return {
     discussion: [L("Discussion", "讨论"), colors.muted, "…"],
-    active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), colors.muted, "○"], waiting: [L("Waiting on subtasks", "等子任务"), waits, "○"], nohost: [L("Waiting for a machine", "等机器"), waits, "○"], parked: [L("Waiting on external result", "等外部结果"), waits, "○"],
+    active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), colors.muted, "○"], waiting: [L("Waiting on subtasks", "等子任务"), waits, "○"], nohost: [L("Waiting for a computer", "等电脑"), waits, "○"], parked: [L("Waiting on external result", "等外部结果"), waits, "○"],
     paused: [L("Paused", "已暂停"), colors.muted, "○"], blocked: [L("Needs your decision", "等你决定"), waits, "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), colors.muted, "✓"], cancelled: [L("Cancelled", "已取消"), colors.muted, "✕"],
   };
 };

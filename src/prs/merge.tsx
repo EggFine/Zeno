@@ -39,7 +39,7 @@ export const prStandingLabel = (s: PrStanding): string => ({
   draft: L("Draft", "草稿"),
   pushed: L("New commits since review", "评审后有新提交"),
   changes: L("To be changed", "要修改"),
-  decision: L("Needs your call", "等你拍板"),
+  decision: L("Needs your call", "等你决定"),
   testing: L("Approved, tests still running", "已通过，测试在跑"),
   ready: L("Ready to merge", "可以合并"),
   review: L("Waiting for review", "等评审"),
@@ -98,7 +98,7 @@ export function prActionOn(pr: PrItem, action: PrActionKind): boolean {
 
 /** What a button for `action` reads while an agent is on it. */
 export const prActionOnLabel = (action: PrActionKind) =>
-  action === "review" ? L("Reviewing…", "审查中…")
+  action === "review" ? L("Reviewing…", "评审中…")
     : action === "fix_ci" ? L("Fixing CI…", "修复 CI 中…")
       : action === "followup_stale" ? L("Following up…", "推进中…")
         : action === "fix_review" ? L("Making the changes…", "按意见修改中…")
@@ -336,7 +336,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
       onClose={() => m.close()}
       closeTestID="pr-merge-close"
       cancelTestID="pr-merge-cancel"
-      title={!ready() ? L("Bypass review", "跳过评审合并") : m.method() === "squash" ? L("Squash and merge", "Squash 合并") : m.method() === "rebase" ? L("Rebase and merge", "Rebase 合并") : L("Merge pull request", "合并 Pull Request")}
+      title={!ready() ? L("Bypass review", "跳过评审合并") : m.method() === "squash" ? L("Squash and merge", "合并") : m.method() === "rebase" ? L("Rebase and merge", "Rebase 合并") : L("Merge pull request", "合并 PR")}
       subtitle={m.pr() ? `${shortRepoName(pr().repo)} #${pr().number}` : undefined}
       action={{
         testID: "pr-merge-confirm-btn",

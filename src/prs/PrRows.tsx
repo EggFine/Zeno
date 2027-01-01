@@ -132,9 +132,9 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
     if (props.ended) return mergedHere().has(p.id) ? { text: L("Merged", "已合并"), tint: colors.up } : { text: L("Merged or closed", "已合并或关闭"), tint: colors.muted };
     if (under() === "merge") return { text: mergeLabel(p), tint: colors.up };
     if (under() === "override") return { text: L("Updating…", "更新中…"), tint: colors.warn };
-    if (solving()) return { text: L("Agent on the conflicts", "Agent 解决冲突中"), tint: colors.muted };
+    if (solving()) return { text: L("A member is on the conflicts", "成员在解决冲突"), tint: colors.muted };
     const at = prStanding(p);
-    if (fixing() && at !== "held") return { text: L("Agent on the changes", "Agent 按意见修改中"), tint: colors.muted };
+    if (fixing() && at !== "held") return { text: L("A member is on the changes", "成员在按意见修改"), tint: colors.muted };
     return { text: prStandingLabel(at), tint: STANDING_TINT()[at] };
   };
   const ref = () => `${shortRepoName(pr().repo)}#${pr().number}`;
@@ -204,7 +204,7 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
             <If when={!isPrReadyToMerge(pr()) && !conflict() && !pr().isDraft && !under()}>
               <MenuRow testID="msg-pr-bypass-merge" icon="git-merge" label={L("Merge without approval…", "跳过评审直接合并…")} onSelect={() => props.host.onMerge(pr())} />
             </If>
-            <MenuRow testID="msg-pr-review" icon="refresh" disabled={held() || on("review")} label={on("review") ? prActionOnLabel("review") : pr().reviewStatus === "pending" ? L("Ask Agent to review", "派 Agent 审查") : L("Re-review", "重新审查")} onSelect={() => void act("review")} />
+            <MenuRow testID="msg-pr-review" icon="refresh" disabled={held() || on("review")} label={on("review") ? prActionOnLabel("review") : pr().reviewStatus === "pending" ? L("Ask a member to review", "派成员评审") : L("Re-review", "重新评审")} onSelect={() => void act("review")} />
             <If when={pr().ci.state === "failed" && !conflict()}>
               <MenuRow testID="msg-pr-fix-ci" icon="alert-triangle" label={on("fix_ci") ? prActionOnLabel("fix_ci") : L("Fix CI", "修复 CI")} disabled={held() || on("fix_ci")} onSelect={() => void act("fix_ci")} />
             </If>

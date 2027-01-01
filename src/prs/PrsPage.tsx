@@ -137,11 +137,11 @@ function agoShort(iso: string | undefined): string {
   if (!Number.isFinite(ms) || ms < 0) return "";
   const min = Math.floor(ms / 60_000);
   if (min < 1) return L("just now", "刚刚");
-  if (min < 60) return L(`${min}m`, `${min}分钟前`);
+  if (min < 60) return L(`${min}m`, `${min} 分钟前`);
   const hr = Math.floor(min / 60);
-  if (hr < 24) return L(`${hr}h`, `${hr}小时前`);
+  if (hr < 24) return L(`${hr}h`, `${hr} 小时前`);
   const d = Math.floor(hr / 24);
-  return L(`${d}d`, `${d}天前`);
+  return L(`${d}d`, `${d} 天前`);
 }
 
 function agoPhrase(iso: string | undefined): string {
@@ -195,7 +195,7 @@ function PrVerdictPill(props: { pr: PrItem }) {
       <If when={kind() === "draft"}>{pill(alpha(colors.text, 0.06), colors.muted, null, L("Draft", "草稿"))}</If>
       <If when={kind() === "approved"}>{pill(tints.up, colors.up, "check-circle", prStanding(props.pr) === "testing" ? prStandingLabel("testing") : L("Approved", "评审通过"))}</If>
       <If when={kind() === "rc"}>{pill(alpha(colors.text, 0.08), colors.text, "x-circle", rcLabel())}</If>
-      <If when={kind() === "decision"}>{pill(tints.warn, colors.warn, "clock", L("Needs call", "待拍板"))}</If>
+      <If when={kind() === "decision"}>{pill(tints.warn, colors.warn, "clock", L("Needs call", "等你决定"))}</If>
     </>
   );
 }
@@ -1139,17 +1139,17 @@ export function PrsPage(props: {
 
   if (!props.alone) useBar({
     title: () => (
-      <If when={reposList().length > 0} else={<Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>Pull Requests</Text>}>
+      <If when={reposList().length > 0} else={<Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>PR</Text>}>
         {repoMenu("center", () => (
           <View
             role="button"
             testID="prs-repo-menu"
-            accessibilityLabel={L(`Pull Requests in ${shortRepoName(activeRepo())}, switch repository`, `${shortRepoName(activeRepo())} 的 Pull Requests，切换项目`)}
+            accessibilityLabel={L(`Pull Requests in ${shortRepoName(activeRepo())}, switch repository`, `${shortRepoName(activeRepo())} 的 PR，切换仓库`)}
             activeStyle={{ opacity: 0.6 }}
             style={{ height: 44, maxWidth: 170, paddingHorizontal: 8, flexDirection: "row", alignItems: "center", gap: 5 }}
           >
             <Text style={{ flexShrink: 1, fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
-              {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择项目")}
+              {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择仓库")}
             </Text>
             <Icon name="chevron-down" size={14} weight={2.5} tint={colors.muted} />
           </View>
@@ -1187,7 +1187,7 @@ export function PrsPage(props: {
             <View
               role="button"
               testID="prs-repo-menu"
-              accessibilityLabel={L("Switch repository", "切换项目")}
+              accessibilityLabel={L("Switch repository", "切换仓库")}
               hoverStyle={{ backgroundColor: colors.glassHover }}
               activeStyle={{ backgroundColor: colors.glassPressed }}
               focusVisibleStyle={focusRing()}
@@ -1213,7 +1213,7 @@ export function PrsPage(props: {
                   numberOfLines: 1,
                 }}
               >
-                {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择项目")}
+                {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择仓库")}
               </Text>
               <Icon name="chevron-down" size={12} tint={colors.muted} />
             </View>
@@ -1509,7 +1509,7 @@ export function PrsPage(props: {
     );
 
     const mergeMethodLabel = (m: PrMergeMethod) =>
-      m === "squash" ? L("Squash and merge", "Squash 合并")
+      m === "squash" ? L("Squash and merge", "合并")
         : m === "rebase" ? L("Rebase and merge", "Rebase 合并")
           : L("Create a merge commit", "Merge commit");
 
@@ -1533,7 +1533,7 @@ export function PrsPage(props: {
         id: "pr-override-btn", icon: "sliders", symbol: "slider.horizontal.3",
         label: pr().reviewStatus === "approved" ? L("Request changes…", "改为打回…") : L("Approve…", "改为通过…"), disabled: held(), run: () => openOverride(pr()),
       },
-      { id: "pr-review-btn", icon: "refresh", symbol: "arrow.clockwise", label: on("review") ? prActionOnLabel("review") : L("Re-review", "重新审查"), disabled: held() || on("review"), run: () => void runAction(pr(), "review") },
+      { id: "pr-review-btn", icon: "refresh", symbol: "arrow.clockwise", label: on("review") ? prActionOnLabel("review") : L("Re-review", "重新评审"), disabled: held() || on("review"), run: () => void runAction(pr(), "review") },
       ...(ci().state === "failed" && !conflict()
         ? [{ id: "pr-fix-ci-btn", icon: "alert-triangle", symbol: "exclamationmark.triangle", label: on("fix_ci") ? prActionOnLabel("fix_ci") : L("Fix CI", "修复 CI"), disabled: held() || on("fix_ci"), run: () => void runAction(pr(), "fix_ci") } as MoreAction]
         : []),
@@ -1667,8 +1667,8 @@ export function PrsPage(props: {
                   ? prActionOnLabel("review")
                   : fixing() ? prActionOnLabel("fix_review")
                   : pr().reviewStatus === "changes_requested"
-                    ? L("Re-review", "重新审查")
-                    : L("Ask Agent to review", "派 Agent 审查")}
+                    ? L("Re-review", "重新评审")
+                    : L("Ask a member to review", "派成员评审")}
                 loading={on("review") || fixing()}
                 disabled={held() || on("review") || fixing()}
                 onPress={() => void runAction(pr(), "review")}
@@ -1710,7 +1710,7 @@ export function PrsPage(props: {
               variant="primary"
               pill
               glass
-              label={on("followup_stale") ? prActionOnLabel("followup_stale") : L("Push to Approve", "派 Agent 推进通过")}
+              label={on("followup_stale") ? prActionOnLabel("followup_stale") : L("Push to Approve", "派成员推进通过")}
               loading={on("followup_stale")}
               disabled={held() || on("followup_stale")}
               onPress={() => void runAction(pr(), "followup_stale")}
@@ -1731,7 +1731,7 @@ export function PrsPage(props: {
             <View
               role="button"
               testID="pr-resolve-conflict-btn"
-              accessibilityLabel={solving() ? prActionOnLabel("resolve_conflict") : L("Resolve conflicts", "派 Agent 解决冲突")}
+              accessibilityLabel={solving() ? prActionOnLabel("resolve_conflict") : L("Resolve conflicts", "派成员解决冲突")}
               accessibilityState={{ disabled: held() || solving() }}
               onPress={() => !held() && !solving() && void runAction(pr(), "resolve_conflict")}
               onMouseEnter={() => splitHover.set("left")}
@@ -1845,7 +1845,7 @@ export function PrsPage(props: {
     const colPadX = () => (zoomed() ? 36 : props.wide || props.alone && talkAside() ? 32 : 16);
     /** What decides whether it can go in: each thing, how it stands, and whether it failed. */
     const facts = (): [string, string, boolean][] => {
-      const p = pr(), review = { approved: L("Approved", "通过"), changes_requested: L("Changes requested", "要修改"), needs_decision: L("Needs your call", "等你拍板") } as Record<string, string>;
+      const p = pr(), review = { approved: L("Approved", "通过"), changes_requested: L("Changes requested", "要修改"), needs_decision: L("Needs your call", "等你决定") } as Record<string, string>;
       const ci = { passed: L("All passed", "全部通过"), success: L("All passed", "全部通过"), failed: L("Failed", "没通过"), pending: L("Still running", "还在跑") } as Record<string, string>;
       return [
         [L("Tests", "测试"), ci[p.ci.state] ?? L("None", "没有"), p.ci.state === "failed"],
@@ -2087,7 +2087,7 @@ export function PrsPage(props: {
     // what is typed here never reaches GitHub as it is
     const reasonHint = () => (overrideTarget() === "approved"
       ? L("Note for the team, not posted on GitHub…", "备注，只给团队看，不发到 GitHub…")
-      : L("What to change; an agent words it for the author…", "要改什么，由 Agent 改写后告诉作者…"));
+      : L("What to change; an agent words it for the author…", "要改什么，由成员改写后告诉作者…"));
     const titleField = () => (
       <View style={fieldBox()}>
         <BaseInput
@@ -2172,19 +2172,19 @@ export function PrsPage(props: {
         <If when={reasonMissing()}>
           <Text testID="pr-override-no-reason" accessibilityLiveRegion="polite" style={{ fontSize: textSize.note, lineHeight: usesFormSheet ? 20 : 18, color: colors.warn }}>
             {overrideDispatch()
-              ? L("No reason yet. One sentence is enough, or the agent has to ask you. Press again to go on without it.", "还没写原因。写一句就行，否则 Agent 还得回来问你。不想写就再点一次。")
+              ? L("No reason yet. One sentence is enough, or the agent has to ask you. Press again to go on without it.", "还没写原因。写一句就行，否则成员还得回来问你。不想写就再点一次。")
               : L("No reason yet, so the author will not know what to change. Press again to go on without it.", "还没写原因，作者会不知道要改什么。不想写就再点一次。")}
           </Text>
         </If>
         <If when={overrideTarget() === "changes_requested"}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <Text style={{ flex: 1, fontSize: controlFont, color: usesFormSheet ? colors.text : colors.muted }}>
-              {L("Also ask an agent to fix this", "同时派 Agent 按此原因跟进修改")}
+              {L("Also ask an agent to fix this", "同时派成员按这个原因修改")}
             </Text>
             <Switch
               checked={overrideDispatch()}
               onChange={overrideDispatch.set}
-              label={L("Dispatch agent to fix", "同时派 Agent 跟进修改")}
+              label={L("Dispatch agent to fix", "同时派成员修改")}
             />
           </View>
         </If>
@@ -2747,7 +2747,7 @@ export function PrsPage(props: {
                     <EvidenceRow
                       icon="message-square"
                       iconTint={colors.warn}
-                      title={L("Open decision card", "关联待拍板决策卡")}
+                      title={L("Open decision card", "关联等你决定的事")}
                       trailing={pr().decisionId}
                       onPress={() => b.onOpenDecision(pr().decisionId!)}
                     />
@@ -2873,7 +2873,7 @@ export function PrsPage(props: {
   const emptyDetail = () => (
     <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 36, gap: 10 }}>
       <Icon name="git-pr" size={28} tint={colors.faint} />
-      <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L("Pick a Pull Request", "选择一条 Pull Request")}</Text>
+      <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L("Pick a Pull Request", "选一个 PR")}</Text>
       <Text style={{ fontSize: textSize.note, color: colors.muted, textAlign: "center", maxWidth: 320, lineHeight: 20 }}>
         {L("Approved PRs sit at the top so you can review internal notes and merge in one click.", "已通过评审的 PR 排在最前面，点开即可浏览内部结论并一键合并。")}
       </Text>
