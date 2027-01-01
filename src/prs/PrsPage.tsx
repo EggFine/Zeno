@@ -23,7 +23,7 @@ import { layers } from "../state/layers";
 import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
-import type { HubEvent } from "../state/hub";
+import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -90,6 +90,8 @@ export type PrsHubBridge = {
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
   onOpenMediaDoc: (path: string, name: string) => void;
+  /** What a message brought along, shown as in the team's conversation: pictures, reports, any file. */
+  files?: (paths: string[], mine: boolean) => JSX.Element;
   onOpenDecision: (id: string) => void;
   onOpenGithubSettings?: () => void;
   onToast?: (msg: string, tone?: "success" | "danger") => void;
@@ -437,7 +439,7 @@ export function PrsPage(props: {
     if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
   });
   const activeChatTaskId = signal<string | null>(null);
-  const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean }>({
+  const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean; task?: TaskInfo }>({
     id: "",
     events: [],
     decisions: [],
@@ -632,7 +634,7 @@ export function PrsPage(props: {
       if (r.ok) {
         const events = Array.isArray(r.data.events) ? (r.data.events as HubEvent[]) : [];
         const decisions = Array.isArray(r.data.decisions) ? (r.data.decisions as string[]) : [];
-        taskHistory.set({ id: tid, events, decisions, loading: false });
+        taskHistory.set({ id: tid, events, decisions, loading: false, ...(r.data.id === tid ? { task: r.data as unknown as TaskInfo } : {}) });
       } else {
         taskHistory.set({ id: tid, events: [], decisions: [], loading: false });
       }
@@ -1427,7 +1429,7 @@ export function PrsPage(props: {
       const byId = new Map<string, HubEvent>();
       const addAll = (list: HubEvent[]) => {
         for (const e of list) {
-          if (!e?.id || !e.text?.trim()) continue;
+          if (!e?.id || !(e.text?.trim() || e.attachments?.length)) continue;
           if (tid) {
             if (!e.ref || !refs.has(e.ref)) continue;
             if (/^hub/i.test(e.from) && e.kind === "system" && !e.thread) continue;
@@ -1444,8 +1446,11 @@ export function PrsPage(props: {
         if (loc.ref !== (tid || pr().id)) continue;
         if (!serverTexts.has(loc.text.trim())) byId.set(loc.id, loc);
       }
-      return [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
+      const said = [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
+      // as on the task's own page: with what was asked, and the results no message repeats
+      return hist.id === tid && hist.task ? taskConversation(hist.task, said) : said;
     };
+    const focusedTask = () => prTaskList().find((t) => t.id === focusedTaskId());
     const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
       if (d.state === "APPROVED") return { label: L("Approved", "评审通过"), fg: colors.up, bg: tints.up };
       if (d.state === "CHANGES_REQUESTED") return { label: L("Changes requested", "要修改"), fg: colors.text, bg: alpha(colors.text, 0.08) };
@@ -1864,6 +1869,10 @@ export function PrsPage(props: {
                 </View>
               </If>
 
+              <If when={focusedTask()}>
+                {(t) => <Text testID="pr-chat-task-title" style={{ fontSize: 15, lineHeight: 21, fontWeight: "600", color: colors.text, userSelect: "text" }}>{t().title}</Text>}
+              </If>
+
               <If when={taskHistory().loading && chatMessages().length === 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 }}>
                   <Spinner size={13} tint={colors.faint} />
@@ -1896,24 +1905,28 @@ export function PrsPage(props: {
                                 <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
                               </View>
                               <PrMarkdown text={m().text.trim()} compact />
+                              <If when={m().attachments?.length}>{b.files?.(m().attachments!, false)}</If>
                             </View>
                           }
                         >
                           <View style={{ alignItems: "flex-end", gap: 3 }}>
-                            <View
-                              style={{
-                                maxWidth: "85%",
-                                paddingHorizontal: 14,
-                                paddingVertical: 9,
-                                borderRadius: 16,
-                                borderCurve: "continuous",
-                                backgroundColor: colors.accentFill,
-                              }}
-                            >
-                              <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.onAccent, userSelect: "text" }}>
-                                {m().text.trim()}
-                              </Text>
-                            </View>
+                            <If when={m().text.trim()}>
+                              <View
+                                style={{
+                                  maxWidth: "85%",
+                                  paddingHorizontal: 14,
+                                  paddingVertical: 9,
+                                  borderRadius: 16,
+                                  borderCurve: "continuous",
+                                  backgroundColor: colors.accentFill,
+                                }}
+                              >
+                                <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.onAccent, userSelect: "text" }}>
+                                  {m().text.trim()}
+                                </Text>
+                              </View>
+                            </If>
+                            <If when={m().attachments?.length}>{b.files?.(m().attachments!, true)}</If>
                             <Text style={{ fontSize: 11, color: colors.faint, paddingRight: 4, fontVariant: ["tabular-nums"] }}>
                               {agoPhrase(m().ts)}
                             </Text>

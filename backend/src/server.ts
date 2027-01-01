@@ -27,7 +27,7 @@ import { describeMember } from "../../src/state/roles";
 import { cleanSignature } from "../../src/state/signature";
 import { validEvery } from "../../src/state/schedule";
 import { searchStep } from "../../src/state/chat-search";
-import { channelDigest, channelsView, parseTaskBody, TASK_ACTS, taskHistory, taskInfo } from "../cloud/src/tools";
+import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
@@ -255,7 +255,7 @@ export function taskView(path: string, state: string, log: string[]) {
   const needs = state === "inbox" && m.parked && m.requires ? String(m.requires) : undefined;
   if (needs) state = "nohost";
   return { id: m.id, title: m.title, agent: m.agent, host: m.claimed_by, state, priority: m.priority, ...(m.effort ? { effort: m.effort } : {}), needs, waiting_on: m.waiting_on, wake_at: m.wake_at, started: m.started, created: m.created, cli: m.cli_used, model: m.model,
-    finished: m.finished, updated: m.finished ?? m.started ?? m.created, attempt: m.attempt, decision: m.decision, request, runs, steps };
+    finished: m.finished, updated: m.finished ?? m.started ?? m.created, attempt: m.attempt, decision: m.decision, request, runs, steps, prs: taskPrs(m, ...runTexts(body)) };
 }
 
 type TaskView = ReturnType<typeof taskView>;

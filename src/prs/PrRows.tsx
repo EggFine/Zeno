@@ -2,7 +2,7 @@
  * The open pull requests a message names, under it: one compact row each, with where it stands and the one thing to do
  * next (Merge, Resolve conflicts). The rest is one press away: the row opens the PR's page, the menu has the other actions.
  */
-import { openUrl, signal, Text, untracked, View } from "nsh";
+import { computed, openUrl, signal, Text, untracked, View } from "nsh";
 import { Menu } from "nsh/base";
 import { L } from "../state/i18n";
 import { isPrMergeRequested, isPrReadyToMerge, shortRepoName, type PrActionKind, type PrItem } from "../state/prs";
@@ -25,7 +25,7 @@ export function forgetPrRows() {
   mergedHere.set(new Set());
 }
 
-export function PrRows(props: { host: PrRowsHost; ids: string[] }) {
+export function PrRows(props: { host: PrRowsHost; ids: string[]; /** As wide as the page, not as a message. */ fill?: boolean }) {
   const all = signal(false);
   const snap = () => props.host.bridge.prs();
   const live = (id: string) => snap().items.find((p) => p.id.toLowerCase() === id);
@@ -42,7 +42,7 @@ export function PrRows(props: { host: PrRowsHost; ids: string[] }) {
   const more = () => (all() ? 0 : Math.max(0, rows().length - SHOWN));
   return (
     <If when={rows().length}>
-      <View testID="msg-prs" style={{ width: "100%", maxWidth: 680, marginTop: 6, padding: 3, borderRadius: corner.item + 3, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
+      <View testID="msg-prs" style={{ width: "100%", maxWidth: props.fill ? undefined : 680, marginTop: 6, padding: 3, borderRadius: corner.item + 3, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
         <Each of={more() ? rows().slice(0, SHOWN) : rows()} key={(id) => id}>
           {(id) => <PrRow host={props.host} pr={live(id()) ?? seen.get(id())!} ended={!live(id())} />}
         </Each>
@@ -54,6 +54,46 @@ export function PrRows(props: { host: PrRowsHost; ids: string[] }) {
         </If>
       </View>
     </If>
+  );
+}
+
+/** The links a task's page shows before "Show N more": a task that merged thirty stays a page to read. */
+const LINKS = 8;
+
+/** A task's pull requests: the open ones as rows with their next step, the others (merged, closed, or in a repository the
+ *  app does not watch) as links to GitHub, the newest first. */
+export function TaskPrs(props: { host: PrRowsHost; ids: string[] }) {
+  const all = signal(false);
+  const open = computed(() => new Set(props.host.bridge.prs().items.map((p) => p.id.toLowerCase())));
+  const live = () => props.ids.filter((id) => open().has(id));
+  const rest = () => props.ids.filter((id) => !open().has(id)).reverse();
+  const shown = () => (all() ? rest() : rest().slice(0, LINKS));
+  const link = { height: touch ? 36 : 26, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer" } as const;
+  return (
+    <View style={{ gap: 2 }}>
+      <If when={live().length}><PrRows host={props.host} ids={live()} fill /></If>
+      <If when={rest().length}>
+        <View testID="task-pr-links" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
+          <Each of={shown()} key={(id) => id}>
+            {(id) => (
+              <View role="link" testID={`task-pr-${id()}`} accessibilityLabel={L(`Open ${id()} on GitHub`, `在 GitHub 打开 ${id()}`)}
+                onPress={() => void openUrl(`https://github.com/${id().replace("#", "/pull/")}`).catch(() => {})}
+                hoverStyle={{ backgroundColor: alpha(colors.text, 0.08) }} focusVisibleStyle={focusRing()}
+                style={{ ...link, backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
+                <Icon name="git-pr" size={13} tint={colors.muted} />
+                <Text style={{ fontSize: 12.5, color: colors.text, fontVariant: ["tabular-nums"], cursor: "pointer", userSelect: "none" }}>{shortRepoName(id())}</Text>
+                <Icon name="external-link" size={11} tint={colors.faint} />
+              </View>
+            )}
+          </Each>
+          <If when={rest().length > shown().length}>
+            <View role="button" testID="task-prs-more" onPress={() => all.set(true)} hoverStyle={{ opacity: 0.8 }} focusVisibleStyle={focusRing()} style={link}>
+              <Text style={{ fontSize: 12.5, color: colors.muted, cursor: "pointer", userSelect: "none" }}>{L(`Show ${rest().length - shown().length} more`, `还有 ${rest().length - shown().length} 个`)}</Text>
+            </View>
+          </If>
+        </View>
+      </If>
+    </View>
   );
 }
 
