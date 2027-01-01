@@ -14,16 +14,17 @@ const { Hub } = await import(workerModule);
 
 type Call = (path: string, body?: Uint8Array) => Promise<Response>;
 /** The Worker's request handler over an in-memory database, without Cloudflare's runtime. */
-function cloud(): { call: Call; stop: () => void } {
+function cloud(): { call: Call; stop: () => void; rows?: (id: string) => number[] } {
   const db = new Database(":memory:");
   db.run("CREATE TABLE media (id TEXT, n INTEGER, type TEXT, data BLOB, PRIMARY KEY (id, n))");
   const self = Object.assign(Object.create(Hub.prototype), {
     sql: { exec: (q: string, ...args: any[]) => { const rows = db.query(q).all(...args) as any[]; return { toArray: () => rows, one: () => rows[0] }; } },
     machineIps: new Map(), credential: () => "", who: async () => ({ email: "me" }),
   });
-  return { call: (path, body) => Hub.prototype.handle.call(self, new Request(`https://hub.test${path}`, body ? { method: "POST", body } : {})), stop: () => db.close() };
+  return { call: (path, body) => Hub.prototype.handle.call(self, new Request(`https://hub.test${path}`, body ? { method: "POST", body } : {})), stop: () => db.close(),
+    rows: (id) => (db.query("SELECT n FROM media WHERE id = ? ORDER BY n").all(id) as { n: number }[]).map((r) => r.n) };
 }
-function local(): { call: Call; stop: () => void } {
+function local(): ReturnType<typeof cloud> {
   const server = startServer({ server: { host: "127.0.0.1", port: 0, token: "test" } } as Cfg, async () => {})!;
   return { call: (path, body) => fetch(`http://127.0.0.1:${server.port}${path}`, { headers: { authorization: "Bearer test" }, ...(body ? { method: "POST", body } : {}) }), stop: () => void server.stop(true) };
 }
@@ -34,7 +35,7 @@ const part = (n: number) => picture.slice(n * UPLOAD_PART, (n + 1) * UPLOAD_PART
 
 for (const [where, open] of [["the cloud", cloud], ["the local server", local]] as const)
   test(`${where} puts a file together from its parts, and takes one again`, async () => {
-    const { call, stop } = open(), made: string[] = [];
+    const { call, stop, rows } = open(), made: string[] = [];
     try {
       const first = await call("/api/uploads/part?n=0&of=3&name=10490.jpg&type=application/octet-stream", part(0));
       expect(first.status).toBe(200);
@@ -52,8 +53,21 @@ for (const [where, open] of [["the cloud", cloud], ["the local server", local]] 
       const same = await call(whole);
       expect([same.headers.get("content-type"), Buffer.compare(Buffer.from(await same.arrayBuffer()), Buffer.from(picture))]).toEqual(["image/jpeg", 0]);
       expect((await call("/api/uploads/part?n=1&of=3&id=1798803690986-523a70f0-gone.jpg", part(1))).status).toBe(409);
+      if (rows) expect([rows(url.slice(7)), rows(whole.slice(7))]).toEqual([[0, 1, 2], [0]]); // rows are billed: one for a request, none for what came again
+      const { url: mixed } = (await (await call("/api/uploads/part?n=0&of=3&name=b.jpg", picture.slice(0, UPLOAD_PART * 2))).json()) as { url: string }; // two of them, then a request that starts inside
+      made.push(mixed);
+      expect((await call(`/api/uploads/part?n=1&of=3&id=${encodeURIComponent(mixed.slice(7))}`, picture.slice(UPLOAD_PART))).status).toBe(200);
+      expect(Buffer.compare(Buffer.from(await (await call(mixed)).arrayBuffer()), Buffer.from(picture))).toBe(0);
     } finally { stop(); for (const u of made) rmSync(join(MEDIA, u.slice(7)), { force: true }); }
   });
+
+test("the cloud keeps a request of many parts in rows its database takes", async () => {
+  const { call, stop, rows } = cloud(), big = new Uint8Array(UPLOAD_PART * 70 + 5).map((_, i) => (i * 31) % 251);
+  const { url } = (await (await call("/api/uploads/part?n=0&of=71&name=big.bin", big)).json()) as { url: string };
+  expect(rows!(url.slice(7))).toEqual([0, 32, 64]); // 1 MB each: 2 MB is the most
+  expect(Buffer.compare(Buffer.from(await (await call(url)).arrayBuffer()), Buffer.from(big))).toBe(0);
+  stop();
+});
 
 test("a part says where it belongs, and no file gets past the limit", () => {
   const ask = (q: string, size = UPLOAD_PART) => { const r = uploadPart(new URLSearchParams(q), size); return "error" in r ? r.status : r.n; };

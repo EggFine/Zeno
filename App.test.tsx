@@ -792,7 +792,7 @@ describe("channel", () => {
     const said = Array.from({ length: 30 }, (_, i) => ({ id: `t${i}`, ts: ts(10 + i), from: "dev@linux-box", kind: "notice", ref: "T-0005", text: `Task line ${i}\n${"Longer progress text. ".repeat(6)}` }));
     const app = await open("./App.tsx", { storage: STORAGE, network: {
       ...hub(posts, said),
-      [`POST ${URL}/api/uploads`]: { body: { url: "/media/shot-1.png" } },
+      [`POST ${URL}/api/uploads/part?*`]: { body: { url: "/media/shot-1.png" } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0005", title: "修复登录页", agent: "dev", state: "active", created: ts(1), request: "请修复登录页", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
     await app.press("text:截图检查 gallery");
@@ -1496,6 +1496,10 @@ describe("images", () => {
       ...hub(posts),
       [`POST ${URL}/api/uploads`]: () => {
         uploads.push(`/media/shot-${uploads.length + 1}.png`);
+        return { body: { url: uploads[uploads.length - 1] } };
+      },
+      [`POST ${URL}/api/uploads/part?*`]: (r: { url: string }) => { // a larger file, in parts: the first makes it
+        if (r.url.includes("?n=0&")) uploads.push(`/media/shot-${uploads.length + 1}.png`);
         return { body: { url: uploads[uploads.length - 1] } };
       },
     };

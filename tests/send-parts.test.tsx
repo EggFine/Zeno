@@ -69,6 +69,14 @@ test("a connection that turns slow in the middle still gets the picture through"
   app.dispose();
 });
 
+test("on a fast connection requests grow to 1 MB and no further", async () => {
+  const log = newLog();
+  const app = await sending(log, took, P * 100);
+  await app.waitUntil(() => log.posts.length === 1, { timeout: 20_000 });
+  expect(log.bytes.map((b) => b.length / P)).toEqual([1, 2, 4, 8, 16, 32, 32, 5]);
+  app.dispose();
+});
+
 test("a picture gets through at 2 KB a second", async () => {
   const log = newLog();
   const app = await sending(log, () => { const ms = log.bytes.at(-1)!.length / 2; return ms < 60_000 ? { ...took(), delay: ms } : { error: "timed out", delay: 60_000 }; }, 160 * 1024);

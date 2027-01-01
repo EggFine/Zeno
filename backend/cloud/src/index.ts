@@ -978,10 +978,13 @@ export class Hub extends DurableObject<Env> {
       const part = uploadPart(url.searchParams, bytes.length);
       if ("error" in part) return json({ error: part.error }, part.status);
       const { id, n } = part;
-      if (n && !this.sql.exec("SELECT 1 FROM media WHERE id = ? AND n = ?", id, n - 1).toArray().length) return json({ error: "upload not found" }, 409);
-      for (let i = 0; i * UPLOAD_PART < bytes.length; i++) {
-        const type = n + i ? "" : sniffImage(bytes.subarray(0, 16), url.searchParams.get("type") ?? ""); // the first row's counts
-        this.sql.exec("INSERT OR REPLACE INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n + i, type, bytes.slice(i * UPLOAD_PART, (i + 1) * UPLOAD_PART));
+      // One row per request (1 MB at most, as CHUNK), numbered by its first part: rows written are billed, and a request may carry many parts.
+      const end = this.sql.exec("SELECT n, length(data) AS size FROM media WHERE id = ? ORDER BY n DESC LIMIT 1", id).toArray()[0];
+      const have = end ? Number(end.n) + Math.ceil(Number(end.size) / UPLOAD_PART) : 0;
+      if (n > have) return json({ error: "upload not found" }, 409);
+      for (let at = have - n; at * UPLOAD_PART < bytes.length; at += 32) { // the parts before `have` are there already
+        const type = n + at ? "" : sniffImage(bytes.subarray(0, 16), url.searchParams.get("type") ?? ""); // the first row's counts
+        this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n + at, type, bytes.slice(at * UPLOAD_PART, (at + 32) * UPLOAD_PART));
       }
       return json({ url: `/media/${id}` });
     }
