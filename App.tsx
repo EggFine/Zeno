@@ -1127,7 +1127,7 @@ function Custom(props: { node: TextViewCustomNode; small: boolean; ink?: boolean
 }
 
 /** Selectable message Markdown. `classes`: of its parts (`wideTables`). */
-function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?: string; scale?: number; report?: boolean; classes?: TextViewClasses; /** On the owner's dark bubble. */ ink?: boolean }) {
+function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?: string; scale?: number; report?: boolean; classes?: TextViewClasses; /** On the owner's dark bubble. */ ink?: boolean; /** A finger held on it opens the menu of what it is in, rather than picking words. */ held?: boolean }) {
   const fg = () => (props.ink ? colors.onAccent : colors.text);
   const small = !!(props.muted || props.quiet);
   const k = () => props.scale ?? 1;
@@ -1142,7 +1142,7 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
     <View style={{ gap: 6 }}>
       <TextView
         document={doc()}
-        selectable
+        selectable={!props.held}
         classes={props.classes}
         renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} ink={props.ink} doc={doc} />}
         onLinkPress={({ url }) => {
@@ -1927,9 +1927,25 @@ function askLine(text: string): string {
   return (text.split("\n").find((l) => l.trim()) ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*`_]/g, "").replace(/\\$/, "").replace(/\s*(?:建议：|Recommended: )\s*[A-Z]\s*$/, "").trim(); // its option says that it is recommended
 }
 
-/** A message's quick actions under it (like ChatGPT's): copy its text, reply to what it is about. Shown on hover
- * on a desktop, always on a phone (no hover there). */
-function MsgActions(props: { text: string; show: () => boolean; onReply?: () => void; align?: "flex-start" | "flex-end"; id: string; unread?: () => boolean; onToggleRead?: () => void; onDiscuss?: () => void }) {
+type MsgActs = { text: string; id: string; onReply?: () => void; unread?: () => boolean; onToggleRead?: () => void; onDiscuss?: () => void };
+/** The same actions where there is no hover: behind a finger held on the message (`children`). */
+function MsgMenu(props: MsgActs & { children: JSX.Element }) {
+  return (
+    <ContextMenu disabled={!props.text.trim()} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} trigger={props.children}>
+      <MenuPanel>
+        <MenuRow testID={`copy-${props.id}`} icon="copy" label={L("Copy", "复制")} onSelect={() => void Clipboard.writeText(props.text.trim()).catch(() => {})} />
+        <If when={props.onReply}><MenuRow testID={`reply-${props.id}`} icon="reply" label={L("Reply", "回复")} onSelect={() => props.onReply?.()} /></If>
+        <If when={props.onDiscuss}><MenuRow testID={`discuss-${props.id}`} icon="chat" label={L("Discuss in its task", "在任务里讨论")} onSelect={() => props.onDiscuss?.()} /></If>
+        <If when={props.onToggleRead}><MenuRow testID={`toggle-read-${props.id}`} icon="check" label={props.unread?.() ? L("Mark as read", "标为已读") : L("Mark as unread", "标为未读")} onSelect={() => props.onToggleRead?.()} /></If>
+      </MenuPanel>
+    </ContextMenu>
+  );
+}
+/** The team's latest words in a conversation: on a phone they keep their Copy button. */
+const lastReply = (events: readonly HubEvent[]) => events.findLast((e) => e.kind !== "owner" && e.from !== "owner" && !e.thinking && !e.task && !isAsk(e) && !isHubLine(e) && !!e.text.trim())?.id;
+
+/** A message's quick actions beside its name: copy its text, reply to what it is about. Shown on hover (`MsgMenu` where there is none). */
+function MsgActions(props: MsgActs & { show: () => boolean; align?: "flex-start" | "flex-end" }) {
   const copied = signal(false);
   let t: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(t));
@@ -1968,6 +1984,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
   // an answer sent from a card ("D-0015 忽略") names its card in the text, not in `ref`
   const ref = e.ref ?? e.text.match(/^([DLP]-[A-Z]?\d{4}) \S/)?.[1];
   const over = signal(false);
+  const words = /^[DLP]-[A-Z]?\d{4} \S/.test(e.text) && !e.text.includes("\n") ? answerText(e.text) : e.text;
   // a reply to an agent's message about a task quotes that message (the last one about it before this)
   const said = () => [...props.hub.events()].reverse().find((x) => x.ref === ref && x.ts <= e.ts && x.kind !== "owner" && !isHub(x.from));
   // the message the preview shows: the card it answers, else the agent's message about the task
@@ -1983,15 +2000,15 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
     const t = optionText(card, a);
     return t === choiceLabel(a) ? "" : t.replace(new RegExp(`^\\s*${a}\\s*[:：.、)]?\\s*`, "i"), "");
   };
-  return (
+  const shown = (
     <View style={{ flexDirection: "row", justifyContent: "flex-end", paddingVertical: 8 }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
       <View style={{ maxWidth: "82%", minWidth: 0, flexShrink: 1, alignItems: "flex-end", gap: 4 }}>
         <If
           when={props.out?.state === "failed"}
           else={
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: touch ? 28 : 24 }}>
-              <If when={e.text.trim()}>
-                <MsgActions id={e.id} text={/^[DLP]-[A-Z]?\d{4} \S/.test(e.text) && !e.text.includes("\n") ? answerText(e.text) : e.text} show={() => touch || over()} align="flex-end" />
+              <If when={!touch && e.text.trim()}>
+                <MsgActions id={e.id} text={words} show={over} align="flex-end" />
               </If>
               {/* only while it can still be taken back; the row keeps its height when this goes */}
               <If when={props.out?.state === "held"}>
@@ -2081,17 +2098,18 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
         >
           {/^[DLP]-[A-Z]?\d{4} \S/.test(e.text) && !e.text.includes("\n")
             ? <>
-                <Text style={{ fontSize: size.text, lineHeight: size.line, fontWeight: "600", color: colors.onAccent, userSelect: "text" }}>{answerText(e.text)}</Text>
+                <Text style={{ fontSize: size.text, lineHeight: size.line, fontWeight: "600", color: colors.onAccent, userSelect: touch ? "none" : "text" }}>{words}</Text>
                 <If when={chosen()}>
-                  <Text testID={`answer-option-${ref}`} style={{ fontSize: size.small, lineHeight: 20, color: alpha(colors.onAccent, 0.78), userSelect: "text" }}>{chosen()}</Text>
+                  <Text testID={`answer-option-${ref}`} style={{ fontSize: size.small, lineHeight: 20, color: alpha(colors.onAccent, 0.78), userSelect: touch ? "none" : "text" }}>{chosen()}</Text>
                 </If>
               </>
-            : <Rich text={e.text} ink />}
+            : <Rich text={e.text} ink held={touch} />}
         </View>
         </If>
       </View>
     </View>
   );
+  return touch ? <MsgMenu id={e.id} text={words}>{shown}</MsgMenu> : shown;
 }
 
 function Message(props: {
@@ -2105,6 +2123,8 @@ function Message(props: {
   onAnswer: (ref: string, choice: string) => void;
   onReply: (ref: string, note?: string) => void;
   selection?: Map<string, Signal<Set<string>>>;
+  /** The team's latest words here (`lastReply`). */
+  last?: () => boolean;
   /** Unread on this device; the dot by the name and the action under the message. */
   unread?: () => boolean;
   onToggleRead?: () => void;
@@ -2132,8 +2152,8 @@ function Message(props: {
   // a card asks its own question: its options stay the only thing to press there
   const prIds = computed(() => (ask || isHub(e.from) ? [] : linkedRefs(e.text, about)));
   const body = (
-    <View selectable style={{ gap: 10 }}>
-      <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={isHubLine(e)} context={about()} />
+    <View selectable={!touch} style={{ gap: 10 }}>
+      <Rich held={touch} text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={isHubLine(e)} context={about()} />
       <If when={e.attachments?.length}>
         <MediaRow hub={props.hub} paths={e.attachments ?? []} gap={10} />
       </If>
@@ -2154,7 +2174,8 @@ function Message(props: {
   /** The card itself, read again: what was asked, every option, and which one was taken. */
   const open = signal(false);
   const question = e.kind === "login" ? L("An AI account has to sign in", "有个 AI 账号需要登录") : askLine(e.text).replace(/[:：]$/, "") || e.ref || "";
-  return (
+  const onReply = () => (e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined);
+  const shown = (
     <View testID={`msg-${e.id}`} style={{ paddingVertical: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 14 }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
       <View style={{ minWidth: 0, gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 22 }}>
@@ -2165,9 +2186,9 @@ function Message(props: {
           </If>
           {tag && !ask ? <Badge label={tag} /> : null}
           <View style={{ flex: 1 }} />
-          {/* with a pointer the actions sit in the header and show on hover; a phone keeps them under the message */}
+          {/* with a pointer the actions sit in the header and show on hover; a phone has them behind a held finger (`MsgMenu`) */}
           <If when={!touch && e.text.trim()}>
-            <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} align="flex-end" />
+            <MsgActions id={e.id} text={e.text} show={over} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={onReply()} align="flex-end" />
           </If>
         </View>
         {ask ? (
@@ -2210,12 +2231,11 @@ function Message(props: {
         <If when={props.taskRef && replyable ? taskOf(props.hub, e.ref!) : null}>
           {(t) => <TaskRefLine id={e.ref!} title={t().title} state={t().state} />}
         </If>
-        <If when={touch && e.text.trim()}>
-          <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} />
-        </If>
+        <If when={touch && props.last?.()}><MsgActions id={e.id} text={e.text} show={() => true} /></If>
       </View>
     </View>
   );
+  return touch ? <MsgMenu id={e.id} text={e.text} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={onReply()}>{shown}</MsgMenu> : shown;
 }
 /** Where the code an AI account's sign-in page gave goes: no id to type, unlike a reply in Slack. */
 function LoginCode(props: { id: string; onSubmit: (code: string) => void }) {
@@ -2988,6 +3008,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   });
   const lastRun = computed(() => { const r = older()?.runs ?? t()?.runs ?? []; const x = r[r.length - 1]; return x && t()?.state !== "active" && x.summary ? x : null; });
   const timeline = computed(() => rows(conversation()));
+  const latest = computed(() => lastReply(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
   const answering = signal<ReadonlySet<string>>(new Set());
   const settled = computed(() => new Set([...answeredIds(heard()), ...answering()]));
@@ -3156,7 +3177,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: 13, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
     const e = row.event;
     if (e.from === "owner") return <OwnerBubble hub={props.hub} event={e} about={props.id} />;
-    return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null}
+    return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null} last={() => latest() === e.id}
       onAnswer={answer}
       onAct={() => (proposal() === e.id ? confirmAct : undefined)}
       onReply={() => hint.set(L("Write your instructions in the box below.", "在下面的输入框继续说。"))} />;
@@ -3252,7 +3273,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       <List testID="task-talk-list" onTouchStartCapture={releaseKeyboard} keyboardShouldPersistTaps="handled" each={talkRows()} keyExtractor={(row) => row.key} alignment="bottom" estimatedItemSize={100} ref={(r) => { talkList = r; }} style={{ flex: 1 }}
         contentStyle={{ paddingTop: 12, paddingBottom: composerHeight() + 16 }} maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
         empty={() => <Text style={{ paddingHorizontal: 20, paddingTop: 8, fontSize: 15, lineHeight: 23, color: colors.muted }}>{L("Nothing was said about it yet.", "还没有人说过什么。")}</Text>}>
-        {(item) => <View selectable style={{ paddingHorizontal: 20 }}><Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each></View>}
+        {(item) => <View selectable={!touch} style={{ paddingHorizontal: 20 }}><Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each></View>}
       </List>
       {box()}
     </View>
@@ -3293,7 +3314,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       )}
     >
       {(item) => (
-        <View selectable style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: "event" in item()! ? 14 : 0 }}>
+        <View selectable={!touch || !("event" in item()!)} style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: "event" in item()! ? 14 : 0 }}>
           <Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each>
         </View>
       )}
@@ -8566,6 +8587,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     thinkingTick();
     return merge(settleThinking(hub.events(), Date.now()).filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
   });
+  const latest = computed(() => lastReply(shown()));
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
   const answered = computed(() => answeredIds(merge(hub.events(), shown())));
   // every view's pending replies, not just this one's: the Today page takes cards from all channels
@@ -9530,6 +9552,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           onReply={reply}
                           onAct={() => (/^T-/.test(row.event.ref ?? "") && openProposal(hub.events(), row.event.ref)?.id === row.event.id ? (what) => discussTask(row.event.ref!, what) : undefined)}
                           selection={proposalSelection}
+                          last={() => latest() === row.event.id}
                           taskRef
                           unread={() => reads.loaded() && !isRead(row.event, reads.state())}
                           onToggleRead={() => reads.toggle(row.event)}

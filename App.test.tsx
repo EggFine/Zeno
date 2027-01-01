@@ -270,6 +270,7 @@ describe("login", () => {
   });
   test("the iPad account menu is the system sheet, and its settings row closes it", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1100, height: 820, platform: "ios" });
+    await app.waitFor("id:user-menu"); await app.wait(600); // the messages on screen are read by then
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     expect(app.shows("id:user-menu-avatar")).toBe(false);
