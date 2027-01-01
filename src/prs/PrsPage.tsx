@@ -929,7 +929,7 @@ export function PrsPage(props: {
         accessibilityState={{ selected: isSel() }}
         onPress={() => props.onSelect(pr().id)}
         hoverStyle={isSel() ? undefined : { backgroundColor: alpha(colors.text, isDark() ? 0.045 : 0.03) }}
-        activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085) }}
+        activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085), ...sink() }}
         focusVisibleStyle={focusRing()}
         style={{
           flexDirection: "row",
@@ -943,7 +943,7 @@ export function PrsPage(props: {
           borderCurve: "continuous",
           opacity: pendingOp() ? 0.72 : 1,
           cursor: "default",
-          ...eases("background-color, opacity"),
+          ...eases("background-color, opacity, transform", duration.settle),
           ...rowBg(),
         }}
       >
@@ -1285,9 +1285,10 @@ export function PrsPage(props: {
             accessibilityState={{ selected: filter() === "merging" }}
             onPress={() => pickFilter(filter() === "merging" ? "ready" : "merging")}
             hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05) }}
-            activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085) }}
+            activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085), ...sink() }}
             focusVisibleStyle={focusRing()}
             style={{
+              ...eases("transform", duration.settle),
               flexDirection: "row",
               alignItems: "center",
               gap: 7,

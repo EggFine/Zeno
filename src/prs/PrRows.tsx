@@ -6,8 +6,8 @@ import { computed, openUrl, signal, Text, untracked, View } from "nsh";
 import { Menu } from "nsh/base";
 import { L } from "../state/i18n";
 import { isPrMergeRequested, isPrReadyToMerge, shortRepoName, type PrActionKind, type PrItem } from "../state/prs";
-import { alpha, Button, colors, corner, focusRing, Icon, isDark, Spinner, touch, type IconName } from "../ui";
-import { menuBox, menuEnter, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
+import { alpha, Button, colors, corner, duration, eases, focusRing, Icon, isDark, sink, Spinner, touch, type IconName } from "../ui";
+import { menuBox, menuEnter, menuLeave, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
 import { cleanTitle, forgetPrActions, mergedHere, mergeLabel, prActionOn, prActionOnLabel, prHeld, prPending, sendPrAction } from "./merge";
 import type { PrsHubBridge } from "./PrsPage";
 
@@ -160,9 +160,9 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
         accessibilityState={{ disabled: props.ended }}
         onPress={() => !props.ended && props.host.onOpen(pr().id)}
         hoverStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.05) }}
-        activeStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.09) }}
+        activeStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.09), ...sink() }}
         focusVisibleStyle={focusRing()}
-        style={{ flex: 1, minWidth: 0, minHeight: touch ? 46 : 42, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}
+        style={{ flex: 1, minWidth: 0, minHeight: touch ? 46 : 42, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "default", ...eases("transform", duration.settle) }}
       >
         <If when={spinning()} else={<Icon name={icon().name} size={14} weight={2.3} tint={icon().tint} />}>
           <Spinner size={14} tint={under() === "merge" ? colors.up : colors.muted} />
@@ -188,7 +188,7 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
           offset={6}
           margin={8}
           popupStyle={menuBox()}
-          popupStartingStyle={menuEnter("bottom")}
+          popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
           trigger={
             <View role="button" testID={`msg-pr-menu-${ref()}`} accessibilityLabel={L(`More actions for ${ref()}`, `${ref()} 的更多操作`)}
               hoverStyle={{ backgroundColor: alpha(colors.text, 0.07) }} activeStyle={{ backgroundColor: alpha(colors.text, 0.11) }} focusVisibleStyle={focusRing()}

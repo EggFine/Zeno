@@ -2240,8 +2240,8 @@ function Message(props: {
         </View>
         {ask ? (
           <If when={done()} else={
-            <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-              style={{ marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
+            <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
+              style={{ ...eases("transform", duration.settle), marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
               <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.onAccent, numberOfLines: 2 }}>{question}</Text>
               <Text style={{ fontSize: 13.5, color: alpha(colors.onAccent, 0.8) }}>{L("Decide", "去决定")}</Text>
               <Icon name="chevron" size={14} tint={alpha(colors.onAccent, 0.8)} />
@@ -2679,8 +2679,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
                 testID="task-row"
                 accessibilityLabel={`${t().id} ${t().title}`}
                 onPress={() => props.onTask(t().id)}
-                hoverStyle={{ backgroundColor: colors.hover }}
-                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 18, paddingVertical: 12, marginBottom: 8, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.surface, cursor: "pointer" }}
+                hoverStyle={{ backgroundColor: colors.hover }} activeStyle={sink()}
+                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 18, paddingVertical: 12, marginBottom: 8, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.surface, cursor: "pointer", ...eases("background-color, transform", duration.settle) }}
               >
                 {/* the dot sits on the title's line, the way a list marker does */}
                 <View style={{ height: 21, justifyContent: "center" }}><TaskMark state={t().state} /></View>
@@ -3701,8 +3701,8 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
   const ink = () => (props.main ? colors.onAccent : colors.text);
   return (
     <View role="button" testID={props.testID} accessibilityLabel={[props.letter, props.text, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
-      hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background }}>
+      hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
+      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background, ...eases("transform", duration.settle) }}>
       <If when={props.letter}><Text style={{ fontSize: 15, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
       <Text style={{ flex: 1, minWidth: 0, fontSize: 15.5, lineHeight: 22, color: ink() }}>{props.text}</Text>
       <If when={props.note}><Text style={{ fontSize: 13, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
