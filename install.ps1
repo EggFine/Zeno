@@ -37,7 +37,7 @@ if (-not (Get-Command bun -ErrorAction SilentlyContinue)) {
   Run { powershell -NoProfile -ExecutionPolicy Bypass -Command "irm bun.sh/install.ps1 | iex" }
   $env:Path += ";$HOME\.bun\bin"
   if (-not (Get-Command bun -ErrorAction SilentlyContinue)) { throw "bun did not install (see $Log)" }
-} else { Run { bun upgrade } }  # an old bun cannot read a newer bun.lock
+} else { try { Run { bun upgrade } } catch {} }  # an old bun cannot read a newer bun.lock, and fails below; GitHub turns upgrades away for a while when many come from one address
 Ok (bun --version)
 Step "Zeno"
 # Rerunning updates the checkout: local edits (a medic's hotfix) are stashed, not lost, and a global

@@ -86,7 +86,7 @@ quiet_hours = "23:30-08:30"           # no menus at night (tasks keep running)
 # Multiple accounts rotate automatically: usage limit → cooldown + next account; expired login → link sent to you.
 # [[accounts]]
 # cli = "claude"
-# name = "work"          # isolated CLAUDE_CONFIG_DIR at ~/.agent-hub/accounts/claude-work
+# name = "work"          # isolated CLAUDE_CONFIG_DIR at ~/.zeno/accounts/claude-work
 # [[accounts]]
 # cli = "claude"
 # name = "personal"

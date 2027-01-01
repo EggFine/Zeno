@@ -35,7 +35,7 @@ step "git";  run git --version || {
   hint="install git first"; [ "$(uname -s)" != Darwin ] || hint="install git first: xcode-select --install"
   printf "%s✗%s %s\n" "$R" "$N" "$hint"; exit 1
 }; ok
-step "bun";  if ! command -v bun >/dev/null; then run bash -c "curl -fsSL https://bun.sh/install | bash"; export PATH="$HOME/.bun/bin:$PATH"; else run bun upgrade; fi; ok "$(bun --version)"
+step "bun";  if ! command -v bun >/dev/null; then run bash -c "curl -fsSL https://bun.sh/install | bash"; export PATH="$HOME/.bun/bin:$PATH"; else run bun upgrade || true; fi; ok "$(bun --version)" # GitHub turns upgrades away for a while when many come from one address; one that is too old fails below
 step "Zeno"
 # Rerunning updates the checkout: local edits (a medic's hotfix) are stashed, not lost, and a global
 # pull.rebase=true must not turn the fast-forward into a rebase that refuses a dirty tree.
