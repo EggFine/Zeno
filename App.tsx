@@ -2456,17 +2456,22 @@ function FilterChip(props: { label: string; on: boolean; testID: string; onPress
   );
 }
 
+/** What `TaskHistory` shows and how it was asked for: the same page again after a phone is turned (see `content`). */
+const createHistory = () => ({
+  tasks: signal<TaskInfo[]>([]),
+  total: signal<number | null>(null),
+  query: signal(""),
+  searched: signal(""), // the query the shown results are for
+  state: signal(""), // the status filter: "" for every task, else a HISTORY_FILTER id
+  sort: signal(""), // the order: "" newest change first, "created" newest task first
+});
+
 /** 全部任务: every task the team has, newest first, a page at a time. */
-function TaskHistory(props: { hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
-  const tasks = signal<TaskInfo[]>([]);
-  const total = signal<number | null>(null);
+function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
+  const { tasks, total, query, searched, state, sort } = props.kept;
   const error = signal("");
   const loading = signal(false);
-  const query = signal("");
-  const searched = signal(""); // the query the shown results are for
   const searching = signal(false); // a first page is on its way (the field's spinner), not a "Load more"
-  const state = signal(""); // the status filter: "" for every task, else a HISTORY_FILTER id
-  const sort = signal(""); // the order: "" newest change first, "created" newest task first
   let asked = 0; // the newest request; an older answer that lands late is dropped
   /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
   async function load(reset: boolean, again = false) {
@@ -2489,7 +2494,7 @@ function TaskHistory(props: { hub: Hub; wide: boolean; /** On screen, and not th
   const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
   const on = computed(() => props.on());
-  let read = false;
+  let read = untracked(total) !== null;
   effect(() => { if (on()) { const again = read; read = true; untracked(() => void load(true, again)); } });
   return (
     <Scroll testID="task-history" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
@@ -8110,27 +8115,42 @@ const TABS: readonly Route[] = [TODAY, CHANNEL, TASKS, TEAM];
 const HOME: Route = { name: "today" };
 
 /**
- * The stack of pages. On a phone its first page is always `HOME`, with the tabs side by side, and `tab` is the one
- * shown; `routes` has that tab in its place. So the rest of the app reads and sets the same routes in either layout.
+ * The stack of pages. On a phone (`tabbed`) its first page is always `HOME`, with the tabs side by side, and `tab` is
+ * the one shown; `routes` has that tab in its place. So the rest of the app reads and sets the same routes in every
+ * layout, and the others (a wide window, a narrow one on a desktop) have a page for each route.
  */
-function createPages(routes: Route[], wide: () => boolean) {
-  const tab = signal<Route>(TODAY);
-  const laid = (rs: readonly Route[]): Route[] => (!untracked(wide) && TABS.includes(rs[0]!) ? [HOME, ...rs.slice(1)] : [...rs]);
+function createPages(routes: Route[], tabbed: () => boolean, /** The layout changes, and with it the pages that were tabs are made anew. */ turning: () => void) {
+  const isTab = (r: Route | undefined) => !!r && TABS.includes(r);
+  const tab = signal<Route>(isTab(routes[0]) ? routes[0]! : TODAY);
+  /** The tab a swipe came to rest on: what a page reads anew as it comes up waits for that. */
+  const rested = signal(untracked(tab));
+  const laid = (rs: readonly Route[]): Route[] => (untracked(tabbed) && isTab(rs[0]) ? [HOME, ...rs.slice(1)] : [...rs]);
   const stack = createNavStack<Route>(laid(routes));
-  if (TABS.includes(routes[0]!)) tab.set(routes[0]!);
   const shown = computed(() => stack.routes().map((r) => (r === HOME ? tab() : r)));
   let covered = false;
   const setRoutes = (rs: Route[]) => {
-    if (TABS.includes(rs[0]!)) {
+    if (isTab(rs[0])) {
       covered = untracked(stack.routes).length > 1 || rs.length > 1;
       tab.set(rs[0]!);
+      rested.set(rs[0]!);
     }
     stack.setRoutes(laid(rs));
   };
-  // a window that grows or shrinks across the two layouts
-  effect(() => { wide(); setRoutes([...untracked(shown)]); });
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(rest));
+  // a window that grows or shrinks across the layouts: a page picked in the column is a phone's tab, and back
+  let was = untracked(tabbed);
+  effect(() => {
+    const now = tabbed();
+    if (now === was) return;
+    was = now;
+    const rs = untracked(shown);
+    turning();
+    setRoutes(now && rs[0] === TODAY && isTab(rs[1]) ? rs.slice(1) : [...rs]);
+  });
   return {
-    stack, tab, setRoutes, routes: shown, push: stack.push, pop: stack.pop, replace: stack.replace, remove: stack.remove,
+    stack, tab, rested, setRoutes, routes: shown, push: stack.push, pop: stack.pop, replace: stack.replace, remove: stack.remove,
+    swiped: (r: Route) => { tab.set(r); clearTimeout(rest); rest = setTimeout(() => rested.set(untracked(tab)), 250); },
     /** The last change of tab came with a page over the tabs: that page moves, and the tab under it is just there. */
     covered: () => covered,
   };
@@ -8166,7 +8186,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   reopenSettingsTab = null;
   if (resumeTab) settings.tab.set(resumeTab);
   // The pages: today at the bottom, or on a phone the tab picked; above it what a link, a list or the page column opened.
-  const nav = createPages(resumeTab ? (wide() ? [TODAY, TEAM] : [TEAM]) : [TODAY], wide);
+  const nav = createPages(resumeTab ? (wide() ? [TODAY, TEAM] : [TEAM]) : [TODAY], () => touch && !wide(), () => keepPlace());
   const top = () => { const r = nav.routes(); return r[r.length - 1]; };
   // Any page change (settings, a task, back) takes the keyboard down with the input it served.
   let lastTop: Route | undefined;
@@ -8447,8 +8467,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const toEnd = (animated = false) => setTimeout(() => scroller?.scrollToEnd({ animated }), 40);
   // Switching between the main chat and a channel (or channel to channel) is entering too: start at the latest message.
   effect(() => { scope(); if (untracked(onChannel) && !jumping) { atEnd.set(true); unseen.set(0); toEnd(); } });
+  /** A phone turned: the reader stays at the message they were at, the writer in the message box. */
+  function keepPlace() {
+    if (!untracked(onChannel)) return;
+    const row = untracked(atEnd) ? -1 : firstVisibleRow, writing = untracked(focused);
+    setTimeout(() => {
+      if (row >= 0) scroller?.scrollToIndex({ index: row, animated: false });
+      if (writing) composer?.focus();
+    }, 150);
+  }
   // A phone keeps the conversation beside the other tabs: out of sight it goes to its end, where a swipe back enters it.
-  effect(() => { if (wide() || nav.tab() === CHANNEL) return; const t = setTimeout(() => scroller?.scrollToEnd({ animated: false }), 500); cleanup(() => clearTimeout(t)); });
+  effect(() => {
+    if (!touch || wide() || nav.rested() === CHANNEL) return;
+    const t = setTimeout(() => scroller?.scrollToEnd({ animated: false }), 300);
+    cleanup(() => clearTimeout(t));
+  });
   // A channel's history arrives after the switch; land on its end unless the reader has scrolled up meanwhile.
   effect(() => { channelFeed(); if (untracked(atEnd) && !jumping) toEnd(); });
   // The list follows its end by itself (alignment="bottom"); scrolled further up than AT_END, it stays put and this counts what came below.
@@ -9082,7 +9115,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** The channel: the timeline and the composer. */
   const channelPage = () => (
     <View style={{ flex: 1, flexDirection: "row", minWidth: 0 }}>
-      <View testID="conversation" style={{ flex: 1, minWidth: 0, backgroundColor: wide() ? "transparent" : colors.background, paddingBottom: keyboardFrame().height }}>
+      <View testID="conversation" style={{ flex: 1, minWidth: 0, backgroundColor: wide() ? "transparent" : colors.background, paddingBottom: touch && !wide() ? 0 : keyboardFrame().height }}>
           <View
             testID="composer-area"
             style={{ flex: 1 }}
@@ -9675,7 +9708,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   effect(() => tellPrOp(prBridge));
   const talkOfPr = (t: { body: () => JSX.Element; focus: () => void } | null) => sideTalk.set(t && { title: L("About this PR", "关于这个 PR"), detail: L("Ask why, or have it changed", "问它为什么，或者让它改"), ...t });
   /** Whether a page is the tab shown, where it is one of a phone's tabs. */
-  const tabOn = (r: Route) => () => wide() || !TABS.includes(r) || nav.tab() === r;
+  const tabOn = (r: Route) => () => !touch || wide() || !TABS.includes(r) || nav.rested() === r;
+  // Turned, a large phone is wide: its tabs are pages of the stack then, made anew. The tasks searched for stay.
+  let history = { wide: untracked(wide), kept: createHistory() };
+  const historyOf = (r: Route) => {
+    const now = untracked(wide), turned = r === TASKS && now !== history.wide;
+    history = { wide: now, kept: turned ? history.kept : createHistory() };
+    return history.kept;
+  };
   const content = (r: Route) => {
     switch (r.name) {
       case "today": return (
@@ -9684,7 +9724,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       );
       case "channel": return channelPage();
       case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} beside={aside} onTalk={(t) => sideTalk.set(t)} onAccounts={() => openSettingsAt("claude")} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
-      case "tasks": return <TaskHistory hub={hub} wide={wide()} on={tabOn(r)} onTask={openTask} />;
+      case "tasks": {
+        const kept = historyOf(r);
+        return <TaskHistory kept={kept} hub={hub} wide={wide()} on={tabOn(r)} onTask={openTask} />;
+      }
       case "search": return <ChatSearch hub={hub} wide={wide()} here={(id) => shown().some((e) => e.id === id)} onShow={showMessage} onTask={openTask} />;
       case "prs": return (
         <PrsPage
@@ -9774,7 +9817,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             headerStyle={systemHeader ? { backgroundColor: pageColor(at()), color: colors.text, tintColor: colors.text } : undefined}
           >
             {page !== HOME ? content(page) : (
-              <TabPager tabs={TABS} at={nav.tab} onAt={nav.tab.set} still={nav.covered} ready={hub.loaded} background={pageColor}>{content}</TabPager>
+              // the keyboard's room is under the pager, not in the tabs: a scroll view it covers makes room of its own, which the
+              // system would add to the conversation's
+              <View style={{ flex: 1, paddingBottom: nav.routes().length === 1 ? keyboardFrame().height : 0 }}>
+                <TabPager tabs={TABS} at={nav.tab} onAt={nav.swiped} still={nav.covered} ready={hub.loaded} background={pageColor}>{content}</TabPager>
+              </View>
             )}
           </NavPage>;
         }}

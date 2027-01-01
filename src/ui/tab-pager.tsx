@@ -5,7 +5,6 @@
  * system's back gesture at the screen's edge stays the system's.
  */
 import { cleanup, effect, type JSX, reduceMotion, Scroll, type ScrollRef, signal, untracked, View, windowSize } from "nsh";
-import { touch } from "./tokens";
 
 /** How long the page shown has the app to itself before the ones beside it are made, one at a time. */
 const MAKE_AFTER = 400;
@@ -28,22 +27,45 @@ export function TabPager<T>(props: {
   const index = () => Math.max(0, props.tabs.indexOf(props.at()));
   /** The tab the pager rests on or is on its way to. */
   let heading = untracked(index);
-  /** The finger, or the glide after it, moves the pages. */
-  let swiped = false;
+  /** Where it is, as it last said. */
+  let x = heading * untracked(width);
+  /** It is on its way to `heading` by itself, past the tabs between: until it is there, or a finger takes it. */
+  let sent = false;
   const made = signal<readonly number[]>([heading]);
   const make = (...at: number[]) => {
     const more = at.filter((i) => i >= 0 && i < props.tabs.length && !untracked(made).includes(i));
     if (more.length) made.set([...untracked(made), ...more]);
   };
-  const go = (animated: boolean) => pager?.scrollTo({ x: heading * untracked(width), animated });
+  const go = (animated: boolean) => {
+    const to = heading * untracked(width);
+    sent = Math.abs(x - to) > 1;
+    pager?.scrollTo({ x: to, animated });
+  };
   effect(() => {
     const i = index();
     if (i === heading) return;
     heading = i;
-    swiped = false;
     make(i);
-    go(touch && !untracked(reduceMotion) && !untracked(props.still));
+    go(!untracked(reduceMotion) && !untracked(props.still));
   });
+  /** A finger brought the tab nearest to where the pager is. */
+  const turned = () => {
+    const i = Math.max(0, Math.min(props.tabs.length - 1, Math.round(x / untracked(width))));
+    if (i === heading) return;
+    heading = i;
+    make(i);
+    props.onAt(props.tabs[i]!);
+  };
+  // What shows at rest is the tab, however the pager came there: a browser does not say when a finger takes it, and a
+  // screen reader turns the page with none. Between two tabs it goes on to the one it was on its way to.
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  const settle = () => {
+    const off = Math.abs(x / untracked(width) - Math.round(x / untracked(width))) * untracked(width) > 1;
+    if (!off || !sent) turned();
+    sent = false;
+    if (Math.abs(x - heading * untracked(width)) > 1) go(false);
+  };
+  cleanup(() => clearTimeout(rest));
   // the others, nearest first, once the one shown is there: a swipe then finds its page waiting
   effect(() => {
     const at = index(), left = props.tabs.map((_, i) => i).filter((i) => !made().includes(i)).sort((a, b) => Math.abs(a - at) - Math.abs(b - at));
@@ -51,7 +73,6 @@ export function TabPager<T>(props: {
     const t = setTimeout(() => make(left[0]!), MAKE_AFTER);
     cleanup(() => clearTimeout(t));
   });
-  const drag = () => { swiped = true; make(heading - 1, heading + 1); };
   return (
     <Scroll
       testID="tab-pager"
@@ -60,32 +81,27 @@ export function TabPager<T>(props: {
       pagingEnabled
       bounces={false}
       scrollbar={false}
-      scrollable={touch}
       contentOffset={{ x: heading * untracked(width) }}
       keyboardDismissMode="on-drag"
       // the pages' own views say what a tap does to the keyboard
       keyboardShouldPersistTaps="always"
       onLayout={({ bounds }) => {
         const w = bounds.size.width;
-        if (w <= 0 || w === untracked(width)) return;
+        if (w <= 0 || Math.abs(w - untracked(width)) < 0.5) return;
         width.set(w);
         // a phone turned, a window resized: the same tab, at its new place
+        sent = true;
         setTimeout(() => go(false), 0);
       }}
-      onScrollDragStart={drag}
-      onScrollDragEnd={drag}
-      onScroll={({ offset }) => {
-        if (!swiped) return;
-        const i = Math.max(0, Math.min(props.tabs.length - 1, Math.round(offset.x / untracked(width))));
-        if (i === heading) return;
-        heading = i;
-        make(i);
-        props.onAt(props.tabs[i]!);
+      onScrollDragStart={() => { sent = false; make(heading - 1, heading + 1); }}
+      onScroll={({ offset, size }) => {
+        clearTimeout(rest);
+        x = offset.x;
+        if (sent) { sent = Math.abs(x - heading * untracked(width)) > 1; return; }
+        // its size is changing: where it is says nothing until it is laid out
+        if (Math.abs(size.width - untracked(width)) < 1) turned();
       }}
-      onScrollEnd={({ offset }) => {
-        swiped = false;
-        if (Math.abs(offset.x - heading * untracked(width)) > 1) go(false);
-      }}
+      onScrollEnd={({ offset }) => { x = offset.x; clearTimeout(rest); rest = setTimeout(settle, 200); }}
       style={{ flex: 1 }}
     >
       <View style={{ flexDirection: "row", height: "100%" }}>

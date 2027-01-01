@@ -77,45 +77,79 @@ test("only the tab in view is there for a screen reader", async () => {
   app.dispose();
 });
 
+const URL = "https://hub.test";
+/** A server with one task, counting how often the tasks are asked for. */
+function server(asked: string[], events: unknown[] = []) {
+  return {
+    [`GET ${URL}/api/tasks?*`]: (r: { url: string }) => { asked.push(r.url); return { body: { tasks: [{ id: "T-0001", title: "Fix it", state: "done", updated: "2026-12-01T10:00:00Z" }], total: 1 } }; },
+    [`GET ${URL}/api/feed`]: { body: { events } }, [`GET ${URL}/api/feed?*`]: { body: { events } },
+    [`GET ${URL}/api/status`]: { body: { hosts: [], active: [], recent: [], decisions: [] } },
+    [`GET ${URL}/api/settings`]: { body: { current: {}, effective: { agents: [], routines: [] }, options: {} } },
+  } as any;
+}
+const SIGNED_IN = { "hub.lang": "en", "hub.url": URL, "hub.token": "t" };
+
 test("the tasks are read each time their tab comes up, not before", async () => {
-  const at: string[] = [];
-  const json = (body: unknown) => ({ body }) as any;
-  const URL = "https://hub.test";
-  const app = await open("../App.tsx", { ...PHONE, platform: "android", storage: { "hub.lang": "en", "hub.url": URL, "hub.token": "t" }, network: {
-    [`GET ${URL}/api/tasks?*`]: (r: { url: string }) => { at.push(r.url); return json({ tasks: [{ id: "T-0001", title: "Fix it", state: "done", updated: "2026-12-01T10:00:00Z" }], total: 1 }); },
-    [`GET ${URL}/api/feed`]: json({ events: [] }), [`GET ${URL}/api/feed?*`]: json({ events: [] }),
-    [`GET ${URL}/api/status`]: json({ hosts: [], active: [], recent: [], decisions: [] }),
-    [`GET ${URL}/api/settings`]: json({ current: {}, effective: { agents: [], routines: [] }, options: {} }),
-  } } as any);
-  await app.waitFor("id:phone-settings");
-  expect(at.length).toBe(0);
+  const asked: string[] = [];
+  const app = await open("../App.tsx", { ...PHONE, platform: "android", storage: SIGNED_IN, network: server(asked) });
+  await app.waitFor("id:settings-section-account");
+  expect(asked.length).toBe(0);
   await app.press("id:page-tasks-open"); await app.waitFor("text:Fix it");
-  expect(at.length).toBe(1);
-  await app.press("id:page-today-open"); await app.wait(600);
+  expect(asked.length).toBe(1);
+  await app.press("id:page-team-open"); await app.wait(600);
   await app.press("id:page-tasks-open"); await app.wait(600);
-  expect([at.length, app.count("text:Fix it")]).toEqual([2, 1]);
+  expect([asked.length, app.count("text:Fix it")]).toEqual([2, 1]);
   app.dispose();
 });
 
-test("a phone turned or a window widened keeps the tab", async () => {
-  const { app, places, pick } = await start({ platform: "android" });
-  await pick("tasks");
-  await app.setViewport(600, 380); await app.wait(600);
-  expect([places(), app.shows("id:page-tasks")]).toEqual([[-2, -1, 0, 1], true]);
-  await app.setViewport(1200, 800); await app.wait(600);
-  expect([app.count("id:tab-pager"), app.count("id:tabs"), app.shows("id:page-tasks")]).toEqual([0, 0, true]);
-  await app.setViewport(PHONE.width, PHONE.height); await app.wait(600);
-  expect(app.shows("id:page-tasks")).toBe(true);
+test("a phone turned keeps the tab and the search in it, also where it is wide enough for the column of pages", async () => {
+  const asked: string[] = [];
+  const app = await open("../App.tsx", { ...PHONE, platform: "android", storage: SIGNED_IN, network: server(asked) });
+  await app.waitFor("id:settings-section-account");
+  await app.press("id:page-tasks-open"); await app.waitFor("text:Fix it");
+  await app.type("id:task-search", "login");
+  await app.setViewport(700, 390); await app.wait(600);
+  expect([Math.round(app.layout("id:tab-page-2")!.x), app.shows("id:page-tasks"), app.value("id:task-search")]).toEqual([0, true, "login"]);
+  await app.setViewport(915, 412); await app.wait(600);
+  expect([app.count("id:tab-pager"), app.count("id:tabs"), app.shows("id:page-tasks"), app.value("id:task-search")]).toEqual([0, 0, true, "login"]);
+  await app.setViewport(412, 915); await app.wait(600);
+  expect([app.count("id:tabs"), app.shows("id:page-tasks"), app.value("id:task-search")]).toEqual([1, true, "login"]);
+  expect(Math.round(app.layout("id:tab-page-2")!.x)).toBe(0);
   app.dispose();
 });
 
-test("a narrow desktop window picks its tabs at once and has no swipe", async () => {
+test("a phone turned keeps the reader's place in the conversation, and the message being written", async () => {
+  const events = Array.from({ length: 60 }, (_, i) => ({ id: `e${i}`, ts: new Date(Date.now() - (60 - i) * 60_000).toISOString(), from: "lead@studio", kind: "notice", text: `Message ${i}\n\nwith a second line` }));
+  const app = await open("../App.tsx", { ...PHONE, platform: "android", storage: SIGNED_IN, network: server([], events) });
+  await app.press("id:page-chat-open"); await app.wait(900);
+  const seen = () => app.texts("id:timeline").join(" ").match(/Message \d+/g)!.map((m) => Number(m.slice(8)));
+  expect(seen()).toContain(59);
+  await app.type("id:composer", "half a");
+  await app.scroll("id:timeline", -3000); await app.wait(600);
+  const before = seen();
+  expect(before).not.toContain(59);
+  await app.setViewport(915, 412); await app.wait(900);
+  expect([app.count("id:tabs"), app.value("id:composer"), seen().some((n) => before.includes(n)), seen().includes(59)]).toEqual([0, "half a", true, false]);
+  app.dispose();
+});
+
+test("with the keyboard up the conversation ends above it", async () => {
+  const { app, pick } = await start({ platform: "android" });
+  await pick("chat");
+  await app.type("id:composer", "a");
+  await app.setKeyboardHeight(336);
+  const bottom = () => { const b = app.layout("id:composer")!; return b.y + b.height; };
+  await app.waitUntil(() => bottom() <= 844 - 336);
+  expect(bottom()).toBeGreaterThan(844 - 336 - 120);
+  await app.setKeyboardHeight(0);
+  await app.waitUntil(() => app.count("id:tabs") === 1);
+  app.dispose();
+});
+
+test("a narrow desktop window has a page for each tab, as before: no pager, and nothing of the others to reach", async () => {
   const app = await open("../App.tsx", { network: {}, storage: STORAGE, ...PHONE, platform: "macos" });
-  await app.waitFor("id:tabs");
-  await app.press("id:page-chat-open");
-  await app.waitFor("id:page-channel");
-  expect(app.layout("id:tab-page-1")!.x).toBe(0);
-  await app.drag("id:timeline", { x: -250, y: 0 }); await app.wait(600);
-  expect([app.layout("id:tab-page-1")!.x, app.shows("id:page-channel")]).toEqual([0, true]);
+  await app.waitFor("id:tabs"); await app.wait(2000);
+  await app.press("id:page-chat-open"); await app.waitFor("id:timeline");
+  expect([app.count("id:tab-pager"), app.count("id:today"), app.shows("id:page-channel")]).toEqual([0, 0, true]);
   app.dispose();
 });

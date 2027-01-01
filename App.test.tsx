@@ -3120,7 +3120,7 @@ describe("phones", () => {
       await app.back();
       await app.waitUntil(() => !app.shows("id:phone-settings-account"));
       await app.press("id:page-chat-open");
-      await app.waitUntil(() => !app.shows("id:phone-settings"));
+      await app.waitUntil(() => !app.shows("id:page-team"));
       expect(app.shows("id:composer")).toBe(true);
     });
   }
