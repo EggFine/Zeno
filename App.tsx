@@ -2356,7 +2356,7 @@ function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent
       <ListRow testID={`new-task-${props.task.id}`} title={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)} onPress={() => taskLink(props.task.id)}
         style={{ ...taskCardBox(), width: "100%", maxWidth: 520, paddingHorizontal: 16, paddingVertical: 12, ...(windowMaterial ? { backgroundColor: cardFill() } : {}) }}>
         <If when={state() === "active"} else={<TaskLine state={state()} title={title()} note={who()} stacked noteTestID={`new-task-detail-${props.task.id}`} />}>
-          <TaskCard title={title()} time={since(live()?.started)} plan={plan()} note={[who(), live()?.host, doing()].filter(Boolean).join(L(", ", "，"))} noteTestID={`new-task-detail-${props.task.id}`} />
+          <TaskCard title={title()} time={since(live()?.started)} plan={plan()} note={[who(), live()?.host, doing() || taskStates().active![0]].filter(Boolean).join(L(", ", "，"))} noteTestID={`new-task-detail-${props.task.id}`} />
         </If>
       </ListRow>
     </View>
@@ -5424,7 +5424,8 @@ function createSettings(hub: Hub) {
   };
   // the command being added in 常用指令 (kept here: the settings page may be laid out again while typing)
   /** The command editor: `editing` is undefined when closed, "" for a new command, else the name being edited. */
-  const commandDraft = { name: signal(""), text: signal(""), editing: signal<string | undefined>(undefined), note: signal("") };
+  /** `left`: a new command closed before it was added, there again when the dialog opens for a new one. */
+  const commandDraft = { name: signal(""), text: signal(""), editing: signal<string | undefined>(undefined), note: signal(""), left: signal<{ name: string; text: string } | null>(null) };
   /** The section the wide settings page shows (its list picks it). */
   const tab = signal<SettingsTab>("notify");
   /** The MCP server editor: `editing` as for commands. */
@@ -6044,9 +6045,10 @@ async function updateAllMachines(hub: Hub) {
 function CommandRows(props: { settings: Settings }) {
   const { view } = props.settings;
   const saved = () => savedCommands(view());
-  const { name, text, editing, note } = props.settings.commandDraft;
+  const { name, text, editing, note, left } = props.settings.commandDraft;
   const open = (c?: Command) => {
-    name.set(c?.name ?? ""); text.set(c?.text ?? ""); note.set("");
+    const from = c ?? left();
+    name.set(from?.name ?? ""); text.set(from?.text ?? ""); note.set("");
     editing.set(c?.name ?? "");
   };
   return (
@@ -6084,9 +6086,12 @@ function CommandRows(props: { settings: Settings }) {
 /** What the command's dialog holds and does. */
 function useCommandEditor(settings: Settings) {
   const { view, save } = settings;
-  const { name, text, editing, note } = settings.commandDraft;
+  const { name, text, editing, note, left } = settings.commandDraft;
   const isNew = () => editing() === "";
-  const close = () => editing.set(undefined);
+  const close = (done = false) => {
+    if (isNew()) left.set(done || !(name().trim() || text().trim()) ? null : { name: name(), text: text() });
+    editing.set(undefined);
+  };
   const others = () => savedCommands(view()).filter((c) => c.name !== editing());
   const clean = () => name().trim().replace(/^\//, "").replace(/\s+/g, "-");
   const ok = () => !!clean() && !!text().trim() && !settings.saving();
@@ -6101,7 +6106,7 @@ function useCommandEditor(settings: Settings) {
     const next = i < 0 ? [...list, { name: n, text: t }] : list.map((c, j) => (j === i ? { name: n, text: t } : c));
     const was = editing(), saved = await save({ commands: next });
     if (editing() !== was || clean() !== n || text().trim() !== t) return; // closed meanwhile, or another one is open
-    if (saved) close(); else note.set(settings.error());
+    if (saved) close(true); else note.set(settings.error());
   };
   const remove = async () => {
     const n = editing();
@@ -6119,7 +6124,7 @@ function CommandEditor(props: { settings: Settings }) {
     <FormDialog
       testID="command-editor"
       open={ed.editing() !== undefined}
-      onClose={ed.close}
+      onClose={() => ed.close()}
       width={540}
       title={ed.isNew() ? L("New command", "新建指令") : L("Edit command", "编辑指令")}
       subtitle={ed.isNew() ? L("A message you send often, one / away in the message box.", "常发的一段话，在输入框里输入 / 即可选用。") : `/${ed.editing()}`}

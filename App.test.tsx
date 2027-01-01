@@ -2596,6 +2596,8 @@ describe("team settings", () => {
     await app.press("id:settings-tab-commands");
     await app.press("id:command-new");
     await app.type("id:command-text", "Summarize today");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:command-editor"));
     await app.press("id:settings-tab-parallel");
     expect(app.value("id:tags-mini")).toBe("ios, gpu");
     await app.keyboard.press("escape");
@@ -2607,7 +2609,10 @@ describe("team settings", () => {
     await app.press("id:settings-tab-slack");
     expect(app.value("id:slack-signature")).toBe("Sent by my assistant");
     await app.press("id:settings-tab-commands");
+    await app.press("id:command-new");
     expect(app.value("id:command-text")).toBe("Summarize today");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:command-editor"));
     expect(puts).toEqual([]);
     // Discard puts the saved value back
     await app.press("id:settings-tab-parallel");
@@ -2649,6 +2654,8 @@ describe("team settings", () => {
     await app.press("id:command-save");
     await app.waitFor("id:command-note");
     expect(app.value("id:command-text")).toBe("Sum up the week");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:command-editor"));
     await app.press("id:settings-tab-mcp");
     await app.press("id:mcp-new");
     await app.type("id:mcp-name", "github");
