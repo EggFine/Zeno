@@ -24,7 +24,7 @@ beforeEach(() => {
   rmSync(join(HOME_DIR, "accounts", "state.json"), { force: true });
   _resetSecretCache();
 });
-afterEach(() => { for (const k of VARS) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; });
+afterEach(() => { _resetSecretCache(); for (const k of VARS) if (before[k] === undefined) delete process.env[k]; else process.env[k] = before[k]; });
 
 // the default login is found in the real home too (settings.json, the Keychain), so these need a machine without one
 const bare = !claudeSignedIn({ ...machine }, {}, homedir());
