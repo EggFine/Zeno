@@ -42,7 +42,7 @@ import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
-import { addTaskPrs, isWrite, runTool } from "../cloud/src/tools";
+import { type WriteOp, addTaskPrs, isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
@@ -1620,8 +1620,8 @@ export const closeTask = (host: string, tid: string, done = false) => locked(asy
 });
 
 /** The owner message something is done for, and how a task made from it is shown. */
-/** `confirmed`: it answered a card, and what came of that is said by itself. */
-type OwnerMessage = { text: string; chat: string[]; confirmed?: boolean; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; card?: (task: { id: string; title: string; agent: string }) => void };
+/** `confirmed`: it answered a card, and what came of that is said by itself. `worked`: something else was done for it as well. */
+type OwnerMessage = { text: string; chat: string[]; confirmed?: boolean; worked?: boolean; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; card?: (task: { id: string; title: string; agent: string }) => void };
 
 /** What the owner writes, from the app to the work that comes of it: the chat brain, the discussions on tasks, and the writes they
  *  share with MCP. `o` is for tests: the models that answer, and what happens when something new is queued. */
@@ -1696,7 +1696,28 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   });
   const data = dataActs(host);
   let talks: Discussions | null = null; // made below, once the chat brain it hands work to exists
-  const storeFor = (m: OwnerMessage | null) => localStore({
+  /** What was done for the latest messages, by their events: one that goes through the chat again (`answerReplies`) must not
+   *  order it twice. Noted as each write succeeds; the answer to a card is left out, as that is why it comes again. */
+  const doneFor = new Map<string, string[]>();
+  const storeFor = (m: OwnerMessage | null) => {
+    const st = actsFor(m);
+    return !m ? st : { ...st, act: async (op: WriteOp) => {
+      const before = m.confirmed;
+      m.confirmed = false;
+      try {
+        const r = await st.act(op);
+        if (r.ok === false || m.confirmed || op.tool === "start_discussion") return r;
+        m.worked = true;
+        if (m.id) {
+          const o = op as { id?: string; title?: string; text?: string }, what = o.title ?? o.text;
+          doneFor.set(m.id, [...(doneFor.get(m.id) ?? []), [op.tool, r.id ?? o.id, what && JSON.stringify(what.slice(0, 200))].filter(Boolean).join(" ")]);
+          if (doneFor.size > 200) doneFor.delete(doneFor.keys().next().value!);
+        }
+        return r;
+      } finally { m.confirmed ||= before; }
+    } };
+  };
+  const actsFor = (m: OwnerMessage | null) => localStore({
     status: hubStatus, feed: () => feed("", 2000), github: githubItem,
     acts: {
       ...data,
@@ -1736,8 +1757,10 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
   };
   /** One message through the chat brain. `said`: the message as it came (startServer's handler). */
-  const chatTurn = async (text: string, said: Said) => {
+  const chatTurn = async (words: string, said: Said) => {
     const { reply, answered, sentAt, thread, channel, ask, id: re } = said;
+    // here again: its first turn is over by now, so this is all that came of it
+    const done = (re && doneFor.get(re)) || [], text = done.length ? `${words}\n\n(Already done for this message, do not do it again: ${done.join("; ")}.)` : words;
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
     const from = messageOf(text, said), store = storeFor(from);
@@ -1766,8 +1789,8 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       // What came of it is said where it was written. A new task says so with its card, a discussion brings its own answer, and an
       // answered card is confirmed by itself; in the main chat "ok" and "thanks" need no answer
       const did = out.calls.filter((c) => isWrite(c.tool) && c.ok), made = did.find((c) => c.tool === "create_task")?.result as { id?: string } | undefined;
-      if (!out.reply && (!made?.id || (thread && made.id === reply)) && !did.some((c) => c.tool === "start_discussion") && (thread || (did.length && !from.confirmed)))
-        post(did.some((c) => !/memory$|^remember$/.test(c.tool)) ? L("On it.", "收到，这就处理。") : L("Noted.", "好的。"), reply ?? did.map((c) => String(c.args?.id ?? "")).find((x) => /^T-/.test(x)));
+      if (!out.reply && (!made?.id || (thread && made.id === reply)) && !did.some((c) => c.tool === "start_discussion") && (thread || (did.length && (!from.confirmed || from.worked))))
+        post(did.some((c) => !/memory$|^remember$/.test(c.tool) && !(from.worked && c.tool === "answer_decision")) ? L("On it.", "收到，这就处理。") : L("Noted.", "好的。"), reply ?? did.map((c) => String(c.args?.id ?? "")).find((x) => /^T-/.test(x)));
     } catch (err) {
       // no model (CLI missing, logged out, quota, timeout): the message still becomes work, never lost, never guessed onto some
       // other task. The owner is told where it went; the reason goes to the journal and brain.jsonl (stderr is not visible)

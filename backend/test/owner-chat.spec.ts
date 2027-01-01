@@ -164,12 +164,15 @@ test("words about a settled card whose task takes no more changes go on whole, o
   mkdirSync(P("decisions/closed"), { recursive: true });
   writeDoc(P("decisions", "closed", "D-9821.md"), { id: "D-9821", task: "T-9821", answer: "B" }, "ctx"); // its task is gone
   const seen: string[] = [];
-  const say = async (text: string, second: string) => {
+  const say = async (text: string, second: string, first = turn("answer_decision", { id: "D-9821", answer: "A" }), early = false) => {
     seen.length = 0;
-    const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => { seen.push(t.split("message:\n").at(-1)!); return seen.length === 1 ? turn("answer_decision", { id: "D-9821", answer: "A" }) : second; }) });
+    const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => { seen.push(t.split("message:\n").at(-1)!); return seen.length === 1 ? first : second; }) });
     setOwnerTask(chat.onMessage);
     const { id } = appendEvent({ from: "owner", kind: "owner", text });
-    await chat.onMessage(text, { id });
+    let over = false;
+    const turned = chat.onMessage(text, { id }).finally(() => { over = true; });
+    while (early && !over) { await handleReplies({}, "pc"); await Bun.sleep(0); } // the card's answer is taken up between the writes
+    await turned;
     for (let i = 0; i < 4; i++) await handleReplies({}, "pc");
     return id;
   };
@@ -183,6 +186,20 @@ test("words about a settled card whose task takes no more changes go on whole, o
   const stuck = await say("the first port, really", turn("answer_decision", { id: "D-9821", answer: "A" }));
   expect(seen.length).toBe(2);
   expect(answersTo(stuck)).toEqual([expect.stringMatching(/^(Nothing was changed|没有改动)/)]);
+  // what else the first turn did is named, so that it is not ordered twice, and has its receipt
+  const answer = { tool: "answer_decision", args: { id: "D-9821", answer: "A" } }, amend = { tool: "amend_task", args: { id: "T-9824", text: "skip empty rows" } };
+  for (const [i, calls] of [[answer, amend], [amend, answer], [answer, amend]].entries()) {
+    for (const f of list(P("tasks", "inbox"))) rmSync(f);
+    writeDoc(P("tasks", "active", "T-9824.md"), { id: "T-9824", title: "Import", agent: "dev", claimed_by: "other" }, "> Import the rows\n");
+    const both = `take the first port after all, and the import should skip empty rows ${i}`;
+    const id = await say(both, turn("create_task", { title: "Use the first port" }), JSON.stringify({ calls, reply: "" }), i === 2);
+    expect(seen.length).toBe(2);
+    expect(seen[1]).toStartWith(both);
+    expect(seen[1]).toContain('do not do it again: amend_task T-9824 "skip empty rows".)');
+    expect(readDoc(P("tasks", "active", "T-9824.md")).body.split("skip empty rows").length).toBe(2);
+    expect(inbox().map((t) => t.meta.title)).toEqual(["Use the first port"]);
+    expect(answersTo(id)).toEqual([expect.stringMatching(/^(On it\.|收到，这就处理。)$/), "card Use the first port"]);
+  }
 });
 
 test("words to a card that was answered meanwhile go on as they were written", async () => {
