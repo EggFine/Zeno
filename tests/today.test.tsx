@@ -136,8 +136,8 @@ test("phone: four tabs, the numbers on them, and the way from a question in the 
   await app.waitFor("id:ask-card-D-0001");
   expect([app.count("id:rail"), app.texts("id:page-today-count")[0]]).toEqual([0, "1"]);
   await app.press("id:page-chat-open"); await app.waitFor("id:go-D-0001");
-  expect(app.count("id:opt-D-0001-B")).toBe(0);
-  await app.press("id:go-D-0001"); await app.waitFor("id:opt-D-0001-B");
+  expect(app.accessibility("id:page-today-open")?.selected).toBe(false);
+  await app.press("id:go-D-0001"); await app.waitFor("id:page-today");
   expect(app.accessibility("id:page-today-open")?.selected).toBe(true);
   await app.press("id:opt-D-0001-B");
   await app.waitUntil(() => posts.length === 1);

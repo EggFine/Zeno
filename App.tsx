@@ -46,6 +46,7 @@ import { Speech } from "nsh-extra";
 import fs from "fs/promises";
 import type { InputRef, InputStyle, JSX, ScrollRef, ViewRef, ViewStyle } from "nsh";
 import type { SpeechSession } from "nsh-extra";
+import { TabPager } from "./src/ui/tab-pager";
 import { Popover, Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, Toast, ToastStack, Button as BaseButton, ContextMenu, Dialog, Menu, MenuItem, Submenu, Input, NavPage, NavStack, NumberInput, Radio, RadioGroup, Scrollbar, Sheet, TextView, createNavStack, type MarkdownExtension, type TextViewBlock, type TextViewClasses, type TextViewCustomNode, type TextViewInline } from "nsh/base";
 // MenuButton through the namespace: runtimes before NSH's native iOS controls (longbridge/nsh#1736) lack the export, and
 // a missing named import would fail to link. Without it iOS keeps the drawn menu.
@@ -2264,6 +2265,8 @@ function since(iso?: string, end?: string): string {
 }
 
 const HISTORY_PAGE = 50;
+/** The most the server gives at once. */
+const HISTORY_MOST = 200;
 
 /** One event read record, shared by all views on this device. The old chat watermark migrates once. */
 function createMessageReads(hub: Hub) {
@@ -2454,7 +2457,7 @@ function FilterChip(props: { label: string; on: boolean; testID: string; onPress
 }
 
 /** 全部任务: every task the team has, newest first, a page at a time. */
-function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => void }) {
+function TaskHistory(props: { hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
   const tasks = signal<TaskInfo[]>([]);
   const total = signal<number | null>(null);
   const error = signal("");
@@ -2465,13 +2468,14 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
   const state = signal(""); // the status filter: "" for every task, else a HISTORY_FILTER id
   const sort = signal(""); // the order: "" newest change first, "created" newest task first
   let asked = 0; // the newest request; an older answer that lands late is dropped
-  async function load(reset: boolean) {
+  /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
+  async function load(reset: boolean, again = false) {
     const mine = ++asked;
     loading.set(true);
     const offset = reset ? 0 : untracked(tasks).length;
-    const q = reset ? untracked(query).trim() : untracked(searched);
-    if (reset) { searched.set(q); searching.set(true); }
-    const r = await props.hub.api("GET", `/api/tasks?limit=${HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
+    const q = reset && !again ? untracked(query).trim() : untracked(searched);
+    if (reset) { searched.set(q); searching.set(!again); }
+    const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
     if (mine !== asked) return;
     loading.set(false);
     searching.set(false);
@@ -2483,7 +2487,10 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
   }
   /** A running task's steps come with the status, not with the history. */
   const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
-  void load(true);
+  // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
+  const on = computed(() => props.on());
+  let read = false;
+  effect(() => { if (on()) { const again = read; read = true; untracked(() => void load(true, again)); } });
   return (
     <Scroll testID="task-history" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
@@ -7414,9 +7421,10 @@ const phoneSectionIcon = (s: PhoneSection): IconName => s === "general" ? "globe
  * 设置 on a phone: an index in the style of the system's Settings, one row per section. Each row pushes the section's
  * page on the navigation stack (notifications and memory push their own pages directly).
  */
-function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen: (r: Route) => void; onDisconnect: () => void }) {
+function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onOpen: (r: Route) => void; onDisconnect: () => void }) {
   const { view } = props.settings;
-  props.settings.load();
+  const on = computed(() => props.on());
+  effect(() => { if (on()) untracked(props.settings.load); });
   const notify = notifyModel(props.push, view, props.settings.save);
   const eff = () => view()?.effective;
   const row = (s: PhoneSection, first: boolean, value?: () => string | undefined) => (
@@ -7431,7 +7439,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
       testID={s === "notify" ? "settings-notify" : s === "rules" ? "settings-rules" : `settings-section-${s}`}
     />
   );
-  const on = () => (eff()?.routines ?? []).filter((r) => r.enabled).length;
+  const routinesOn = () => (eff()?.routines ?? []).filter((r) => r.enabled).length;
   return (
     <Grouped testID="phone-settings" settings={props.settings}>
       <Section>
@@ -7461,7 +7469,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
       </Section>
       <Section title={L("Team", "团队")}>
         {row("members", true, () => eff() ? String(eff()!.agents.length) : undefined)}
-        {row("routines", false, () => eff() ? L(`${on()} on`, `${on()} 个开启`) : undefined)}
+        {row("routines", false, () => eff() ? L(`${routinesOn()} on`, `${routinesOn()} 个开启`) : undefined)}
         {row("parallel", false, () => eff() ? L(`${eff()!.max_parallel ?? 2} at once`, `同时 ${eff()!.max_parallel ?? 2} 个`) : undefined)}
       </Section>
       <Section title={L("Tools", "工具")}>
@@ -8096,6 +8104,37 @@ const TODAY: Route = { name: "today" };
 /** The conversation: a page of its own on a phone, always beside the page on a wide window. */
 const CHANNEL: Route = { name: "channel" };
 const TASKS: Route = { name: "tasks" }, TEAM: Route = { name: "team" };
+/** A phone's tabs, in the order they stand beside each other. */
+const TABS: readonly Route[] = [TODAY, CHANNEL, TASKS, TEAM];
+/** The one page at the bottom of a phone's stack: it holds the tabs. Only the stack itself meets it (`createPages`). */
+const HOME: Route = { name: "today" };
+
+/**
+ * The stack of pages. On a phone its first page is always `HOME`, with the tabs side by side, and `tab` is the one
+ * shown; `routes` has that tab in its place. So the rest of the app reads and sets the same routes in either layout.
+ */
+function createPages(routes: Route[], wide: () => boolean) {
+  const tab = signal<Route>(TODAY);
+  const laid = (rs: readonly Route[]): Route[] => (!untracked(wide) && TABS.includes(rs[0]!) ? [HOME, ...rs.slice(1)] : [...rs]);
+  const stack = createNavStack<Route>(laid(routes));
+  if (TABS.includes(routes[0]!)) tab.set(routes[0]!);
+  const shown = computed(() => stack.routes().map((r) => (r === HOME ? tab() : r)));
+  let covered = false;
+  const setRoutes = (rs: Route[]) => {
+    if (TABS.includes(rs[0]!)) {
+      covered = untracked(stack.routes).length > 1 || rs.length > 1;
+      tab.set(rs[0]!);
+    }
+    stack.setRoutes(laid(rs));
+  };
+  // a window that grows or shrinks across the two layouts
+  effect(() => { wide(); setRoutes([...untracked(shown)]); });
+  return {
+    stack, tab, setRoutes, routes: shown, push: stack.push, pop: stack.pop, replace: stack.replace, remove: stack.remove,
+    /** The last change of tab came with a page over the tabs: that page moves, and the tab under it is just there. */
+    covered: () => covered,
+  };
+}
 /** What a page with a conversation of its own (a task, a pull request) puts in the column at the right. */
 type SideTalk = { title: string; detail: string; body: () => JSX.Element; focus?: () => void };
 
@@ -8127,7 +8166,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   reopenSettingsTab = null;
   if (resumeTab) settings.tab.set(resumeTab);
   // The pages: today at the bottom, or on a phone the tab picked; above it what a link, a list or the page column opened.
-  const nav = createNavStack<Route>(resumeTab ? (wide() ? [TODAY, TEAM] : [TEAM]) : [TODAY]);
+  const nav = createPages(resumeTab ? (wide() ? [TODAY, TEAM] : [TEAM]) : [TODAY], wide);
   const top = () => { const r = nav.routes(); return r[r.length - 1]; };
   // Any page change (settings, a task, back) takes the keyboard down with the input it served.
   let lastTop: Route | undefined;
@@ -8408,6 +8447,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const toEnd = (animated = false) => setTimeout(() => scroller?.scrollToEnd({ animated }), 40);
   // Switching between the main chat and a channel (or channel to channel) is entering too: start at the latest message.
   effect(() => { scope(); if (untracked(onChannel) && !jumping) { atEnd.set(true); unseen.set(0); toEnd(); } });
+  // A phone keeps the conversation beside the other tabs: out of sight it goes to its end, where a swipe back enters it.
+  effect(() => { if (wide() || nav.tab() === CHANNEL) return; const t = setTimeout(() => scroller?.scrollToEnd({ animated: false }), 500); cleanup(() => clearTimeout(t)); });
   // A channel's history arrives after the switch; land on its end unless the reader has scrolled up meanwhile.
   effect(() => { channelFeed(); if (untracked(atEnd) && !jumping) toEnd(); });
   // The list follows its end by itself (alignment="bottom"); scrolled further up than AT_END, it stays put and this counts what came below.
@@ -9633,6 +9674,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   cleanup(() => { prHost = null; forgetPrRows(); });
   effect(() => tellPrOp(prBridge));
   const talkOfPr = (t: { body: () => JSX.Element; focus: () => void } | null) => sideTalk.set(t && { title: L("About this PR", "关于这个 PR"), detail: L("Ask why, or have it changed", "问它为什么，或者让它改"), ...t });
+  /** Whether a page is the tab shown, where it is one of a phone's tabs. */
+  const tabOn = (r: Route) => () => wide() || !TABS.includes(r) || nav.tab() === r;
   const content = (r: Route) => {
     switch (r.name) {
       case "today": return (
@@ -9641,7 +9684,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       );
       case "channel": return channelPage();
       case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} beside={aside} onTalk={(t) => sideTalk.set(t)} onAccounts={() => openSettingsAt("claude")} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
-      case "tasks": return <TaskHistory hub={hub} wide={wide()} onTask={openTask} />;
+      case "tasks": return <TaskHistory hub={hub} wide={wide()} on={tabOn(r)} onTask={openTask} />;
       case "search": return <ChatSearch hub={hub} wide={wide()} here={(id) => shown().some((e) => e.id === id)} onShow={showMessage} onTask={openTask} />;
       case "prs": return (
         <PrsPage
@@ -9661,7 +9704,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         return (
           <If
             when={wide()}
-            else={<PhoneSettings hub={hub} push={push} settings={settings} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />}
+            else={<PhoneSettings hub={hub} push={push} settings={settings} on={tabOn(r)} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />}
           >
             <TeamSettings hub={hub} push={push} settings={settings} wide={wide()} onRules={() => openRules(true)} onConnection={props.onConnection} onDisconnect={props.onDisconnect} onMachine={(host) => nav.push({ name: "host", host })} />
           </If>
@@ -9696,41 +9739,45 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       </If>
       <View testID="chat-pane" style={{ flex: 1, minWidth: 0, backgroundColor: colors.background, borderCurve: "continuous", overflow: "hidden",
         ...(wide() ? { ...paneGlass(), marginRight: aside() ? 0 : paneInset } : {}) }}>
-      <NavStack state={nav} testID="pages" style={{ flex: 1, minWidth: 0 }}>
-        {(route, index) => (
-          <NavPage
-            testID={`page-${route.name}`}
+      <NavStack state={nav.stack} testID="pages" style={{ flex: 1, minWidth: 0 }}>
+        {(page, index) => {
+          /** The page, or the tab shown of those the first page holds on a phone. */
+          const at = () => (page === HOME ? nav.tab() : page);
+          return <NavPage
+            testID={`page-${at().name}`}
             // a page picked in the column replaces the view at once; a page opened from a page follows the
             // platform: the system's transition on phones and tablets, at once on desktop
             animation={wide() && index() <= 1 ? "none" : "default"}
-            title={titleOf(route)}
-            header={systemHeader ? undefined : <Bar route={route} />}
+            title={titleOf(at())}
+            header={systemHeader ? undefined : <Bar route={at()} />}
             // a PR's bar holds its number and a button too: a short way back
-            headerBackTitle={route.name === "prs" && platform.os === "ios" ? "PRs" : backTitle(route)}
+            headerBackTitle={at().name === "prs" && platform.os === "ios" ? "PRs" : backTitle(at())}
             // iOS draws the bar's trailing buttons itself: today's search, a task's Done and Cancel
-            ios={route === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
-              : actsOf(route) && !actsOf(route)!.busy ? { headerRightItems: [
-                { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(route)?.finish() },
-                { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(route)?.cancel() },
+            ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
+              : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [
+                { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(at())?.finish() },
+                { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(at())?.cancel() },
               ] }
-              : prBarOf(route) ? { headerRightItems: prBarOf(route)!.items() } : undefined}
+              : prBarOf(at()) ? { headerRightItems: prBarOf(at())!.items() } : undefined}
             headerTitle={
               // phones: a folded page's compact title replaces the system title until its head is back in sight
-              systemHeader && folded(route) ? <FoldedTitle folded={folded(route)!} stacked /> : prBarOf(route)?.title?.()
+              systemHeader && folded(at()) ? <FoldedTitle folded={folded(at())!} stacked /> : prBarOf(at())?.title?.()
             }
-            headerRight={systemHeader && route === CHANNEL ? <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker>
-              : systemHeader && route === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" />
-              : systemHeader && actsOf(route) ? <TaskActButtons acts={actsOf(route)!} /> : prBarOf(route)?.right()}
+            headerRight={systemHeader && at() === CHANNEL ? <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker>
+              : systemHeader && at() === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" />
+              : systemHeader && actsOf(at()) ? <TaskActButtons acts={actsOf(at())!} /> : prBarOf(at())?.right()}
             // the page's own opaque fill is the system window's color (macOS's neutral #1e1e1e when dark), not the theme's: it
             // would hide the pane's fill and sit lighter than the cards on it
-            contentBackground={!seeThrough(route)}
-            style={{ backgroundColor: seeThrough(route) ? "transparent" : pageColor(route) }}
+            contentBackground={!seeThrough(at())}
+            style={{ backgroundColor: seeThrough(at()) ? "transparent" : pageColor(at()) }}
             // phones: the system header in the page's color (Android's own is a Material grey, off the theme)
-            headerStyle={systemHeader ? { backgroundColor: pageColor(route), color: colors.text, tintColor: colors.text } : undefined}
+            headerStyle={systemHeader ? { backgroundColor: pageColor(at()), color: colors.text, tintColor: colors.text } : undefined}
           >
-            {content(route)}
-          </NavPage>
-        )}
+            {page !== HOME ? content(page) : (
+              <TabPager tabs={TABS} at={nav.tab} onAt={nav.tab.set} still={nav.covered} ready={hub.loaded} background={pageColor}>{content}</TabPager>
+            )}
+          </NavPage>;
+        }}
       </NavStack>
       <If when={!wide() && nav.routes().length === 1 && keyboardFrame().height === 0}>
         <Tabs at={page} waits={() => queue().length} unread={() => reads.main().length} onGo={go} />

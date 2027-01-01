@@ -1448,7 +1448,7 @@ describe("channel", () => {
     await app.type("id:composer", "截图检查\n两个平台");
     await app.press("id:page-today-open");
     await app.waitFor("id:ask-card-D-0001");
-    expect(app.shows("id:composer")).toBe(false);
+    expect(app.shows("id:page-channel")).toBe(false);
     await app.press("id:page-chat-open");
     expect(app.value("id:composer")).toBe("截图检查\n两个平台");
     await app.press("id:send");
