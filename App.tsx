@@ -88,7 +88,7 @@ import { createTimelineWindow } from "./src/state/timeline";
 import { ShellUpdate } from "./src/overlays/shell-update";
 import { CHECK_EVERY_MS, createUpdates, shellLine, type ShellInfo, type ShellUpdateState, type UpdateState } from "./src/state/update";
 import { PrsPage, type PrsBar, type PrsHubBridge } from "./src/prs/PrsPage";
-import { forgetPrRows, PrRows, type PrRowsHost } from "./src/prs/PrRows";
+import { forgetPrRows, PrRows, TaskPrs, type PrRowsHost } from "./src/prs/PrRows";
 import { createPrMerge, PrMergeDialog, tellPrOp } from "./src/prs/merge";
 import { prCounts, type PrSnapshot } from "./src/state/prs";
 import {
@@ -2850,6 +2850,9 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     }
     return out;
   });
+  /** Its pull requests: what it reported, and the open ones that name it (by their branch, before its first result). */
+  const prIds = computed(() => [...new Set([...(older()?.prs ?? []), ...(t()?.prs ?? []),
+    ...props.hub.prs().items.filter((p) => p.linkedTasks?.some((x) => x.id === props.id)).map((p) => p.id.toLowerCase())])]);
   /** The questions this task put to the owner, oldest first, each with its answer (or that it still waits), and the last run's
    *  result: the head sums up what was decided and where it ended, so the owner need not read the whole conversation. */
   const decisions = computed(() => {
@@ -2958,6 +2961,14 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         <TaskControls hub={props.hub} settings={props.settings} task={t()!} end={props.beside() && acts() ? { busy: acts() === "busy", finish: () => void finish(), cancel: () => void cancel() } : null} onNote={(text, bad) => { note.set(bad ? text : ""); hint.set(bad ? "" : text); }} />
         <If when={decisions().length ? decisions() : null}>
           {(items) => <TaskDecisions items={items()} result={lastRun()} pending={(ref) => !settled().has(ref)} />}
+        </If>
+        <If when={prHost && prIds().length ? prHost : null}>
+          {(host) => (
+            <View testID="task-prs" style={{ marginTop: 18, gap: 2 }}>
+              <SectionHead label={L("Pull requests", "关联 PR")} count={prIds().length} />
+              <TaskPrs host={host()} ids={prIds()} />
+            </View>
+          )}
         </If>
         <If when={outputs().length ? outputs() : null}>
           {(paths) => <TaskOutputs hub={props.hub} paths={paths()} />}
@@ -9612,6 +9623,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     onOpenTask: openTask,
     onOpenDocFile: (path) => nav.push({ name: "doc", path }),
     onOpenMediaDoc: (path, name) => reading.set({ src: mediaUrl(hub.cfg.url, hub.cfg.token, path), name, at: readerAt() }),
+    files: (paths, mine) => <MediaRow hub={hub} paths={paths} gap={mine ? 6 : 10} align={mine ? "flex-end" : undefined} />,
     onOpenDecision: pick,
     onOpenGithubSettings: () => openSettingsAt("github"),
     onToast: settings.toast.show,

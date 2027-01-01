@@ -84,6 +84,8 @@ export type TaskInfo = {
   activity?: Activity;
   runs?: { ts: string; host: string; cli: string; status: string; summary: string }[];
   steps?: { day?: string; time?: string; host?: string; kind?: string; text: string }[];
+  /** The pull requests it worked on ("owner/repo#12"). */
+  prs?: string[];
 };
 
 const ATTACHED = /\n*Attached (?:images|files) from the owner \(absolute paths[^\n]*\n((?:- [^\n]*(?:\n|$))+)/;
