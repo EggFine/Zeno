@@ -2284,7 +2284,7 @@ function Message(props: {
                   <Icon name={open() ? "chevron-up" : "chevron-down"} size={12} tint={colors.faint} />
                 </View>
               </View>
-              <If when={withdrawn()}>{(w) => <View testID={`withdrawn-reason-${e.ref}`} selectable><Rich text={w().withdrawn!} quiet /></View>}</If>
+              <If when={withdrawn()}>{(w) => <View testID={`withdrawn-reason-${e.ref}`} selectable={!touch}><Rich held={touch} text={w().withdrawn!} quiet /></View>}</If>
               <If when={open()}>
                 <View testID={`ask-record-${e.ref}`} style={{ gap: 10, padding: 14, borderRadius: 16, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.05) }}>
                   {body}
@@ -2489,7 +2489,7 @@ type Channels = ReturnType<typeof createChannels>;
 /** A page whose head has scrolled out of sight: what its title bar shows in the head's place, and how to bring the head back. */
 type Folded = { title: string; detail: string; reveal: () => void };
 /** A task's own actions, carried by the page's bar instead of a band of their own: ending it as done or cancelled, or a note while it ends. */
-type TaskActs = { busy: boolean; finish: () => void; cancel: () => void };
+type TaskActs = { busy: boolean; finish: () => void; cancel: () => void; /** Which of the two it can take now, and doing it. */ can?: "pause" | "resume"; control: () => void };
 /** How far a page scrolls before its head's title row is under the bar: past a channel's 44 pt mark and name, past a task's state row and title. */
 const CHANNEL_HEAD = 52;
 const TASK_HEAD = 72;
@@ -2650,13 +2650,14 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
     loading.set(true);
     const offset = reset ? 0 : untracked(tasks).length;
     const q = reset && !again ? untracked(query).trim() : untracked(searched);
-    if (reset) { searched.set(q); searching.set(!again); }
+    if (reset) searching.set(!again);
     const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
     if (mine !== kept.asked) return;
     loading.set(false);
     searching.set(false);
     if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
     error.set("");
+    if (reset) searched.set(q); // with its answer: until then the tasks here are narrowed by what is typed
     const page = (r.data.tasks as TaskInfo[] | undefined) ?? [];
     tasks.set(reset ? page : [...untracked(tasks), ...page]);
     total.set(Number(r.data.total ?? 0));
@@ -2667,7 +2668,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   const now = (t: TaskInfo) => taskState(t.id) ?? t.state;
   /** What is typed narrows the tasks already here, by what the server looks at too; Return asks it for every task. */
   const typed = () => (query().trim() === searched() ? "" : query().trim());
-  const listed = computed(() => { const q = typed().toLowerCase(); return q ? tasks().filter((t) => `${t.id} ${t.title} ${t.agent ?? ""} ${displayName(t.agent ?? "")}`.toLowerCase().includes(q)) : tasks(); });
+  const listed = computed(() => { const q = typed().toLowerCase(); return q ? tasks().filter((t) => `${t.id} ${t.title} ${t.agent ?? ""}`.toLowerCase().includes(q)) : tasks(); });
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
   const on = computed(() => props.on());
   let read = untracked(total) !== null;
@@ -2933,7 +2934,7 @@ function createAttachments() {
 }
 
 /** What the owner can do about a task, under its title: pause and go on, run it again, or change who does it and how. */
-function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onNote: (text: string, bad?: boolean) => void; /** Done and Cancel in words, while the talk is beside the page; else the head they are in scrolls away, and the bar has them. */ end?: TaskActs | null }) {
+function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onNote: (text: string, bad?: boolean) => void; /** Done and Cancel in words, while the talk is beside the page; else the head they are in scrolls away, and the bar has them. */ end?: Pick<TaskActs, "busy" | "finish" | "cancel"> | null }) {
   const t = () => props.task, state = () => t().state ?? "";
   const busy = signal("");
   const open = signal(false);
@@ -3191,9 +3192,10 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   cleanup(() => props.onFold?.(null));
   // Done and Cancel sit in the page's bar, with its other buttons; the state reads in the head, under the title.
   const acts = computed(() => (!cancellable() ? null : endingTasks().has(props.id) ? "busy" : "open"));
+  const can = computed(() => controlOf(t()?.state));
   effect(() => {
-    const a = acts();
-    untracked(() => props.onActions?.(a === null ? null : { busy: a === "busy", finish: () => void finish(), cancel: () => void cancel() }));
+    const a = acts(), c = can();
+    untracked(() => props.onActions?.(a === null ? null : { busy: a === "busy", finish: () => void finish(), cancel: () => void cancel(), can: c, control: () => { if (c) controlTask(props.hub, props.id, c); } }));
   });
   cleanup(() => props.onActions?.(null));
   // Top-aligned so the Task Header always sits cleanly at the top of the page (never sinking into empty space);
@@ -3742,17 +3744,21 @@ type Waiting = { ref: string; question: string; event?: HubEvent; task?: string;
 /** The states a task can be ended in: its page offers it then, and only then has its row in a list a menu. */
 const canEnd = (state?: string) => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(state ?? "");
 
+/** Pauses a task, or lets a paused one go on. */
+const controlTask = (hub: Hub, id: string, action: "pause" | "resume") => void hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
+  if (!r.ok) void showAlert({ title: action === "pause" ? L("Could not pause the task", "没能暂停任务") : L("The task could not go on", "任务没能继续"), description: r.status ? String(r.data.error ?? r.status) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
+});
+/** What of the two a task in this state can take. */
+const controlOf = (state?: string) => (state === "paused" ? "resume" as const : ["active", "inbox", "nohost", "waiting", "parked"].includes(state ?? "") ? "pause" as const : undefined);
+
 /** A task's right-click menu: pause it, go on, or end it, without opening it. `was`: its state as the list has it, for one past the status's newest few. */
 function taskMenu(hub: Hub, id: string, was = ""): JSX.Element {
   const state = taskState(id) ?? was;
-  const control = (action: "pause" | "resume") => void hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
-    if (!r.ok) void showAlert({ title: action === "pause" ? L("Could not pause the task", "没能暂停任务") : L("The task could not go on", "任务没能继续"), description: r.status ? String(r.data.error ?? r.status) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
-  });
   const end = (done: boolean) => void endTask(hub, id, done, state === "active");
   return (
     <>
-      <If when={state === "paused"}><MenuRow testID={`side-resume-${id}`} icon="play" label={L("Go on", "继续")} onSelect={() => control("resume")} /></If>
-      <If when={["active", "inbox", "nohost", "waiting", "parked"].includes(state)}><MenuRow testID={`side-pause-${id}`} icon="pause" label={L("Pause", "暂停")} onSelect={() => control("pause")} /></If>
+      <If when={controlOf(state) === "resume"}><MenuRow testID={`side-resume-${id}`} icon="play" label={L("Go on", "继续")} onSelect={() => controlTask(hub, id, "resume")} /></If>
+      <If when={controlOf(state) === "pause"}><MenuRow testID={`side-pause-${id}`} icon="pause" label={L("Pause", "暂停")} onSelect={() => controlTask(hub, id, "pause")} /></If>
       <MenuRow testID={`side-done-${id}`} icon="check" label={L("Mark as done", "标记完成")} disabled={endingTasks().has(id)} onSelect={() => end(true)} />
       <MenuRow testID={`side-cancel-${id}`} icon="close" danger label={L("Cancel task", "取消任务")} disabled={endingTasks().has(id)} onSelect={() => end(false)} />
     </>
@@ -9045,6 +9051,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()}
       trigger={<View role="button" testID="task-menu" accessibilityLabel={L("More", "更多")} hoverStyle={hovered()} style={{ width: size.control, height: size.control, borderRadius: corner.icon, alignItems: "center", justifyContent: "center" }}><Icon name="ellipsis" size={20} tint={colors.text} /></View>}>
       <MenuPanel>
+        <If when={p.acts.can}><MenuRow testID="control-task" icon={p.acts.can === "resume" ? "play" : "pause"} label={p.acts.can === "resume" ? L("Go on", "继续") : L("Pause", "暂停")} onSelect={() => p.acts.control()} /></If>
         <MenuRow testID="finish-task" icon="check" label={L("Mark as done", "标记完成")} onSelect={() => p.acts.finish()} />
         <MenuRow testID="cancel-task" icon="close" danger label={L("Cancel task", "取消任务")} onSelect={() => p.acts.cancel()} />
       </MenuPanel>
@@ -10336,6 +10343,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             // iOS draws the bar's trailing buttons itself: today's search, a task's Done and Cancel
             ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
               : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [{ key: "task-menu", symbol: "ellipsis", label: L("More", "更多"), menu: [
+                ...(actsOf(at())!.can ? [{ label: actsOf(at())!.can === "resume" ? L("Go on", "继续") : L("Pause", "暂停"), symbol: actsOf(at())!.can === "resume" ? "play" : "pause", onSelect: () => actsOf(at())?.control() }] : []),
                 { label: L("Mark as done", "标记完成"), symbol: "checkmark", onSelect: () => actsOf(at())?.finish() },
                 { label: L("Cancel task", "取消任务"), symbol: "xmark", destructive: true, onSelect: () => actsOf(at())?.cancel() },
               ] }] }
