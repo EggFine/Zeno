@@ -596,19 +596,23 @@ function createHub(cfg: Config) {
   /** The HTTP status the server last failed with; 0 when it did not answer at all. */
   const trouble = signal(0);
   let met = false; // connected at least once: a short drop then waits for a second failure before it is told
+  /** The server's newest event at the last catch-up (`seq`). An event keeps the time of the computer that wrote it, whose clock may
+   *  be slow or whose message late: asked for by time alone, it would never come. */
+  let reached: number | undefined;
   async function loadFeed() {
-    const since = last();
+    const since = last(), query = since ? `?since=${encodeURIComponent(since)}${reached === undefined ? "" : `&after=${reached}`}` : "";
     let status = 0;
     try {
-      const r = await hubFetch(`${cfg.url}/api/feed${since ? `?since=${encodeURIComponent(since)}` : ""}`, { headers });
+      const r = await hubFetch(`${cfg.url}/api/feed${query}`, { headers });
       status = r.status;
       if (r.status === 401) return conn.set("unauthorized");
-      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[] };
+      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[]; seq?: number };
       const ip = ipBlocked(r.status, body);
       if (ip) { blockedIp.set(ip); return conn.set("blocked"); } // retried with the socket: the device may change networks
       if (untracked(conn) === "blocked") conn.set("connecting");
       if (!r.ok || !Array.isArray(body.events)) throw new Error(String(r.status));
       events.update((evs) => merge(evs, body.events));
+      reached = body.seq;
       fed.set(true);
       kept.set([]);
     } catch {

@@ -933,9 +933,14 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/usage" && m === "GET") return json(this.usageView());
 
     if (p === "/api/feed") {
-      const since = url.searchParams.get("since") ?? "";
-      const rows = this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
-      return json({ events: rows.map((r) => JSON.parse(r.json as string)) });
+      // `after`: the `seq` of the client's last answer. What came in since then, whatever time it carries; without it (the first
+      // call, an older client) or past the end (another hub), by time. The newest 300 either way, off an index.
+      const since = url.searchParams.get("since") ?? "", after = url.searchParams.get("after");
+      const seq = Number(this.sql.exec("SELECT MAX(seq) AS n FROM events").toArray()[0]?.n ?? 0);
+      const rows = after && Number(after) <= seq
+        ? this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE seq > ? ORDER BY seq DESC LIMIT 300) ORDER BY seq", Number(after)).toArray()
+        : this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
+      return json({ events: rows.map((r) => JSON.parse(r.json as string)), seq });
     }
 
     if (p === "/api/feed/search") { // the owner looks for something said: a bounded step back by key, read row by row until enough is found
