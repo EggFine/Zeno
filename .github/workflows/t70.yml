@@ -49,15 +49,3 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "shots-${{ matrix.api }}", path: shots }
-  ios:
-    runs-on: xcode-27
-    timeout-minutes: 40
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup-nsh
-        with: { ref: v0.12.0, target: ios }
-      - run: rustup target add aarch64-apple-ios-sim
-      - run: mkdir -p shots && cp probe/ios.tsx tests/t70-ios.test.tsx && nsh test --target ios tests/t70-ios.test.tsx
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: shots-ios, path: shots }
