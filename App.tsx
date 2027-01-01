@@ -3686,7 +3686,7 @@ function StepBar(props: { plan: { state: "done" | "active" | "todo" }[]; thin?: 
   const at = () => props.plan.filter((p) => p.state !== "todo").length;
   return (
     <View testID={props.testID} accessibilityLabel={L(`Step ${at()} of ${props.plan.length}`, `第 ${at()} 步，共 ${props.plan.length} 步`)} style={{ flexDirection: "row", gap: props.plan.length > 12 ? 2 : 4 }}>
-      <Each of={props.plan}>{(p) => <View style={{ flex: 1, height: props.thin ? 4 : 5, borderRadius: 3, backgroundColor: p().state === "todo" ? colors.track : colors.text }} />}</Each>
+      <Each of={props.plan} key="index">{(p) => <StepPart on={p().state !== "todo"} height={props.thin ? 4 : 5} />}</Each>
     </View>
   );
 }
