@@ -30,6 +30,9 @@ export type HubEvent = {
   task?: { id: string; title: string; agent: string };
   /** The owner's message this answers (its id). */
   re?: string;
+  /** On what the chat assistant says or makes in the main chat (or a channel): the owner's message it comes from. Not `re`, which
+   *  ends a discussion's "thinking" mark: one message may bring a word, a task and a discussion that is still being thought about. */
+  answers?: string;
   /** With an answer in a discussion: what the team could do about it. Sent back with `act`, it is done. */
   proposal?: string;
   /** The owner's message is an agreed order, not something to talk about. */

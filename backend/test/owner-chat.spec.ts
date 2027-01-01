@@ -3,7 +3,8 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Model } from "../src/brain";
-import { ownerChat } from "../src/cli";
+import { awaitingReply } from "../../src/state/discuss";
+import { handleReplies, ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
 import { appendEvent, applyOp, feed, setApplyOp } from "../src/server";
@@ -69,7 +70,9 @@ test("making one changes nothing for the rest of the process until the daemon ha
 });
 
 /** What the main chat shows for the message `id`. */
-const answersTo = (id: string) => feed("", 5000).filter((e) => e.re === id).map((e) => e.task ? `card ${e.task.title}` : e.text);
+const answersTo = (id: string) => feed("", 5000).filter((e) => e.answers === id).map((e) => e.task ? `card ${e.task.title}` : e.text);
+/** Whether the app shows that an answer to it is coming: by the events the daemon really writes. */
+const waits = (id: string) => awaitingReply(feed("", 5000).filter((e) => !e.thread) as Parameters<typeof awaitingReply>[0], Date.now())?.event.id === id;
 
 test("whatever comes of a message in the main chat names that message, so the app knows when its answer is there", async () => {
   writeDoc(P("tasks", "active", "T-9803.md"), { id: "T-9803", title: "Import", agent: "dev", claimed_by: "other" }, "> Import the rows\n");
@@ -85,7 +88,7 @@ test("whatever comes of a message in the main chat names that message, so the ap
   expect(answersTo("re-0")).toEqual(["Three."]);
   expect(answersTo("re-1")).toEqual(["card Sort by city"]);
   expect(answersTo("re-2")).toEqual([expect.stringMatching(/^(On it\.|收到，这就处理。)$/)]); // the work it changed says nothing by itself
-  expect(feed("", 5000).find((e) => e.re === "re-2")?.ref).toBe("T-9803");
+  expect(feed("", 5000).find((e) => e.answers === "re-2")?.ref).toBe("T-9803");
   expect(answersTo("re-3").length).toBe(2); // the task it became, and that no model read it
   expect(answersTo("re-4")).toEqual([]); // the app does not wait for an answer to "ok"
 });
@@ -100,4 +103,59 @@ test("a task takes the end of a long conversation along, the assistant all of it
   const { body } = inbox()[0]!;
   expect([body.includes("point 11: "), body.includes("point 0: ")]).toEqual([true, false]);
   expect(body.length).toBeLessThan(10_000);
+});
+
+test("a card answered in words: one line says what came of it, as the answer to those words", async () => {
+  for (const d of ["decisions/open", "decisions/closed", "tasks/blocked"]) mkdirSync(P(d), { recursive: true });
+  const card = (n: number, task = true) => {
+    writeDoc(P("decisions", "open", `D-980${n}.md`), { id: `D-980${n}`, task: `T-981${n}`, question: "Which port?", options: "A: 80 | B: 90", held: "yes" }, "ctx");
+    if (task) writeDoc(P("tasks", "blocked", `T-981${n}.md`), { id: `T-981${n}`, title: "Port", agent: "dev", decision: `D-980${n}` }, "> Pick a port\n");
+  };
+  for (const n of [1, 2, 3, 4]) card(n);
+  const turns: Record<string, string> = {
+    "the first one is fine": turn("answer_decision", { id: "D-9801", answer: "A" }),
+    "let it be": turn("answer_decision", { id: "D-9802", answer: "忽略" }),
+    "use the other port": turn("amend_task", { id: "T-9813", text: "use the other port" }), // it waits on a card: these words answer it
+    "the first one, as I said": turn("answer_decision", { id: "D-9804", answer: "A" }),
+  };
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => Object.entries(turns).find(([k]) => t.endsWith(`message:\n${k}`))![1]) });
+  for (const [i, text] of Object.keys(turns).entries()) {
+    const { id } = appendEvent({ from: "owner", kind: "owner", text });
+    expect(waits(id)).toBe(true);
+    await chat.onMessage(text, { id });
+    expect(answersTo(id)).toEqual([]); // nothing is said twice
+    expect(waits(id)).toBe(true);
+    if (i === 3) { // settled from the phone a moment before
+      rmSync(P("decisions", "open", "D-9804.md"));
+      writeDoc(P("decisions", "closed", "D-9804.md"), { id: "D-9804", task: "T-9814", answer: "A" }, "ctx");
+    }
+    await handleReplies({}, "pc");
+    expect(answersTo(id).length).toBe(1);
+    expect(answersTo(id)[0]).toContain(`D-980${i + 1}`);
+    expect(waits(id)).toBe(false);
+  }
+});
+
+test("a card withdrawn meanwhile does not end the wait for an answer", async () => {
+  const { tellWithdrawn } = await import("../src/decisions");
+  const { id } = appendEvent({ from: "owner", kind: "owner", text: "How long will it take?" });
+  await tellWithdrawn("D-9809", "done already", {});
+  expect(waits(id)).toBe(true);
+});
+
+test("one message that makes a task and opens a discussion: the app waits for what the discussion says, in either order", async () => {
+  const both = [{ tool: "create_task", args: { title: "Cache the list" } }, { tool: "start_discussion", args: { question: "Is a cache worth it?" } }];
+  for (const [i, calls] of [both, [...both].reverse()].entries()) for (const reply of ["", "Let me look."]) {
+    const thinking = held(), text = `Cache the list, and is a cache worth it? ${i}${reply}`;
+    const chat = ownerChat({}, "pc", { startSoon: () => {}, discuss: async () => { await thinking.wait; return { mode: "reply", text: "Yes, by a second." }; }, model: brain(() => JSON.stringify({ calls: calls.map((c) => ({ ...c, args: { ...c.args, new_work: true } })), reply })) });
+    const { id } = appendEvent({ from: "owner", kind: "owner", text });
+    await chat.onMessage(text, { id });
+    expect(answersTo(id)).toContain("card Cache the list");
+    expect(waits(id)).toBe(true);
+    // an app from before this drops the mark for any line with its `re`
+    expect(feed("", 5000).filter((e) => e.re === id).map((e) => !!e.thinking)).toEqual([true]);
+    thinking.free();
+    await until(() => feed("", 5000).some((e) => e.re === id && !e.thinking));
+    expect(waits(id)).toBe(false);
+  }
 });

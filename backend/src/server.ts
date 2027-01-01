@@ -72,6 +72,9 @@ export type Event = {
   ask?: Ask; now?: boolean;
   /** The owner's message this answers (its id). */
   re?: string;
+  /** On what the chat assistant says or makes in the main chat (or a channel): the owner's message it comes from, so that the app
+   *  stops waiting. Not `re`, which ends a discussion's "thinking" mark (src/state/discuss.ts). */
+  answers?: string;
   /** With an answer in a discussion: what the team could do about it, in the owner's words. Sent back with `act`, it is done. */
   proposal?: string;
   /** The owner's message is an order, already agreed: it starts work without being discussed again. */
@@ -115,7 +118,9 @@ function pushStatus(force = false) {
   statusPushed = s;
   for (const ws of watching) try { ws.send(s); } catch { /* the socket is going away */ }
 }
-type Inbound = { id: string; answer: string; source: string };
+/** `message`, `channel`: given in the owner's own words in the chat (that event, and where), not with the card: what comes of it is
+ *  said there, as the answer to that message. */
+type Inbound = { id: string; answer: string; source: string; message?: string; channel?: string };
 /** Answers the daemon has yet to handle live on disk (primary-local, next to the feed): kept in memory, an answer
  * that came in just before a restart (self-update) was lost with no receipt, and its card stayed open. */
 const INBOUND = join(DATA, "..", "inbound.json");
@@ -174,23 +179,28 @@ export function newestLines(lines: string[], max: number): string[] {
 
 /** What the owner and Zeno said to each other is remembered for a day, up to `chars` in all. */
 const TALK = { hours: 24, chars: 16_000, line: 4000 };
-/** The team's own messages in between: a few, and short but for the newest, which "this" mostly means. */
-const REPORTS = { hours: 6, count: 10, whole: 3, line: 700, short: 200 };
+/** The team's own messages in between: a few, and short but for the newest, which "this" mostly means. The hub's status lines
+ *  ("Got D-0001") take none of their places. */
+const REPORTS = { hours: 6, count: 10, hub: 4, whole: 3, line: 700, short: 200 };
+const fileName = (path: string) => basename(path).replace(/^\d+-(?:[0-9a-f]{8}-)?/, ""); // stored with the time and a key before it
+/** The owner's files by their names: "this picture" means one of them. */
+const filesOf = (e: Event) => (e.from === "owner" && e.attachments?.length ? L(`[attached: ${e.attachments.map(fileName).join(", ")}]`, `[附件：${e.attachments.map(fileName).join("、")}]`) : "");
 
 /** The conversation before an owner message as plain lines, oldest first: what "no", "that one", "as I said" in it refer to.
  *  The message itself is left out, and so are those the owner wrote after it (`id`: its event; each has a turn of its own). */
 export function recentChat(text = "", opts: { channel?: string; task?: string; id?: string } = {}): string[] {
-  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString(), talk = (e: Event) => e.from === "owner" || !!e.assistant || !!e.re;
-  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && e.text?.trim() && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString(), talk = (e: Event) => e.from === "owner" || !!e.assistant || !!e.re || !!e.answers;
+  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && (e.text?.trim() || filesOf(e)) && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
   const at = opts.id ? evs.findIndex((e) => e.id === opts.id) : -1, last = evs.at(-1);
   if (at >= 0) evs = evs.filter((e, i) => i < at || e.from !== "owner");
   else if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
-  const reports = evs.filter((e) => !talk(e) && e.ts > ago(REPORTS.hours)).slice(-REPORTS.count), short = new Set(reports.slice(0, -REPORTS.whole));
+  const rest = evs.filter((e) => !talk(e) && e.ts > ago(REPORTS.hours)), ofHub = (e: Event) => /^hub\b/.test(e.from);
+  const team = rest.filter((e) => !ofHub(e)).slice(-REPORTS.count), whole = new Set(team.slice(-REPORTS.whole));
   const line = (e: Event) => {
-    const most = talk(e) ? TALK.line : short.has(e) ? REPORTS.short : REPORTS.line, t = e.text.length > most ? `${e.text.slice(0, most)}…` : e.text;
-    return `[${hm(e.ts)}] ${e.from}${e.ref ? ` (${e.ref})` : ""}: ${t.replace(/\n+/g, " ⏎ ")}`;
+    const most = talk(e) ? TALK.line : whole.has(e) ? REPORTS.line : REPORTS.short, text = e.text ?? "", t = text.length > most ? `${text.slice(0, most)}…` : text;
+    return `[${hm(e.ts)}] ${e.from}${e.ref ? ` (${e.ref})` : ""}: ${[t.trim().replace(/\n+/g, " ⏎ "), filesOf(e)].filter(Boolean).join(" ")}`;
   };
-  const said = evs.filter(talk), kept = new Set([...said.slice(said.length - newestLines(said.map(line), TALK.chars).length), ...reports]);
+  const said = evs.filter(talk), kept = new Set([...said.slice(said.length - newestLines(said.map(line), TALK.chars).length), ...team, ...rest.filter(ofHub).slice(-REPORTS.hub)]);
   return evs.filter((e) => kept.has(e)).map(line);
 }
 
@@ -202,8 +212,8 @@ export function pendingInbound(): Inbound[] {
 }
 export const ackInbound = (n: number) => queue(pendingInbound().slice(n));
 /** A decision answer from the chat brain: an open card is answered; one answered minutes ago is amended. */
-export function answerFromChat(id: string, answer: string, amend: boolean) {
-  enqueue({ id, answer, source: amend ? "chat-amend" : "chat" });
+export function answerFromChat(id: string, answer: string, amend: boolean, said: Pick<Inbound, "message" | "channel"> = {}) {
+  enqueue({ id, answer, source: amend ? "chat-amend" : "chat", ...said });
   if (!amend) lastAnswer = { id, at: Date.now() };
 }
 

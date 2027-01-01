@@ -62,7 +62,7 @@ for (const [name, size] of [["wide", WIDE], ["phone", PHONE]] as const) {
     expect(waiting.texts("id:waited").join("")).toMatch(/^还在处理，已等 3\d 秒$/);
     expect(waiting.layout("id:thinking-dots")!.y).toBeGreaterThan(waiting.layout("text:另一件事也做完了。")!.y); // at the end, whatever else came
     await shot(waiting, `${name}-2-waiting`);
-    const answered = await chat(size, [q, { id: "a", ts: ago(20), from: "hub", kind: "system", assistant: true, re: "q", text: "大约一天。" }]);
+    const answered = await chat(size, [q, { id: "a", ts: ago(20), from: "hub", kind: "system", assistant: true, answers: "q", text: "大约一天。" }]);
     await answered.waitFor("text:大约一天。");
     expect(dots(answered)).toBe(0);
     expect(dots(await chat(size, [{ ...q, ts: ago(400) }]))).toBe(0); // not for ever

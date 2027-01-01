@@ -8548,10 +8548,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     return awaitingReply(failed.size ? spoken().filter((e) => !failed.has(e.id)) : spoken(), Date.now(), hub.events(), hub.status()?.hub?.seen);
   });
   effect(() => {
-    thinkingTick();
-    const e = owed();
-    if (!e) return;
-    const t = setTimeout(() => thinkingTick.update((n) => n + 1), Math.max(1000, Date.parse(e.ts) + ANSWER_MS - Date.now() + 50));
+    const w = owed();
+    if (!w) return;
+    const t = setTimeout(() => thinkingTick.update((n) => n + 1), Math.max(0, w.until - Date.now()) + 50);
     cleanup(() => clearTimeout(t));
   });
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
@@ -9452,7 +9451,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                         </View>
                       );
                     }
-                    if ("thinking" in row) return <ThinkingRow since={owed()?.ts ?? ""} />;
+                    if ("thinking" in row) return <ThinkingRow since={owed()?.event.ts ?? ""} />;
                     if ("unread" in row) {
                       return (
                         <View testID="unread" style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 16, marginBottom: 4 }}>

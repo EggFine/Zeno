@@ -502,7 +502,7 @@ test("recentChat: what the owner and Zeno said stays for a day, the team's messa
   for (let i = 30; i > 0; i--) appendEvent({ from: "dev@pc", kind: "notice", text: `report ${i} ${"x".repeat(900)}`, ref: "T-0001", ts: at(60 + i), channel });
   const id = appendEvent({ from: "owner", kind: "owner", text: "is that name taken?", ts: at(3), channel }).id;
   appendEvent({ from: "owner", kind: "owner", text: "and another thing", ts: at(2), channel }); // has a turn of its own
-  appendEvent({ from: "hub", kind: "system", assistant: true, re: "earlier", text: "the answer to one before it", ts: at(1), channel });
+  appendEvent({ from: "hub", kind: "system", assistant: true, answers: "earlier", text: "the answer to one before it", ts: at(1), channel });
   const lines = recentChat("is that name taken?", { channel, id }).map((l) => l.slice(8));
   expect(lines.slice(0, 2)).toEqual(["owner: call it Harbor from now on", "hub: Harbor it is."]);
   expect(lines.at(-1)).toBe("hub: the answer to one before it");
@@ -511,6 +511,20 @@ test("recentChat: what the owner and Zeno said stays for a day, the team's messa
   expect(reports.map((l) => l.length > 700)).toEqual([...Array(7).fill(false), true, true, true]); // "this" mostly means the newest
   expect(Math.max(...reports.slice(0, 7).map((l) => l.length))).toBeLessThan(230);
   expect(lines.length).toBe(13);
+});
+
+test("recentChat: a message's files are named, and the hub's status lines leave the team's newest messages whole", async () => {
+  const { appendEvent, recentChat } = await import("../src/server");
+  const channel = "with-files";
+  for (let i = 0; i < 3; i++) appendEvent({ from: "dev@pc", kind: "notice", text: `report ${i} ${"x".repeat(500)}`, channel });
+  appendEvent({ from: "owner", kind: "owner", text: "", attachments: ["/media/1798000000000-0a1b2c3d-home page.png", "/media/1798000000000-notes-2026.md"], channel });
+  appendEvent({ from: "owner", kind: "owner", text: "this one looks off", attachments: ["/media/1798000000000-0a1b2c3d-icon.png"], channel });
+  for (let i = 0; i < 9; i++) appendEvent({ from: "hub@pc", kind: "notice", text: `Got D-000${i}: A`, channel });
+  const lines = recentChat("", { channel }).map((l) => l.slice(8));
+  expect(lines.slice(0, 3).map((l) => l.length > 500)).toEqual([true, true, true]);
+  expect(lines[3]).toMatch(/^owner: \[(attached: |附件：)home page\.png(, |、)notes-2026\.md\]$/);
+  expect(lines[4]).toMatch(/^owner: this one looks off \[(attached: |附件：)icon\.png\]$/);
+  expect(lines.slice(5)).toEqual([5, 6, 7, 8].map((i) => `hub@pc: Got D-000${i}: A`));
 });
 
 test("recentChat: however much was said, it stays within its size and drops the oldest", async () => {

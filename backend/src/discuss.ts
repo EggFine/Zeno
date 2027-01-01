@@ -294,8 +294,7 @@ export function createDiscussions(o: {
     const tid = said.reply;
     // "ok, do it" alone says little to whoever does it: the step it agrees to, the last one they saw, goes along
     const agrees = isAck(text) || (text.length < 30 && AGREES.test(text.trim()));
-    // (a line of the main chat that only names the task is none of its answers)
-    const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re && (e.thread || e.kind === "notice") && !e.failed).at(-1)?.proposal : undefined;
+    const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re && !e.failed).at(-1)?.proposal : undefined;
     const toChat = () => o.chat(last ? `${text}\n\n(What was proposed just before, in case this agrees to it: ${last})` : text, said);
     const say = (t: string, proposal?: string) => appendEvent({ from: "hub", kind: "notice", assistant: true, ref: tid, thread: true, text: t,
       ...(said.id ? { re: said.id } : {}), ...(proposal ? { proposal } : {}), ...(said.channel ? { channel: said.channel } : {}) });

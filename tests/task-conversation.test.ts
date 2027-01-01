@@ -105,19 +105,18 @@ describe("waiting for an answer", () => {
     expect(settleThinking([mark], now).length).toBe(1);
     expect(settleThinking([mark, reply("a", 9)], now).map((e) => e.id)).toEqual(["r9"]);
     expect(settleThinking([mark], now + 6 * 60_000)).toEqual([]);
-    // a word said before the discussion begins is not its answer
-    expect(settleThinking([{ ...reply("a", 0), thread: undefined }, mark], now).map((e) => e.id)).toEqual(["r0", "mark"]);
   });
 
   describe("in the main chat", () => {
     const say = (id: string, s: number, more: Partial<HubEvent> = {}): HubEvent => ({ id, ts: at(s), from: "owner", kind: "owner", text: `say ${id}`, ...more });
-    const back = (re: string | undefined, s: number, more: Partial<HubEvent> = {}) => reply(re, s, { thread: undefined, ref: undefined, assistant: true, ...more });
-    const waits = (...view: HubEvent[]) => awaitingReply(view, now)?.id;
+/** What the chat assistant says or makes: it names the message as `answers`. */
+    const back = (to: string | undefined, s: number, more: Partial<HubEvent> = {}) => reply(undefined, s, { thread: undefined, ref: undefined, kind: "system", assistant: true, ...(to ? { answers: to } : {}), ...more });
+    const waits = (...view: HubEvent[]) => awaitingReply(view, now)?.event.id;
 
     test("it is owed from the moment the message is sent until that message is answered, could not be handled, or a while passed", () => {
       expect(waits(say("local:1", 0))).toBe("local:1"); // still on its way to the hub
       expect(waits(say("a", 0), back("a", 9))).toBe(undefined);
-      expect(waits(say("a", 0), back("a", 9, { failed: true }))).toBe(undefined);
+      expect(waits(say("a", 0), back(undefined, 9, { kind: "notice", failed: true, re: "a" }))).toBe(undefined);
       expect(waits(say("a", 0), say("b", 5), back("a", 9))).toBe("b");
       expect(waits(say("a", 0), say("b", 5), back("b", 9))).toBe("a");
       expect(waits(say("a", 0), { ...back(undefined, 9, { assistant: undefined }), from: "dev@pc", ref: "T-1" })).toBe("a"); // a report meanwhile is no answer
@@ -130,23 +129,26 @@ describe("waiting for an answer", () => {
       expect(waits(say("a", 0), say("b", 1, { text: "ok" }))).toBe("a"); // the one before it still is
       expect(waits(say("a", 0, { text: "", attachments: ["/media/1-a.png"] }))).toBe("a");
       expect(waits(say("a", 0, { ref: "T-1", thread: true }))).toBe(undefined); // its page shows that
-      expect(waits(say("a", 0), back(undefined, 2, { assistant: undefined, kind: "system", ref: "D-0001", from: "hub@pc" }))).toBe(undefined); // a card answered in words
+// a card answered in words is confirmed with the message named; a card answered or withdrawn beside it is no answer
+      const line = (more: Partial<HubEvent>): HubEvent => ({ id: "c", ts: at(2), from: "hub@pc", kind: "notice", text: "Got D-0001: A", ...more });
+      expect([waits(say("a", 0), line({ answers: "a" })), waits(say("a", 0), line({})), waits(say("a", 0), line({ kind: "system", ref: "D-0001", withdrawn: "done" }))]).toEqual([undefined, "a", "a"]);
       const held: HubEvent = { id: "h", ts: at(0), from: "hub", kind: "system", ref: "a", text: "offline" };
-      expect([awaitingReply([say("a", 0), held], now), awaitingReply([say("a", 0), held], now, undefined, Date.parse(at(1)))?.id]).toEqual([undefined, "a"]);
+      expect([awaitingReply([say("a", 0), held], now), awaitingReply([say("a", 0), held], now, undefined, Date.parse(at(1)))?.event.id]).toEqual([undefined, "a"]);
     });
 
     test("a discussion that is being thought about counts from its question", () => {
-      const mark = back("a", 4, { id: "mark", kind: "system", thinking: true, ref: "T-1" });
-      expect(waits(say("a", 0), back("a", 3), mark)).toBe("a");
-      expect(waits(say("a", 0), mark, back("a", 9))).toBe(undefined);
+const mark = back(undefined, 4, { id: "mark", re: "a", thinking: true, ref: "T-1" });
+      expect(waits(say("a", 0), back("a", 3), mark)).toBe("a"); // it said a word first
+      expect(waits(say("a", 0), mark, back("a", 5, { task: { id: "T-2", title: "x", agent: "dev" } }))).toBe("a"); // a task was made as well
+      expect(awaitingReply([say("a", 0), mark], now)).toEqual({ event: say("a", 0), until: Date.parse(at(4)) + 5 * 60_000 }); // as long as the mark stands
+      expect(waits(say("a", 0), mark, reply("a", 9, { thread: undefined }))).toBe(undefined);
       expect(waits(mark)).toBe("mark"); // its question is not loaded
     });
   });
 
   test("a line of the main chat that names the task leaves its proposed step open", () => {
     const p = reply("a", 9, { proposal: "Do it" });
-    expect(openProposal([p, { ...reply("m", 12), kind: "system", thread: undefined }], "T-1")?.id).toBe("r9");
-    expect(openProposal([p, reply("m", 12)], "T-1")).toBe(undefined);
+    expect(openProposal([p, { ...reply(undefined, 12), kind: "system", thread: undefined, answers: "m" }], "T-1")?.id).toBe("r9");
   });
 });
 
