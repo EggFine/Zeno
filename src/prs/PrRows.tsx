@@ -25,7 +25,7 @@ export function forgetPrRows() {
   mergedHere.set(new Set());
 }
 
-export function PrRows(props: { host: PrRowsHost; ids: string[] }) {
+export function PrRows(props: { host: PrRowsHost; ids: string[]; /** As wide as the page, not as a message. */ fill?: boolean }) {
   const all = signal(false);
   const snap = () => props.host.bridge.prs();
   const live = (id: string) => snap().items.find((p) => p.id.toLowerCase() === id);
@@ -42,7 +42,7 @@ export function PrRows(props: { host: PrRowsHost; ids: string[] }) {
   const more = () => (all() ? 0 : Math.max(0, rows().length - SHOWN));
   return (
     <If when={rows().length}>
-      <View testID="msg-prs" style={{ width: "100%", maxWidth: 680, marginTop: 6, padding: 3, borderRadius: corner.item + 3, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
+      <View testID="msg-prs" style={{ width: "100%", maxWidth: props.fill ? undefined : 680, marginTop: 6, padding: 3, borderRadius: corner.item + 3, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
         <Each of={more() ? rows().slice(0, SHOWN) : rows()} key={(id) => id}>
           {(id) => <PrRow host={props.host} pr={live(id()) ?? seen.get(id())!} ended={!live(id())} />}
         </Each>
@@ -71,7 +71,7 @@ export function TaskPrs(props: { host: PrRowsHost; ids: string[] }) {
   const link = { height: touch ? 36 : 26, flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer" } as const;
   return (
     <View style={{ gap: 2 }}>
-      <If when={live().length}><PrRows host={props.host} ids={live()} /></If>
+      <If when={live().length}><PrRows host={props.host} ids={live()} fill /></If>
       <If when={rest().length}>
         <View testID="task-pr-links" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6, marginTop: 6 }}>
           <Each of={shown()} key={(id) => id}>
