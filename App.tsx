@@ -9617,7 +9617,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               )}
             </List>
 
-            <If when={!atEnd() && shown().length > 0}>
+            <If when={bottom.value()}>{(b) => (
               <View style={{ position: "absolute", left: 0, right: 0, bottom: composerHeight() + 4, paddingVertical: 4, alignItems: "center", pointerEvents: "box-none" }}>
                 <View
                   testID="to-end"
@@ -9631,19 +9631,20 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     gap: 8,
                     height: 38,
                     paddingHorizontal: 16,
-                    ...clearGlassPill({ radius: 19, interactive: true, tone: unseen() ? "accent" : "neutral" }),
+                    ...clearGlassPill({ radius: 19, interactive: true, tone: b().fresh ? "accent" : "neutral" }),
+                    ...bottom.look(),
                   }}
                 >
-                  <Icon name="arrow-down" size={15} tint={unseen() ? colors.onAccent : colors.text} />
-                  <Text style={{ fontSize: 14, fontWeight: "600", color: unseen() ? colors.onAccent : colors.text }}>
-                    {unseen() ? L(`${unseen()} new message${unseen() === 1 ? "" : "s"}`, `${unseen()} 条新消息`) : L("Back to bottom", "回到底部")}
+                  <Icon name="arrow-down" size={15} tint={b().fresh ? colors.onAccent : colors.text} />
+                  <Text style={{ fontSize: 14, fontWeight: "600", color: b().fresh ? colors.onAccent : colors.text }}>
+                    {b().fresh ? L(`${b().fresh} new message${b().fresh === 1 ? "" : "s"}`, `${b().fresh} 条新消息`) : L("Back to bottom", "回到底部")}
                   </Text>
                   <If when={!touch}>
-                    <Text style={{ fontSize: 12, color: unseen() ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
+                    <Text style={{ fontSize: 12, color: b().fresh ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
                   </If>
                 </View>
               </View>
-            </If>
+            )}</If>
 
             {/* keyed by the message: a second one sent while this shows gets its own */}
             <Each of={statusId() ? [statusId()!] : []} key={(id) => id}>{() => (
@@ -9669,8 +9670,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   </View>
                 </View>
               </If>
-              <If when={hub.conn() === "offline" || hub.conn() === "unauthorized"}>
-                {/* A floating pill of glass, like 回到底部 and 已发送 above it, so the notices over the timeline read as one set. */}
+              <If when={lost.value()}>{(c) => (
+                // A floating pill of glass, like 回到底部 and 已发送 above it, so the notices over the timeline read as one set.
                 <View
                   testID="connection-notice"
                   style={{
@@ -9681,20 +9682,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     gap: 8,
                     minHeight: 38,
                     paddingLeft: 16,
-                    paddingRight: hub.conn() === "unauthorized" ? 4 : 16,
+                    paddingRight: c() === "unauthorized" ? 4 : 16,
                     paddingVertical: 4,
                     ...noticeGlass(19),
+                    ...lost.look(),
                   }}
                 >
-                  <If when={hub.conn() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
-                  <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
-                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
+                  <If when={c() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
+                  <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "500", color: c() === "unauthorized" ? colors.danger : colors.warn }}>
+                    {c() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
                   </Text>
-                  <If when={hub.conn() === "unauthorized"}>
+                  <If when={c() === "unauthorized"}>
                     <Button size="sm" label={L("Sign in again", "重新登录")} variant="danger" onPress={props.onConnection} />
                   </If>
                 </View>
-              </If>
+              )}</If>
               <If when={slash() != null}>
                 <CommandList
                   items={commands()}
