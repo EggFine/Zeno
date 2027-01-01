@@ -4516,7 +4516,7 @@ function ModelField(props: { settings: Settings; who: string; cli: string }) {
   const ok = () => /^$|^[A-Za-z0-9][\w.:/@-]{0,99}$/.test((draft() ?? "").trim());
   const submit = async () => {
     const v = props.settings.view();
-    if (v && draft() !== undefined && ok() && (await props.settings.save(patches.runWith(v, props.who, props.cli, { model: draft()!.trim() })))) draft.set(undefined);
+    if (v && ok()) await saveDraft(draft, (model) => props.settings.save(patches.runWith(v, props.who, props.cli, { model: model.trim() })));
   };
   const name = () => cliName(props.cli), id = () => `model-${props.cli}-${props.who}`;
   return (
@@ -4819,7 +4819,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
       <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
       <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
       <If when={draft() !== undefined && draft() !== value()}>
-        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void st.save(patch(lines(draft()!))).then((done) => done && draft.set(undefined))} />
+        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void saveDraft(draft, (text) => st.save(patch(lines(text))))} />
       </If>
     </View>
   );
