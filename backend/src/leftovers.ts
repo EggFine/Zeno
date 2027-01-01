@@ -27,15 +27,19 @@ export function parseProcs(out: string, data = DATA): Proc[] {
 
 async function listProcs(): Promise<Proc[]> {
   const args = process.platform === "darwin" ? ["-A", "-E", "-ww"] : ["axeww"];
-  const p = Bun.spawn(["ps", ...args, "-o", "pid=,ppid=,pgid=,command="], { stdout: "pipe", stderr: "ignore", env: { ...process.env, LC_ALL: "C" } });
+  const p = Bun.spawn(["ps", ...args, "-o", "pid=,ppid=,pgid=,command="], { stdout: "pipe", stderr: "ignore", timeout: 20_000, killSignal: "SIGKILL", env: { ...process.env, LC_ALL: "C" } });
   return parseProcs(await new Response(p.stdout).text());
 }
 
 /** The hub has the task as finished, failed or cancelled. Not just "not open": a hub folder may be missing for a moment. */
 export const taskClosed = (id: string): boolean => ["done", "failed", "rejected"].some((st) => existsSync(P("tasks", st, `${id}.md`)));
 
-/** Servers one task starts and others then use: they stop by themselves or are stopped by whoever is done with them. */
-const SHARED = /^(?:\S*\/)?(?:adb|emulator|qemu-system-\S+|netsimd)(?: |$)|\bGradleDaemon\b|\bKotlinCompileDaemon\b/;
+/** Servers one task starts and others then use, with all that runs under them (another task's tmux window): they stop by
+ *  themselves or are stopped by whoever is done with them. So are installed Mac apps, which `open` starts with the mark. */
+const SHARED = new RegExp([
+  /^(?:\S*\/)?(?:adb|emulator|qemu-system-\S+|netsimd|sccache|ccache|tmux(?:: server)?|screen|SCREEN|zellij|dockerd?|containerd|buildkitd|podman|watchman|ssh-agent|gpg-agent|dbus-daemon)(?: |$)/,
+  /^ssh: \S.* \[mux\]/, /^\/(?:System\/)?Applications\//, /\bGradleDaemon\b/, /\bKotlinCompileDaemon\b/,
+].map((r) => r.source).join("|"));
 
 /** What closed tasks left behind. macOS hides the environment of its own programs (/bin/bash), so an unmarked process in
  *  the process group of a marked one belongs to that task too, except in the daemon's own group (a group of only such
@@ -46,13 +50,18 @@ export function leftovers(procs: Proc[], closed: (id: string) => boolean, self =
   const groups = new Map<number, string>();
   for (const p of procs) if (p.task && p.group !== own) groups.set(p.group, p.task);
   const parents = new Map(procs.map((p) => [p.pid, p.parent]));
-  const ours = (pid: number) => {
-    for (let p: number | undefined = pid, n = 0; p && n < 100; p = parents.get(p), n++) if (p === self) return true;
-    return false;
+  /** The process, its parent, and so on. */
+  const line = (pid: number) => {
+    const all: number[] = [];
+    for (let p: number | undefined = pid; p && all.length < 100; p = parents.get(p)) all.push(p);
+    return all;
   };
+  const above = new Set(line(self)); // whatever keeps the daemon up, a loop in a shell perhaps
+  const shared = new Set(procs.filter((p) => SHARED.test(p.command)).map((p) => p.pid));
+  const spared = (pid: number) => above.has(pid) || line(pid).some((p) => p === self || shared.has(p));
   return procs.flatMap((p) => {
     const task = p.task ?? groups.get(p.group);
-    return task && closed(task) && !SHARED.test(p.command) && !ours(p.pid) ? [{ ...p, task }] : [];
+    return task && closed(task) && !spared(p.pid) ? [{ ...p, task }] : [];
   });
 }
 

@@ -1110,6 +1110,19 @@ const runStarted = new Map<string, string>();
 const waitChecks = new Map<string, { cmd: string; next: number; n: number }>();
 /** The host that parked a wait (it ran there), from the host_caps it recorded. */
 export const waitHost = (meta: Record<string, string | undefined>) => (meta.host_caps ?? "").split(",").find((c) => c.startsWith("host:"))?.slice(5);
+/** Whether a check reads files that only the host that parked the wait has: its work and temp folders are never synced. A
+ * file the check writes itself before it reads it, and a URL with such a path, are no reason. */
+export function readsLocalFiles(check = ""): boolean {
+  const PATH = /(?:[^\s'"|;&<>()=]*\/)?\.(?:zeno|agent-hub)\/(?:work|tmp)(?![\w.-])[^\s'"|;&<>()]*|\$\{?TMPDIR\b\}?[^\s'"|;&<>()]*|(?:\/private)?(?:\/tmp|\/var\/folders)\/[^\s'"|;&<>()]*/g;
+  const text = check.replace(/\bhttps?:\/\/[^\s'"|;&<>()]+/gi, "");
+  const written = new Set<string>();
+  for (const m of text.matchAll(PATH)) {
+    if (written.has(m[0])) continue;
+    if (!/(?:(?<!>)>|\btee|\s-o|--output[ =])\s*["']?$/.test(text.slice(0, m.index))) return true;
+    written.add(m[0]);
+  }
+  return false;
+}
 /** Which host runs a wait's check: the host that parked it always does (its local paths, Xcode, files only exist there);
  * the primary runs every other check it can run itself, except one that names another host's work or temp folder: those
  * are never synced, and a missing script or log exits like a changed check (`python gone.py` is 2).
@@ -1117,7 +1130,7 @@ export const waitHost = (meta: Record<string, string | undefined>) => (meta.host
 export function runsCheckHere(meta: Record<string, string | undefined>, host?: string, primary = true, primaryOs = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux"): boolean {
   const owner = waitHost(meta);
   if (host && owner === host) return true;
-  if (host && owner && /\.(?:zeno|agent-hub)\/work\/|\$\{?TMPDIR\b|\/tmp\//.test(meta.wait_check ?? "")) return false;
+  if (host && owner && readsLocalFiles(meta.wait_check)) return false;
   return primary && !checkUnrunnable(meta.wait_check, primaryOs);
 }
 /** Non-primary hosts hand a finished wait to the primary through the synced task file. */
@@ -1351,7 +1364,7 @@ export async function tick(cfg: Cfg, background = false) {
   const inUse = (id: string) => open.has(id) || runningIds.has(id); // a run being parked is in no folder for a moment
   void reapTaskTmp(inUse);
   void reapLeftovers((id) => !inUse(id) && taskClosed(id)).then((ended) => {
-    if (ended.length) journal(host, `🧹 ended ${ended.length} processes that closed tasks left running (${describeLeftovers(ended)})`);
+    if (ended.length) journal(host, `🧹 ended ${ended.length} process${ended.length > 1 ? "es" : ""} that closed tasks left running (${describeLeftovers(ended)})`);
   });
   // shared Claude keys decide which accounts the picker sees; a 15-minute-old set is fine for picking (processTask
   // refreshes it before running), so an idle tick costs no extra request

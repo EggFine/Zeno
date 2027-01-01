@@ -35,6 +35,21 @@ test("closed tasks' processes are picked with their hidden shells; the daemon, o
   expect(got.map((x) => x.pid)).toEqual([2, 4, 5]);
   expect(describeLeftovers(got)).toBe("T-closed: node, bash, cargo");
   expect(leftovers([p(100, 1, "bun daemon", "T-closed")], () => true, 100)).toEqual([]);
+  // an agent started the daemon in a loop: the loop keeps it up
+  expect(leftovers([p(90, 90, "zsh -c while :; do zeno start; done", "T-closed"), p(100, 1, "bun daemon", "T-closed", 90)], () => true, 100)).toEqual([]);
+});
+
+test("what other tasks share stays, with all that runs under it", () => {
+  const p = (pid: number, command: string, parent = 1) => ({ pid, parent, group: pid, command, task: "T-closed" });
+  const shared = [
+    p(10, "tmux new-session -d -s a"), p(11, "-bash", 10), p(12, "/h/.cargo/bin/cargo test", 11), // perhaps another task's window
+    p(20, "/usr/local/bin/sccache"), p(21, "ssh: /h/.ssh/cm-git@github.com:22 [mux]"), p(22, "tmux: server"),
+    p(23, "/Applications/Docker.app/Contents/MacOS/Docker Desktop"), p(24, "gpg-agent --daemon"),
+  ];
+  expect(leftovers(shared, () => true, 100)).toEqual([]);
+  // names that only look alike, and an app the task built
+  const own = [p(30, "node tmux-tests.js"), p(31, "/w/target/debug/My.app/Contents/MacOS/My"), p(32, "ssh host sleep 999"), p(33, "bun screen.ts")];
+  expect(leftovers(own, () => true, 100).map((x) => x.pid)).toEqual([30, 31, 32, 33]);
 });
 
 const gone = async (pid: number) => { for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(50); return !alive(pid); };
