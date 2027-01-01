@@ -236,10 +236,12 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   unreviewedHead?: boolean;
   /** The entry `risks` were read from: an older round says nothing about what a later head changed. */
   latestText?: string;
+  /** Decision cards an approval of the current head names. */
+  approvedOn: string[];
 } {
   const risks: PrRiskFlags = { apiChange: false, perfRegression: false };
   const rawSections = content.split(/^##\s+/m).slice(1);
-  if (!rawSections.length) return { rounds: [], reportPaths: [], risks };
+  if (!rawSections.length) return { rounds: [], reportPaths: [], risks, approvedOn: [] };
 
   const entries: (PrLedgerEntry & { raw: string })[] = [];
   const reportPaths = new Set<string>();
@@ -301,6 +303,7 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
 
   // Latest decisive entry (or latest entry if none decisive)
   const latest = [...entries].reverse().find((e) => e.verdict !== "note") ?? entries.at(-1);
+  const approvedOn = latest?.verdict === "approve" && latest.matchesHead ? [...new Set(latest.raw.match(/\bD-[A-Z]?\d{3,}\b/g) ?? [])] : [];
   if (latest) {
     // The heading names the task, head and verdict, so it can raise a flag but is never the text shown for it.
     const [heading = "", ...lines] = latest.raw.split("\n");
@@ -326,9 +329,9 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   }
 
   const rounds = entries.map(({ raw: _, ...e }) => e).reverse().slice(0, 6);
-  if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead };
+  if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
-  return { entry, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText };
+  return { entry, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
 }
 
 /** Text of the `## Public API` section of a PR description, up to the next heading of its level or above, "" without one. */
@@ -396,7 +399,7 @@ const PR_INDEX_FIELDS = `
 
 /** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
 const PR_DETAIL_FIELDS = `
-  state body
+  state body headRefOid
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
   reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
   comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
@@ -773,6 +776,19 @@ async function scanLocalPrLinks(): Promise<LocalPrLinks> {
   return value;
 }
 
+/** The newest of these cards that the owner answered about this PR with its current commit there. An answer from before the
+ *  commit may be what the commit was made for ("only if you change X"), so it accepts nothing about it. */
+function ownerAnswerOn(repo: string, number: number, cards: string[], committedAt: unknown): PrItem["ownerAccepted"] {
+  const names = new RegExp(`${repo.replace(/[.]/g, "\\.")}(?:/pull/|#)${number}(?!\\d)`, "i");
+  return cards.flatMap((id) => {
+    const p = P("decisions", "closed", `${id}.md`);
+    if (!existsSync(p)) return [];
+    const { meta, body } = readDoc(p);
+    return /^owner/.test(meta.answered_by ?? "") && meta.ignored !== "yes" && Date.parse(meta.answered) > Date.parse(String(committedAt ?? "")) && names.test(`${meta.question ?? ""}\n${meta.options ?? ""}\n${body}`)
+      ? [{ id, at: String(meta.answered ?? "") }] : [];
+  }).sort((a, b) => b.at.localeCompare(a.at))[0];
+}
+
 export function normalizePrNode(
   node: any,
   opts: {
@@ -780,6 +796,8 @@ export function normalizePrNode(
     involvesMe: boolean;
     links: { tasks: Map<string, PrLinkedTask[] | PrLinkedTask>; reports?: Map<string, TaskReport[]>; decisions: Map<string, string>; task?: LocalPrLinks["task"] };
     readLedger?: (repo: string, number: number) => string | null;
+    /** When this head was committed, if an opened PR told: the list does not ask GitHub for it (slow for a hundred PRs). */
+    headDate?: (id: string, head: string) => string | undefined;
     nowMs?: number;
   },
 ): PrItem | null {
@@ -812,6 +830,8 @@ export function normalizePrNode(
   });
 
   const commitNode = node.commits?.nodes?.[0]?.commit;
+  const headCommittedAt = commitNode?.committedDate ? String(commitNode.committedDate) : opts.headDate?.(id, headSha);
+  const ownerAccepted = ownerAnswerOn(repo, number, parsedLedger.approvedOn, headCommittedAt);
   const ci = normalizeCi(commitNode?.statusCheckRollup);
   const unresolvedThreads = (node.reviewThreads?.nodes ?? []).filter((t: any) => t && t.isResolved === false).length;
 
@@ -923,6 +943,8 @@ export function normalizePrNode(
     staleRcDays,
     risks,
     ledger: parsedLedger.entry,
+    ...(headCommittedAt ? { headCommittedAt } : {}),
+    ...(ownerAccepted ? { ownerAccepted } : {}),
     ...(parsedLedger.rounds.length ? { ledgerRounds: parsedLedger.rounds } : {}),
     ...(ledgerRaw ? { ledgerPath: relLedger } : {}),
     latestReview: pickLatestReview(node),
@@ -964,7 +986,8 @@ function loadDiskCacheOnce() {
     const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
-        items: parsed.items,
+        // details from before they came with the commit's date count as old: kept, and fetched again when the PR is opened
+        items: parsed.items.map((x) => (x.headCommittedAt || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
@@ -1087,6 +1110,9 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
   const ledger = parseReviewLedger(readLedgerFile(item.repo, item.number) ?? "", item.headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
+  // of this head only: the PR may have a newer one than the list knew
+  const headCommittedAt = commitNode?.committedDate && String(detailNode.headRefOid ?? "") === item.headSha ? String(commitNode.committedDate) : undefined;
+  const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
   const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
   return {
@@ -1099,6 +1125,8 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     latestReview,
     discussions,
     risks,
+    headCommittedAt,
+    ownerAccepted,
     detailFetchedAt: now(),
   };
 }
@@ -1249,7 +1277,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
         const nodes: any[] = val?.pullRequests?.nodes ?? val?.nodes ?? [];
         const personal = alias === "mine" || alias === "reviewRequested";
         for (const n of nodes) {
-          const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links });
+          const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links,
+            headDate: (id, head) => { const p = prevById.get(id); return p?.headSha === head ? p.headCommittedAt : undefined; } });
           if (!item) continue;
           const prev = prevById.get(item.id);
           const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : (prev?.mergeable ?? "UNKNOWN");
@@ -1666,6 +1695,9 @@ export type OverridePrInput = {
   opId?: string;
 };
 
+/** Longer than anyone types into the field: what the owner writes reaches the agent whole. */
+const MAX_REASON = 4000;
+
 type OverrideResult = { ok: true; message: string; taskId?: string } | { ok: false; error: string };
 const overriding = new Map<string, { asked: string; run: Promise<OverrideResult> }>();
 
@@ -1693,7 +1725,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
   const repo = String(input.repo ?? "").trim().toLowerCase();
   const number = Number(input.number);
   const targetStatus = input.status;
-  const reason = String(input.reason ?? "").trim().slice(0, 800);
+  const reason = String(input.reason ?? "").trim().slice(0, MAX_REASON);
   if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0 || (targetStatus !== "approved" && targetStatus !== "changes_requested")) {
     return { ok: false, error: L("Invalid override request.", "无效的状态改判参数。") };
   }
@@ -1751,12 +1783,14 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
   } catch {
     /* ignore local write error; retried in locked commit */
   }
+  const accepted = snapshot.items.find((x) => x.id === prId && x.headSha === live.headRefOid)?.ownerAccepted;
   snapshot = {
     ...snapshot,
     items: sortPrs(snapshot.items.map((x) => {
       if (x.id !== prId) return x;
       return {
         ...x,
+        ownerAccepted: undefined,
         reviewStatus: targetStatus,
         reviewSource: "owner",
         reviewStale: false,
@@ -1767,7 +1801,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
           date: day,
           headSha: shortSha,
           verdict: targetStatus === "approved" ? "approve" : "changes_requested",
-          summary: reason || (targetStatus === "approved" ? "Owner override: Approved" : "Owner override: Request Changes"),
+          summary: reason.slice(0, 500) || (targetStatus === "approved" ? "Owner override: Approved" : "Owner override: Request Changes"),
           ownerOverride: true,
           matchesHead: true,
         },
@@ -1788,7 +1822,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
 
   // 4. Commit & push the ledger update in data repo
   await locked(async () => {
-    journal(hostName(cfg), `🏷️ owner override ${prId} -> ${targetStatus}${reason ? `: ${reason.slice(0, 80)}` : ""}`);
+    journal(hostName(cfg), `🏷️ owner override ${prId} -> ${targetStatus}${reason ? `: ${reason.slice(0, 80)}` : targetStatus === "changes_requested" ? " (no reason written)" : ""}`);
     await _commitPush(`owner override ${prId}`).catch(() => {});
   });
 
@@ -1806,13 +1840,19 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
       repo,
       number,
       action: input.dispatchFix ? "fix_review" : "write_review",
-      note: reason ? `Owner requested changes on ${prId}: ${reason}` : `Follow up on owner's Request Changes for ${prId}.`,
+      note: reason ? `Owner requested changes on ${prId}: ${reason}` : noReasonNote(prId, accepted),
     });
     if (act.ok) taskId = act.taskId;
   }
 
   return { ok: true, message, taskId };
 }
+
+/** What an agent is told when the owner gave no reason; it must not take a guess for the owner's wish. */
+const noReasonNote = (prId: string, accepted: PrItem["ownerAccepted"]) => `The owner set ${prId} to Changes requested. This counts over an earlier word that it is approved and that you stop. **No reason was written.**${accepted ? ` The approval of this same commit rests on the owner's answer to ${accepted.id}, so the press may be a mistake: read that answer first.` : ""}
+
+- Points that are already written down and still open (the ledger, a review or a comment on the PR) are what to work on; the summary says that you took them from there.
+- With no such point, change nothing and post nothing on the PR. Ask the owner via \`needs_decision\` what to change, in one short card: say that no reason was written, and give "a mistake, restore the approval" as an option${accepted ? ", first" : ""}.`;
 
 export type EditPrTitleInput = {
   repo: string;
@@ -1987,7 +2027,7 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
   const repo = String(input.repo ?? "").trim().toLowerCase();
   const number = Number(input.number);
   const action = input.action;
-  const note = String(input.note ?? "").trim().slice(0, 1200);
+  const note = String(input.note ?? "").trim().slice(0, MAX_REASON + 200);
   if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0) {
     return { ok: false, error: L("Invalid PR reference.", "无效的 PR 信息。") };
   }

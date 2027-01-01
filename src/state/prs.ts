@@ -141,6 +141,10 @@ export type PrItem = {
   staleRcDays: number;
   risks: PrRiskFlags;
   ledger?: PrLedgerEntry;
+  /** When the head commit was made; known once the PR's details were fetched. */
+  headCommittedAt?: string;
+  /** The owner's answer to a decision card that the approval of this very commit rests on. */
+  ownerAccepted?: { id: string; at: string };
   /** Full internal review rounds from `reviews/<owner>__<repo>#<n>.md` (newest first, private to Zeno). */
   ledgerRounds?: PrLedgerEntry[];
   /** Relative data-repo path to the full internal ledger file, e.g. `reviews/longbridge__nsh#8625.md`. */
