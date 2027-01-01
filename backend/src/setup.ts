@@ -1,10 +1,10 @@
 // hub init / install / update — out-of-the-box setup and self-update.
 import { $ } from "bun";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost } from "./core";
-import { leaseHeld, registerAgent, unregisterAgent } from "./bench";
+import { alive, leaseHeld, registerAgent, unregisterAgent } from "./bench";
 import { pairOf } from "../../src/state/pair";
 import { machineName } from "./machine";
 import { sample } from "./resources";
@@ -514,9 +514,53 @@ export function parseSystemctl(out: string): Pick<ServiceState, "installed" | "r
     pid: Number(v.MainPID) || undefined, since: v.ActiveState === "active" && v.ActiveEnterTimestamp ? v.ActiveEnterTimestamp : undefined };
 }
 
-/** `schtasks /Query /TN <name> /FO LIST /V`: the Status line says Running / Ready / Disabled. */
+/** `schtasks /Query /TN <name> /FO LIST /V`: the Status line says Running / Ready / Disabled (in Windows' own language). */
 export function parseSchtasks(out: string): Pick<ServiceState, "running" | "lastExit"> {
   return { running: /^Status:\s+Running/im.test(out), lastExit: out.match(/^Last Result:\s+(.+)$/im)?.[1]?.trim() };
+}
+
+/** What `zeno restart` and, on Windows, `zeno stop` ask of the running daemon: "<when> [force] [stop]". The daemon takes the file away. */
+export const RESTART_FLAG = () => P("..", "restart-requested");
+
+/** Daemon side of `zeno stop` on Windows: true once per request to stop. Taking the flag away tells `zeno stop` that the daemon heard it. */
+export function takeStop(file = RESTART_FLAG()): boolean {
+  try {
+    if (!readFileSync(file, "utf8").includes("stop")) return false;
+    unlinkSync(file);
+    return true;
+  } catch { return false; }
+}
+
+/** A request from before this daemon started is settled: the daemon it was meant for is gone, and this one runs the new code. */
+export function dropOldRequest(file = RESTART_FLAG(), started = Date.now() - process.uptime() * 1000) {
+  try { if (!(Date.parse(readFileSync(file, "utf8").split(" ")[0]!) >= started)) unlinkSync(file); } catch {}
+}
+
+/** The Windows service as processes: the cmd.exe that the task's conhost.exe runs, and the daemon inside it. */
+export type WinDaemon = { shell: number; pid?: number };
+export type WinProcess = { ProcessId: number; ParentProcessId: number; Name: string; CommandLine: string | null };
+
+/** The daemons the scheduled task started (see winTaskXml), known by this install's cli.ts or its log file. Task Scheduler
+ *  itself cannot tell: it only watches conhost.exe, and after `schtasks /End` the daemon runs on without it. */
+export function winDaemons(procs: WinProcess[], cli: string, log: string): WinDaemon[] {
+  const plain = (s: string) => s.replace(/"/g, "").replace(/\s+/g, " ").toLowerCase(); // conhost.exe passes the command on with its quotes moved
+  const ours = [`${cli} start --foreground >> `, ` start --foreground >> ${log} 2>&1`].map(plain);
+  return procs
+    .filter((p) => /^cmd\.exe$/i.test(p.Name) && ours.some((s) => plain(p.CommandLine ?? "").includes(s)))
+    .map((p) => ({ shell: p.ProcessId, pid: procs.find((c) => c.ParentProcessId === p.ProcessId)?.ProcessId }));
+}
+
+/** The running Windows daemons, or undefined when the process list could not be read. */
+export async function findWinDaemons(): Promise<WinDaemon[] | undefined> {
+  // base64: a path with Chinese characters does not survive the console's code page
+  const script = "$p = @(Get-CimInstance Win32_Process -Filter 'Name=''cmd.exe'' or Name=''bun.exe''' -ErrorAction Stop | Select-Object ProcessId, ParentProcessId, Name, CommandLine); "
+    + "[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -Compress -InputObject $p)))";
+  try {
+    const p = Bun.spawn(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", script], { stdin: "ignore", stdout: "pipe", stderr: "ignore", windowsHide: true, timeout: 30_000 });
+    const out = await new Response(p.stdout).text();
+    if ((await p.exited) !== 0) return undefined;
+    return winDaemons(JSON.parse(Buffer.from(out.trim(), "base64").toString("utf8")), join(CODE, "backend", "src", "cli.ts"), join(DATA, "logs", "daemon.log"));
+  } catch { return undefined; }
 }
 
 const macPlist = () => join(homedir(), `Library/LaunchAgents/${LABEL}.plist`);
@@ -536,16 +580,34 @@ export async function serviceState(): Promise<ServiceState> {
   }
   if (process.platform === "win32") {
     const r = await $`schtasks /Query /TN ${SERVICE} /FO LIST /V`.quiet().nothrow();
-    return { manager: "schtasks", installed: r.exitCode === 0, ...(r.exitCode === 0 ? parseSchtasks(r.stdout.toString()) : { running: false }) };
+    if (r.exitCode !== 0) return { manager: "schtasks", installed: false, running: false };
+    const task = parseSchtasks(r.stdout.toString()), found = await findWinDaemons();
+    if (!found) return { manager: "schtasks", installed: true, ...task };
+    // the daemon asks this too, before it starts (`foreground` in cli.ts): name another one first, itself only when it is alone
+    const self = [process.pid, process.ppid], other = found.find((d) => ![d.shell, d.pid].some((pid) => pid && self.includes(pid))) ?? found[0];
+    return { manager: "schtasks", installed: true, running: !!other, pid: other?.pid ?? other?.shell, lastExit: task.lastExit, logs: join(DATA, "logs", "daemon.log") };
   }
   return { manager: null, installed: false, running: false };
+}
+
+/** The service's state once it is up, or as it is after `ms`: launchd and Task Scheduler start a service a moment after they
+ *  were told to, and launchd waits up to 10 s between two starts. */
+export async function whenUp(read: () => Promise<ServiceState> = serviceState, ms = 15_000, step = 500): Promise<ServiceState> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const st = await read();
+    if (st.running || Date.now() >= end) return st;
+    await Bun.sleep(step);
+  }
 }
 
 /** `zeno start`: install the service the first time, otherwise (re)start it. Returns false when it could not. */
 export async function startService(): Promise<boolean> {
   const st = await serviceState();
   if (!st.manager) { console.log("No service manager here (systemd / launchd / Task Scheduler). Run it in this terminal instead: zeno start --foreground"); return false; }
-  if (!st.installed) { await install(); return (await serviceState()).running || process.platform === "win32"; }
+  if (!st.installed) { await install(); return reportStart(await whenUp()); }
+  // `zeno stop` disabled it. Also for a daemon that is still finishing its tasks after a stop: the task then brings it back.
+  if (st.manager === "schtasks") await $`schtasks /Change /TN ${SERVICE} /ENABLE`.quiet().nothrow();
   if (st.running) { console.log(`✓ zeno is already running${st.pid ? ` (pid ${st.pid})` : ""}. To pick up new code: zeno restart`); return true; }
   if (st.manager === "launchd") {
     const loaded = (await $`launchctl print ${macTarget()}`.quiet().nothrow()).exitCode === 0;
@@ -555,27 +617,72 @@ export async function startService(): Promise<boolean> {
     const r = await $`systemctl --user start ${SERVICE}.service`.quiet().nothrow();
     if (r.exitCode !== 0) { console.log(`✗ systemctl failed: ${r.stderr.toString().trim()}`); return false; }
   } else {
-    await $`schtasks /Change /TN ${SERVICE} /ENABLE`.quiet().nothrow(); // `zeno stop` disabled it
     const r = await $`schtasks /Run /TN ${SERVICE}`.quiet().nothrow();
     if (r.exitCode !== 0) { console.log(`✗ schtasks failed: ${r.stderr.toString().trim()}`); return false; }
   }
-  const now = await serviceState();
-  console.log(now.running || st.manager === "schtasks" ? `✓ zeno started${now.pid ? ` (pid ${now.pid})` : ""}` : `✗ zeno did not stay up; see ${st.logs ?? "the service logs"}`);
-  return now.running || st.manager === "schtasks";
+  return reportStart(await whenUp());
+}
+
+function reportStart(st: ServiceState): boolean {
+  console.log(st.running ? `✓ zeno started${st.pid ? ` (pid ${st.pid})` : ""}` : `✗ zeno did not stay up; see ${st.logs ?? "the service logs"}`);
+  return st.running;
+}
+
+/** `zeno stop` on Windows. There is no SIGTERM, and `schtasks /End` ends only the task's conhost.exe while the daemon keeps
+ *  running and taking tasks. So ask the daemon through the flag file, as `zeno restart --force` does, and wait until it is
+ *  gone. One that does not take the request within `answerMs` is hung; that one, and one still busy after `drainMs` (what
+ *  launchd and systemd allow too), is ended. Time is counted in steps, so a computer that slept meanwhile does not count. */
+export async function stopWinDaemons(o: {
+  find: () => Promise<WinDaemon[] | undefined>; kill: (shell: number) => unknown; alive?: (pid: number) => boolean;
+  flag?: string; step?: number; answerMs?: number; drainMs?: number;
+}): Promise<boolean> {
+  const { find, kill, alive: isAlive = alive, flag = RESTART_FLAG(), step = 1000, answerMs = 3 * 60_000, drainMs = 90 * 60_000 } = o;
+  const gone = (d: WinDaemon) => ![d.shell, d.pid].some((pid) => pid && isAlive(pid));
+  const unknown = () => { console.log("✗ could not read the list of running programs, so zeno may still be running. Check with: zeno status"); return false; };
+  const left = (found: WinDaemon[]) => { console.log(`✗ could not stop zeno: it is still running (pid ${found.map((d) => d.pid ?? d.shell).join(", ")})`); return false; };
+  let found = await find();
+  if (found && !found.length) { rmSync(flag, { force: true }); console.log("✓ zeno is not running"); return true; }
+  console.log("stopping zeno: running tasks finish first, this can take a while…");
+  // more than one runs when an older version's stop left a daemon behind: each round ends at least one
+  for (let round = 0; round < 5; round++) {
+    writeFileSync(flag, `${new Date().toISOString()} force stop`);
+    if (!found) return unknown();
+    let heard = false, waited = 0;
+    for (; !found.some(gone); waited += step) {
+      heard ||= !existsSync(flag);
+      if (waited >= (heard ? drainMs : answerMs)) break;
+      await Bun.sleep(step);
+    }
+    rmSync(flag, { force: true }); // unread, it would be there for the next daemon
+    if (!found.some(gone)) {
+      console.log(heard ? `its tasks did not finish within ${drainMs / 60_000} minutes: ending it now` : "zeno does not answer: ending it now");
+      found = await find(); // by now a pid from the first look may belong to another program
+      if (!found) return unknown();
+      for (const d of found) await kill(d.shell);
+      for (let i = 0; i < 10 && !found.every(gone); i++) await Bun.sleep(step);
+      if (!found.every(gone)) return left(found);
+    }
+    found = await find();
+    if (found && !found.length) { console.log("✓ zeno stopped. Start it again with: zeno start"); return true; }
+  }
+  return found ? left(found) : unknown();
 }
 
 /** `zeno stop`: stop the service until the next `zeno start` (or login/boot). Running tasks finish first. */
 export async function stopService(): Promise<boolean> {
   const st = await serviceState();
   if (!st.installed) { console.log("zeno is not installed as a service; nothing to stop"); return true; }
-  // the task's one-minute repeat would start the daemon again; disabled, it stays stopped until `zeno start` or `zeno install`
-  if (st.manager === "schtasks") await $`schtasks /Change /TN ${SERVICE} /DISABLE`.quiet().nothrow();
+  if (st.manager === "schtasks") {
+    // the task's one-minute repeat would start the daemon again; disabled, it stays stopped until `zeno start` or `zeno install`
+    const off = await $`schtasks /Change /TN ${SERVICE} /DISABLE`.quiet().nothrow();
+    if (off.exitCode !== 0) { console.log(`✗ could not stop zeno: its scheduled task '${SERVICE}' cannot be turned off and would start it again: ${off.stderr.toString().trim()}`); return false; }
+    return stopWinDaemons({ find: findWinDaemons, kill: (shell) => $`taskkill /PID ${shell} /T /F`.quiet().nothrow() });
+  }
   if (!st.running) { console.log("✓ zeno is not running"); return true; }
   console.log("stopping zeno: running tasks finish first, this can take a while…");
   // launchd and systemd send SIGTERM, which the daemon answers by draining (ExitTimeOut / TimeoutStopSec allow 90 min)
   const r = st.manager === "launchd" ? await $`launchctl bootout ${macTarget()}`.quiet().nothrow()
-    : st.manager === "systemd" ? await $`systemctl --user stop ${SERVICE}.service`.quiet().nothrow()
-    : await $`schtasks /End /TN ${SERVICE}`.quiet().nothrow();
+    : await $`systemctl --user stop ${SERVICE}.service`.quiet().nothrow();
   if (r.exitCode !== 0) { console.log(`✗ could not stop zeno: ${r.stderr.toString().trim()}`); return false; }
   console.log("✓ zeno stopped. Start it again with: zeno start");
   return true;
