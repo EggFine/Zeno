@@ -616,11 +616,10 @@ export async function reportNetworkBlock(cfg: Cfg, host: string) {
     `${host} 连不上模型 API：对方拒绝了这台机器的网络（VPN、代理或不支持的地区）。重新登录没用——请检查那台机器上的 VPN/代理，换一个受支持地区的节点。`), cfg, { kind: "notice" });
 }
 
-/** Every CLI some work may run on: the order for all, the members' own and that of Slack and Discord. A member who was
- *  removed leaves an order behind, which counts for nothing. */
+/** Every CLI some member may run on: the order for all, and the members' own. A member who was removed leaves an order
+ *  behind, which counts for nothing. */
 const clisInUse = (cfg: Cfg): string[] => [...new Set([...teamClis(cfg),
-  ...Object.entries(cfg.clis?.agents ?? {}).flatMap(([id, own]) => (existsSync(P("agents", id, "profile.md")) ? cliOrder(own) : [])),
-  ...[cfg.slack, cfg.discord].flatMap((w) => (w?.enabled !== false ? cliOrder(w?.cli) : []))])];
+  ...Object.entries(cfg.clis?.agents ?? {}).flatMap(([id, own]) => (existsSync(P("agents", id, "profile.md")) ? cliOrder(own) : []))])];
 
 async function alertIfAllExhausted(cfg: Cfg) {
   const installed = clisInUse(cfg).filter((c) => Bun.which(c));
