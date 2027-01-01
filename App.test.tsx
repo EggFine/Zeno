@@ -277,6 +277,7 @@ describe("login", () => {
   });
   test("the iPad account menu is the system sheet, and its settings row closes it", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1100, height: 820, platform: "ios" });
+    await app.waitFor("id:user-menu"); await app.wait(600); // the messages on screen are read by then
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     expect(app.shows("id:user-menu-avatar")).toBe(false);
@@ -3145,8 +3146,7 @@ describe("phones", () => {
       // The index lists sections only; their rows live on the pages they push.
       expect(app.shows("id:phone-settings >> text:Sign out")).toBe(false);
       expect(app.shows("id:member-reporter")).toBe(false);
-      // iOS has the appearance as segments; Android has no such section.
-      expect(app.shows(`id:phone-settings >> text:${platform === "ios" ? "Appearance & language" : "Language"}`)).toBe(true);
+      expect(app.shows("id:phone-settings >> text:Appearance & language")).toBe(true);
       // Members: a page of members, each pushing its own page with its AIs in order and autonomy as radio rows.
       await app.press("id:settings-section-members");
       await app.waitFor("id:phone-settings-members");
@@ -3228,7 +3228,7 @@ describe("phones", () => {
     // a task opened from there leads back to it
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:task-page");
-    expect(app.accessibility("id:page-tasks-open")?.selected).toBe(true);
+    expect(app.accessibility("id:page-chat-open")?.selected).toBe(true);
     await app.press("label:Back to Chat");
     await app.waitFor("id:composer");
     await app.setViewport(1200, 800);
@@ -4231,10 +4231,12 @@ describe("folding page heads", () => {
       } });
       await app.press("id:page-today-open");
       await app.press("id:doing-T-0007");
-      await app.waitFor("id:cancel-task");
+      // a phone has them behind one button
+      const acts = platform === "ios" ? ["id:task-menu"] : ["id:finish-task", "id:cancel-task"];
+      await app.waitFor(acts[0]!);
       // it opens on the latest message, as the main chat does: the title has already folded into the bar
       await app.waitFor("id:page-title-folded");
-      expect(app.shows("id:finish-task")).toBe(true);
+      expect(acts.map((a) => app.shows(a))).toEqual(acts.map(() => true));
       expect(app.shows("label:截图检查 gallery, back to the top")).toBe(true);
       expect(app.shows("text:Waiting on external result")).toBe(true);
       expect(app.shows("text:Task progress 39")).toBe(true);
@@ -4246,14 +4248,13 @@ describe("folding page heads", () => {
       expect(app.shows("id:task-toolbar")).toBe(false);
       expect(app.shows("id:task-state")).toBe(true);
       expect(app.shows("text:Live")).toBe(false);
-      expect(app.shows("id:cancel-task")).toBe(true);
+      expect(acts.map((a) => app.shows(a))).toEqual(acts.map(() => true));
 
       await app.scroll("id:task-page", 1200);
       await app.waitFor("id:page-title-folded");
       await app.press("id:page-title-folded");
       await app.waitUntil(() => !app.shows("id:page-title-folded"));
-      await app.waitFor("id:cancel-task");
-      await app.waitFor("id:finish-task");
+      for (const a of acts) await app.waitFor(a);
 
       // leaving the task leaves its folded title behind
       await app.scroll("id:task-page", 1200);

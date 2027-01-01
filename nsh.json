@@ -41,6 +41,7 @@
     },
     "host": [
       "page",
+      "theme",
       "pushState",
       "pushEnable",
       "pushDisable",

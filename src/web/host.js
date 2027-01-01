@@ -75,6 +75,19 @@ async function pushState() {
   return state;
 }
 
+/**
+ * The browser's bars and the page behind the app, in the app's own appearance. The page is made with the system's two
+ * (`theme-color`, one per `prefers-color-scheme`): an appearance picked in the app is then the color of both.
+ */
+function showTheme(theme) {
+  const bars = [...document.querySelectorAll('meta[name="theme-color"]')];
+  for (const m of bars) m.dataset.own ??= m.content;
+  const picked = theme === "light" || theme === "dark" ? bars.find((m) => m.media.includes(theme))?.dataset.own : undefined;
+  for (const m of bars) m.content = picked ?? m.dataset.own;
+  document.documentElement.style.colorScheme = picked ? theme : "";
+  document.documentElement.style.background = document.body.style.background = picked ?? "";
+}
+
 export function createHost(player) {
   const title = typeof document === "undefined" ? "" : document.title || "zeno";
   if (supported()) {
@@ -96,6 +109,9 @@ export function createHost(player) {
           if (pair) history.replaceState(null, "", location.pathname); // it works once: out of the address bar and the history
           return { origin: location.origin, theme: q.get("theme"), ref, pair };
         }
+        case "theme":
+          showTheme(args.theme);
+          return {};
         case "pushState":
           return pushState();
         case "pushEnable": {
