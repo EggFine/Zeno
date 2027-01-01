@@ -337,7 +337,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
       onClose={() => m.close()}
       closeTestID="pr-merge-close"
       cancelTestID="pr-merge-cancel"
-      title={!ready() ? L("Bypass review", "跳过评审合并") : m.method() === "squash" ? L("Squash and merge", "合并") : m.method() === "rebase" ? L("Rebase and merge", "Rebase 合并") : L("Merge pull request", "合并 PR")}
+      title={!ready() ? L("Bypass review", "跳过评审合并") : m.method() === "squash" ? L("Squash and merge", "合并 PR") : m.method() === "rebase" ? L("Rebase and merge", "Rebase 合并") : L("Merge pull request", "合并 PR")}
       subtitle={m.pr() ? `${shortRepoName(pr().repo)} #${pr().number}` : undefined}
       action={{
         testID: "pr-merge-confirm-btn",

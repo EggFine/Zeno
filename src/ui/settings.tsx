@@ -25,19 +25,16 @@ export const cardFill = () => (isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0
 /** What a group of settings is about, in a line or two. What stands after an empty line in `text` is folded until asked for. */
 export function SettingsHint(props: { text: string; style: TextStyle & { paddingHorizontal: number } }) {
   const open = signal(false);
-  const parts = () => props.text.split("\n\n");
+  const parts = () => (props.text ?? "").split("\n\n");
   const look = () => { const { paddingHorizontal: _, ...text } = props.style; return text; };
   return (
     <View style={{ gap: 4, paddingHorizontal: props.style.paddingHorizontal }}>
       <Text style={look()}>{parts()[0]}</Text>
       <If when={parts().length > 1}>
-        <If when={open()} else={
-          <View role="button" testID="hint-more" accessibilityLabel={L("Learn more", "了解更多")} onPress={() => open.set(true)} style={{ alignSelf: "flex-start", cursor: "pointer" }} hoverStyle={{ opacity: 0.75 }} hitSlop={8}>
-            <Text style={{ ...look(), color: colors.text, fontWeight: "500" }}>{L("Learn more", "了解更多")}</Text>
-          </View>
-        }>
-          <Text style={look()}>{parts().slice(1).join("\n\n")}</Text>
-        </If>
+        <If when={open()}><Text style={look()}>{parts().slice(1).join("\n\n")}</Text></If>
+        <View role="button" testID="hint-more" aria-expanded={open()} accessibilityLabel={open() ? L("Show less", "收起") : L("Learn more", "了解更多")} onPress={() => open.update((o) => !o)} style={{ alignSelf: "flex-start", cursor: "pointer" }} hoverStyle={{ opacity: 0.75 }} hitSlop={8}>
+          <Text style={{ ...look(), color: colors.text, fontWeight: "500" }}>{open() ? L("Show less", "收起") : L("Learn more", "了解更多")}</Text>
+        </View>
       </If>
     </View>
   );

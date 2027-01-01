@@ -144,7 +144,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-linked-task-T-0116");
     await app.press("id:pr-linked-task-T-0116");
     await app.waitFor("text:/T-0116/");
-    await app.press("label:Back to Pull Requests");
+    await app.press("label:Back to PR");
     await app.waitFor("id:prs-page");
 
     // Filter to conflicts within default first repo (mobile) → shows #8631 and Resolve conflicts primary action
@@ -679,7 +679,7 @@ describe("Pull requests under a message", () => {
     const app = await demo({ width: 1280, height: 820, platform: "macos" });
     await app.press("id:msg-pr-resolve-mobile#8631");
     await app.waitUntil(() => !app.shows("id:msg-pr-resolve-mobile#8631"));
-    await app.waitFor("text:Agent on the conflicts");
+    await app.waitFor("text:A member is on the conflicts");
     // a PR the list's own filter would leave out opens too
     await app.press("id:msg-pr-open-mobile#8559");
     await app.waitFor("id:pr-detail-title");
@@ -705,7 +705,7 @@ describe("Pull requests under a message", () => {
     await app.press("id:pr-override-confirm");
     await app.waitFor("text:Making the changes…");
     await app.press("label:Back to Today");
-    await app.waitFor("text:Agent on the changes");
+    await app.waitFor("text:A member is on the changes");
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/fixing-row.png`);
   });
 

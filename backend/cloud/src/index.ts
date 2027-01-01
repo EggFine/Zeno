@@ -173,7 +173,7 @@ async function hashedAsset(req: Request, env: Env, url: URL): Promise<Response> 
  *  network from the phone itself: JSON for the app and API clients, a small page for a browser. */
 function ipBlocked(req: Request, ip: string): Response {
   const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
-  const msg = L(`This network's public IP ${ip || "unknown"} is not on the allow-list (HUB_ALLOW_IPS)`, `这个网络的出口 IP ${ip || "未知"} 不在允许名单（HUB_ALLOW_IPS）里`);
+  const msg = L(`This network's public IP ${ip || "unknown"} is not on the allow-list (HUB_ALLOW_IPS)`, `这个网络的出口 IP ${ip || "未知"} 不在 IP 白名单（HUB_ALLOW_IPS）里`);
   if (!(req.headers.get("accept") ?? "").includes("text/html"))
     return Response.json({ error: "ip_blocked", ip, message: msg }, { status: 403, headers });
   const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -734,8 +734,8 @@ export class Hub extends DurableObject<Env> {
     const tokens = await tokenRequest(fetch, s, { grant_type: "authorization_code", code, redirect_uri: `${url.origin}/api/mcp-oauth/callback`, code_verifier: row.verifier as string });
     if (!tokens) return fail(L("The server did not issue a token.", "服务没有签发令牌。"));
     await this.mcpOAuthWrite(name, { ...s, tokens });
-    this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every machine uses it from its next task.`, `已登录 MCP 服务 ${name}，各机器下一个任务起即可使用。`) });
-    return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every machine can use it now. You can close this page.", "所有机器都可以使用了，可以关闭这个页面。"));
+    this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every computer uses it from its next task.`, `已登录 MCP 服务 ${name}，各电脑下一个任务起即可使用。`) });
+    return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every computer can use it now. You can close this page.", "所有电脑都可以使用了，可以关闭这个页面。"));
   }
 
   /** Once a day, the usage counts to the owner's NsMetry, when one is set (telemetry.ts). */
@@ -874,7 +874,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/host/join" && m === "POST") { // a new machine, approved by the owner's login, gets the machine key
       if (who === "machine") return json({ error: "forbidden" }, 403);
       const { host } = (await req.json().catch(() => ({}))) as { host?: string };
-      this.append({ from: "hub", kind: "notice", text: L(`New machine ${String(host ?? "?").slice(0, 60)} joined the team.`, `新机器 ${String(host ?? "?").slice(0, 60)} 已加入团队。`) });
+      this.append({ from: "hub", kind: "notice", text: L(`New computer ${String(host ?? "?").slice(0, 60)} joined the team.`, `新电脑 ${String(host ?? "?").slice(0, 60)} 已加入团队。`) });
       return json({ token: this.env.HUB_TOKEN });
     }
     if (p === "/api/host/revoke-sessions" && m === "POST") {

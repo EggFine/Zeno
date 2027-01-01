@@ -121,7 +121,7 @@ test("one that came with Zeno can be changed and put back", async () => {
 
 test("learning from the owner's history says what it reads before it is on", async () => {
   const log = newLog(), app = await settings(log, "routines");
-  const asked: string[] = []; let answer = "Not now";
+  const asked: string[] = []; let answer = "Cancel";
   app.onDialog((d) => { asked.push(`${d.title} ${d.message}`); return answer; });
   await app.press("id:routine-learn-ceo");
   await app.waitUntil(() => asked.length === 1);

@@ -168,7 +168,7 @@ describe("demo in the app", () => {
     await app.waitFor("id:pr-row-acme-mobile-8559");
     await app.keyboard.press("alt+j");
     await app.waitFor("id:page-pr");
-    await app.press("label:Back to Pull Requests");
+    await app.press("label:Back to PR");
     await app.waitFor("id:prs-filter-ready");
     await app.press("id:prs-filter-ready");
     await app.waitFor("id:pr-row-acme-mobile-8625");

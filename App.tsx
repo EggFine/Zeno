@@ -271,7 +271,7 @@ import {
   type RuleGroup,
   RULE_PREFIXES,
   groupRules,
-  fileTitle,
+  ruleTitle,
   stripFrontMatter,
   type HostInfo,
   type Command,
@@ -4504,11 +4504,11 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
   );
 }
 const TAGS_HINT = () => L(
-  "Badges show what each machine reported (detected: android, ios, xcode, docker). Add tags it can't detect, comma-separated; tasks that require a tag only run on machines that have it. \"-tag\" hides a wrong detected one.",
+  "Badges show what each computer reported (detected: android, ios, xcode, docker). Add tags it can't detect, comma-separated; tasks that require a tag only run on computers that have it. \"-tag\" hides a wrong detected one.",
   "标签是电脑实际上报的能力（自动探测 android、ios、xcode、docker）。探测不到的能力在输入框里补，逗号分隔；要求某个标签的任务只派给有这个标签的电脑。写 \"-标签\" 可去掉误判的探测结果。",
 );
 const PRIORITY_HINT = () => L(
-  "Higher takes tasks first. While a higher machine is online, can run the task and isn't overloaded, others wait up to 10 minutes. 0 by default; a task's required or named machine still wins.",
+  "Higher takes tasks first. While a higher computer is online, can run the task and isn't overloaded, others wait up to 10 minutes. 0 by default; a task's required or named computer still wins.",
   "数字大的电脑先接任务：它在线、能跑这个任务且不忙时，其他电脑最多等 10 分钟。默认 0；任务指定的电脑或硬性要求仍然优先。",
 );
 
@@ -5657,9 +5657,9 @@ const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "p
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
-  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex agy antigravity 角色 模型 自主 思考 等级 助手",
+  members: "agents members model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex agy antigravity 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
-  parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
+  parallel: "machines computers priority tags concurrency hosts android ios 机器 电脑 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 决定 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
   commands: "slash prompts 指令 斜杠",
   mcp: "servers tools keys secrets oauth 服务 工具 密钥",
   claude: "token api key subscription account codex agy antigravity 令牌 订阅 账号",
@@ -5667,8 +5667,8 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   discord: "community server bot channels forum digest questions 社区 服务器 机器人 频道 论坛 汇总 问题",
   github: "pull requests pr repos repositories merge squash 仓库 合并 评审 项目",
   storage: "images media retention 图片 保留 媒体",
-  version: "update upgrade machines code 更新 升级 代码",
-  rules: "memory preferences decisions 记忆 偏好 决策",
+  version: "update upgrade machines computers code 电脑 更新 升级 代码",
+  rules: "memory preferences decisions 记忆 偏好 决策 决定",
   licenses: "legal copyright notices third party mit apache 法律 版权 声明 第三方",
   account: "sign out logout server connection language ip allow privacy hide show email address url 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱 地址",
 };
@@ -5785,7 +5785,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               {(e) => (
                 <View style={{ gap: 22 }}>
                   <If when={on("members")}>
-                  <Group title={L("Members", "团队成员")} hint={L("Press one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
+                  <Group hint={L("Press one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
                     <MemberRows settings={props.settings} />
                   </Group>
                   </If>
@@ -7490,7 +7490,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
               hint={L("For answers and the daily digest", "用于解答和每日汇总")} />
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
-            "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your machines; Zeno never shows it again.",
+            "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your computers; Zeno never shows it again.",
             "在你自己的开发者账号下建一个 Bot，只加入你邀请它的服务器。权限只要查看频道、读取消息历史、发送消息和在子区发送消息。令牌加密保存，只给你的电脑使用，保存后不再显示。",
           )}>
             <Each of={steps()} key={(s) => s.id}>
@@ -7646,7 +7646,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
             </If>
           </W>
           <W title={L("Connect your workspace", "连接工作区")} hint={L(
-            "A Slack app of your own, created from Zeno's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your machines; Zeno never shows them again.",
+            "A Slack app of your own, created from Zeno's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your computers; Zeno never shows them again.",
             "用 Zeno 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的电脑使用，保存后不再显示。",
           )}>
             <SettingsItem first testID="slack-step-create" onPress={create} style={{ flexDirection: "row", alignItems: "center" }}>
@@ -8242,7 +8242,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(32) }}>
         <PageHeader style={{ marginBottom: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.title, fontWeight: "600", color: colors.text }}>{/^agents\//.test(props.path) ? groupRules({ "agents/": [{ path: props.path, size: 0 }] }, displayName)[2]!.items[0]?.title ?? props.path : fileTitle(props.path.split("/").pop()!.replace(/\.md$/, ""))}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.title, fontWeight: "600", color: colors.text }}>{ruleTitle(props.path, displayName)}</Text>
             <If when={file() !== null && editableDoc(props.path) && draft() === undefined}>
               <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} onPress={() => { note.set(""); draft.set(file()!); }} />
             </If>
@@ -8380,7 +8380,7 @@ const SHORTCUTS = (): [string, string][] => [
   [keymap.label("shift+escape"), L("Maximize / restore report reader", "放大 / 还原阅读栏")],
   [keymap.label("mod+,"), L("Team settings", "团队设置")],
   [keymap.label("mod+shift+f"), L("Search messages", "搜索会话")],
-  [keymap.label("mod+shift+p"), "Pull Requests"],
+  [keymap.label("mod+shift+p"), "PR"],
   [keymap.label("mod+b"), L("Show / hide the conversation", "显示 / 隐藏右边的会话")],
   [keymap.label("mod+shift+l"), L("Toggle light / dark", "切换浅色 / 深色")],
   ["?", L("All keyboard shortcuts", "快捷键一览")],
@@ -9739,7 +9739,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 <View style={{ gap: 6, paddingHorizontal: 14, paddingVertical: 10, ...noticeGlass(radius.inset) }}>
                   <Text style={{ fontSize: textSize.note, color: colors.danger }}>
                     {L(`This device's public IP ${hub.blockedIp()} isn't on the Worker's allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect (or on the host); Zeno reconnects by itself.`,
-                      `这台设备的出口 IP ${hub.blockedIp()} 不在 IP 白名单里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Zeno 会自动重连。`)}
+                      `这台设备的出口 IP ${hub.blockedIp()} 不在 IP 白名单里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上改 HUB_ALLOW_IPS），Zeno 会自动重连。`)}
                   </Text>
                   <View style={{ flexDirection: "row" }}>
                     <Button label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(hub.blockedIp())} />
@@ -9999,7 +9999,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "task": return L("Task", "任务");
       case "tasks": return L("Tasks", "任务");
       case "search": return L("Search messages", "搜索会话");
-      case "prs": return "Pull Requests";
+      case "prs": return "PR";
       case "pr": return r.id.slice(r.id.lastIndexOf("/") + 1).replace("#", " #");
       case "reports": return L("Reports", "报告");
       case "host": return L(`Computer ${r.host}`, `电脑 ${r.host}`);
@@ -10008,7 +10008,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "member": return memberName(r.id);
       case "routine": return settings.view()?.effective.routines.find((x) => x.name === r.routine)?.title ?? r.routine;
       case "rules": return L("Memory", "记忆");
-      case "doc": return r.path.split("/").pop()!.replace(/\.md$/i, "");
+      case "doc": return ruleTitle(r.path, displayName);
     }
   };
   /** The back button's label: the title of the page it returns to. */
