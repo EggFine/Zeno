@@ -5171,7 +5171,7 @@ function SignatureEditor(props: {
         <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
         <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>
           {parts()[0]}
-          <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", marginRight: 3 }}><Mark size={touch ? 14 : 13} /></View></If>
+          <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", width: touch ? 18 : 17 }}><Mark size={touch ? 14 : 13} /></View></If>
           {parts()[1] ?? ""}
         </Text>
       </View>
