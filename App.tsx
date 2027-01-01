@@ -2970,14 +2970,14 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const text = signal("");
   // an answer still to come, looked at again when it would be overdue
   const clockTick = signal(0);
-  const waitingFor = computed(() => { clockTick(); return awaitingAnswer(conversation(), Date.now(), props.id, heard(), props.hub.status()?.hub?.online); });
+  const waitingFor = computed(() => { clockTick(); return awaitingAnswer(conversation(), Date.now(), props.id, heard(), props.hub.status()?.hub?.seen); });
   effect(() => {
     const e = waitingFor();
     if (!e) return;
     const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
     cleanup(() => clearTimeout(t));
   });
-  const lost = computed(() => { clockTick(); return unanswered(conversation(), Date.now(), props.id, heard(), props.hub.status()?.hub?.online); });
+  const lost = computed(() => { clockTick(); return unanswered(conversation(), Date.now(), props.id, heard(), props.hub.status()?.hub?.seen); });
   const waiting = (): TaskRow[] => (waitingFor() ? [{ key: "thinking", thinking: true }] : lost() && !lost()!.told ? [{ key: `unanswered:${lost()!.event.id}`, unanswered: true }] : []);
   /** Sends the message that could not be handled once more. Not an agreed step, which may have got through before it failed, and
    *  not one with files, which only the owner can attach again. */
@@ -9931,7 +9931,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     onRefresh: hub.refreshPrs,
     onLoadPrs: hub.loadPrs,
     onLoadDetail: hub.loadPrDetail,
-    online: () => hub.status()?.hub?.online,
+    hostSeen: () => hub.status()?.hub?.seen,
     onSendToTask: (taskId, text, act) => hub.send(text, taskId, [], true, undefined, undefined, act ? { act } : {}).then(() => {}),
     pendingPrOps: hub.pendingPrOps,
     prOpSettled: hub.prOpSettled,

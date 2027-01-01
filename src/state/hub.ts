@@ -156,8 +156,8 @@ export type Status = {
   channels_revision?: string;
   /** The email this device is signed in with. Only in the answer to GET /api/status, not in what the hub pushes. */
   account?: string;
-  /** From the cloud: whether a machine is connected to it. */
-  hub?: { online?: boolean };
+  /** From the cloud: when it last heard from a machine (ms). */
+  hub?: { seen?: number };
   tasks: Record<"proposed" | "inbox" | "active" | "blocked" | "failed" | "done", number>;
   active: TaskInfo[];
   recent?: TaskInfo[];

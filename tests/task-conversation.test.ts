@@ -74,14 +74,16 @@ describe("waiting for an answer", () => {
     expect(unanswered([ask("a", 0), lost, ask("b", 5)], now)).toBe(undefined); // sent again
     expect(unanswered([ask("a", 0), lost, reply("a", 9)], now)).toBe(undefined);
     expect(unanswered([ask("a", 0), reply(undefined, 9)], late)).toBe(undefined);
-    expect(unanswered([ask("a", 0), { ...ask("card", 9), text: "D-0062 A" }], late)?.event.id).toBe("a"); // answering a card is no answer to the question
+    expect(unanswered([ask("a", 0), { ...ask("card", 9), text: "D-0001 A" }], late)?.event.id).toBe("a"); // answering a card is no answer to the question
     expect(unanswered([{ ...ask("a", 0), id: "local:1" }], late)).toBe(undefined); // not sent yet
     // the cloud holds it while every machine is offline: its line names the message, not the task
     const held: HubEvent = { id: "h", ts: at(0), from: "hub", kind: "system", ref: "a", text: "offline" };
     expect(awaitingAnswer([ask("a", 0)], now, "T-1", [held])).toBe(undefined);
     expect(unanswered([ask("a", 0)], now, "T-1", [held])?.held?.text).toBe("offline");
     expect(unanswered([ask("a", 0), reply("a", 9)], now, "T-1", [held, reply("a", 9)])).toBe(undefined);
-    expect([awaitingAnswer([ask("a", 0)], now, "T-1", [held], true)?.id, unanswered([ask("a", 0)], now, "T-1", [held], true)]).toEqual(["a", undefined]); // one is back
+    const heard = (seen: number) => [awaitingAnswer([ask("a", 0)], now, "T-1", [held], seen)?.id, unanswered([ask("a", 0)], now, "T-1", [held], seen)?.held?.id];
+    expect(heard(Date.parse(held.ts) - 600_000)).toEqual([undefined, "h"]); // last there before the line
+    expect(heard(Date.parse(held.ts) + 1)).toEqual(["a", undefined]); // one is back
     // an order in the general discussion is answered with the task made from it
     const made = reply("a", 3, { ref: "T-9" });
     expect([awaitingAnswer([ask("a", 0)], now, "T-1", [made]), unanswered([ask("a", 0)], late, "T-1", [made])]).toEqual([undefined, undefined]);

@@ -1614,7 +1614,9 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   // planned and started now, not after the next tick or two
   const startSoon = o.startSoon ?? (() => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {})));
   /** The words are in the task's file by then: a commit that fails goes up with the next one, and is no reason to say them again. */
-  const record = (m: string) => _commitPush(`[${host}] ${m}`).catch((e) => console.error(`${m}: ${e}`));
+  const record = async (m: string) => {
+    try { await _commitPush(`[${host}] ${m}`); } catch (e) { console.error(`${m}: ${e}`); }
+  };
   /** `answersCard`: written on the task itself, so it is the answer to the card it waits on; false adds nothing there. */
   const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false, agreed = false) => locked(async () => {
     await _pull();
