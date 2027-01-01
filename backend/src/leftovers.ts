@@ -36,10 +36,10 @@ export const taskClosed = (id: string): boolean => ["done", "failed", "rejected"
 
 /** Servers one task starts and others then use, with all that runs under them (another task's tmux window): they stop by
  *  themselves or are stopped by whoever is done with them. So are installed Mac apps, which `open`
- *  starts with the mark, but not the tools inside Xcode. */
+ *  starts with the mark, but not Xcode's command line tools. */
 const SHARED = new RegExp([
   /^(?:\S*\/)?(?:adb|emulator|qemu-system-\S+|netsimd|sccache(?= [A-Z_]+=|$)|tmux(?:: server)?|screen|SCREEN|zellij|dockerd|containerd|buildkitd|watchman|ssh-agent|gpg-agent|dbus-daemon)(?: |$)/,
-  /^ssh: \S.* \[mux\]/, /^\/(?:System\/)?Applications\/(?!.*\.app\/Contents\/Developer\/)/, /\bGradleDaemon\b/, /\bKotlinCompileDaemon\b/,
+  /^ssh: \S.* \[mux\]/, /^\/(?:System\/)?Applications\/(?!Xcode[^/]*\.app\/Contents\/Developer\/(?!Applications\/))/, /\bGradleDaemon\b/, /\bKotlinCompileDaemon\b/,
 ].map((r) => r.source).join("|"));
 
 /** What closed tasks left behind. macOS hides the environment of its own programs (/bin/bash), so an unmarked process in

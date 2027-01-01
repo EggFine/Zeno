@@ -45,6 +45,8 @@ test("what other tasks share stays, with all that runs under it", () => {
     p(10, "tmux new-session -d -s a"), p(11, "-bash", 10), p(12, "/h/.cargo/bin/cargo test", 11), // perhaps another task's window
     p(20, "/usr/local/bin/sccache"), p(21, "ssh: /h/.ssh/cm-git@github.com:22 [mux]"), p(22, "tmux: server"),
     p(23, "/Applications/Docker.app/Contents/MacOS/Docker Desktop"), p(24, "gpg-agent --daemon"),
+    p(25, "/Applications/Xcode.app/Contents/Developer/Applications/Simulator.app/Contents/MacOS/Simulator"),
+    p(26, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome PATH=/Applications/Xcode.app/Contents/Developer/usr/bin"),
   ];
   expect(leftovers(shared, () => true, 100)).toEqual([]);
   // names that only look alike, and an app the task built

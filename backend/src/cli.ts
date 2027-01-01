@@ -1118,7 +1118,7 @@ export function readsLocalFiles(check = ""): boolean {
   const written = new Set<string>();
   for (const m of text.matchAll(PATH)) {
     if (written.has(m[0])) continue;
-    if (!/(?:(?<!>)>\|?|\btee|\brm -f|\s-[a-zA-Z]*[oO]|--output[ =])\s*["']?$/.test(text.slice(0, m.index))) return true;
+    if (!/(?:(?<!>)>\|?|\btee|\s-[a-zA-Z]*[oO]|--output[ =])\s*["']?$/.test(text.slice(0, m.index))) return true;
     written.add(m[0]);
   }
   return false;
