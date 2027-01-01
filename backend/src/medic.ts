@@ -81,7 +81,7 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
   writeFileSync(STATE, JSON.stringify(state));
 
   const clis = teamClis(cfg).filter((c) => Bun.which(c));
-  if (!clis.length) { console.error("medic: none of claude, codex and agy is installed"); return null; }
+  if (!clis.length) { console.error(`medic: none of the AI CLIs it may use is installed (${teamClis(cfg).join(", ")})`); return null; }
   const { cli, env, args } = await signIn(cfg, clis);
   const prompt = PROMPT(problem, await context(), cfg.medic?.push === true);
   const cmd = cli === "claude"

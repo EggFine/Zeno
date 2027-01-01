@@ -1,5 +1,5 @@
 // Which model a member runs on and how hard it thinks (Settings → Members), and a choice the owner makes for one task.
-import { expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { writeOp } from "../cloud/src/tools";
 import { runWithPatch, validModel } from "../cloud/src/models";
@@ -7,6 +7,9 @@ import { loadConfig, modelLabel, P, runConfig, runWith } from "../src/core";
 import { cliCommand } from "../src/runner";
 import { clisPatch, saveSettings, settingsView } from "../src/server";
 
+// Where Antigravity is the only CLI it is the default; a release is tested on such a machine too before it updates.
+const which = Bun.which, noAgy = spyOn(Bun, "which").mockImplementation((c, o) => (c === "agy" ? null : which(c, o)));
+afterAll(() => { noAgy.mockRestore(); });
 const cfg = { clis: { claude: { effort: "low" }, codex: { model: "gpt-x" }, members: { lead: { claude: { model: "sonnet", effort: "high" } } } } } as any;
 const flags = (cli: string, meta: Record<string, string>) => cliCommand(cli, runConfig(cfg, meta, cli)).join(" ");
 

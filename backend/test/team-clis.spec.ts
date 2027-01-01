@@ -51,7 +51,7 @@ test("a ruling comes from the ones on the order as well", async () => {
   const rule = (c: any) => () => ask("Merge it?", c, log);
   expect(await asked(rule(cfg({}, { judge: { cli: "claude" } })), ["claude", "codex"])).toEqual(["claude", "codex"]);
   expect(await asked(rule(cfg({ preference: ["codex"] }, { judge: { cli: "claude", model: "claude-opus-5-6" } })))).toEqual(["codex"]);
-  expect(await asked(rule(cfg({ preference: ["agy", "codex"] }, { judge: { cli: "codex" } })))).toEqual(["codex", "agy"]);
+  expect(await asked(rule(cfg({ preference: ["agy", "codex"] }, { judge: { cli: "codex" } })))).toEqual(["agy", "codex"]);
 });
 
 test("the team is out of accounts when nobody's order has a usable one, not when only the order for all ran dry", async () => {
@@ -64,7 +64,9 @@ test("the team is out of accounts when nobody's order has a usable one, not when
     spyOn(notifications, "notify").mockImplementation((async (text: string) => { said.push(text); return []; }) as any));
   try {
     writeFileSync(state, JSON.stringify({ accounts: {} }));
-    const own = cfg({ preference: ["codex"], agents: { lead: ["claude"] } });
+    mkdirSync(P("agents", "lead"), { recursive: true });
+    writeFileSync(P("agents", "lead", "profile.md"), "# Lead\n");
+    const own = cfg({ preference: ["codex"], agents: { lead: ["claude"], gone: ["agy"] } }); // `gone` was removed
     await out("codex", own);
     expect(paused()).toBe(false); // the lead still has Claude
     await out("claude", own);

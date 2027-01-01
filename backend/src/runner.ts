@@ -812,13 +812,13 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
 /** One-shot structured call (used by the judge). It runs on the CLI's usable accounts in order, like a task: the bare
  * default login stayed on a cooldown that tasks failed over from (claude/default → claude/api), so every judge call
  * returned nothing and each card reached the owner as a judge "error" (D-J0079 onward, 2026-11-27). When every account
- * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling; only
- * one on the owner's order for every member, where there is one.
+ * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling.
+ * The owner's order for every member, where there is one, decides instead who is asked and in which order.
  * `fixed` is the part that every call repeats, given the rules.md to put in it (see `rulesPart`); it is kept in the
  * provider's cache where the CLI can do that (prompt-cache.ts), and stands in front of `prompt` otherwise. */
 export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (rules: string) => string): Promise<any> {
   const set = AGENT_CLIS.includes(cfg.judge?.cli) ? String(cfg.judge.cli) : "claude";
-  const clis = [...new Set([...(onTeam(cfg, set) ? [set] : []), ...teamClis(cfg)])].filter((c) => Bun.which(c)); // none: no ruling, and the card goes to the owner
+  const clis = [...new Set([...(cliOrder(cfg.clis?.preference).length ? [] : [set]), ...teamClis(cfg)])].filter((c) => Bun.which(c)); // none: no ruling, and the card goes to the owner
   let log = "";
   let result: any = null;
   for (const cli of clis) {
