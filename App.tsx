@@ -10165,8 +10165,36 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
   return { status: r.status, data };
 }
 
+/** A message that can be said again: one on screen follows the language when it is switched. */
+type Say = () => string;
+class Said extends Error {
+  constructor(readonly say: Say) { super(say()); }
+}
+
+/**
+ * The bar over the login: it drags the window, as the bars of the signed-in pages do, clear of the window's own buttons.
+ * It holds the language, which otherwise is only in the account menu and the settings.
+ */
+function LoginBar() {
+  return (
+    <View testID="login-bar" desktop={{ windowDrag: true }}
+      style={{ height: size.bar, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingLeft: (hasWindow ? titleBar().left : 0) + 12, paddingRight: (hasWindow ? titleBar().right : 0) + 12 }}>
+      {/* on touch screens the segments share the width they are given; large system text may take more */}
+      <View desktop={{ windowDrag: false }} style={{ minWidth: touch ? 176 : undefined }}>
+        <Segmented<string>
+          size="small"
+          accessibilityLabel={L("Language", "语言")}
+          value={lang()}
+          onChange={pickLang}
+          options={LANGS.map((l) => ({ value: l.id, label: l.label, testID: `login-lang-${l.id}` }))}
+        />
+      </View>
+    </View>
+  );
+}
+
 /** Login: a pairing link or code made on the owner's computer, or an email that gets a one-time code. On the web served by the hub the server is the page's own origin. */
-function Login(props: { url: string; served: boolean; email: string; pair?: string; notice?: string; onLogin: (c: Config) => void }) {
+function Login(props: { url: string; served: boolean; email: string; pair?: string; notice?: Say | null; onLogin: (c: Config) => void }) {
   const url = signal(props.url);
   const editUrl = signal(!props.served);
   const email = signal(props.email);
@@ -10175,13 +10203,18 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   /** Pairing needs nothing set up on the server, so a device that never used an email starts with it. */
   const step = signal<"pair" | "email" | "code">(props.email && !props.pair ? "email" : "pair");
   const pairCode = signal(props.pair ?? "");
-  const error = signal(props.notice ?? "");
+  const error = signal<Say | null>(props.notice ?? null);
   const busy = signal(false);
   const wait = signal(0);
   let timer: ReturnType<typeof setInterval> | undefined;
   cleanup(() => clearInterval(timer));
   const server = () => normalizeUrl(url());
-  const unreachable = () => L(`Can’t reach ${server()}. Check the address and your network.`, `连不上服务器 ${server()}，请检查地址和网络`);
+  /** What went wrong, for the error line. `at` is the address that was tried, whatever is typed since. */
+  const explain = (err: unknown, at: string): Say => {
+    if (err instanceof Said) return err.say;
+    if (err instanceof Error && err.message !== "unreachable") return () => err.message;
+    return () => L(`Can’t reach ${at}. Check the address and your network.`, `连不上服务器 ${at}，请检查地址和网络`);
+  };
 
   const viaCli = signal(false); // email not set up yet: the code is shown by `zeno login` on the owner's machine
   const viaDemo = signal(false); // the demo server (address "demo"): any code works
@@ -10189,19 +10222,20 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
     const e = email().trim();
     // The test account (App Review): straight into the on-device demo, whatever the server.
     if (!props.served && e.toLowerCase() === DEMO_EMAIL) return enterDemo();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return error.set(L("Enter a valid email address", "请填写有效的邮箱地址"));
-    if (!server()) return error.set(L("Enter the server address", "请填写服务器地址"));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return error.set(() => L("Enter a valid email address", "请填写有效的邮箱地址"));
+    if (!server()) return error.set(() => L("Enter the server address", "请填写服务器地址"));
+    const at = server();
     busy.set(true);
-    error.set("");
+    error.set(null);
     try {
       const r = await postJson(`${server()}/api/auth/start`, { email: e });
-      if (r.status === 429) throw new Error(String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
+      if (r.status === 429) throw new Said(() => String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
       const ip = ipBlocked(r.status, r.data);
-      if (ip) throw new Error(L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
-      if (r.data.error === "totp_not_setup") throw new Error(L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
-      if (r.status === 403) throw new Error(L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
-      if (r.status === 503) throw new Error(L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));
-      if (r.status >= 400) throw new Error(L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
+      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
+      if (r.data.error === "totp_not_setup") throw new Said(() => L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
+      if (r.status === 403) throw new Said(() => L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
+      if (r.status === 503) throw new Said(() => L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));
+      if (r.status >= 400) throw new Said(() => L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
       await Storage.setItem(KEYS.email, e);
       viaCli.set(r.data.delivery === "cli");
       viaDemo.set(r.data.delivery === "demo");
@@ -10214,7 +10248,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         if (untracked(wait) === 0) clearInterval(timer);
       }, 1000);
     } catch (err) {
-      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10223,20 +10257,21 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   async function verify() {
     const c = code().toUpperCase().replace(/[^A-Z0-9]/g, ""), t = totp().replace(/\D/g, "");
     if (c.length !== CODE_LEN || t.length !== 6 || busy()) return;
+    const at = server();
     busy.set(true);
-    error.set("");
+    error.set(null);
     try {
       const r = await postJson(`${server()}/api/auth/verify`, { email: email().trim(), code: c, totp: t });
-      if (r.status === 401) throw new Error(typeof r.data.error === "string" ? r.data.error : L("The code is wrong or expired. Enter it again.", "验证码不对或已过期，请重新输入"));
+      if (r.status === 401) throw new Said(() => typeof r.data.error === "string" ? r.data.error : L("The code is wrong or expired. Enter it again.", "验证码不对或已过期，请重新输入"));
       if (r.status === 403 && typeof r.data.error === "string") throw new Error(r.data.error);
-      if (r.status === 429) throw new Error(String(r.data.error ?? L("Too many attempts. Try again later.", "尝试太频繁，请稍后再试")));
-      if (r.status >= 400 || typeof r.data.session !== "string") throw new Error(L(`The server returned ${r.status}`, `服务器返回 ${r.status}`));
+      if (r.status === 429) throw new Said(() => String(r.data.error ?? L("Too many attempts. Try again later.", "尝试太频繁，请稍后再试")));
+      if (r.status >= 400 || typeof r.data.session !== "string") throw new Said(() => L(`The server returned ${r.status}`, `服务器返回 ${r.status}`));
       await Storage.setItem(KEYS.url, server());
       await Storage.setItem(KEYS.token, r.data.session);
       props.onLogin({ url: server(), token: r.data.session });
     } catch (err) {
       totp.set(""); // a TOTP is good for 30 s: retype it; the email code stays (it survives a wrong TOTP)
-      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10259,21 +10294,22 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
     const c = pairCode().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (busy()) return;
     if (!props.served && isDemo(server())) return enterDemo();
-    if (!server()) return error.set(L("Enter the server address, or paste the whole link", "请填写服务器地址，或者直接粘贴整条链接"));
-    if (c.length !== CODE_LEN) return error.set(L(`The pairing code has ${CODE_LEN} characters`, `配对码是 ${CODE_LEN} 位`));
+    if (!server()) return error.set(() => L("Enter the server address, or paste the whole link", "请填写服务器地址，或者直接粘贴整条链接"));
+    if (c.length !== CODE_LEN) return error.set(() => L(`The pairing code has ${CODE_LEN} characters`, `配对码是 ${CODE_LEN} 位`));
+    const at = server();
     busy.set(true);
-    error.set("");
+    error.set(null);
     try {
       const r = await postJson(`${server()}/api/auth/pair`, { code: c });
       const ip = ipBlocked(r.status, r.data);
-      if (ip) throw new Error(L(`This device's public IP ${ip} isn't on the allow-list.`, `这台设备的公网 IP ${ip} 不在白名单里。`));
-      if (r.status === 404) throw new Error(L("This server is older and can’t pair yet. Update it, or sign in with email.", "这个服务器版本较旧，还不支持配对。请先更新它，或者用邮箱登录。"));
-      if (r.status >= 400 || typeof r.data.session !== "string") throw new Error(typeof r.data.error === "string" ? r.data.error : L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
+      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list.`, `这台设备的公网 IP ${ip} 不在白名单里。`));
+      if (r.status === 404) throw new Said(() => L("This server is older and can’t pair yet. Update it, or sign in with email.", "这个服务器版本较旧，还不支持配对。请先更新它，或者用邮箱登录。"));
+      if (r.status >= 400 || typeof r.data.session !== "string") throw new Said(() => typeof r.data.error === "string" ? r.data.error : L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
       await Storage.setItem(KEYS.url, server());
       await Storage.setItem(KEYS.token, r.data.session);
       props.onLogin({ url: server(), token: r.data.session });
     } catch (err) {
-      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10291,8 +10327,11 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   };
 
   return (
-    <Scroll style={{ flex: 1, backgroundColor: colors.background }} keyboardShouldPersistTaps="handled">
-      <View style={{ minHeight: windowSize().height - (touch ? safeArea().top : 0), alignItems: "center", justifyContent: "center", paddingHorizontal: 16, paddingTop: 48, paddingBottom: 48 }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <LoginBar />
+    <Scroll style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+      {/* as much room below as the bar takes above, so the form stays in the middle of the window */}
+      <View style={{ minHeight: windowSize().height - (touch ? safeArea().top : 0) - size.bar, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8 + size.bar }}>
         <View style={{ width: "100%", maxWidth: 440, gap: 24 }}>
           <View style={{ alignItems: "center", gap: 12 }}>
             <Mark size={48} />
@@ -10303,10 +10342,10 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
           </View>
           <View style={{ gap: 18, padding: 22, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
             <If when={step() === "pair"}>
-              <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(""); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
+              <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(null); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
                 placeholder="https://zeno.you.workers.dev/#pair=…" keyboardType="url" autoFocus testID="pair-link" />
               <If when={!props.served}>
-                <Field label={L("Pairing code", "配对码")} value={pairCode()} onChange={(v) => { error.set(""); onPair(v, pairCode.set); }} onSubmit={() => void pair()} placeholder="AB12-CD34" testID="pair-code" maxLength={200} hint={L("Not needed when you pasted the link.", "粘贴了整条链接就不用填。")} />
+                <Field label={L("Pairing code", "配对码")} value={pairCode()} onChange={(v) => { error.set(null); onPair(v, pairCode.set); }} onSubmit={() => void pair()} placeholder="AB12-CD34" testID="pair-code" maxLength={200} hint={L("Not needed when you pasted the link.", "粘贴了整条链接就不用填。")} />
               </If>
             </If>
             <If
@@ -10368,7 +10407,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                 />
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(""); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
+                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(null); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
                   <Text style={{ fontSize: 14, color: colors.muted }}>{L("‹ Use another email", "‹ 换个邮箱")}</Text>
                 </View>
                 <View style={{ flex: 1 }} />
@@ -10391,7 +10430,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
             <If when={error()}>
               <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.control, backgroundColor: tints.danger }}>
-                <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()}</Text>
+                <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()?.()}</Text>
               </View>
             </If>
             <If when={step() === "pair"}><Button testID="pair" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} grow onPress={() => void pair()} /></If>
@@ -10403,7 +10442,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
           </View>
           <If when={step() !== "code"}>
-            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(""); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
+            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(null); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
               <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
             </View>
           </If>
@@ -10418,6 +10457,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         </View>
       </View>
     </Scroll>
+    </View>
   );
 }
 
@@ -10486,7 +10526,7 @@ function App() {
   /** The code of the pairing link the page was opened with, on a device that is not signed in. */
   const pairWith = signal("");
   const email = signal("");
-  const notice = signal("");
+  const notice = signal<Say | null>(null);
   let openRef: string | null = null;
   // Analytics, off unless analytics.ts names an address (a constant, so the hooks' order never changes): a screen view per
   // page (login, chat, a task...), flushed in batches and when the app goes to the background.
@@ -10514,7 +10554,7 @@ function App() {
       ready.set(true);
     }, 0);
   };
-  async function forget(message: string) {
+  async function forget(message: Say | null) {
     await Storage.removeItem(KEYS.token);
     await Storage.removeItem(REAL.url);
     await Storage.removeItem(REAL.token);
@@ -10538,14 +10578,14 @@ function App() {
               email={email()}
               notice={notice()}
               onLogin={(c) => {
-                notice.set("");
+                notice.set(null);
                 url.set(c.url);
                 config.set(c);
               }}
             />
           }
         >
-          {(c) => <Connected config={c()} openRef={openRef} onExpired={() => forget(L("Your session expired. Please sign in again.", "登录已过期，请重新登录"))} onLogout={() => forget("")} onTray={(chat) => trayChat.set(chat)} onMenu={(chat) => menuChat.set(chat)} />}
+          {(c) => <Connected config={c()} openRef={openRef} onExpired={() => forget(() => L("Your session expired. Please sign in again.", "登录已过期，请重新登录"))} onLogout={() => forget(null)} onTray={(chat) => trayChat.set(chat)} onMenu={(chat) => menuChat.set(chat)} />}
         </If>
       </If>
     </View>
