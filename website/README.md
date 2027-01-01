@@ -2,6 +2,10 @@
 
 Static Astro site using Bun, deployed on Cloudflare. Fonts are bundled locally. English lives at `/`, Simplified Chinese at `/zh-CN/`.
 
+A visitor whose browser prefers Chinese is taken from an English address to the same page in Chinese, by a script in the head of `src/layouts/Base.astro`. The language link stores a choice (`zeno-language`), and that wins. An address with `/zh-CN/` in it is never changed.
+
+`/docs/` says how to deploy Zeno. Its text is in `src/docs/`, one file for each language, with the same section ids and commands in both (a test compares them). The steps are those of the installers, `backend/src/setup.ts`, `backend/src/cloud.ts` and `deploy/cloudflare`: change it with them.
+
 ```sh
 cd website
 bun install --frozen-lockfile

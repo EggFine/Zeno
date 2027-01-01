@@ -1,0 +1,38 @@
+---
+// The documentation page. Its text is written out for each language in src/docs/, with the same section ids in both, so the
+// language link keeps its place.
+import { copy } from '../lib/copy';
+import English from '../docs/Deploy.en.astro';
+import Chinese from '../docs/Deploy.zh-CN.astro';
+import Base from './Base.astro';
+interface Props { language: 'en' | 'zh-CN' }
+const { language } = Astro.props;
+const t = copy[language], d = t.docs;
+const Text = language === 'en' ? English : Chinese;
+const sections = Object.entries(d.sections);
+---
+<Base language={language} title={`Zeno — ${d.title}`} description={d.description} path={language === 'en' ? 'docs/' : 'zh-CN/docs/'} translated>
+  <div class="shell docs">
+    <nav class="docs-toc" aria-label={d.contents}>
+      <p>{d.contents}</p>
+      <ul>{sections.map(([id, title]) => <li><a href={`#${id}`}>{title}</a></li>)}</ul>
+    </nav>
+    <article class="prose">
+      <h1>{d.title}</h1>
+      <p class="intro">{d.lead}</p>
+      <details class="docs-contents">
+        <summary>{d.contents}</summary>
+        <ul>{sections.map(([id, title]) => <li><a href={`#${id}`}>{title}</a></li>)}</ul>
+      </details>
+      <Text />
+    </article>
+    <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
+  </div>
+</Base>
+<script>
+  import { copyButtons } from '../lib/copy-buttons';
+  copyButtons(document.getElementById('copy-status')!);
+  // A chosen section closes the list on a phone, or it stays in the way.
+  const contents = document.querySelector<HTMLDetailsElement>('.docs-contents');
+  contents?.querySelectorAll('a').forEach(link => link.addEventListener('click', () => { contents.open = false; }));
+</script>

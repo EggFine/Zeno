@@ -22,7 +22,7 @@
 
 Zeno takes your to-do list to zero: agents on your own computers do the work, and come to you only for what is yours to decide
 
-**[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new) &emsp; [Donate](https://zeno.eggfine.com/donate/)
+**[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Docs](https://zeno.eggfine.com/docs/) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new) &emsp; [Donate](https://zeno.eggfine.com/donate/)
 
 </div>
 
@@ -104,7 +104,7 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 
 ## Install
 
-You need a computer that stays on, **Claude Code** or **Codex** on it, and a free **Cloudflare** account. That computer becomes the primary:
+You need a computer that stays on, **Claude Code** or **Codex** on it, and a free **Cloudflare** account. The [docs](https://zeno.eggfine.com/docs/) go through every step. In short, log in to Cloudflare on that computer with `bunx wrangler login` (it needs [Bun](https://bun.sh)), then make it the primary:
 
 ```bash
 # macOS or Linux
@@ -116,9 +116,8 @@ curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary
 & ([scriptblock]::Create((irm https://zeno.eggfine.com/install.ps1))) --primary
 ```
 
-1. Log in to Cloudflare when it asks you to. Once is enough.
-2. Open the pairing link it prints on your phone, or paste it into the app. That device is signed in, with no email or authenticator to set up.
-3. Say what you want done.
+1. Open the pairing link it prints on your phone, or paste it into the app. That device is signed in, with no email or authenticator to set up.
+2. Say what you want done.
 
 A link works once, for ten minutes. `zeno pair` makes another, and so does Settings, Account on a device that is signed in.
 
