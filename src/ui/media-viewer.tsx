@@ -33,7 +33,10 @@ const viewing = signal<{ items: MediaItem[]; start: number; from?: Box; thumb?: 
 /** The viewer is going: what is behind it comes back while the picture returns to its thumbnail. */
 const leaving = signal(false);
 let leave: (() => void) | null = null;
-const gone = () => { viewing.set(null); leaving.set(false); };
+/** From the press that closes the viewer until it is gone. */
+let closing = false, going: ReturnType<typeof setTimeout> | undefined;
+/** `leaving` stays until the next opening: taken back here, the viewer would fade out once more, on black. */
+const gone = () => { clearTimeout(going); closing = false; viewing.set(null); };
 const closeMedia = () => (leave ?? gone)();
 /** How much of the viewer's own dark is there: it goes with the picture. */
 const shade = createAnimatedValue(1);
@@ -43,8 +46,11 @@ export const viewerOpen = () => !!viewing();
 /** Opens the viewer on `items[start]`, growing out of the thumbnail `from`. */
 export async function openMedia(items: MediaItem[], start = 0, from?: ViewRef) {
   if (!items.length) return;
+  // one is still on its way out: it is gone first, as a Dialog opens only once it was closed
+  if (closing) { gone(); await new Promise((done) => setTimeout(done, 0)); }
   const box = await placeOf(from);
   shade.set(1);
+  leaving.set(false);
   viewing.set({ items, start: Math.min(Math.max(0, start), items.length - 1), from: box, thumb: from });
 }
 
@@ -259,13 +265,15 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box; thumb?: V
   leave = () => {
     leave = () => {};
     if (reduceMotion()) return gone();
+    closing = true;
     void (index() === first && !zoomed() ? placeOf(thumb) : Promise.resolve(undefined)).then((to) => {
+      if (!closing) return; // another was opened meanwhile
       leaving.set(true);
       place.set(to);
       if (to) glide(enter, 0);
       else glide(seen, 0, duration.settle, "out");
       glide(shade, 0);
-      setTimeout(gone, duration.settle);
+      going = setTimeout(gone, duration.settle);
     });
   };
   cleanup(() => { leave = null; });

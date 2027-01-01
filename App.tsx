@@ -3794,6 +3794,9 @@ function FocusCard(props: {
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; selection: Map<string, Signal<Set<string>>>;
 }) {
   const ref = props.item.ref, e = props.item.event;
+  /** On its way out it takes no press; the keyboard can still be on one of its buttons. */
+  const here = <A extends unknown[]>(press: (...a: A) => void) => (...a: A) => { if (!untracked(() => props.left)) press(...a); };
+  const onAnswer = here((to: string, choice: string) => props.onAnswer(to, choice)), onReply = here((to: string) => props.onReply(to));
   const list = !!e && (e.kind === "proposals" || e.kind === "menu") && menuItems(e).length > 0, login = e?.kind === "login";
   const text = e ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd().replace(/[ \t]*(?:建议：|Recommended: )\*?[A-Z]\*?$/, "") : ""; // the option itself says that it is recommended
   const first = text.split("\n").find((l) => l.trim()) ?? "";
@@ -3804,7 +3807,7 @@ function FocusCard(props: {
   const rec = e ? recommended(e) : null;
   const choices = e && !list ? choicesOf(e).slice(0, 12) : [];
   const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c);
-  const quiet = (testID: string, label: string, press: () => void) => <Button testID={props.left ? undefined : testID} variant="ghost" size="sm" label={label} onPress={press} />;
+  const quiet = (testID: string, label: string, press: () => void) => <Button testID={props.left ? undefined : testID} variant="ghost" size="sm" label={label} onPress={here(press)} />;
   return (
     <View style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
@@ -3815,7 +3818,7 @@ function FocusCard(props: {
         <View testID={`unsent-${ref}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 14, paddingRight: 6, paddingVertical: 6, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: tints.danger }}>
           <Icon name="alert-triangle" size={15} tint={colors.danger} />
           <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e, true)}`, `没发出去：${choseText(o(), e, true)}`)}</Text>
-          <Button testID={`resend-${ref}`} size="sm" variant="secondary" label={L("Retry", "重试")} onPress={() => props.onRetry(o())} />
+          <Button testID={`resend-${ref}`} size="sm" variant="secondary" label={L("Retry", "重试")} onPress={here(() => props.onRetry(o()))} />
         </View>
       )}</If>
       <Text testID="focus-title" style={{ userSelect: "text", fontSize: title.length > 48 ? textSize.title : textSize.display, lineHeight: title.length > 48 ? 28 : isWide() ? 34 : 30, fontWeight: "600", letterSpacing: -0.3, color: colors.text }}>{title}</Text>
@@ -3826,16 +3829,16 @@ function FocusCard(props: {
       </If>
       <If when={body}><View selectable testID="focus-body"><Rich text={body} context={(e?.options ?? []).join("\n")} /></View></If>
       <If when={e?.attachments?.length}><MediaRow hub={props.hub} paths={e?.attachments ?? []} gap={10} /></If>
-      <If when={list}><ProposalList event={e!} selection={props.selection} done={false} onAnswer={props.onAnswer} onReply={props.onReply} /></If>
-      <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => props.onAnswer(ref, code)} /></If>
+      <If when={list}><ProposalList event={e!} selection={props.selection} done={false} onAnswer={onAnswer} onReply={onReply} /></If>
+      <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => onAnswer(ref, code)} /></If>
       <If when={choices.length}>
         <View style={{ gap: 8 }}>
-          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => props.onAnswer(ref, c())} />}</Each>
+          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => onAnswer(ref, c())} />}</Each>
         </View>
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
-        {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => props.onReply(ref))}
-        <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => props.onAnswer(ref, IGNORE))}</If>
+        {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => onReply(ref))}
+        <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => onAnswer(ref, IGNORE))}</If>
         <If when={props.item.task}>{quiet(`discuss-${ref}`, L("Talk it over first", "先聊聊"), () => discussTask(props.item.task!))}</If>
         <If when={props.item.task}>{quiet(`ask-task-${ref}`, L("See the task", "看任务"), () => props.onTask(props.item.task!))}</If>
         <If when={props.more}>{quiet("focus-next", L("Next one first", "先看下一件"), props.onNext)}</If>
@@ -9283,7 +9286,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (other) cardSince = Date.now();
     wasShown = ref ? { ref, id } : null;
   });
-  const answerToday = (ref: string, c: string) => { if (Date.now() - cardSince >= CARD_SETTLE_MS) return answer(ref, c); };
+  const answerToday = (ref: string, c: string) => { if (ref === untracked(target) && Date.now() - cardSince >= CARD_SETTLE_MS) return answer(ref, c); };
   /** The answer that can still be taken back on Today, the newest first. */
   const lastAnswer = computed(() => outbox().findLast((o) => !!o.card && o.state === "held"));
 
