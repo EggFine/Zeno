@@ -37,7 +37,7 @@ const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unk
 for (const [name, size] of [["wide", WIDE], ["phone", PHONE]] as const) {
   test(`${name}: a task's page lists its pull requests, the open one that names it and the merged one it reported`, async () => {
     const app = await start({ size });
-    await go(app, "id:page-tasks-open", "text:Fix the login page");
+    await go(app, "id:page-tasks-open", name === "wide" ? "text:Fix the login page" : "id:tab-page-2 >> text:Fix the login page"); // a phone keeps Today mounted beside it, which names it too
     await app.waitFor("id:task-prs");
     await app.waitFor("id:msg-pr-open-web#7");
     await app.waitFor("id:task-pr-acme/web#12");

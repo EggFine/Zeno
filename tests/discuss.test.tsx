@@ -46,7 +46,7 @@ describe("discussion", () => {
     test(`a question about a running task is answered while it goes on, an order is taken into the run (${name})`, async () => {
       const app = await demo({ colorScheme: "light", ...o });
       await app.press(name === "wide" ? "id:page-tasks-open" : "text:任务");
-      await app.press("text:每周依赖检查");
+      await app.press(name === "wide" ? "text:每周依赖检查" : "id:tab-page-2 >> text:每周依赖检查"); // a phone keeps Today mounted beside it, which names it too
       await app.type("id:task-composer", "现在查到哪了，有风险吗？");
       await shot(app, `running-${name}-0-typed`);
       await app.press("id:task-send");
