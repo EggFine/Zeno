@@ -390,7 +390,7 @@ describe("channel", () => {
     await app.waitFor("id:send-status >> text:Sent", { timeout: 1000 });
     expect(posts.length).toBe(0);
     expect(app.shows("label:Back to bottom")).toBe(true); // still reading where it was
-    expect(app.shows("text:/new messages/")).toBe(false); // the owner's own message is not news to them
+    expect(app.shows("text:/new messages?/")).toBe(false); // the owner's own message is not news to them
     expect(app.layout(row)!.y).toBe(before);
     await app.waitUntil(() => !app.shows("id:send-status"), { timeout: 4000 });
     // a second one, sent while the first one's status still shows, gets its own and that one goes away too
@@ -457,9 +457,9 @@ describe("channel", () => {
     await app.scroll("id:timeline", platform === "ios" ? -40 : -240);
     await app.waitFor("Back to bottom");
     arrive("Below the fold");
-    await app.waitFor("1 new messages", { timeout: 10000 });
+    await app.waitFor("1 new message", { timeout: 10000 });
     await app.wait(300); // following would reach the end, and the end clears the count
-    expect(app.shows("1 new messages")).toBe(true);
+    expect(app.shows("1 new message")).toBe(true);
 
     // Further up, what is on screen does not change.
     await app.scroll("id:timeline", -1500);
