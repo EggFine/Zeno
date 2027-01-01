@@ -24,6 +24,7 @@ import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
+import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -66,6 +67,7 @@ import {
   Segmented,
   Spinner,
   Switch,
+  ThinkingDots,
   tints,
   touch,
   usesFormSheet,
@@ -81,7 +83,8 @@ export type PrsHubBridge = {
   onRefresh: (force?: boolean, repo?: string) => Promise<void>;
   onLoadPrs?: () => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
-  onSendToTask?: (taskId: string, text: string) => Promise<void>;
+  /** `act`: an agreed step to carry out, not something to talk about. */
+  onSendToTask?: (taskId: string, text: string, act?: boolean) => Promise<void>;
   pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
   prOpSettled?: () => { prId: string; kind: "merge" | "override"; ok: boolean; /** The PR left the open ones with it. */ gone?: boolean; message: string; at: number } | null;
   onMarkPrOpPending?: (prId: string, kind: "merge" | "override", opId?: string) => void;
@@ -438,6 +441,9 @@ export function PrsPage(props: {
     // the sizes are still those from before the keyboard moved
     if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
   });
+  /** The box holds an agreed step: sent, it is done rather than discussed. */
+  const acting = signal(false);
+  const clockTick = signal(0);
   const activeChatTaskId = signal<string | null>(null);
   const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean; task?: TaskInfo }>({
     id: "",
@@ -608,6 +614,7 @@ export function PrsPage(props: {
       roundsExpanded.set(false);
       feedback.set(null);
       composerText.set(drafts.get(pr.id) ?? "");
+      acting.set(false);
       activeChatTaskId.set(null);
       localChat.set([]);
       if (!untracked(merge.open)) merge.useDefaultMethod(pr);
@@ -651,7 +658,7 @@ export function PrsPage(props: {
   const setDraft = (id: string, text: string) => {
     if (text) drafts.set(id, text);
     else drafts.delete(id);
-    if (untracked(current)?.id === id) composerText.set(text);
+    if (untracked(current)?.id === id) { composerText.set(text); if (!text.trim()) acting.set(false); }
   };
 
   function openEditTitle(pr: PrItem) {
@@ -714,19 +721,18 @@ export function PrsPage(props: {
     }
   }
 
-  /** Send a chat instruction directly from the bottom PR composer: continues the PR's open Task or dispatches a new PR-linked Task. */
+  /** Says something in the PR's conversation: answered there; an order starts the work. Without a task yet, the hub makes the one that holds it. */
   async function sendComposer(pr: PrItem) {
     const text = untracked(composerText).trim();
     if (!text || untracked(composerSending)) return;
+    const act = untracked(acting);
     setDraft(pr.id, "");
     composerSending.set(true);
     feedback.set(null);
     if (!untracked(talkAside)) detailTab.set("chat");
 
-    const openStates = new Set(["active", "inbox", "waiting", "parked", "paused", "blocked"]);
-    const picked = untracked(activeChatTaskId);
-    const pickedOpen = picked && (pr.activeTask?.id === picked || pr.linkedTasks?.some((t) => t.id === picked && openStates.has(t.state))) ? picked : "";
-    const targetTaskId = pickedOpen || pr.activeTask?.id || "";
+    // the conversation on screen takes it, finished task or not: the answer belongs where it was asked
+    const targetTaskId = untracked(focusedTaskId);
     const tempId = `local-pr:${++localChatSeq}`;
     const optimistic: HubEvent = {
       id: tempId,
@@ -735,6 +741,7 @@ export function PrsPage(props: {
       kind: "owner",
       ref: targetTaskId || pr.id,
       thread: true,
+      ...(act ? { act } : {}),
       text,
     };
     localChat.update((arr) => [...arr, optimistic]);
@@ -742,7 +749,7 @@ export function PrsPage(props: {
 
     try {
       if (targetTaskId && b.onSendToTask) {
-        await b.onSendToTask(targetTaskId, text);
+        await b.onSendToTask(targetTaskId, text, act);
         activeChatTaskId.set(targetTaskId);
       } else {
         const r = await b.api("POST", "/api/prs/action", {
@@ -765,6 +772,7 @@ export function PrsPage(props: {
       }
     } catch (e) {
       setDraft(pr.id, text);
+      if (untracked(current)?.id === pr.id) acting.set(act);
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -1458,7 +1466,7 @@ export function PrsPage(props: {
       addAll(b.events?.() ?? []);
       const serverTexts = new Set([...byId.values()].filter((e) => e.from === "owner").map((e) => e.text.trim()));
       for (const loc of localChat()) {
-        if (loc.ref !== (tid || pr().id)) continue;
+        if (loc.ref !== tid && loc.ref !== pr().id) continue; // sent before the PR had a task: the one made for it takes it over
         if (!serverTexts.has(loc.text.trim())) byId.set(loc.id, loc);
       }
       const said = [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
@@ -1466,6 +1474,22 @@ export function PrsPage(props: {
       return hist.id === tid && hist.task ? taskConversation(hist.task, said) : said;
     };
     const focusedTask = () => prTaskList().find((t) => t.id === focusedTaskId());
+    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now()); });
+    effect(() => {
+      const e = waitingFor();
+      if (!e) return;
+      const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
+      cleanup(() => clearTimeout(t));
+    });
+    const proposal = computed(() => openProposal(chatMessages())?.id);
+    // the dots and the answer that takes their place stay above the composer; read further up, the page stays there
+    const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${proposal()}`);
+    effect(() => {
+      chatEnd();
+      // the sizes are still those from before the new message
+      if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
+    });
+    const nameOf = (from: string) => b.nameOf?.(from) ?? from;
     const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
       if (d.state === "APPROVED") return { label: L("Approved", "评审通过"), fg: colors.up, bg: tints.up };
       if (d.state === "CHANGES_REQUESTED") return { label: L("Changes requested", "要修改"), fg: colors.text, bg: alpha(colors.text, 0.08) };
@@ -1899,8 +1923,8 @@ export function PrsPage(props: {
                 <View style={{ paddingVertical: 20, gap: 6 }}>
                   <Text style={{ fontSize: 14, color: colors.muted, lineHeight: 22 }}>
                     {focusedTaskId()
-                      ? L(`No messages in ${focusedTaskId()} yet. Send an instruction below to follow up with the Agent.`, `${focusedTaskId()} 暂无对话记录。直接在下方输入框发消息即可指示 Agent 跟进。`)
-                      : L(`No Agent conversation for ${shortRepoName(pr().repo)}#${pr().number} yet. Type below to dispatch an Agent directly on this PR.`, `还没有针对 ${shortRepoName(pr().repo)}#${pr().number} 的 Agent 会话。直接在下方输入框发送说明或打回原因，即可调度 Agent 跟进。`)}
+                      ? L(`Nothing said in ${focusedTaskId()} yet. Ask below and the answer comes here.`, `${focusedTaskId()} 还没有对话。在下面问它，会直接在这里回复。`)
+                      : L(`Ask about ${shortRepoName(pr().repo)}#${pr().number} and the answer comes here. Say what to change and the work starts.`, `在下面问 ${shortRepoName(pr().repo)}#${pr().number} 的任何问题，会直接在这里回复；说清要改什么，就开始处理。`)}
                   </Text>
                 </View>
               </If>
@@ -1916,11 +1940,16 @@ export function PrsPage(props: {
                           else={
                             <View style={{ gap: 4, paddingVertical: 2 }}>
                               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                                <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{b.nameOf?.(m().from) ?? m().from}</Text>
+                                <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{nameOf(m().from)}</Text>
                                 <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
                               </View>
                               <PrMarkdown text={m().text.trim()} compact />
                               <If when={m().attachments?.length}>{b.files?.(m().attachments!, false)}</If>
+                              <If when={proposal() === m().id}>
+                                <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
+                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!); acting.set(true); composer?.focus(); }} />
+                                </View>
+                              </If>
                             </View>
                           }
                         >
@@ -1953,6 +1982,13 @@ export function PrsPage(props: {
                 </View>
               </If>
 
+              <If when={waitingFor()}>
+                <View testID="pr-thinking" style={{ gap: 4, paddingVertical: 2 }}>
+                  <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{nameOf("hub")}</Text>
+                  <ThinkingDots />
+                </View>
+              </If>
+
               <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}>
                   <Spinner size={12} tint={colors.info} />
@@ -1978,6 +2014,12 @@ export function PrsPage(props: {
             pointerEvents: "box-none",
           }}
         >
+          <If when={acting()}>
+            <View testID="pr-act-hint" style={{ maxWidth: colMaxWidth(), width: "100%", alignSelf: "center", flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 4, marginBottom: 6 }}>
+              <Text style={{ flexShrink: 1, fontSize: 13, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
+              <Button size="sm" variant="ghost" label={L("Cancel", "取消")} onPress={() => setDraft(pr().id, "")} />
+            </View>
+          </If>
           <View
             testID="pr-composer"
             style={{
@@ -2001,7 +2043,7 @@ export function PrsPage(props: {
               placeholder={
                 pr().activeTask
                   ? L(`Follow up in ${pr().activeTask!.id}…`, `在 ${pr().activeTask!.id} 中继续说…`)
-                  : L(`Message Agent about #${pr().number}…`, `针对 #${pr().number} 指示 Agent…`)
+                  : L(`Ask about #${pr().number}…`, `针对 #${pr().number} 提问或指示…`)
               }
               class="placeholder:text-faint"
               style={{ ...composerField(), maxHeight: 128 }}
@@ -2010,7 +2052,7 @@ export function PrsPage(props: {
               testID="pr-composer-send"
               variant="primary"
               icon="arrow-up"
-              label={L("Send to Agent", "发送给 Agent")}
+              label={L("Send", "发送")}
               disabled={!composerText().trim() || composerSending()}
               onPress={() => void sendComposer(pr())}
             />
@@ -2019,7 +2061,7 @@ export function PrsPage(props: {
     );
     /** What is said about the PR, in the column beside the page: its end is what matters, so it opens there. */
     let talk: ScrollRef | undefined;
-    effect(() => { chatMessages().length; if (untracked(talkAside)) setTimeout(() => talk?.scrollToEnd({ animated: false }), 40); });
+    effect(() => { chatEnd(); if (untracked(talkAside)) setTimeout(() => talk?.scrollToEnd({ animated: false }), 40); });
     effect(() => {
       if (!talkAside()) return;
       if (untracked(detailTab) === "chat") detailTab.set("overview");

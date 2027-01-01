@@ -471,7 +471,7 @@ export class Hub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets("host")) try { ws.send('{"type":"inbox"}'); } catch {}
   }
 
-  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}): Ev {
+  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean; act?: boolean } = {}): Ev {
     if (clientId) {
       const previous = this.sql.exec("SELECT json FROM events WHERE json_extract(json, '$.client_id') = ? LIMIT 1", clientId).toArray()[0];
       if (previous) return JSON.parse(previous.json as string) as Ev;
@@ -945,7 +945,7 @@ export class Hub extends DurableObject<Env> {
     }
 
     if (p === "/api/messages" && m === "POST") {
-      const { text = "", reply_to, attachments, thread, client_id, channel, ask, now } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown; ask?: unknown; now?: unknown };
+      const { text = "", reply_to, attachments, thread, client_id, channel, ask, now, act } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown; ask?: unknown; now?: unknown; act?: unknown };
       const room = typeof channel === "string" && channel ? channelsView(this.mcp.store()).channels.find((c) => c.slug === channel)?.slug : undefined;
       if (channel !== undefined && channel !== "" && !room) return json({ error: "channel not found" }, 400);
       if (client_id !== undefined && (typeof client_id !== "string" || !/^[\w:-]{1,100}$/.test(client_id)))
@@ -955,7 +955,8 @@ export class Hub extends DurableObject<Env> {
       if (files.some((f) => !this.sql.exec("SELECT 1 FROM media WHERE id = ? LIMIT 1", f.slice(7)).toArray().length))
         return json({ error: "attachment not found" }, 400);
       if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
-      return json(this.ownerMessage(text, reply_to, files, thread === true && /^T-/.test(reply_to ?? ""), client_id as string | undefined, room, { ...(askOf(ask) ? { ask: askOf(ask) } : {}), ...(now === true ? { now: true } : {}) }));
+      const inTask = thread === true && /^T-/.test(reply_to ?? "");
+      return json(this.ownerMessage(text, reply_to, files, inTask, client_id as string | undefined, room, { ...(askOf(ask) ? { ask: askOf(ask) } : {}), ...(now === true ? { now: true } : {}), ...(inTask && act === true ? { act: true } : {}) }));
     }
 
     // The owner's files for a message (paste / drop / pick in the app): any type, ≤ 25 MB, kept with the media.
