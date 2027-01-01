@@ -237,10 +237,14 @@ function macSteps(staleDays: number, rm: (p: string) => Promise<number>): Step[]
   ];
 }
 
+/** Whether a task runs in `dir` or somewhere below it. path.sep, not "/": on Windows a busy repo was never recognised by a
+ *  folder inside it, and the cleanup took its build. */
+export const inUse = (dir: string, busy: Set<string>) => [...busy].some((b) => b === dir || b.startsWith(dir + sep));
+
 function cleanupSteps(cfg: Cfg, busyRepos: Set<string>): Step[] {
   const staleDays = cfg.resources?.stale_repo_days ?? 7;
   const rm = async (p: string) => { const s = await sizeOf(p); rmSync(p, { recursive: true, force: true }); return s; };
-  const repos = () => workRepos(cfg).filter((r) => ![...busyRepos].some((b) => b === r || b.startsWith(r + "/")));
+  const repos = () => workRepos(cfg).filter((r) => !inUse(r, busyRepos));
   return [
     { name: "scratch checkouts of closed tasks", run: async () => (await reapScratch(cfg, busyRepos, true)).bytes },
     { name: "hub run logs > 14d", run: async () => {
@@ -508,7 +512,8 @@ export async function fetchedOnlyHeads(dir: string): Promise<Set<string> | null>
 async function atRecordedSubmodule(dir: string): Promise<boolean> {
   const top = (await $`git -C ${dir} rev-parse --show-superproject-working-tree HEAD`.quiet().nothrow()).stdout.toString().trim().split("\n");
   if (top.length !== 2) return false;
-  const rel = relative(realpathSync(top[0]), realpathSync(dir)).replaceAll("\\", "/");
+  // .native: git names a folder in full, while a path of ours may hold a Windows short name (ADMINI~1), which only that resolves
+  const rel = relative(realpathSync.native(top[0]), realpathSync.native(dir)).replaceAll("\\", "/");
   const local = await $`git -C ${top[0]} rev-list -1 HEAD --not --remotes -- ${rel}`.quiet().nothrow();
   if (local.exitCode !== 0 || local.stdout.toString().trim()) return false;
   return (await $`git -C ${top[0]} rev-parse ${`HEAD:${rel}`}`.quiet().nothrow()).stdout.toString().trim() === top[1];
@@ -683,7 +688,7 @@ export type ScratchVerdict = "keep-open-task" | "keep-busy" | "keep-recent" | "k
 export async function judgeScratch(dir: string, o: { open: Set<string>; busy: Set<string>; idleDays: number; minIdleDays: number;
   closedIdleDays: number; closed?: (id: string) => boolean; treeIdleDays?: (d: string) => number; hasWork?: (d: string) => Promise<ScratchWork | boolean> }): Promise<ScratchVerdict> {
   const name = basename(dir);
-  if ([...o.busy].some((b) => b === dir || b.startsWith(dir + sep))) return "keep-busy";
+  if (inUse(dir, o.busy)) return "keep-busy";
   const ids = taskIdsInName(name);
   if (ids.some((id) => o.open.has(id))) return "keep-open-task";
   const finished = ids.some(o.closed ?? closedTask);

@@ -37,7 +37,8 @@ export async function takesFixedPart(): Promise<boolean> {
   let known = versions.get(key);
   if (!known) {
     known = (async () => {
-      const proc = Bun.spawn(unshim(["claude", "--version"]), { stdin: "ignore", stdout: "pipe", stderr: "ignore" });
+      // with the environment as it is now, like the run itself: without one, Bun looks on the PATH this process started with
+      const proc = Bun.spawn(unshim(["claude", "--version"]), { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env } });
       const timer = setTimeout(() => proc.kill(), 15_000);
       try { return newEnough(await new Response(proc.stdout).text()); } finally { clearTimeout(timer); }
     })();

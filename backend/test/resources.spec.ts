@@ -191,7 +191,8 @@ test("judgeScratch keeps open-task, busy, recent and unpushed dirs and removes t
   const { judgeScratch } = require("../src/resources");
   const base = { open: new Set(["T-10866"]), busy: new Set<string>(), minIdleDays: 7, closedIdleDays: 1, hasWork: async () => false, closed: (id: string) => id !== "T-8080" };
   expect(await judgeScratch("/w/zeno-T-10866", { ...base, idleDays: 30 })).toBe("keep-open-task");
-  expect(await judgeScratch("/w/nsh", { ...base, busy: new Set(["/w/nsh/sub"]), idleDays: 30 })).toBe("keep-busy");
+  expect(await judgeScratch(join("/w", "nsh"), { ...base, busy: new Set([join("/w", "nsh", "sub")]), idleDays: 30 })).toBe("keep-busy");
+  expect(await judgeScratch(join("/w", "nsh"), { ...base, busy: new Set([join("/w", "nsh-2")]), idleDays: 30 })).toBe("remove"); // a neighbour
   expect(await judgeScratch("/w/t10500-x", { ...base, idleDays: 0.5 })).toBe("keep-recent");
   expect(await judgeScratch("/w/t10500-x", { ...base, idleDays: 2, treeIdleDays: () => 2 })).toBe("remove");
   expect(await judgeScratch("/w/nsh", { ...base, idleDays: 2 })).toBe("keep-recent"); // shared checkout idles longer

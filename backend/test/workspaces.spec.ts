@@ -6,7 +6,7 @@ import { $ } from "bun";
 import { workspaceNote } from "../src/runner";
 import { localCheckout, strayWorkspaces, taskWorkspace, workspaceName } from "../src/workspaces";
 
-const tmp = (prefix: string) => realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+const tmp = (prefix: string) => realpathSync.native(mkdtempSync(join(tmpdir(), prefix))); // .native: no Windows short names, as git prints none
 
 async function repoIn(dir: string): Promise<string> {
   mkdirSync(dir, { recursive: true });
