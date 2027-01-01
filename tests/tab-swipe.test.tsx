@@ -129,7 +129,14 @@ test("a phone turned keeps the tab and the search in it, also where it is wide e
 test("a phone turned keeps the reader's place in the conversation, and the message being written", async () => {
   const events = Array.from({ length: 60 }, (_, i) => ({ id: `e${i}`, ts: new Date(Date.now() - (60 - i) * 60_000).toISOString(), from: "lead@studio", kind: "notice", text: `Message ${i}\n\nwith a second line` }));
   const app = await open("../App.tsx", { ...PHONE, platform: "android", storage: SIGNED_IN, network: server([], events) });
-  const seen = () => (app.texts("id:timeline").join(" ").match(/Message \d+/g) ?? []).map((m) => Number(m.slice(8)));
+  // the list keeps some rows it has scrolled away: only those on screen count
+  const seen = () => {
+    const list = app.layout("id:timeline")!;
+    return events.map((_, i) => i).filter((i) => {
+      const row = i > 9 ? app.layout(`text:Message ${i}`) : null;
+      return !!row && row.y + row.height > list.y && row.y < list.y + list.height;
+    });
+  };
   await app.waitFor("id:page-chat-open");
   await app.press("id:page-chat-open"); await app.wait(900);
   await app.waitUntil(() => seen().includes(59));
