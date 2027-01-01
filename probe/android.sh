@@ -24,7 +24,7 @@ saved() { wait $REC; adb pull /sdcard/$1.mp4 shots/$1.mp4 > /dev/null; }
 adb shell settings put global window_animation_scale 1; adb shell settings put global transition_animation_scale 1; adb shell settings put global animator_duration_scale 1
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural
 adb shell settings put system screen_off_timeout 1800000
-adb install -r out/*.apk
+adb install -r out/Zeno.apk
 adb shell cmd locale set-app-locales $P --locales zh-CN
 adb shell monkey -p $P -c android.intent.category.LAUNCHER 1 > /dev/null; sleep 12
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null
@@ -54,7 +54,7 @@ saved bar; check "picked in the bar" chat
 
 for t in today chat team; do tap page-$t-open; sleep 1.2; adb shell input swipe 540 1500 560 500 250; sleep 1; adb shell input swipe 540 700 520 1600 250; sleep 1; check "up and down on $t" $t; done
 
-tap page-chat-open; sleep 1; tap composer; sleep 2; adb shell input text hello; sleep 1; shot 06-keyboard
+tap page-chat-open; sleep 1; tap composer; sleep 2; adb shell input text hello; sleep 1; shot 06-keyboard; dump; echo "composer with the keyboard up at $(find_ composer); $(adb shell dumpsys window InputMethod | grep -m1 -o "frame=\[[^ ]*")"
 left 700; sleep 1; check "swiped with the keyboard up" tasks; shot 07-after-keyboard
 right 700; check "and back" chat; dump; grep -q 'text="hello"' shots/d.xml && echo "ok   the draft is kept" || echo "FAIL the draft"
 adb shell input swipe 850 900 250 900 60; adb shell input swipe 850 900 250 900 60; sleep 2; check "two quick flicks" team; shot 08-flicks
