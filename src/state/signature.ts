@@ -11,7 +11,7 @@ export type SignedBy = { zeno: string; mark?: string; owner: string; agent?: str
  *  have quotes, though, or the app's Markdown shows the tag as text. */
 export const SIGNATURE_ICON = "<img src='https://zeno.eggfine.com/signature.png' width=20 height=16 align=absmiddle alt>";
 /** A text from GitHub for a place that shows no pictures, such as a commit message. */
-export const withoutIcon = (text: string): string => text.replace(/<img\b[^>]*\bzeno\.eggfine\.com\/signature\.png[^>]*>/g, "");
+export const withoutIcon = (text: string): string => text.replace(/<img\b[^<>]*\bzeno\.eggfine\.com\/signature\.png[^<>]*>/g, "");
 
 /** What a text of the owner's own may hold, filled in for each message. */
 export const SIGNATURE_PARTS = ["{zeno}", "{owner}", "{agent}", "{model}"] as const;
