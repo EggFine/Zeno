@@ -34,7 +34,8 @@ env:
   # build from source), so switching needs no commit: `gh variable set NSH_VERSION -R EggFine/Zeno -b v0.12.0`.
   # A release tag reuses that release's prebuilt CLI and runtimes, so a release does not compile NSH.
   # Every job resolves it the same way, so all client runtimes and the OTA package share one commit.
-  NSH_REF: ${{ vars.NSH_VERSION || 'nightly' }}
+  # The same one ci.yml tests with: bump both together.
+  NSH_REF: ${{ vars.NSH_VERSION || 'v0.12.0' }}
 
 defaults:
   run:

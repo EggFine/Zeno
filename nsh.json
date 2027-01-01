@@ -8,7 +8,13 @@
     "websocket"
   ],
   "updater": {
-    "github": "EggFine/Zeno"
+    "github": "EggFine/Zeno",
+    "publicKey": "7QA+/A4RDtu1W9V5d7DfNWao1/dvHQ0lNvOprL9pDpU=",
+    "packages": {
+      "roots": [
+        "JO3uZdhPDuwh28FTMVhQMlqLoPgpEegRafspIL86WFo="
+      ]
+    }
   },
   "appearance": "system",
   "window": {

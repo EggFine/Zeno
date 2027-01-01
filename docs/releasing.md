@@ -3,37 +3,33 @@
 A tag `vX.Y.Z` makes `.github/workflows/release.yml` package the apps and publish them as a GitHub release of
 `EggFine/Zeno`. The installers, the web client machines download and the in-app updates all read the latest release.
 
-## Before the first release: your own signing keys
+## The signing keys
 
-`nsh.json` names this repository as the update source and has no keys yet, so apps can be packaged and installed, but the
-release job stops until these exist. Noop's keys belong to its author and cannot be used here.
+The apps trust the public keys in `nsh.json` (`updater`), which ship inside them: an app built with other keys never takes
+an update signed with these, so changing them cuts off every installed app. The private halves are the owner's, outside the
+repository, and the release job stops without them.
 
-1. Make two key pairs outside the repository and keep every `.secret` file private. `root.secret` stays offline.
+- `root.secret` certifies the release key. Keep it offline: it is needed once a year, or when the release key has leaked.
+- `release.secret` signs updates in CI, with `release.cert`, its certificate. The current one was made on 2027-01-01 and lasts
+  365 days. Renew it before then, and replace the secret `NSH_PACKAGE_CERT`:
 
-   ```sh
-   nsh keygen ~/zeno-keys/root       # the apps trust it
-   nsh keygen ~/zeno-keys/release    # signs updates, in CI
-   ```
+  ```sh
+  nsh certify --root root.secret --key release.pub --apps com.eggfine.zeno -o release.cert
+  ```
 
-2. Certify the release key with the root, once a year (a certificate lasts 365 days):
+- `android.jks` signs the Android app. Android refuses an update signed with another key, so it cannot be replaced either.
 
-   ```sh
-   nsh certify --root ~/zeno-keys/root.secret --key ~/zeno-keys/release.pub --apps com.eggfine.zeno -o ~/zeno-keys/release.cert
-   ```
+CI takes them from five repository secrets: `NSH_PACKAGE_KEY` (`release.secret`), `NSH_PACKAGE_CERT` (`release.cert`),
+`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` and `ANDROID_KEYSTORE_PASSWORD`.
 
-   [NSH: OTA updates](https://github.com/longbridge/nsh/blob/main/website/docs/ota-updates.md) explains the two levels.
-3. Put the public keys in `nsh.json`. They ship inside the apps, so an app built before this step never updates itself:
+To make the keys of a fork of your own: `nsh keygen root`, `nsh keygen release`, the command above with your app's id, and
+`nsh.json` with the contents of `release.pub` as `publicKey` and of `root.pub` in `packages.roots`.
+[NSH: OTA updates](https://github.com/longbridge/nsh/blob/main/website/docs/ota-updates.md) explains the two levels.
 
-   ```json
-   "updater": {
-     "github": "EggFine/Zeno",
-     "publicKey": "<contents of release.pub>",
-     "packages": { "roots": ["<contents of root.pub>"] }
-   }
-   ```
+## Trying the packaging
 
-4. Add the repository secrets `NSH_PACKAGE_KEY` (`release.secret`) and `NSH_PACKAGE_CERT` (its certificate), and for
-   Android `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` and `ANDROID_KEYSTORE_PASSWORD`.
+`gh workflow run release.yml --ref <branch>` builds every package and publishes nothing; only a tag does. Without the Android
+secrets such a run signs the Android app with a debug key.
 
 ## App stores
 
