@@ -450,7 +450,7 @@ test("refusals from GitHub", () => {
 describe("what changed since the owner looked, with real git", () => {
   let dir = "", work = "";
   const run = async (args: string[], cwd = work) => {
-    const p = Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+    const p = Bun.spawn(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
     const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
     return { code: await p.exited, out, err };
   };

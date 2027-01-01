@@ -7,9 +7,9 @@ import { join } from "node:path";
 const W = mkdtempSync(join(tmpdir(), "hub-decisions-"));
 let judgeReply: any = null;
 const sent: string[] = [];
-const realRunner = await import("../src/runner");
+const realRunner = { ...await import("../src/runner") }; // copies: the mock changes the module itself
 mock.module("../src/runner", () => ({ ...realRunner, ask: async () => judgeReply }));
-const realNotify = await import("../src/notify");
+const realNotify = { ...await import("../src/notify") };
 mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string) => { sent.push(t); return ["test"]; } }));
 
 let core: typeof import("../src/core"), dec: typeof import("../src/decisions"), auto: typeof import("../src/autonomy");
@@ -28,6 +28,8 @@ beforeAll(async () => {
 afterAll(() => { // the data dir is shared with every other test file: leave the clean slate beforeAll took
   for (const d of ["decisions/open", "decisions/closed"]) rmSync(core.P(d), { recursive: true, force: true });
   rmSync(W, { recursive: true, force: true });
+  mock.module("../src/runner", () => realRunner); // a mock outlives its file, and the files run in any order
+  mock.module("../src/notify", () => realNotify);
 });
 
 const cfg = { judge: { enabled: true } } as any; // autonomy level defaults to onboarding → shadow mode

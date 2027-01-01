@@ -4,7 +4,7 @@ import { P, writeDoc } from "../src/core";
 import { discussionNote } from "../cloud/src/tools";
 import { usageReport, writeUsageReport } from "../src/usage-report";
 
-const end = Date.parse("2026-11-09T01:00:00Z");
+const end = new Date(2026, 10, 9, 9).getTime(); // in local time: the report is named after the local day
 const at = (days: number) => new Date(end - days * 86400e3).toISOString();
 
 test("usage report: this week vs previous week, PRs deduplicated, decisions by who", () => {

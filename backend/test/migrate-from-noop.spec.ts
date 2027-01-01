@@ -10,7 +10,7 @@ afterAll(() => { for (const h of homes) rmSync(h, { recursive: true, force: true
 const put = (path: string, text: string | Buffer, mode = 0o644) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text, { mode }); utimesSync(path, OLD, OLD); return path; };
 const read = (...p: string[]) => readFileSync(join(...p), "utf8");
 const newHome = () => { const h = mkdtempSync(join(tmpdir(), "zeno-migrate-")); homes.push(h); return h; };
-const git = (cwd: string, ...a: string[]) => { const r = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
+const git = (cwd: string, ...a: string[]) => { const r = Bun.spawnSync(["git", "-C", cwd, "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
 
 /** A machine as a primary of some weeks looks: what the team wrote names the folder, and so do its tools. */
 function machine() {
