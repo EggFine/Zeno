@@ -2465,24 +2465,25 @@ const createHistory = () => ({
   searched: signal(""), // the query the shown results are for
   state: signal(""), // the status filter: "" for every task, else a HISTORY_FILTER id
   sort: signal(""), // the order: "" newest change first, "created" newest task first
+  error: signal(""),
+  loading: signal(false),
+  searching: signal(false), // a first page is on its way (the field's spinner), not a "Load more"
+  asked: 0, // the newest request; an older answer that lands late is dropped
 });
 
 /** 全部任务: every task the team has, newest first, a page at a time. */
 function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
-  const { tasks, total, query, searched, state, sort } = props.kept;
-  const error = signal("");
-  const loading = signal(false);
-  const searching = signal(false); // a first page is on its way (the field's spinner), not a "Load more"
-  let asked = 0; // the newest request; an older answer that lands late is dropped
+  const kept = props.kept;
+  const { tasks, total, query, searched, state, sort, error, loading, searching } = kept;
   /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
   async function load(reset: boolean, again = false) {
-    const mine = ++asked;
+    const mine = ++kept.asked;
     loading.set(true);
     const offset = reset ? 0 : untracked(tasks).length;
     const q = reset && !again ? untracked(query).trim() : untracked(searched);
     if (reset) { searched.set(q); searching.set(!again); }
     const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
-    if (mine !== asked) return;
+    if (mine !== kept.asked) return;
     loading.set(false);
     searching.set(false);
     if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
@@ -2496,7 +2497,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
   const on = computed(() => props.on());
   let read = untracked(total) !== null;
-  let carried = read; // over a turn of the phone: these are the tasks just shown, there is nothing to read
+  let carried = !untracked(error) && (read || untracked(loading)); // over a turn of the phone: the tasks just shown, or on their way: nothing to read
   effect(() => {
     if (!on()) return;
     if (carried) { carried = false; return; }
