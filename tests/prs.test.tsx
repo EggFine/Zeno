@@ -611,9 +611,9 @@ describe("Request Changes without a reason", () => {
       const shot = async (name: string) => { if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/${name}-${platform}.png`); };
       await app.waitFor("id:try-demo");
       await app.press("id:try-demo");
-      if (phone) { await app.waitFor("label:Menu"); await app.press("label:Menu"); }
-      await app.waitFor("id:sidebar-prs");
-      await app.press("id:sidebar-prs");
+      const prs = phone ? "id:today-prs" : "id:page-prs-open";
+      await app.waitFor(prs);
+      await app.press(prs);
       await app.waitFor("id:pr-row-acme-mobile-8625");
       await app.press("id:pr-row-acme-mobile-8625");
       await app.waitFor("id:pr-more-btn");
