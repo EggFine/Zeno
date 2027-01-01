@@ -1855,10 +1855,18 @@ export function PrsPage(props: {
             <View testID="pr-chat-pane" style={{ width: "100%", minWidth: 0, gap: 14 }}>
               <If when={prTaskList().length > 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                  <View style={{ flexShrink: 1, minWidth: 0 }}>
-                    <Segmented<string> bleed={0} accessibilityLabel={L("Tasks of this pull request", "这个 PR 的任务")} value={focusedTaskId()} onChange={(id) => activeChatTaskId.set(id)}
-                      options={prTaskList().map((t) => ({ value: t.id, label: t.id, busy: t.state === "active", testID: `pr-chat-task-${t.id}` }))} />
-                  </View>
+                  {/* one task is no choice: its number stands there by itself */}
+                  <If when={prTaskList().length > 1} else={
+                    <View testID={`pr-chat-task-${prTaskList()[0]?.id}`} style={{ flexDirection: "row", alignItems: "center", gap: 5, minHeight: 30 }}>
+                      <If when={prTaskList()[0]?.state === "active"}><Spinner size={10} tint={colors.info} /></If>
+                      <Text style={{ fontSize: textSize.small, fontWeight: "500", color: colors.muted, fontVariant: ["tabular-nums"] }}>{prTaskList()[0]?.id}</Text>
+                    </View>
+                  }>
+                    <View style={{ flexShrink: 1, minWidth: 0 }}>
+                      <Segmented<string> bleed={0} accessibilityLabel={L("Tasks of this pull request", "这个 PR 的任务")} value={focusedTaskId()} onChange={(id) => activeChatTaskId.set(id)}
+                        options={prTaskList().map((t) => ({ value: t.id, label: t.id, busy: t.state === "active", testID: `pr-chat-task-${t.id}` }))} />
+                    </View>
+                  </If>
                   <If when={!!focusedTaskId()}>
                     <View
                       role="button"
