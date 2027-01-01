@@ -761,6 +761,9 @@ function resultIn(out: string): Result | undefined {
   return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
 }
 
+/** Whether the agent itself reported, as against a run that ended without a word from it. */
+export const hasResult = (out: string): boolean => !!resultIn(out);
+
 export const parseResult = (out: string): Result =>
   resultIn(out) ?? { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
 
