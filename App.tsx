@@ -5570,7 +5570,7 @@ const connLabel = (c: string) => c === "live" ? L("Connected", "已连接") : c 
 const connStatus = (c: string): IndicatorStatus => c === "live" ? "online" : c === "unauthorized" || c === "blocked" ? "error" : "waiting";
 
 /** The wide (desktop, tablet, wide browser) settings page. */
-function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: boolean; onRules: () => void; onConnection: () => void; onDisconnect: () => void; onMachine: (host: string) => void }) {
+function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: boolean; onRule: (path: string) => void; onConnection: () => void; onDisconnect: () => void; onMachine: (host: string) => void }) {
   const { view, error, save } = props.settings;
   props.settings.load();
   const eff = () => view()?.effective;
@@ -5748,17 +5748,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             <CareSettings settings={props.settings} Wrap={Group} />
             </If>
-            <If when={on("rules")}>
-            <Group title={L("Memory", "规则与记忆")} hint={L("The rules the team works by, your preferences, member profiles and past decisions. You can change them.", "团队做事依据的规则、你的偏好、成员档案和决策先例。可以修改。")}>
-              <SettingsRow
-                first
-                label={L("View rules & memory", "查看规则与记忆")}
-                onPress={props.onRules}
-                testID="settings-rules"
-                control={<Icon name="chevron" size={14} tint={colors.faint} />}
-              />
-            </Group>
-            </If>
+            <If when={on("rules")}><RulesList inline hub={props.hub} onOpen={props.onRule} /></If>
             <If when={on("licenses")}>
             <Group title={L("Open source licenses", "开源许可")} hint={LICENSES_HINT()}>
               <LicenseRows />
@@ -8065,7 +8055,10 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
 // ---------------------------------------------------------------- the team's rules and memory
 
 /** 记忆: policies, the owner's memory, each agent's profile and memory, closed decisions. */
-function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
+function RulesList(props: { hub: Hub; /** In the settings window, whose page scrolls and has the title. */ inline?: boolean; onOpen: (path: string) => void }) {
+  const Page = (p: { children: JSX.Element }) => (props.inline ? <View testID="rules" style={{ gap: 22 }}>{p.children}</View> : <Grouped testID="rules">{p.children}</Grouped>);
+  const Part: (p: { title: string; hint?: string; testID?: string; children: JSX.Element }) => JSX.Element = props.inline ? Group : Section;
+  const inset = props.inline ? 12 : 32;
   const groups = signal<RuleGroup[] | null>(null);
   const error = signal("");
   /** Groups whose history is open; folded by default so the files in force are what the page shows. */
@@ -8093,17 +8086,17 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
     groups.set(groupRules(lists));
   })();
   return (
-    <Grouped testID="rules">
-      <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
-      <If when={groups()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
+    <Page>
+      <Text style={{ paddingHorizontal: inset, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
+      <If when={groups()} else={<Text style={{ paddingHorizontal: inset, fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
         {(gs) => (
           <>
-          <Section>
+          <Part title="">
             <SetRow first label={L("Tell the team something to keep in mind", "告诉团队一件要一直记住的事")} tone="accent" onPress={() => { note.set(""); adding.set(true); }} testID="rule-add" />
-          </Section>
+          </Part>
           <Each of={gs()} key={(g) => g.key}>
             {(g) => (
-              <Section title={g().title} hint={g().hint} testID={`rules-${g().key}`}>
+              <Part title={g().title} hint={g().hint} testID={`rules-${g().key}`}>
                 <If when={g().items.length || g().older.length} else={<SetRow first label={L("Nothing yet", "暂无内容")} disabled />}>
                   <Each of={g().items} key={(it) => it.path}>
                     {(it, i) => (
@@ -8129,7 +8122,7 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
                     </If>
                   </If>
                 </If>
-              </Section>
+              </Part>
             )}
           </Each>
           </>
@@ -8141,7 +8134,7 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
         <LongField label={L("What", "内容")} value={saying()} onChange={(v) => { saying.set(v); note.set(""); }} testID="rule-add-text" height={110} autoFocus
           placeholder={L("e.g. Write commit messages in English. Never touch the payment code without asking me.", "例如：提交说明用中文写。没问过我不要动支付相关的代码。")} />
       </FormDialog>
-    </Grouped>
+    </Page>
   );
 }
 
@@ -9302,11 +9295,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const c = choicesOf(e)[n];
     if (c) answer(e.ref!, c);
   }
-  /** 记忆: from the account menu in place; from settings on top (back returns to settings). */
-  const openRules = (fromSettings = false) => {
-    if (fromSettings) nav.push({ name: "rules" });
-    else show({ name: "rules" });
-  };
+  /** 记忆, from the account menu. */
+  const openRules = () => show({ name: "rules" });
   const openSettingsAt = (tab: "github" | "claude" | "commands") => {
     if (!wide()) return nav.push({ name: "settings", section: tab });
     settings.tab.set(tab);
@@ -10069,7 +10059,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             when={wide()}
             else={<PhoneSettings hub={hub} push={push} settings={settings} on={tabOn(r)} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />}
           >
-            <TeamSettings hub={hub} push={push} settings={settings} wide={wide()} onRules={() => openRules(true)} onConnection={props.onConnection} onDisconnect={props.onDisconnect} onMachine={(host) => nav.push({ name: "host", host })} />
+            <TeamSettings hub={hub} push={push} settings={settings} wide={wide()} onRule={(path) => nav.push({ name: "doc", path })} onConnection={props.onConnection} onDisconnect={props.onDisconnect} onMachine={(host) => nav.push({ name: "host", host })} />
           </If>
         );
       case "settings": return <PhoneSettingsSection section={r.section} hub={hub} push={push} settings={settings} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />;

@@ -171,7 +171,7 @@ test("a primary from before this offers no edits it would drop", async () => {
 
 for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`${layout}: memory is edited in place; a change the team made meanwhile is shown, not lost`, async () => {
   const log = newLog(), app = await open("../App.tsx", { storage: STORAGE, network: server(log, { conflict: "# Principles\n\n- The team wrote this.\n" }), ...size });
-  if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); await app.press("id:settings-rules"); }
+  if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); }
   else { await app.press("id:page-team-open"); await app.press("text:Rules & memory"); }
   await app.press("id:rule-memory/principles.md");
   await app.press("id:rule-edit");
@@ -188,7 +188,7 @@ for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`
 
 test("something to keep in mind becomes a line of the principles", async () => {
   const log = newLog(), app = await settings(log, "rules");
-  await app.press("id:settings-rules"); await app.press("id:rule-add");
+  await app.press("id:rule-add");
   await app.type("id:rule-add-text", "Ask before touching payments."); await app.press("id:rule-add-save");
   await app.waitUntil(() => log.writes.length === 1);
   expect(log.writes[0].content).toMatch(/^# Principles\n\n- Be plain\.\n- Ask before touching payments\. \(\d{4}-\d\d-\d\d\)\n$/);
