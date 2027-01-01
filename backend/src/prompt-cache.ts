@@ -7,7 +7,7 @@
 //   1. the fixed part, the same for every task and member: appended to Claude's system prompt, where it is cached,
 //   2. the task message, with everything that changes,
 //   3. the conversation: a task that goes on while its last one is still cached goes on in it (`--resume`).
-// Codex and older Claude Code versions get 1 and 2 as one prompt, fixed part first.
+// Codex, Antigravity and older Claude Code versions get 1 and 2 as one prompt, fixed part first.
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -49,7 +49,7 @@ export async function takesFixedPart(): Promise<boolean> {
 
 /** Removes what runs left in run/ (a daemon that died, an older fixed part) once it is older than any run can last. */
 export function sweepRun(dir = RUN_DIR(), now = Date.now()): void {
-  for (const f of readdirSync(dir)) try { const p = join(dir, f); if (now - statSync(p).mtimeMs > 86_400_000) rmSync(p, { force: true }); } catch {}
+  for (const f of readdirSync(dir)) try { const p = join(dir, f); if (now - statSync(p).mtimeMs > 86_400_000) rmSync(p, { force: true, recursive: true }); } catch {}
 }
 
 /** The text as a private file the CLI reads at its start. Named after its content, so the file of a run that is starting is
@@ -77,13 +77,18 @@ export type Usage = {
 };
 export const newUsage = (): Usage => ({ total: 0, cached: 0, context: 0, at: 0, keepMs: 5 * 60_000, seen: new Set() });
 
-/** Adds what one line of Claude's or Codex's event stream says about tokens. */
+/** Adds what one line of Claude's, Codex's or Antigravity's event stream says about tokens. */
 export function addUsage(u: Usage, e: any, now = Date.now()): void {
   const count = (total: number, cached: number) => {
     u.total += total; u.cached += cached;
     u.first ??= { total, cached };
   };
   if (e?.type === "turn.completed" && e.usage) return count(Number(e.usage.input_tokens) || 0, Number(e.usage.cached_input_tokens) || 0); // Codex
+  const step = e?.event === "step_update" && e.step_update?.state === "DONE" ? e.step_update.usage : undefined;
+  if (step) { // Antigravity: one request, with what came from the cache counted apart (its `result` has the sum of them all)
+    const cached = Number(step.cache_read_tokens) || 0, total = (Number(step.input_tokens) || 0) + cached;
+    return total ? count(total, cached) : undefined;
+  }
   const use = e?.type === "assistant" && !e.parent_tool_use_id ? e.message?.usage : undefined;
   if (!use) return;
   const cached = Number(use.cache_read_input_tokens) || 0;

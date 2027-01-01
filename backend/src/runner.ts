@@ -1,23 +1,24 @@
-// Builds the prompt for an agent, runs Claude Code / Codex headless, parses the structured result.
+// Builds the prompt for an agent, runs Claude Code / Codex / Antigravity headless, parses the structured result.
 import { leaseHeld, registerAgent, unregisterAgent } from "./bench";
 import { prioritized } from "./priority";
 import { scoped } from "./scope";
 import { usesTaskTmp } from "./tasktmp";
-import { quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
+import { accountSpent, quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
 import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { codexMessage, codexTurnError } from "./codex-output";
+import { AGY_ANSWER_ONLY, AGY_PROGRESS, AGY_STREAM, agyEffortInstead, agyError, agyInitModel, agyMessages, agyModelArgs, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage } from "./agy-output";
+import { codexMessage, codexTodos, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readIf, unshim, readTail, recentJournal, signature,
-  promptStdin, DEFAULT_CLAUDE_MODEL,
+  promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL, cliOrder, teamClis,
 } from "./core";
-import { approvalPrompt, claudeDisallowed } from "./gates";
+import { agyDenied, approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
-import { claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
+import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
 import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
@@ -46,6 +47,8 @@ export type Result = {
   /** Ask for a place in the owner's Briefing (backend/src/briefing.ts); rationed per agent. */
   attention?: { reason: "risk" | "milestone" | "blocker"; why: string };
   channels?: unknown[];
+  /** The pull requests this run worked on; kept on the task as `prs` (addTaskPrs). */
+  prs?: unknown[];
   followups?: { title: string; body?: string; agent?: string; priority?: string; repo?: string; requires?: string; host?: string }[];
 };
 
@@ -92,6 +95,7 @@ const RESULT_SPEC = () => `Finish the work, then end your final reply with EXACT
   "options": ["A: <recommended> — consequence", "B: ... — consequence"],
   "recommendation": "A",
   "about": ["slower", "visible"],   // needs_decision only, leave out what does not apply. "slower": the card asks to accept a case that is slower or uses more memory; the summary then gives the peak memory and what main against main varies. "visible": the owner would see the difference on screen; attach the same scene before and after. A card that lacks these comes back to you once
+  "prs": ["https://github.com/o/r/pull/12"],   // every pull request this task opened, pushed to, reviewed, merged or closed, not ones only mentioned: the PR's page shows this task's conversation; [] when none
   "lessons": ["durable lesson for your own memory (optional): only if without it you would likely get it wrong next time, or it is needed often, or getting it wrong is costly; leave the field out otherwise"],
   "attachments": ["/abs/path/screenshot.png", "/abs/path/recording.mp4", "/abs/path/report.md"],   // optional: shown to the owner with the message; a long report goes as a .md file the owner opens in the chat, never as "see file"
   "attention": {"reason": "risk" | "milestone" | "blocker", "why": "one sentence"},   // optional, rare: see # Briefing below
@@ -138,6 +142,9 @@ ${rulesPart(rules, inSystem)}
 # Fleet roster (for follow-up routing)
 ${rosterLine()}
 
+# Progress
+The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run, also when you go on with a task: 3 to 8 items that cover the work up to the result, or 2 for a tiny task. Mark an item as in progress when you start it and as completed as soon as it is done, and change the list when the plan changes. Mark the last one before your final reply: nothing comes after the result block. A checkpoint-only run keeps no list. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
+
 # What leaves the hub
 What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
 
@@ -153,6 +160,7 @@ ${RESULT_SPEC()}`.replaceAll(ROOT, "<hub>");
 export function taskPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
   skills = new Set<string>(), again = false): string {
   const agent = meta.agent || "lead";
+  const line = signature(agent, cfg, meta.model), plain = signature(agent, cfg, meta.model, false);
   const shared = `You are **${agentName(agent)}**, ${fleetOf(cfg)} on host \`${meta.claimed_by || "?"}\`. The hub folder is ${ROOT}.
 ${again ? `
 You have worked on this task before, in this conversation. This message is the task as it stands now, with what was said and what happened since, and takes the place of the earlier one. What you did above still stands: go on from there, look again only at what others may have changed meanwhile (CI, reviews, commits, answers), and don't redo the rest.
@@ -165,7 +173,9 @@ ${readTail(P("agents", agent, "memory.md"), 8000) || "(empty)"}
 
 # External signature (MANDATORY)
 Anything you post outside the hub — GitHub PR/issue/review comments, PR descriptions, Slack, Discord, email, OKR entries — must end with this exact line, after a blank line:
-${signature(agent, cfg, meta.model)}
+${line}${line === plain ? "" : `
+Its picture shows on GitHub only. Everywhere else (Slack, Discord, email, OKR entries) the line is:
+${plain}`}
 Git commits you create must carry the trailer:  Agent: ${agent}
 Outside the hub you are Zeno: never use your agent name (${agentName(agent)}) or any other agent's name in GitHub text, commits or messages.
 
@@ -194,7 +204,7 @@ ${approvalPrompt(meta.gate_override)}
 End your final reply with EXACTLY one fenced \`\`\`json result block, as "# Result" in your instructions describes it: \`status\` and \`summary\` always, the other fields where they apply.${atFollowupLimit(meta, cfg) ? FOLLOWUP_LIMIT_NOTE : ""}`;
 }
 
-/** The whole prompt as one text, for Codex and for a Claude command that does not take the fixed part by itself. It comes
+/** The whole prompt as one text, for Codex, Antigravity and for a Claude command that does not take the fixed part by itself. It comes
  *  first here too: Codex's provider caches what two prompts have in common at their start.
  *  `rules`: the rules.md this run loads by itself (loadedRules); what is in it is not repeated here. */
 export function buildPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
@@ -240,6 +250,7 @@ function ownRules(env: Record<string, string>): string {
 export async function startTask(cli: string, meta: Record<string, string>, body: string, cfg: Cfg, resourceNote: string, limits: RunLimits,
   env: Record<string, string>, account: string, closing = false): Promise<Launch> {
   const own = cli === "claude" && !Array.isArray(cfg.clis?.claude?.command), rules = own ? ownRules(env) : "";
+  if (cli === "agy" && !Array.isArray(cfg.clis?.agy?.command)) return { prompt: `${fixedPrompt(cfg)}\n\n${AGY_PROGRESS}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits)}` };
   if (!own || !await takesFixedPart()) return { prompt: buildPrompt(meta, body, cfg, resourceNote, limits, undefined, rules) };
   const fixed = fixedPrompt(cfg, rules, true), flags = fixedArgs(fixed, rules);
   const same = { agent: meta.agent || "lead", account, model: cfg.clis?.claude?.model || DEFAULT_CLAUDE_MODEL, effort: cfg.clis?.claude?.effort ?? "",
@@ -310,6 +321,11 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
     cmd.push(...mcpArgs);
     return [...cmd, "-"];
   }
+  if (cli === "agy") {
+    // the prompt goes over stdin; the session-only --settings carry the hard gates and let it work outside the run's folder,
+    // ~/.gemini stays as the owner left it
+    return [...AGY_STREAM, ...agyModelArgs(c.model, c.effort), "--settings", agySettingsJson(agyDenied(cfg, gateOverride)), ...mcpArgs];
+  }
   throw new Error(`unknown cli ${cli}`);
 }
 
@@ -350,12 +366,13 @@ export function codexSkillNames(cwd: string, codexHome = process.env.CODEX_HOME 
   return names;
 }
 
-/** The model a CLI is started with: an explicit `--model`/`-m`, else Codex's own config default. */
+/** The model a CLI is started with: an explicit `--model`/`-m`, else Codex's or Antigravity's own config default. */
 export function startModel(cli: string, cmd: string[], codexHome?: string): string | undefined {
   codexHome ??= process.env.CODEX_HOME ?? join(homedir(), ".codex");
   const i = cmd.findIndex((c) => c === "--model" || c === "-m");
   if (i >= 0 && cmd[i + 1]) return cmd[i + 1];
   if (cli === "codex") return readIf(join(codexHome, "config.toml"), 100000).match(/^\s*model\s*=\s*"([^"]+)"/m)?.[1];
+  if (cli === "agy") try { const m = JSON.parse(readIf(join(homedir(), ".gemini", "antigravity-cli", "settings.json"), 100000))?.model; if (typeof m === "string" && m) return m; } catch {}
   return undefined;
 }
 
@@ -378,8 +395,25 @@ export const stopped = new Set<string>();
 export type TaskStop = "steer" | "pause" | "move" | "cancel" | "finish";
 export function stopRun(id: string) { stopped.add(id); agentProcs.get(id)?.kill("SIGTERM"); }
 
-/** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
-/** A TodoWrite call's list as the run's plan; null when it carries none. Long items are cut so the heartbeat stays small. */
+/** The to-do list of a run, which the app shows as the task's progress bar (`planOf`), has to be asked for. Claude Code
+ *  leaves it out for every model after Opus 4.7, Sonnet 4.6 and Haiku 4.5; its second variable picks TodoWrite, which sends
+ *  the whole list in each call, over the Task tools, which change one item at a time. For Codex see `codexPlanArgs`. */
+const TODO_ENV = { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" };
+
+/** The flags that give Codex its plan tool, which is off unless asked for. Codex refuses to start with a `-c` it does not
+ *  know, so the installed one is asked first, each time (some 50 ms): it can be updated or replaced between two runs. */
+async function codexPlanArgs(env: Record<string, string>): Promise<string[]> {
+  const flags = ["-c", "tools.update_plan.enabled=true"];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const proc = Bun.spawn(unshim(["codex", "features", "list", ...flags]), { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: { ...process.env, ...env } });
+    const code = await Promise.race([proc.exited, new Promise<null>((done) => { timer = setTimeout(() => { proc.kill(); done(null); }, 15_000); })]);
+    return code === 0 ? flags : [];
+  } catch { return []; } finally { clearTimeout(timer); }
+}
+
+/** A to-do list (a TodoWrite call's input, `codexTodos`) as the run's plan; null when it carries none. Long items are cut
+ *  so the heartbeat stays small. */
 export function planOf(input: any): PlanItem[] | null {
   const todos = Array.isArray(input?.todos) ? input.todos : null;
   if (!todos?.length) return null;
@@ -391,6 +425,7 @@ export function planOf(input: any): PlanItem[] | null {
   });
 }
 
+/** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
 function toolStep(name: string, input: any): string {
   const i = input ?? {};
   const v = i.description || i.command || i.CommandLine || i.file_path || i.path || i.Path || i.TargetFile || i.pattern || i.Pattern || i.url || i.Url || i.query || i.Query || i.prompt || i.Prompt || "";
@@ -428,8 +463,8 @@ export const RUN_LIMIT = "\n[run-limit]";
 export const KILLED = "\n[killed]";
 
 /** The MCP flags and environment of one run. Keys (shared ones from the team, or this machine's own variables) never
- *  go on the command line: Claude reads a private 0600 file that is removed when the run ends, Codex gets them in its
- *  environment through its env indirections. */
+ *  go on the command line: Claude reads a private 0600 file that is removed when the run ends, Antigravity the same in a
+ *  folder of its workspace, Codex gets them in its environment through its env indirections. */
 export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, string>): Promise<{ args: string[]; env: Record<string, string>; file?: string }> {
   if (Array.isArray(cfg.clis?.[cli]?.command)) return { args: [], env: {} };
   const env = { ...process.env, ...(secrets ?? await sharedSecrets(cfg)) };
@@ -439,6 +474,12 @@ export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, 
   const dir = join(HOME_DIR, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   sweepRun(dir);
+  if (cli === "agy") { // it has no flag for them: it reads `.agents/mcp_config.json` of every workspace folder
+    const ws = join(dir, `agy-mcp-${crypto.randomUUID()}`);
+    mkdirSync(join(ws, ".agents"), { recursive: true, mode: 0o700 });
+    writeFileSync(join(ws, ".agents", "mcp_config.json"), agyMcpConfig(list, env), { mode: 0o600 });
+    return { args: ["--add-dir", ws], env: {}, file: ws };
+  }
   const file = join(dir, `mcp-${crypto.randomUUID()}.json`);
   writeFileSync(file, claudeMcpConfig(list, env), { mode: 0o600 });
   return { args: ["--mcp-config", file], env: {}, file };
@@ -449,7 +490,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
   const launch: Launch = typeof start === "string" ? { prompt: start } : start;
   const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
-  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(launch.args ?? [])],
+  const plan = cli === "codex" && !Array.isArray(cfg.clis?.codex?.command) ? await codexPlanArgs({ ...mcp.env, ...extraEnv }) : [];
+  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...plan, ...(launch.args ?? [])],
     { ...launch.settings, ...(cli === "claude" ? claudeAuthSettings(extraEnv) : {}) });
   const timeoutMs = (cfg.clis?.timeout_minutes ?? 60) * 60_000;
   const dir = cwd.replace(/^~/, homedir());
@@ -457,15 +499,16 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   mkdirSync(P("logs", "runs"), { recursive: true });
   // a measurement holds this host (backend/src/bench.ts): a new agent would run unpaused through it, so start after it
   while (leaseHeld()) await Bun.sleep(2000);
-  const input = promptStdin(launch.prompt);
+  const agyJson = cli === "agy" && cmd.includes("stream-json");
+  const input = promptStdin(agyJson ? agyUserMessage(launch.prompt) : launch.prompt);
   const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${basename(logFile, ".log")}-${Date.now()}`), {
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
     // ZENO_MODEL: the run's model, for signatures the agent's commands add (`zeno slack reply`)
-    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
+    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...(cli === "claude" ? TODO_ENV : {}), ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
   });
   input.done();
-  if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
+  if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true, recursive: true }); } catch {} });
   // basename, not split("/"): on Windows no run was ever found by its task, so Cancel stopped none and no activity showed
   const tid = basename(logFile).match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
   if (tid) { agentProcs.set(tid, proc); try { registerAgent(tid, proc.pid); } catch {} }
@@ -474,20 +517,33 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (tid) try { unregisterAgent(tid, proc.pid); } catch {}
   });
 
-  // what the agent is doing: every chunk of output is a sign of life; Claude streams also name each step
+  // what the agent is doing: every chunk of output is a sign of life; Claude and Antigravity streams also name each step
   const codexJson = cli === "codex" && cmd.includes("--json");
   const json = cmd.includes("stream-json") || codexJson;
   const act = { at: Date.now(), step: undefined as string | undefined, steps: 0, model: startModel(cli, cmd, extraEnv.CODEX_HOME), plan: undefined as PlanItem[] | undefined };
   const inFlight = new Map<string, string>(); // tool_use id → tool name, until its result comes back
   let background = 0; // commands and sub-agents Claude left running in the background: each event carries the full list
+  let spent = false; // stopped here because the account hit its limit while a background command kept Claude open
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
+  // Claude's result is its last message alone: a result block is kept here while only ticks of the to-do list follow it
+  let reported = "";
   const usage = launch.usage = newUsage();
   const touch = () => {
     act.at = Date.now();
     if (tid) agentActivity.set(tid, { at: new Date(act.at).toISOString(), step: act.step, steps: act.steps, model: act.model, plan: act.plan });
   };
   touch();
+  const readers: { cancel(): Promise<unknown> }[] = [];
+  /** End the run. On Windows a kill reaches one process only, and what it started keeps running and holds the pipes, so
+   *  the run would wait for it: end the whole tree, then stop reading (Git Bash's children are not all in that tree). */
+  const stop = () => {
+    if (process.platform !== "win32") { proc.kill(); return; }
+    setTimeout(() => { proc.kill(); for (const r of readers) void r.cancel().catch(() => {}); }, 2000);
+    try {
+      if (proc.exitCode === null) Bun.spawn(["taskkill", "/PID", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+    } catch { proc.kill(); }
+  };
   const onLine = (line: string) => {
     let e: any;
     try { e = JSON.parse(line); } catch { return line; }
@@ -508,9 +564,32 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (codexJson) {
       const text = codexMessage(e);
       if (text !== undefined) assistantText += text + "\n\n";
+      act.plan = planOf(codexTodos(e)) ?? act.plan;
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);
+      if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
+      return line;
+    }
+    if (agyJson) {
+      act.model = agyInitModel(e) ?? act.model;
+      const step = agyToolStep(e);
+      if (step) {
+        if (step.state === "ACTIVE") {
+          if (!inFlight.has(step.id)) act.steps++;
+          inFlight.set(step.id, step.isSubagent ? "Agent" : step.name);
+          act.step = toolStep(step.name, step.input);
+        } else {
+          if (!inFlight.has(step.id)) { act.step = toolStep(step.name, step.input); act.steps++; } // it began and ended between two events
+          inFlight.delete(step.id);
+        }
+        act.plan = agyPlan(step) ?? act.plan;
+        return line;
+      }
+      assistantText += agyTextDelta(e) ?? "";
+      const text = agyResult(e);
+      if (text) resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      const failure = agyError(e); // kept apart from the text for the same reasons as Codex's
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -522,16 +601,23 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         if (c.type === "tool_use") {
           inFlight.set(c.id, c.name); act.step = toolStep(c.name, c.input); act.steps++;
           if (c.name === "TodoWrite" && !e.parent_tool_use_id) act.plan = planOf(c.input) ?? act.plan;
+          else reported = "";
         }
-        else if (c.type === "text" && !e.parent_tool_use_id) assistantText += c.text;
+        else if (c.type === "text" && !e.parent_tool_use_id) {
+          assistantText += c.text;
+          if (c.text.includes("```json") && resultIn(c.text)) reported = c.text;
+        }
       }
     } else if (e.type === "user") {
       for (const c of e.message?.content ?? []) if (c.type === "tool_result") inFlight.delete(c.tool_use_id);
     } else if (e.type === "result") {
+      if (e.is_error) reported = "";
       // a background task finishing starts another turn with its own result, so keep every turn's text: the real report
       // may be followed by "that notification changes nothing"
       const text = typeof e.result === "string" ? e.result : "";
       resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      // do not sit out the background command: the caller moves the task to the next account
+      if (background > 0 && accountSpent(e)) { spent = true; stop(); }
     }
     return line;
   };
@@ -543,9 +629,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   logPart(`$ ${cmd.join(" ")}\n\n`, false);
   const read = async (stream: ReadableStream<Uint8Array>, lines: boolean, log = false) => {
     const dec = new TextDecoder();
+    const reader = stream.getReader();
+    readers.push(reader);
     let all = "", buf = "";
-    for await (const chunk of stream) {
-      const t = dec.decode(chunk, { stream: true });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const t = dec.decode(value, { stream: true });
       if (lines) {
         buf += t;
         const parts = buf.split("\n");
@@ -574,7 +664,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     discountSleep(); // on wake this timer can fire before the watch below notices the sleep
     const left = startedAt + timeoutMs + pausedMs - Date.now(), held = leaseHeld()?.paused.includes(proc.pid);
     if (held || left > 1000) { timer = setTimeout(expire, held ? Math.max(left, 30_000) : left); return; }
-    timedOut = true; proc.kill();
+    timedOut = true; stop();
   };
   timer = setTimeout(expire, timeoutMs);
   // a run that has gone quiet: no output at all, and nothing slow in flight (a sub-agent may work quietly for long)
@@ -597,7 +687,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     const limit = quietLimitMinutes(cfg.clis, background);
     const quiet = stallCheck(sleepState, Date.now(), 30_000, limit * 60_000);
     act.at = sleepState.lastActivity;
-    if (!slow && quiet) { stalled = limit; proc.kill(); }
+    if (!slow && quiet) { stalled = limit; stop(); }
   }, 30_000);
   const [raw, err] = await Promise.all([read(proc.stdout, json, true), read(proc.stderr, false)]);
   const code = await proc.exited;
@@ -612,7 +702,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
     else dropSession(tid);
   }
-  const response = resultText ?? assistantText;
+  // without the block the last message leaves out, finished work counts as failed and runs again
+  const response = resultText !== undefined && reported && !resultIn(resultText) ? reported : resultText ?? assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
@@ -637,6 +728,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     writeFileSync(logFile, `${first}\n\n[started afresh: the earlier conversation could not be opened]\n${readFileSync(logFile, "utf8")}`);
     return again;
   }
+  const instead = agyJson && nothingRan && code ? agyEffortInstead(out) : undefined;
+  if (instead !== undefined && cfg.clis?.agy?.effort) { // the model has not the thinking level chosen: with the nearest it has
+    const first = readFileSync(logFile, "utf8"), clis = { ...cfg.clis, agy: { ...cfg.clis.agy, effort: instead } };
+    const again = await runAgent(cli, launch, cwd, { ...cfg, clis }, logFile, gateOverride, extraEnv, retryEmpty);
+    writeFileSync(logFile, `${first}\n\n[started again with thinking level ${instead || "unset"}]\n${readFileSync(logFile, "utf8")}`);
+    return again;
+  }
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
   if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
@@ -645,10 +743,12 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     writeFileSync(logFile, `${first}\n\n[retried after ${why}]\n${readFileSync(logFile, "utf8")}`); // keep both attempts
     return again;
   }
+  if (spent) return out; // our own stop: the limit message is the whole story
   return out + (code === 137 ? KILLED : "") + (code ? `\n[exit ${code}] ${err.slice(-2000)}` : "");
 }
 
-export function parseResult(out: string): Result {
+/** The last result in a text; undefined when it has none. */
+function resultIn(out: string): Result | undefined {
   const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]).reverse();
   for (const b of blocks) {
     for (const text of [b, repairJson(b)]) {
@@ -658,12 +758,11 @@ export function parseResult(out: string): Result {
   }
   // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
   const bare = out.match(/\{[\s\S]*\}/);
-  if (bare) {
-    const r = parsed(bare[0]) ?? parsed(repairJson(bare[0]));
-    if (r) return r;
-  }
-  return { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
+  return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
 }
+
+export const parseResult = (out: string): Result =>
+  resultIn(out) ?? { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
 
 const RESULT_STATUSES = new Set<string>(["done", "needs_decision", "failed", "delegated", "waiting"]);
 
@@ -719,31 +818,38 @@ function repairJson(json: string): string {
   return out;
 }
 
-/** The models that route each owner message, fastest first: a choice made within seconds, not a judgement.
- * `[router] cli/model` in config.toml puts one first; the others are fallbacks when its CLI is missing or fails. */
-const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", model: "gpt-6-luna" }];
+/** The models that route each owner message: a choice made within seconds, not a judgement. They are tried in the order
+ * for every member; `[router] cli/model` in config.toml puts one first, unless that order leaves it out. */
+const ROUTERS: Record<string, string> = { claude: "claude-haiku-5-5", codex: "gpt-6-luna" };
+/** Whether the owner's order for every member, where there is one, has this CLI on it. */
+const onTeam = (cfg: Cfg, cli: string) => !cliOrder(cfg.clis?.preference).length || teamClis(cfg).includes(cli);
+
+/** A question to Antigravity with no tools but its answer: the command, and what goes to its stdin. */
+const agyAsk = (prompt: string, model: string): { cmd: string[]; input: string } => ({ cmd: [...AGY_STREAM, ...agyModelArgs(model), "--settings", AGY_ANSWER_ONLY], input: agyUserMessage(prompt) });
 
 /** One quick structured call for routing (the fastest model available); null when none answered.
  * Uses `onAccounts` so shared keys (Settings → Claude) and account failover apply here just as in chat and judge.
  * `onFail` sees each failed attempt's output: the planner runs every tick, often while no task can start, so a network
  *  the model API refuses has to be reported from here too or a whole outage passes without a word (2026-12-27: 30 hours). */
 export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail?: (output: string) => void): Promise<any> {
-  const own = cfg.router?.cli === "claude" || cfg.router?.cli === "codex" ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
+  const own = AGENT_CLIS.includes(cfg.router?.cli) && onTeam(cfg, cfg.router.cli) ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
   let log = "";
   let result: any = null;
-  for (const r of [...own, ...ROUTERS.filter((x) => x.cli !== own[0]?.cli)]) {
+  for (const r of [...own, ...teamClis(cfg).filter((cli) => cli !== own[0]?.cli).map((cli) => ({ cli, model: "" }))]) {
     if (!Bun.which(r.cli)) continue;
-    const model = r.model || (r.cli === "claude" ? "claude-haiku-5-5" : "gpt-6-luna");
+    const model = r.model || (ROUTERS[r.cli] ?? "");
     result = await onAccounts(cfg, r.cli, async (a) => {
       const env = accountEnv(a);
-      const cmd = r.cli === "claude"
+      const agy = r.cli === "agy" ? agyAsk(prompt, model) : undefined;
+      const cmd = agy ? agy.cmd : r.cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--tools", "", "--strict-mcp-config", ...(model ? ["--model", model] : []), ...claudeAuthArgs(env)]
         : ["codex", "exec", "--skip-git-repo-check", "--sandbox", "read-only", ...(model ? ["-m", model] : []), "-c", 'model_reasoning_effort="low"', "-"];
-      const input = promptStdin(prompt);
+      const input = promptStdin(agy?.input ?? prompt);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
       const timer = setTimeout(() => proc.kill("SIGKILL"), (cfg.router?.timeout_seconds ?? 45) * 1000);
-      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const [raw, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const out = agy ? agyMessages(raw) : raw;
       await proc.exited;
       clearTimeout(timer);
       log += `${r.cli}/${a.name} ${model}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;
@@ -762,29 +868,32 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
  * default login stayed on a cooldown that tasks failed over from (claude/default → claude/api), so every judge call
  * returned nothing and each card reached the owner as a judge "error" (D-J0079 onward, 2026-11-27). When every account
  * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling.
+ * The owner's order for every member, where there is one, decides instead who is asked and in which order.
  * `fixed` is the part that every call repeats, given the rules.md to put in it (see `rulesPart`); it is kept in the
  * provider's cache where the CLI can do that (prompt-cache.ts), and stands in front of `prompt` otherwise. */
 export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (rules: string) => string): Promise<any> {
-  const primary = cfg.judge?.cli === "codex" ? "codex" : "claude";
-  const fallbacks = ["claude", "codex"].filter((c) => c !== primary && Bun.which(c));
-  const clis = Bun.which(primary) || !fallbacks.length ? [primary, ...fallbacks] : fallbacks;
+  const set = AGENT_CLIS.includes(cfg.judge?.cli) ? String(cfg.judge.cli) : "claude";
+  const clis = [...new Set([...(cliOrder(cfg.clis?.preference).length ? [] : [set]), ...teamClis(cfg)])].filter((c) => Bun.which(c)); // none: no ruling, and the card goes to the owner
   let log = "";
   let result: any = null;
   for (const cli of clis) {
     result = await onAccounts(cfg, cli, async (a) => {
       const env = accountEnv(a);
-      const model = cli === primary && cfg.judge?.model ? cfg.judge.model : DEFAULT_CLAUDE_MODEL;
+      const model = cli === set && cfg.judge?.model ? cfg.judge.model : DEFAULT_CLAUDE_MODEL;
       const rules = fixed && cli === "claude" && await takesFixedPart() ? ownRules(env) : undefined;
       const flags = rules === undefined ? undefined : fixedArgs(fixed!(rules), rules);
       const settings = { ...flags?.settings, ...claudeAuthSettings(env) };
-      const cmd = cli === "claude"
+      const text = flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`;
+      const agy = cli === "agy" ? agyAsk(text, cli === set ? String(cfg.judge?.model ?? "") : "") : undefined;
+      const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
         : ["codex", "exec", "--skip-git-repo-check", "-"];
-      const input = promptStdin(flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`);
+      const input = promptStdin(agy?.input ?? text);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
       const timer = setTimeout(() => proc.kill("SIGKILL"), (cfg.judge?.timeout_minutes ?? 10) * 60_000);
-      const [out, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const [raw, err] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+      const out = agy ? agyMessages(raw) : raw;
       await proc.exited;
       clearTimeout(timer);
       log += `${cli}/${a.name}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;

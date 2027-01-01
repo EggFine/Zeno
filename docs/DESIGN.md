@@ -149,6 +149,8 @@ legible. When a change here and the code disagree, fix one of them in the same c
   source: pure white and near-black (`#0f1011`), with no shadow, shading or border.
 - Dark appearance: a white ring. Light appearance: a black one. In the tray the white line is about twice as wide as in the
   icon, or it closes up.
+- In the line under GitHub comments it is the tray's ring: a white one on dark pages (`assets/icon/signature-dark.svg`), else a black one
+  on a white tile (`signature.svg`), which shows on a light page as the ring alone and can still be read where a dark mail reader takes it.
 - It heads the column of pages at 28 pt, centred over the icons. On macOS the window's own buttons are above it.
 
 ## Composer
@@ -157,6 +159,24 @@ legible. When a change here and the code disagree, fix one of them in the same c
 - Its line is 22 pt in the 36 pt compact pill. On Windows it is padded 5.5 pt above and 8.5 pt below, so the text's ink
   centres on the round buttons (`+`, the microphone); other desktops pad it evenly. When the size or the font changes,
   re-measure the text against the buttons on each platform.
+
+## Discussion
+
+What the owner writes on a task or a PR is answered in that conversation. There is no page, pane or sidebar item for it.
+
+- While an answer is prepared the conversation shows Zeno's name and `ThinkingDots`, never steps, files read or a log: how
+  it got there does not help the owner decide. The answer takes their place.
+- In the main chat, going on about a message is the quiet chat icon beside Copy, and "Talk it over first" among a card's choices.
+  Both open the task itself with the caret in its composer.
+- An answer that proposes a step has one button, "Do this". It puts the step into the composer, editable, with a line
+  saying that sending starts the work. Nothing starts from a single press.
+
+| Change | Motion | Reduced motion |
+|---|---|---|
+| Waiting for an answer | Three dots breathe one after the other, 1.4 s a round | Dots rest at half strength |
+| The answer arrives (main chat) | Fades in rising 8pt, 180 ms, as any message | At once |
+| The answer arrives (task, PR) | None: it takes the dots' place, and the page keeps its end in view | Same |
+| "Do this" pressed | The control's own press; the caret moves to the composer | Same |
 
 ## Appearance
 

@@ -148,7 +148,8 @@ export function budget(s: Stats, running: number, heavy: boolean) {
     },
     note: `You have a CPU budget of ${jobs} jobs (env CARGO_BUILD_JOBS etc. already set). Host load ${s.load1}/${s.cores} cores, `
       + `mem free ${s.memFreePct}%, disk free ${s.diskFreeGB}GB. Do not override the budget; prefer \`cargo test -p <crate>\` / targeted tests `
-      + `over whole-workspace runs unless the task is explicitly heavy. Never start background servers you do not stop.`,
+      + `over whole-workspace runs unless the task is explicitly heavy. Never start background servers you do not stop: `
+      + `what a task leaves running is ended two minutes after it closes. What the owner asked to keep running goes into a service (\`systemd-run --user\`, launchd).`,
   };
 }
 

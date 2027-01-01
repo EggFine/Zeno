@@ -16,7 +16,7 @@ test('English and Chinese routes keep correct links, language and metadata', asy
   await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${site}/`);
   await expect(page.locator('link[rel="icon"]')).toHaveAttribute('href', '/icon.png');
   await expect(page.locator('meta[property="og:image"]')).toHaveAttribute('content', `${site}/og.png`);
-  for (const file of ['icon.png', 'og.png']) expect((await page.request.get(`/${file}`)).ok()).toBe(true);
+  for (const file of ['icon.png', 'og.png', 'signature.png', 'signature-dark.png']) expect((await page.request.get(`/${file}`)).ok()).toBe(true);
   await expect(page.getByRole('link', { name: 'Download the IPA for iPhone' })).toHaveAttribute('href', `${latest}/zeno-ios-unsigned.ipa`);
   await expect(page.getByRole('link', { name: 'Download the APK for Android' })).toHaveAttribute('href', `${latest}/zeno-android.apk`);
   await expect(page.locator('#desktop-download')).toHaveAttribute('href', /zeno-(macos-arm64\.zip|windows-x86_64\.zip|linux-x86_64\.tar\.gz)$/);
@@ -48,7 +48,7 @@ test('published installers are the repository installers', async ({ page }) => {
 });
 
 test('every page links to the source and names its license', async ({ page }) => {
-  for (const route of ['./', './zh-CN/', './privacy/', './donate/', './zh-CN/donate/']) {
+  for (const route of ['./', './zh-CN/', './docs/', './zh-CN/docs/', './privacy/', './donate/', './zh-CN/donate/']) {
     await page.goto(route);
     const footer = page.locator('footer');
     await expect(footer).toContainText('© 2026 EggFine');
@@ -60,10 +60,10 @@ test('every page links to the source and names its license', async ({ page }) =>
 });
 
 test('links into the repository point at files that exist', async ({ page }) => {
-  for (const route of ['./', './zh-CN/']) {
+  for (const route of ['./', './zh-CN/', './docs/', './zh-CN/docs/']) {
     await page.goto(route);
     const paths = await page.locator(`a[href^="${repo}/blob/main/"], a[href^="${repo}/tree/main/"]`).evaluateAll(links => links.map(link => (link as HTMLAnchorElement).pathname.split('/main/')[1]!));
-    expect(paths.length).toBeGreaterThan(5);
+    expect(paths.length).toBeGreaterThan(route.endsWith('docs/') ? 1 : 5);
     for (const path of paths) expect(existsSync(new URL(`../../${path}`, import.meta.url)), path).toBe(true);
   }
 });
@@ -145,7 +145,7 @@ for (const width of [320, 360, 768, 1440]) {
   test(`layout fits ${width}px and reduced motion retains content`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    for (const route of ['./', './zh-CN/', './privacy/', './donate/', './zh-CN/donate/']) {
+    for (const route of ['./', './zh-CN/', './docs/', './zh-CN/docs/', './privacy/', './donate/', './zh-CN/donate/']) {
       await page.goto(route);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await expect(page.locator('h1')).toBeVisible();
@@ -228,6 +228,156 @@ for (const [device, userAgent, store] of [['iPhone', 'Mozilla/5.0 (iPhone; CPU i
 }
 
 test('Chinese headings have no trailing full stop', async ({ page }) => {
-  await page.goto('./zh-CN/');
-  for (const text of await page.locator('h1, h2, h3').allTextContents()) expect(text.trim()).not.toMatch(/。/);
+  for (const route of ['./zh-CN/', './zh-CN/docs/']) {
+    await page.goto(route);
+    for (const text of await page.locator('h1, h2, h3').allTextContents()) expect(text.trim()).not.toMatch(/。/);
+  }
+});
+
+const english = { name: 'Switch to English' }, chinese = { name: '切换到简体中文' };
+/** A visitor whose browser asks for these languages, in this order; `storage: false` refuses to store anything. */
+async function visitor(browser: import('@playwright/test').Browser, languages: string[], storage = true) {
+  const context = await browser.newContext({ locale: languages[0]!, baseURL: 'http://127.0.0.1:4327/' });
+  await context.addInitScript(({ languages, storage }) => {
+    Object.defineProperty(navigator, 'languages', { get: () => languages });
+    if (!storage) Object.defineProperty(window, 'localStorage', { get: () => { throw new DOMException('denied', 'SecurityError'); } });
+  }, { languages, storage });
+  return context;
+}
+
+test('the page opens in the language of the browser', async ({ browser }) => {
+  for (const [languages, lang] of [[['zh-CN', 'en'], 'zh-CN'], [['zh-TW'], 'zh-CN'], [['ja', 'zh-Hans-CN', 'en'], 'zh-CN'], [['en-US', 'zh-CN'], 'en'], [['de-DE'], 'en']] as const) {
+    const context = await visitor(browser, [...languages]);
+    const page = await context.newPage();
+    for (const path of ['', 'docs/', 'donate/']) {
+      await page.goto(`./${path}?from=test#main`);
+      await expect(page, languages.join()).toHaveURL(`http://127.0.0.1:4327/${lang === 'en' ? '' : 'zh-CN/'}${path}?from=test#main`);
+      await expect(page.locator('html')).toHaveAttribute('lang', lang);
+    }
+    await context.close();
+  }
+  // an address that names its language, and a page that has only one, stay as they are
+  const context = await visitor(browser, ['en-US']);
+  const page = await context.newPage();
+  await page.goto('./zh-CN/docs/');
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await context.close();
+  const reader = await visitor(browser, ['zh-CN']);
+  const privacy = await reader.newPage();
+  await privacy.goto('./privacy/');
+  await expect(privacy).toHaveURL(/\/privacy\/$/);
+  await reader.close();
+});
+
+test('a language picked by hand wins over the browser, and is remembered', async ({ browser }) => {
+  for (const [languages, link, lang] of [[['zh-CN'], english, 'en'], [['en-US'], chinese, 'zh-CN']] as const) {
+    const context = await visitor(browser, [...languages]);
+    const page = await context.newPage();
+    await page.goto('./');
+    await page.getByRole('link', link).click();
+    await expect(page.locator('html')).toHaveAttribute('lang', lang);
+    for (const path of ['./', './docs/']) {
+      const later = await context.newPage(); // no page before it: only what was stored can tell
+      await later.goto(path);
+      await expect(later.locator('html')).toHaveAttribute('lang', lang);
+    }
+    await context.close();
+  }
+});
+
+test('English can be reached where nothing can be stored', async ({ browser }) => {
+  const context = await visitor(browser, ['zh-CN'], false);
+  const page = await context.newPage();
+  for (const path of ['', 'docs/']) {
+    await page.goto(`./${path}`);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+    await page.getByRole('link', english).click();
+    await expect(page).toHaveURL(`http://127.0.0.1:4327/${path}`);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await page.locator('footer').getByRole('link', { name: 'Donate' }).click(); // and read on in
+    await expect(page).toHaveURL(/4327\/donate\/$/);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  }
+  await page.goto('./privacy/'); // in English only, so leaving it says nothing about the reader
+  await page.locator('header .brand').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await context.close();
+});
+
+test('the language link keeps the section, works in a new tab, and Back leaves the site', async ({ browser }) => {
+  const context = await visitor(browser, ['zh-CN']);
+  const page = await context.newPage();
+  await page.goto('./robots.txt');
+  await page.goto('./docs/');
+  await expect(page).toHaveURL(/\/zh-CN\/docs\/$/);
+  await page.goBack(); // the English address is not in the history, or Back would only lead to Chinese again
+  await expect(page).toHaveURL(/robots\.txt$/);
+  await page.goto('./zh-CN/docs/#updates');
+  const opened = context.waitForEvent('page');
+  await page.getByRole('link', english).click({ button: 'middle' }); // no click event, so only the new page can tell
+  const tab = await opened;
+  await expect(tab.locator('html')).toHaveAttribute('lang', 'en');
+  const later = await context.newPage();
+  await later.goto('./');
+  await expect(later.locator('html')).toHaveAttribute('lang', 'en');
+  await page.getByRole('link', english).click();
+  await expect(page).toHaveURL(/4327\/docs\/#updates$/);
+  await context.close();
+});
+
+for (const width of [320, 390, 1440]) {
+  test(`GitHub and the docs are in the header at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 800 });
+    for (const route of ['./', './zh-CN/', './docs/', './zh-CN/docs/', './zh-CN/donate/', './privacy/']) {
+      await page.goto(route);
+      const header = page.locator('header');
+      const github = header.getByRole('link', { name: 'GitHub' }), docs = header.getByRole('link', { name: /^(Docs|文档)$/ });
+      await expect(github).toHaveAttribute('href', repo);
+      await expect(docs).toHaveAttribute('href', route.includes('zh-CN') ? '/zh-CN/docs/' : '/docs/');
+      const boxes = [];
+      for (const item of await header.locator('a:visible, button:visible').all()) boxes.push((await item.boundingBox())!);
+      for (const box of boxes) { expect(box.x).toBeGreaterThanOrEqual(0); expect(box.x + box.width).toBeLessThanOrEqual(width); }
+      for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.x).toBeGreaterThanOrEqual(boxes[i - 1]!.x + boxes[i - 1]!.width); // side by side
+      for (const link of [github, docs]) expect((await link.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    }
+  });
+}
+
+test('the docs have the same sections and commands in both languages, and copy what they show', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const seen: { ids: string[]; commands: string[]; links: string[] }[] = [];
+  for (const [route, title] of [['./docs/', 'Deploy Zeno'], ['./zh-CN/docs/', '部署 Zeno']] as const) {
+    await page.goto(route);
+    await expect(page.locator('h1')).toHaveText(title);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${site}/${route.slice(2)}`);
+    const ids = await page.locator('article h2').evaluateAll(headings => headings.map(heading => heading.id));
+    for (const list of ['.docs-toc', '.docs-contents']) {
+      expect(await page.locator(`${list} a`).evaluateAll(links => links.map(link => link.getAttribute('href')!.slice(1)))).toEqual(ids);
+      expect(await page.locator(`${list} a`).allTextContents()).toEqual(await page.locator('article h2').allTextContents());
+    }
+    const commands: string[] = [];
+    for (const button of await page.locator('[data-copy]').all()) {
+      const text = await page.locator(`#${await button.getAttribute('data-copy')}`).textContent();
+      await button.click();
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(text);
+      commands.push(text!.replace('<你的子域>', '<you>'));
+    }
+    const links = await page.locator('article a[href^="https://"]').evaluateAll(all => all.map(link => (link as HTMLAnchorElement).href.split('#')[0]!.replace('/blob/main/docs/README.zh.md', '')));
+    seen.push({ ids, commands, links });
+    expect(await page.locator('main').innerText()).not.toContain('\u00b7');
+  }
+  expect(seen[1]).toEqual(seen[0]);
+  expect(seen[0]!.commands).toContain(primaryCommand);
+  expect(seen[0]!.commands).toContain(`${primaryCommand} https://zeno.<you>.workers.dev --token <HUB_TOKEN>`);
+});
+
+test('on a phone the list of sections folds, and closes once one is chosen', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('./docs/');
+  await expect(page.locator('.docs-toc')).toBeHidden();
+  const contents = page.locator('.docs-contents');
+  await contents.locator('summary').click();
+  await contents.getByRole('link', { name: 'Updates' }).click();
+  await expect(contents).not.toHaveAttribute('open', '');
+  await expect(page.locator('#updates')).toBeInViewport();
 });

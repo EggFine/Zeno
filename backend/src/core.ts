@@ -1,7 +1,7 @@
 import "./test-isolation";
 // zeno core — shared files as the world (stigmergy; synced via the owner's Worker, backend/src/sync.ts), task queue, agent runner, journal, memory.
 import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
-import { CLAUDE_MODELS, claudeModel, type RunWith, validEffort, validModel } from "../cloud/src/models";
+import { AGENT_CLIS, CLAUDE_MODELS, cliOf, cliOrder, type RunWith, validEffort, validModel } from "../cloud/src/models";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
 import { machineName } from "./machine";
@@ -12,7 +12,7 @@ import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
-import { type SignedBy, signatureLine } from "../../src/state/signature";
+import { SIGNATURE_ICON, type SignedBy, signatureLine, withoutIcon } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -110,6 +110,19 @@ export function locked<T>(fn: () => Promise<T> | T): Promise<T> {
   const run = chain.then(fn, fn);
   chain = run.catch(() => {});
   return run;
+}
+
+/** Runs what shares a key one after the other, and everything else side by side. `busy`: something with that key is not over. */
+export function turnsByKey() {
+  const turns = new Map<string, Promise<unknown>>();
+  const inTurn = <T,>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (turns.get(key) ?? Promise.resolve()).then(fn, fn);
+    turns.set(key, run);
+    const over = () => { if (turns.get(key) === run) turns.delete(key); };
+    run.then(over, over);
+    return run;
+  };
+  return Object.assign(inTurn, { busy: (key: string) => turns.has(key) });
 }
 
 export const hasRemote = async () => (await sync.syncMode()) === "remote";
@@ -417,11 +430,13 @@ export function unshim(cmd: string[], platform: string = process.platform, find:
 /** Which CLI runs a task, strongest first:
  *  0. a Slack/Discord task: the order in Settings → Slack / Discord, when one is set;
  *  1. a CLI pinned on the task itself (`zeno add --cli …`, a routine's `cli`): the owner naming one for this task;
- *  2. the owner's per-member config (Settings → Members → `clis.agents`): policy for that agent, not a suggestion;
+ *  2. the owner's order in Settings → Members, the member's own (`clis.agents`) or the one for all (`clis.preference`):
+ *     policy, not a suggestion. Who is not in it is not used;
  *  3. `cli_hint`, what the planner (an AI call, see planInbox) suggested for this task — a hint, so it may not
  *     override policy. It used to be written into `cli`, which made every planned task look owner-pinned;
- *  4. otherwise either CLI, Claude first.
- *  The per-member config is checked before the hint on purpose: an owner who sets a member to codex-only in the app
+ *  4. otherwise Claude, then Codex. Antigravity only where it is the one CLI this machine has: a task's prompt carries
+ *     the team's memory, and it goes to one more company only when the owner chose that.
+ *  The owner's order is checked before the hint on purpose: an owner who sets a member to codex-only in the app
  *  must not have that silently undone by the planner picking Claude for a task it calls "hard". */
 export function allowedClis(meta: Record<string, string>, cfg: Cfg): string[] {
   const watch = watchOrder(meta, cfg);
@@ -430,8 +445,13 @@ export function allowedClis(meta: Record<string, string>, cfg: Cfg): string[] {
   const own = cliPolicy(meta, cfg);
   if (own) return own;
   if (meta.cli_hint === "claude" || meta.cli_hint === "codex") return [meta.cli_hint];
-  return ["claude", "codex"];
+  return defaultClis();
 }
+/** What work runs on when nobody chose (4. above). */
+export const defaultClis = () => (which("agy") && !which("claude") && !which("codex") ? ["agy"] : ["claude", "codex"]);
+
+/** What the team's own work runs on (planning, rulings, repairs): the order for every member, else what work runs on. */
+export const teamClis = (cfg: Cfg): string[] => { const own = cliOrder(cfg.clis?.preference); return own.length ? own : defaultClis(); };
 
 /** The order in Settings → Slack / Discord for the tasks that handle their messages (and Discord's digest), else [].
  *  Read from the settings by the task's source, not copied onto the task: a change also reaches one already waiting. */
@@ -443,12 +463,14 @@ export function watchOrder(meta: Record<string, string>, cfg: Cfg): string[] {
 }
 
 /** The CLIs the owner allows for this task, in order, or null when no setting says: the Slack / Discord setting for
- *  their tasks, else the member's own (Settings → Members → `clis.agents`). */
+ *  their tasks, else the member's own (Settings → Members → `clis.agents`), else the one for every member. */
 export function cliPolicy(meta: Record<string, string>, cfg: Cfg): string[] | null {
   const watch = watchOrder(meta, cfg);
   if (watch.length) return watch;
   const per = cfg.clis?.agents?.[meta.agent || "lead"];
-  return Array.isArray(per) && per.length ? per : null;
+  if (Array.isArray(per) && per.length) return per;
+  const all = cliOrder(cfg.clis?.preference);
+  return all.length ? all : null;
 }
 
 /** What the planner may write back about the CLI: only a `cli_hint`, and only when the task is not pinned and its
@@ -462,15 +484,13 @@ export function cliHintPatch(meta: Record<string, string>, per: unknown, suggest
   return { cli_hint: hint };
 }
 
-/** The agent CLIs Zeno can run tasks with; the default is Claude, then Codex. */
-export const AGENT_CLIS = ["claude", "codex"];
-/** The known agent CLIs in a list, in its order, each once. */
-export const cliOrder = (v: unknown): string[] => Array.isArray(v) ? [...new Set(v.map((c) => String(c).trim()))].filter((c) => AGENT_CLIS.includes(c)) : [];
+/** The agent CLIs Zeno can run tasks with (backend/cloud/src/models.ts); the default is Claude, then Codex. */
+export { AGENT_CLIS, cliOrder };
 /** Settings → Slack / Discord `cli`: the CLIs their tasks run on, first choice first; empty = the member's own order.
  *  settings.json written before the app had this setting holds one name: "codex" could still fall back to Claude. */
 export const watchClis = (v: unknown): string[] => (v === "codex" ? ["codex", "claude"] : cliOrder(typeof v === "string" ? [v] : v));
 /** How a CLI is called in the app and in notices. */
-export const cliName = (cli: string) => (cli === "claude" ? "Claude" : cli === "codex" ? "Codex" : cli);
+export const cliName = (cli: string) => ({ claude: "Claude", codex: "Codex", agy: "Antigravity" } as Record<string, string>)[cli] ?? cli;
 
 /** The agent CLIs installed on at least one of these hosts, read from their `cli:*` caps. */
 export function fleetClis(caps: string[][]): string[] {
@@ -478,11 +498,11 @@ export function fleetClis(caps: string[][]): string[] {
 }
 
 /** May quota/login failover switch this task to `cli`? Not when the owner's order (see cliPolicy) leaves that CLI out:
- *  a member set to ["claude"] waits for Claude instead of silently running on Codex. Without one any CLI may take
- *  over, as before. */
+ *  a member set to ["claude"] waits for Claude instead of silently running on Codex. Without one Claude and Codex may
+ *  take over for each other; Antigravity never does uninvited (see allowedClis). */
 export function failoverAllowed(meta: Record<string, string>, cfg: Cfg): (cli: string) => boolean {
   const own = cliPolicy(meta, cfg);
-  return (cli) => !own || own.includes(cli);
+  return (cli) => (own ? own.includes(cli) : cli !== "agy");
 }
 
 export function chooseCli(meta: Record<string, string>, cfg: Cfg): string | null {
@@ -508,7 +528,7 @@ export type HostBeat = { host: string; caps: string[]; seen: string; busy: numbe
 /** A running agent's latest sign of life: any output; for Claude also the step it took ("Bash · gh pr checks 814"). */
 export type Activity = { at: string; step?: string; steps: number;
   /** The model actually answering (Claude reports it in its stream; Codex: the one it was started with). */ model?: string;
-  /** Claude's own plan for the run, from its latest TodoWrite: each item and whether it is done, in progress or not started. */
+  /** The agent's own to-do list for the run: each item and whether it is done, in progress or not started. */
   plan?: PlanItem[] };
 export type PlanItem = { text: string; state: "done" | "active" | "todo" };
 /** This process's running agents (written by runAgent, published in the heartbeat). */
@@ -958,9 +978,9 @@ export function precedents(n = 30): string {
     .map((meta) => `- ${meta.id} [${meta.agent}] Q: ${meta.question}\n  → **${meta.answer}** (by ${meta.answered_by})`).join("\n");
 }
 
-/** The GitHub login `backend/templates/config.toml` ships with. It is a real account, so signing "@your-github" pings a stranger
- *  on every comment an instance posts before its owner edits [owner] github. */
-const TEMPLATE_GITHUB = "your-github";
+/** The GitHub login `backend/templates/config.toml` ships with, until `fillOwnerLogin` (github.ts) finds the owner's. It is a real
+ *  account, so signing "@your-github" would ping a stranger on every comment. */
+export const TEMPLATE_GITHUB = "your-github";
 
 /** The Claude model Zeno runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Zeno
  *  update moves every install that did not pin a model; the template leaves it unset for that reason. */
@@ -972,7 +992,7 @@ export const DEFAULT_ASSISTANT_MODEL = "claude-sonnet-5-6";
  *  own setting for everyone. A choice for the other CLI, or one the CLI would not take, is passed over. */
 export function runWith(cfg: Cfg, meta: Record<string, string | undefined>, cli: string): RunWith {
   const own = cfg.clis?.members?.[meta.agent || "lead"]?.[cli] ?? {}, all = cfg.clis?.[cli] ?? {};
-  const asked = meta.ask_model && claudeModel(meta.ask_model) === (cli === "claude") ? meta.ask_model : undefined;
+  const asked = cliOf(meta.ask_model) === cli ? meta.ask_model : undefined;
   return { model: [asked, own.model, all.model].find(validModel), effort: [meta.ask_effort, own.effort, all.effort].find((e) => validEffort(cli, e)) };
 }
 
@@ -1001,13 +1021,16 @@ export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
   const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
   return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
 }
-/** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30). */
-export const signature = (agent: string, cfg: Cfg, model?: string): string => signed(cfg, { zeno: ZENO_LINK, owner: ownerLogin(cfg), agent, model });
+/** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30).
+ *  Zeno's own has the icon; `icon: false` leaves it out, for mail and other places that would show the tag. */
+export const signature = (agent: string, cfg: Cfg, model?: string, icon = true): string =>
+  signed(cfg, { zeno: ZENO_LINK, ...(icon ? { mark: ZENO_MARK } : {}), owner: ownerLogin(cfg), agent, model });
 const ZENO_LINK = "[Zeno](https://zeno.eggfine.com)";
-/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link. */
+const ZENO_MARK = ZENO_LINK.replace("[", `[${SIGNATURE_ICON}`);
+/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link, with or without the icon. */
 export function isSigned(text: string, line: string): boolean {
   const last = text.trimEnd().split("\n").at(-1)!.trim();
-  return last === line || last.includes(ZENO_LINK);
+  return last === line || withoutIcon(last).includes(ZENO_LINK);
 }
 
 /** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */

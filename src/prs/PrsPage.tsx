@@ -23,7 +23,8 @@ import { layers } from "../state/layers";
 import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
-import type { HubEvent } from "../state/hub";
+import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
+import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -56,6 +57,7 @@ import {
   corner,
   duration,
   focusRing,
+  footRoom,
   FormSheet,
   Icon,
   IconButton,
@@ -66,6 +68,7 @@ import {
   Segmented,
   Spinner,
   Switch,
+  ThinkingDots,
   tints,
   touch,
   usesFormSheet,
@@ -81,7 +84,8 @@ export type PrsHubBridge = {
   onRefresh: (force?: boolean, repo?: string) => Promise<void>;
   onLoadPrs?: () => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
-  onSendToTask?: (taskId: string, text: string) => Promise<void>;
+  /** `act`: an agreed step to carry out, not something to talk about. */
+  onSendToTask?: (taskId: string, text: string, act?: boolean) => Promise<void>;
   pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
   prOpSettled?: () => { prId: string; kind: "merge" | "override"; ok: boolean; /** The PR left the open ones with it. */ gone?: boolean; message: string; at: number } | null;
   onMarkPrOpPending?: (prId: string, kind: "merge" | "override", opId?: string) => void;
@@ -90,6 +94,8 @@ export type PrsHubBridge = {
   onOpenTask: (id: string) => void;
   onOpenDocFile: (path: string) => void;
   onOpenMediaDoc: (path: string, name: string) => void;
+  /** What a message brought along, shown as in the team's conversation: pictures, reports, any file. */
+  files?: (paths: string[], mine: boolean) => JSX.Element;
   onOpenDecision: (id: string) => void;
   onOpenGithubSettings?: () => void;
   onToast?: (msg: string, tone?: "success" | "danger") => void;
@@ -436,8 +442,11 @@ export function PrsPage(props: {
     // the sizes are still those from before the keyboard moved
     if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
   });
+  /** The box holds an agreed step: sent, it is done rather than discussed. */
+  const acting = signal(false);
+  const clockTick = signal(0);
   const activeChatTaskId = signal<string | null>(null);
-  const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean }>({
+  const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean; task?: TaskInfo }>({
     id: "",
     events: [],
     decisions: [],
@@ -480,6 +489,11 @@ export function PrsPage(props: {
   const overrideTarget = signal<"approved" | "changes_requested">("changes_requested");
   const overrideReason = signal("");
   const overrideDispatch = signal(true);
+  /** Apply was pressed on a Request Changes without a reason: the dialog asks for one once, and the next press goes on without. */
+  const overrideAsked = signal(false);
+  let overrideAskedAt = 0;
+  let overrideReasonRef: InputRef | undefined;
+  const reasonMissing = () => overrideAsked() && overrideTarget() === "changes_requested" && !overrideReason().trim();
 
   const snap = () => b.prs();
   // Single source of truth: follow Settings → GitHub repository list strictly (never pollute with stray PR repos)
@@ -601,6 +615,7 @@ export function PrsPage(props: {
       roundsExpanded.set(false);
       feedback.set(null);
       composerText.set(drafts.get(pr.id) ?? "");
+      acting.set(false);
       activeChatTaskId.set(null);
       localChat.set([]);
       if (!untracked(merge.open)) merge.useDefaultMethod(pr);
@@ -632,7 +647,7 @@ export function PrsPage(props: {
       if (r.ok) {
         const events = Array.isArray(r.data.events) ? (r.data.events as HubEvent[]) : [];
         const decisions = Array.isArray(r.data.decisions) ? (r.data.decisions as string[]) : [];
-        taskHistory.set({ id: tid, events, decisions, loading: false });
+        taskHistory.set({ id: tid, events, decisions, loading: false, ...(r.data.id === tid ? { task: r.data as unknown as TaskInfo } : {}) });
       } else {
         taskHistory.set({ id: tid, events: [], decisions: [], loading: false });
       }
@@ -644,7 +659,7 @@ export function PrsPage(props: {
   const setDraft = (id: string, text: string) => {
     if (text) drafts.set(id, text);
     else drafts.delete(id);
-    if (untracked(current)?.id === id) composerText.set(text);
+    if (untracked(current)?.id === id) { composerText.set(text); if (!text.trim()) acting.set(false); }
   };
 
   function openEditTitle(pr: PrItem) {
@@ -707,19 +722,18 @@ export function PrsPage(props: {
     }
   }
 
-  /** Send a chat instruction directly from the bottom PR composer: continues the PR's open Task or dispatches a new PR-linked Task. */
+  /** Says something in the PR's conversation: answered there; an order starts the work. Without a task yet, the hub makes the one that holds it. */
   async function sendComposer(pr: PrItem) {
     const text = untracked(composerText).trim();
     if (!text || untracked(composerSending)) return;
+    const act = untracked(acting);
     setDraft(pr.id, "");
     composerSending.set(true);
     feedback.set(null);
     if (!untracked(talkAside)) detailTab.set("chat");
 
-    const openStates = new Set(["active", "inbox", "waiting", "parked", "paused", "blocked"]);
-    const picked = untracked(activeChatTaskId);
-    const pickedOpen = picked && (pr.activeTask?.id === picked || pr.linkedTasks?.some((t) => t.id === picked && openStates.has(t.state))) ? picked : "";
-    const targetTaskId = pickedOpen || pr.activeTask?.id || "";
+    // the conversation on screen takes it, finished task or not: the answer belongs where it was asked
+    const targetTaskId = untracked(focusedTaskId);
     const tempId = `local-pr:${++localChatSeq}`;
     const optimistic: HubEvent = {
       id: tempId,
@@ -728,6 +742,7 @@ export function PrsPage(props: {
       kind: "owner",
       ref: targetTaskId || pr.id,
       thread: true,
+      ...(act ? { act } : {}),
       text,
     };
     localChat.update((arr) => [...arr, optimistic]);
@@ -735,7 +750,7 @@ export function PrsPage(props: {
 
     try {
       if (targetTaskId && b.onSendToTask) {
-        await b.onSendToTask(targetTaskId, text);
+        await b.onSendToTask(targetTaskId, text, act);
         activeChatTaskId.set(targetTaskId);
       } else {
         const r = await b.api("POST", "/api/prs/action", {
@@ -758,6 +773,7 @@ export function PrsPage(props: {
       }
     } catch (e) {
       setDraft(pr.id, text);
+      if (untracked(current)?.id === pr.id) acting.set(act);
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -770,9 +786,18 @@ export function PrsPage(props: {
     feedback.set(null);
     const status = untracked(overrideTarget);
     const reason = untracked(overrideReason).trim();
+    if (status === "changes_requested" && !reason && !untracked(overrideAsked)) {
+      overrideAsked.set(true);
+      overrideAskedAt = Date.now();
+      overrideReasonRef?.focus();
+      return;
+    }
+    // the second half of a double click is no answer to a question that has just come up
+    if (status === "changes_requested" && !reason && Date.now() - overrideAskedAt < 600) return;
     const dispatchFix = status === "changes_requested" && untracked(overrideDispatch);
     // 0ms non-blocking close + honest "Updating…" state until GitHub confirms (never fakes removal then snaps back)
     overrideOpen.set(false);
+    overrideAsked.set(false);
     overrideReason.set("");
     b.onMarkPrOpPending?.(pr.id, "override");
     const undoFix = dispatchFix ? markPrAction(pr, "fix_review") : null;
@@ -807,6 +832,7 @@ export function PrsPage(props: {
     overrideTarget.set(pr.reviewStatus === "approved" ? "changes_requested" : "approved");
     overrideReason.set("");
     overrideDispatch.set(pr.reviewStatus === "approved");
+    overrideAsked.set(false);
     overrideOpen.set(true);
   }
 
@@ -1306,7 +1332,7 @@ export function PrsPage(props: {
         keyExtractor={(pr) => pr.id}
         estimatedItemSize={74}
         fadingEdgeLength={16}
-        contentStyle={{ paddingTop: 2, paddingBottom: 24 }}
+        contentStyle={{ paddingTop: 2, paddingBottom: footRoom(24) }}
         style={{ flex: 1 }}
         empty={() => {
           const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();
@@ -1427,7 +1453,7 @@ export function PrsPage(props: {
       const byId = new Map<string, HubEvent>();
       const addAll = (list: HubEvent[]) => {
         for (const e of list) {
-          if (!e?.id || !e.text?.trim()) continue;
+          if (!e?.id || !(e.text?.trim() || e.attachments?.length)) continue;
           if (tid) {
             if (!e.ref || !refs.has(e.ref)) continue;
             if (/^hub/i.test(e.from) && e.kind === "system" && !e.thread) continue;
@@ -1441,11 +1467,30 @@ export function PrsPage(props: {
       addAll(b.events?.() ?? []);
       const serverTexts = new Set([...byId.values()].filter((e) => e.from === "owner").map((e) => e.text.trim()));
       for (const loc of localChat()) {
-        if (loc.ref !== (tid || pr().id)) continue;
+        if (loc.ref !== tid && loc.ref !== pr().id) continue; // sent before the PR had a task: the one made for it takes it over
         if (!serverTexts.has(loc.text.trim())) byId.set(loc.id, loc);
       }
-      return [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
+      const said = [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
+      // as on the task's own page: with what was asked, and the results no message repeats
+      return hist.id === tid && hist.task ? taskConversation(hist.task, said) : said;
     };
+    const focusedTask = () => prTaskList().find((t) => t.id === focusedTaskId());
+    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now()); });
+    effect(() => {
+      const e = waitingFor();
+      if (!e) return;
+      const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
+      cleanup(() => clearTimeout(t));
+    });
+    const proposal = computed(() => openProposal(chatMessages())?.id);
+    // the dots and the answer that takes their place stay above the composer; read further up, the page stays there
+    const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${proposal()}`);
+    effect(() => {
+      chatEnd();
+      // the sizes are still those from before the new message
+      if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
+    });
+    const nameOf = (from: string) => b.nameOf?.(from) ?? from;
     const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
       if (d.state === "APPROVED") return { label: L("Approved", "评审通过"), fg: colors.up, bg: tints.up };
       if (d.state === "CHANGES_REQUESTED") return { label: L("Changes requested", "要修改"), fg: colors.text, bg: alpha(colors.text, 0.08) };
@@ -1864,6 +1909,10 @@ export function PrsPage(props: {
                 </View>
               </If>
 
+              <If when={focusedTask()}>
+                {(t) => <Text testID="pr-chat-task-title" style={{ fontSize: 15, lineHeight: 21, fontWeight: "600", color: colors.text, userSelect: "text" }}>{t().title}</Text>}
+              </If>
+
               <If when={taskHistory().loading && chatMessages().length === 0}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 }}>
                   <Spinner size={13} tint={colors.faint} />
@@ -1875,8 +1924,8 @@ export function PrsPage(props: {
                 <View style={{ paddingVertical: 20, gap: 6 }}>
                   <Text style={{ fontSize: 14, color: colors.muted, lineHeight: 22 }}>
                     {focusedTaskId()
-                      ? L(`No messages in ${focusedTaskId()} yet. Send an instruction below to follow up with the Agent.`, `${focusedTaskId()} 暂无对话记录。直接在下方输入框发消息即可指示 Agent 跟进。`)
-                      : L(`No Agent conversation for ${shortRepoName(pr().repo)}#${pr().number} yet. Type below to dispatch an Agent directly on this PR.`, `还没有针对 ${shortRepoName(pr().repo)}#${pr().number} 的 Agent 会话。直接在下方输入框发送说明或打回原因，即可调度 Agent 跟进。`)}
+                      ? L(`Nothing said in ${focusedTaskId()} yet. Ask below and the answer comes here.`, `${focusedTaskId()} 还没有对话。在下面问它，会直接在这里回复。`)
+                      : L(`Ask about ${shortRepoName(pr().repo)}#${pr().number} and the answer comes here. Say what to change and the work starts.`, `在下面问 ${shortRepoName(pr().repo)}#${pr().number} 的任何问题，会直接在这里回复；说清要改什么，就开始处理。`)}
                   </Text>
                 </View>
               </If>
@@ -1892,28 +1941,37 @@ export function PrsPage(props: {
                           else={
                             <View style={{ gap: 4, paddingVertical: 2 }}>
                               <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                                <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{b.nameOf?.(m().from) ?? m().from}</Text>
+                                <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{nameOf(m().from)}</Text>
                                 <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
                               </View>
                               <PrMarkdown text={m().text.trim()} compact />
+                              <If when={m().attachments?.length}>{b.files?.(m().attachments!, false)}</If>
+                              <If when={proposal() === m().id}>
+                                <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
+                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!); acting.set(true); composer?.focus(); }} />
+                                </View>
+                              </If>
                             </View>
                           }
                         >
                           <View style={{ alignItems: "flex-end", gap: 3 }}>
-                            <View
-                              style={{
-                                maxWidth: "85%",
-                                paddingHorizontal: 14,
-                                paddingVertical: 9,
-                                borderRadius: 16,
-                                borderCurve: "continuous",
-                                backgroundColor: colors.accentFill,
-                              }}
-                            >
-                              <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.onAccent, userSelect: "text" }}>
-                                {m().text.trim()}
-                              </Text>
-                            </View>
+                            <If when={m().text.trim()}>
+                              <View
+                                style={{
+                                  maxWidth: "85%",
+                                  paddingHorizontal: 14,
+                                  paddingVertical: 9,
+                                  borderRadius: 16,
+                                  borderCurve: "continuous",
+                                  backgroundColor: colors.accentFill,
+                                }}
+                              >
+                                <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.onAccent, userSelect: "text" }}>
+                                  {m().text.trim()}
+                                </Text>
+                              </View>
+                            </If>
+                            <If when={m().attachments?.length}>{b.files?.(m().attachments!, true)}</If>
                             <Text style={{ fontSize: 11, color: colors.faint, paddingRight: 4, fontVariant: ["tabular-nums"] }}>
                               {agoPhrase(m().ts)}
                             </Text>
@@ -1922,6 +1980,13 @@ export function PrsPage(props: {
                       );
                     }}
                   </Each>
+                </View>
+              </If>
+
+              <If when={waitingFor()}>
+                <View testID="pr-thinking" style={{ gap: 4, paddingVertical: 2 }}>
+                  <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{nameOf("hub")}</Text>
+                  <ThinkingDots />
                 </View>
               </If>
 
@@ -1950,6 +2015,12 @@ export function PrsPage(props: {
             pointerEvents: "box-none",
           }}
         >
+          <If when={acting()}>
+            <View testID="pr-act-hint" style={{ maxWidth: colMaxWidth(), width: "100%", alignSelf: "center", flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 4, marginBottom: 6 }}>
+              <Text style={{ flexShrink: 1, fontSize: 13, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
+              <Button size="sm" variant="ghost" label={L("Cancel", "取消")} onPress={() => setDraft(pr().id, "")} />
+            </View>
+          </If>
           <View
             testID="pr-composer"
             style={{
@@ -1973,7 +2044,7 @@ export function PrsPage(props: {
               placeholder={
                 pr().activeTask
                   ? L(`Follow up in ${pr().activeTask!.id}…`, `在 ${pr().activeTask!.id} 中继续说…`)
-                  : L(`Message Agent about #${pr().number}…`, `针对 #${pr().number} 指示 Agent…`)
+                  : L(`Ask about #${pr().number}…`, `针对 #${pr().number} 提问或指示…`)
               }
               class="placeholder:text-faint"
               style={{ ...composerField(), maxHeight: 128 }}
@@ -1982,7 +2053,7 @@ export function PrsPage(props: {
               testID="pr-composer-send"
               variant="primary"
               icon="arrow-up"
-              label={L("Send to Agent", "发送给 Agent")}
+              label={L("Send", "发送")}
               disabled={!composerText().trim() || composerSending()}
               onPress={() => void sendComposer(pr())}
             />
@@ -1991,7 +2062,7 @@ export function PrsPage(props: {
     );
     /** What is said about the PR, in the column beside the page: its end is what matters, so it opens there. */
     let talk: ScrollRef | undefined;
-    effect(() => { chatMessages().length; if (untracked(talkAside)) setTimeout(() => talk?.scrollToEnd({ animated: false }), 40); });
+    effect(() => { chatEnd(); if (untracked(talkAside)) setTimeout(() => talk?.scrollToEnd({ animated: false }), 40); });
     effect(() => {
       if (!talkAside()) return;
       if (untracked(detailTab) === "chat") detailTab.set("overview");
@@ -2070,8 +2141,17 @@ export function PrsPage(props: {
             />
           </View>
         </If>
+        <If when={overrideTarget() === "changes_requested" && !!pr().ownerAccepted}>
+          <View testID="pr-override-accepted" style={{ flexDirection: "row", gap: 8 }}>
+            <View style={{ paddingTop: usesFormSheet ? 3 : 2 }}><Icon name="alert-triangle" size={14} weight={2} tint={colors.warn} /></View>
+            <Text style={{ flex: 1, fontSize: usesFormSheet ? 14 : 13, lineHeight: usesFormSheet ? 20 : 18, color: colors.text }}>
+              {L(`This commit was approved on your answer to ${pr().ownerAccepted?.id}. Nothing was pushed since.`, `这个提交已按你在 ${pr().ownerAccepted?.id} 的回答通过，之后没有新提交。`)}
+            </Text>
+          </View>
+        </If>
         <If when={usesFormSheet} else={
           <Input
+            inputRef={(r) => { overrideReasonRef = r; }}
             testID="pr-override-reason"
             value={overrideReason()}
             onChange={overrideReason.set}
@@ -2079,6 +2159,7 @@ export function PrsPage(props: {
           />
         }>
           <BaseInput
+            ref={(r) => { overrideReasonRef = r; }}
             testID="pr-override-reason"
             value={overrideReason()}
             onChange={({ value }) => overrideReason.set(value)}
@@ -2089,6 +2170,13 @@ export function PrsPage(props: {
             class={fieldHint}
             style={{ ...fieldBox(), minHeight: 48, borderWidth: 0, color: colors.text, fontSize: 16, lineHeight: 22 }}
           />
+        </If>
+        <If when={reasonMissing()}>
+          <Text testID="pr-override-no-reason" accessibilityLiveRegion="polite" style={{ fontSize: usesFormSheet ? 14 : 13, lineHeight: usesFormSheet ? 20 : 18, color: colors.warn }}>
+            {overrideDispatch()
+              ? L("No reason yet. One sentence is enough, or the agent has to ask you. Press again to go on without it.", "还没写原因。写一句就行，否则 Agent 还得回来问你。不想写就再点一次。")
+              : L("No reason yet, so the author will not know what to change. Press again to go on without it.", "还没写原因，作者会不知道要改什么。不想写就再点一次。")}
+          </Text>
         </If>
         <If when={overrideTarget() === "changes_requested"}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
@@ -2134,7 +2222,7 @@ export function PrsPage(props: {
           title={L("Override review", "改判评审状态")}
           action={{
             testID: "pr-override-confirm",
-            label: L("Apply", "确认"),
+            label: reasonMissing() ? L("Skip", "不写") : L("Apply", "确认"),
             disabled: held(),
             onPress: () => void submitOverride(pr()),
           }}
@@ -2849,7 +2937,7 @@ export function PrsPage(props: {
                     pill
                     glass
                     variant="primary"
-                    label={L("Apply", "确认改判")}
+                    label={reasonMissing() ? L("Go on without a reason", "不写原因，继续") : L("Apply", "确认改判")}
                     disabled={held()}
                     onPress={() => void submitOverride(pr())}
                   />

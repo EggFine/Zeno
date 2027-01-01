@@ -3,6 +3,7 @@ import type { PrSnapshot } from "./src/state/prs";
 import { describe, expect, open, test } from "nsh/test";
 import { openChat } from "./tests/open-chat";
 import { URL as ParsedURL } from "url";
+import { SIGNATURE_ICON } from "./src/state/signature";
 
 const URL = "http://hub.test:8787";
 // most tests start with the Channels section open; the fold tests clear "hub.channelsOpen"
@@ -176,7 +177,7 @@ describe("login", () => {
   test("退出登录 calls logout and forgets the session", async () => {
     const log = newLog();
     const app = await open("./App.tsx", {
-      storage: STORAGE, width: 1200, height: 800, platform: "macos",
+      storage: { ...STORAGE, [`hub.account:${URL}`]: "ceo@mail.test" }, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), ...auth(log), [`GET ${URL}/api/settings`]: { status: 500 } },
     });
     await app.press("id:user-menu");
@@ -186,40 +187,68 @@ describe("login", () => {
     await app.waitFor("Sign in to Zeno");
     expect(log.logouts).toBe(1);
     expect(app.storage()["hub.token"]).toBe(undefined);
+    expect(app.storage()[`hub.account:${URL}`]).toBe(undefined); // the next to sign in may be another owner
   });
-  test("the server address, email and IPs show as **** until the one privacy switch shows them", async () => {
+  test("the signed-in email shows, the address shows while pressed open, and the switch shows the IPs", async () => {
+    const base = "https://zeno.example.io";
     const app = await open("./App.tsx", {
-      storage: { ...STORAGE, "hub.url": "https://zeno.example.io", "hub.email": "ceo@example.com" }, width: 1200, height: 800, platform: "macos",
+      storage: { ...STORAGE, "hub.url": base, "hub.email": "ceo@mail.test" }, width: 1200, height: 800, platform: "macos",
       network: {
-        ...Object.fromEntries(Object.entries(hub([])).map(([k, v]) => [k.replace(URL, "https://zeno.example.io"), v])),
-        "GET https://zeno.example.io/api/settings": { status: 500 },
-        "GET https://zeno.example.io/api/allow-ips": { body: { entries: [{ value: "203.0.113.7", mine: true }], on: true, ip: "203.0.113.7", machines: [], pending: null } },
+        ...Object.fromEntries(Object.entries(hub([])).map(([k, v]) => [k.replace(URL, base), v])),
+        [`GET ${base}/api/settings`]: { status: 500 },
+        [`GET ${base}/api/allow-ips`]: { body: { entries: [{ value: "203.0.113.7", mine: true }], on: true, ip: "203.0.113.7", machines: [], pending: null } },
       },
     });
+    await app.waitFor("id:user-menu");
     await app.press("id:user-menu");
-    expect(app.shows("text:****")).toBe(false); // the account menu shows only the user name
-    expect(app.shows("example")).toBe(false);
+    await app.waitFor("text:ceo@mail.test"); // the account menu, under the user name
     await app.press("id:settings");
     await app.press("id:settings-tab-account");
-    await app.waitFor("id:account-url");
-    await app.waitFor("id:show-private");
-    expect(app.shows("example")).toBe(false);
-    expect(app.shows("203.0")).toBe(false);
-    expect(app.count("text:****")).toBeGreaterThanOrEqual(2); // account row, allow-list row
+    await app.waitFor("id:account-email");
+    expect(app.texts("id:account-email")).toEqual(["ceo@mail.test"]);
+    await app.waitFor("id:allow-row-203.0.113.7");
+    expect(app.shows("example.io")).toBe(false);
+    expect(app.shows("203.0.113.7")).toBe(false);
+    await app.press("id:account-address");
+    await app.waitFor("id:account-address >> text:zeno.example.io");
+    expect(app.shows("203.0.113.7")).toBe(false); // its own row only
+    await app.press("id:account-address");
+    await app.waitFor("id:account-address >> text:****");
     await app.press("id:show-private");
-    await app.waitFor("text:zeno.example.io");
-    expect(app.count("text:zeno.example.io")).toBe(1);
-    expect(app.shows("text:203.0.113.7")).toBe(true);
+    await app.waitFor("text:203.0.113.7");
+    expect(app.shows("example.io")).toBe(false); // the switch leaves the address alone
     expect(app.storage()["hub.showPrivate"]).toBe("1");
     await app.press("id:show-private");
     await app.waitUntil(() => !app.shows("text:203.0.113.7"));
-    expect(app.shows("example")).toBe(false);
+    expect(app.texts("id:account-email")).toEqual(["ceo@mail.test"]);
     expect(app.storage()["hub.showPrivate"]).toBe("0");
+    // opened once more, an address left showing is hidden again
+    await app.press("id:account-address");
+    await app.waitFor("text:zeno.example.io");
+    await app.press("id:settings-tab-version");
+    await app.press("id:settings-tab-account");
+    await app.waitFor("id:account-address >> text:****");
   });
-  test("showing private info is remembered on this device", async () => {
-    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.email": "ceo@example.com", "hub.showPrivate": "1" }, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
+  test("a device signed in by a pairing link learns its email from the server, and keeps it for the next start", async () => {
+    const network = { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`GET ${URL}/api/status`]: { body: { ...status, account: "ceo@mail.test" } } };
+    // what was typed here once, and the demo's, give way to what the server says
+    for (const typed of [undefined, "old@mail.test", "demo@zeno.example"]) {
+      const app = await open("./App.tsx", { storage: { ...STORAGE, ...(typed ? { "hub.email": typed } : {}) }, width: 1200, height: 800, platform: "macos", network });
+      await app.waitUntil(() => app.texts("id:user-account")[0] === "ceo");
+      expect(app.storage()[`hub.account:${URL}`]).toBe("ceo@mail.test");
+      expect(app.storage()["hub.email"]).toBe(typed); // the sign-in page starts as it did
+    }
+    const offline = await open("./App.tsx", { storage: { ...STORAGE, [`hub.account:${URL}`]: "ceo@mail.test" }, width: 1200, height: 800, platform: "macos", network: {} });
+    await offline.waitUntil(() => offline.texts("id:user-account")[0] === "ceo");
+  });
+  test("with no email to show, the account has a name instead of stars", async () => {
+    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.email": "demo@zeno.example" }, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
+    await app.waitFor("id:user-menu");
     await app.press("id:user-menu");
-    expect(app.shows("text:ceo@example.com")).toBe(true);
+    await app.press("id:settings");
+    await app.press("id:settings-tab-account");
+    await app.waitFor("id:account-email");
+    expect(app.texts("id:account-email")).toEqual(["My account"]);
   });
   test("the settings page searches sections by name and by what is on them", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
@@ -244,7 +273,7 @@ describe("login", () => {
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     expect(app.shows("id:user-menu-avatar")).toBe(false);
-    // The email stays out while private info is hidden, and there is nothing unread to mark.
+    // No email is known here, and there is nothing unread to mark.
     expect(app.shows("****")).toBe(false);
     expect(app.shows("id:mark-all-read")).toBe(false);
     await app.press("id:settings");
@@ -380,16 +409,18 @@ describe("channel", () => {
     await app.wait(300);
     await app.scroll("id:timeline", -2500);
     await app.waitFor("label:Back to bottom");
-    const onScreen = () => app.texts().filter((t) => t.startsWith("Read message"));
-    const before = onScreen();
+    // one row's place, not the list of rows: it goes on mounting rows above the view for a moment after the scroll
+    const rows = app.texts().filter((t) => t.startsWith("Read message"));
+    const row = `text:${rows[Math.floor(rows.length / 2)]}`;
+    const before = app.layout(row)!.y;
     await app.type("id:composer", "顺带一句");
     await app.keyboard.press("mod+enter");
     // it says so at once, as the bubble does, not after the hold for Undo and the hub's answer
     await app.waitFor("id:send-status >> text:Sent", { timeout: 1000 });
     expect(posts.length).toBe(0);
     expect(app.shows("label:Back to bottom")).toBe(true); // still reading where it was
-    expect(app.shows("text:/new messages/")).toBe(false); // the owner's own message is not news to them
-    expect(onScreen().filter((t) => !before.includes(t))).toEqual([]);
+    expect(app.shows("text:/new messages?/")).toBe(false); // the owner's own message is not news to them
+    expect(app.layout(row)!.y).toBe(before);
     await app.waitUntil(() => !app.shows("id:send-status"), { timeout: 4000 });
     // a second one, sent while the first one's status still shows, gets its own and that one goes away too
     for (const text of ["再来一句", "还有一句"]) {
@@ -455,20 +486,20 @@ describe("channel", () => {
     await app.scroll("id:timeline", platform === "ios" ? -40 : -240);
     await app.waitFor("Back to bottom");
     arrive("Below the fold");
-    await app.waitFor("1 new messages", { timeout: 10000 });
+    await app.waitFor("1 new message", { timeout: 10000 });
     await app.wait(300); // following would reach the end, and the end clears the count
-    expect(app.shows("1 new messages")).toBe(true);
+    expect(app.shows("1 new message")).toBe(true);
 
     // Further up, what is on screen does not change.
     await app.scroll("id:timeline", -1500);
-    const onScreen = () => app.texts().filter((t) => t.startsWith("Tail message"));
-    const before = onScreen();
-    expect(before.length).toBeGreaterThan(0);
+    // one row's place, not the list of rows: it goes on mounting rows above the view for a moment after the scroll
+    const rows = app.texts().filter((t) => t.startsWith("Tail message"));
+    const row = `text:${rows[Math.floor(rows.length / 2)]}`;
+    const before = app.layout(row)!.y;
     arrive("Further below");
     await app.waitFor("2 new messages", { timeout: 10000 });
     await app.wait(300);
-    // Rows mounted around the viewport come and go; none from nearer the end may appear.
-    expect(onScreen().filter((t) => !before.includes(t))).toEqual([]);
+    expect(app.layout(row)!.y).toBe(before);
 
     // Back at the end, new messages show by themselves.
     await app.press("label:Back to bottom");
@@ -1448,7 +1479,7 @@ describe("channel", () => {
     await app.type("id:composer", "截图检查\n两个平台");
     await app.press("id:page-today-open");
     await app.waitFor("id:ask-card-D-0001");
-    expect(app.shows("id:composer")).toBe(false);
+    expect(app.shows("id:page-channel")).toBe(false);
     await app.press("id:page-chat-open");
     expect(app.value("id:composer")).toBe("截图检查\n两个平台");
     await app.press("id:send");
@@ -1717,6 +1748,34 @@ describe("images", () => {
     await app.keyboard.press("Escape");
     await app.waitFor("id:image-viewer", { state: "gone" });
     expect(app.shows("id:prs-list-column")).toBe(false);
+  });
+
+  test("on the owner's bubble, which is light where the app is dark, the icon of Zeno's signature is the black one", async () => {
+    const said = { id: "o1", ts: ts(8), from: "owner", kind: "owner", text: `By [${SIGNATURE_ICON.replace(" alt>", " alt=icon>")}Zeno](https://zeno.eggfine.com)` };
+    const app = await open("./App.tsx", { ...desk, storage: { ...desk.storage, "hub.theme": "dark" }, network: { ...hub([], [said]) } });
+    const icon = SIGNATURE_ICON.match(/ src='([^']+)'/)![1]!;
+    await app.waitUntil(() => app.texts().some((t: string) => t.includes("Zeno") && t.startsWith("By ")));
+    await app.failImages(icon.replace(".png", "-dark.png"));
+    expect(app.shows("text:icon")).toBe(false);
+    await app.failImages(icon);
+    await app.waitUntil(() => app.shows("text:icon"));
+  });
+
+  test("merging a pull request that Zeno signed keeps the tag of its icon out of the commit message", async () => {
+    const line = (icon: string) => `What it does.\n\nDone by [${icon}Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)`;
+    const prs = (await createDemoHub({ pace: 0 }).handle("GET", "/api/prs")).data as PrSnapshot;
+    const items = prs.items.map((p) => ({ ...p, body: line(SIGNATURE_ICON) })), posts: any[] = [];
+    const app = await openChat("./App.tsx", { ...desk, network: { ...hub([]), [`GET ${URL}/api/prs`]: { body: { ...prs, items } }, [`POST ${URL}/api/prs/detail`]: { status: 404, body: {} },
+      [`POST ${URL}/api/prs/merge`]: (r: any) => { posts.push(JSON.parse(r.body)); return { body: { ok: true } }; } } } as any);
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
+    await app.waitFor("id:pr-merge-btn");
+    await app.press("id:pr-merge-btn");
+    await app.waitFor("id:pr-merge-confirm-btn");
+    expect(app.value("id:pr-merge-body-input")).toBe(line(""));
+    await app.press("id:pr-merge-confirm-btn");
+    await app.waitUntil(() => posts.length === 1);
+    expect(posts[0].body).toBe(line(""));
   });
 
   test("Escape closes the full-size viewer before it cancels a pending reply", async () => {
@@ -2359,9 +2418,8 @@ describe("team settings", () => {
     await app.press("id:settings");
     await app.press("id:settings-tab-members");
     await app.press("id:member-reporter");
-    await app.waitFor("id:cli-reporter");
-    await app.press("id:cli-reporter");
-    await app.press("id:cli-reporter-claude");
+    await app.waitFor("id:ai-reporter");
+    await app.press("id:ai-reporter-remove-codex");
     await app.waitUntil(() => puts.length === 1);
     await app.press("id:autonomy-reporter");
     await app.press("id:autonomy-reporter-assisted");
@@ -2976,19 +3034,16 @@ describe("phones", () => {
         await app.waitFor("id:settings-tab-members");
         await app.press("id:settings-tab-members");
         await app.press("id:member-reporter");
-        await app.waitFor("id:cli-reporter");
-        await app.press("id:cli-reporter");
       } else {
         await app.press("id:settings-section-members");
         await app.press("id:member-reporter");
       }
-      await app.press("id:cli-reporter-claude");
+      await app.press("id:ai-reporter-remove-codex");
       await app.waitFor("id:settings-toast");
       expect(app.shows("id:settings-toast >> text:Saved")).toBe(true);
       expect(app.shows("id:settings-note")).toBe(false);
       await app.waitUntil(() => !app.shows("id:settings-toast"));
-      if (desktop) await app.press("id:cli-reporter");
-      await app.press("id:cli-reporter-codex");
+      await app.press("id:ai-reporter-add-codex");
       await app.waitFor("id:settings-toast");
       if (desktop) await app.keyboard.press("Escape");
       await app.waitUntil(() => !app.shows("id:settings-toast"));
@@ -3006,8 +3061,9 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(true);
+    await app.press("id:ai-reporter-remove-codex");
+    expect(app.count("id:ai-reporter-place-codex")).toBe(0);
+    expect(app.texts("id:ai-reporter-place-claude")).toEqual(["1"]);
     expect(app.shows("id:settings-note")).toBe(false);
   });
 
@@ -3023,9 +3079,9 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
+    await app.press("id:ai-reporter-remove-codex");
     await app.wait(200);
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(true);
+    expect(app.count("id:ai-reporter-place-codex")).toBe(0);
   });
 
   test("phone settings shows an error when saving fails", async () => {
@@ -3039,10 +3095,10 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
+    await app.press("id:ai-reporter-remove-codex");
     await app.waitFor("id:settings-note");
     expect(app.shows("id:settings-note")).toBe(true);
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(false);
+    expect(app.texts("id:ai-reporter-place-codex")).toEqual(["1"]); // the order that is in force is back
   });
 
   test("iOS settings allows logout", async () => {
@@ -3072,24 +3128,24 @@ describe("phones", () => {
     });
     test(`${platform}: settings is an index whose rows push section pages; back returns to it`, async () => {
       const puts: unknown[] = [];
-      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: settingsServer(puts) });
+      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1", "hub.email": "ceo@mail.test" }, width: 390, height: 844, platform, network: settingsServer(puts) });
       await app.waitFor("id:composer");
       await app.press("id:page-team-open");
       await app.waitFor("id:phone-settings");
       for (const t of ["Notifications", "Members", "Routines", "How it works", "Commands", "MCP", "AI accounts", "Slack", "Discord", "Storage", "Version", "Rules & memory"]) expect(app.shows(`id:phone-settings >> text:${t}`)).toBe(true);
-      // The connection opens the index as a card: the server and its status.
-      expect(app.shows("id:phone-settings >> id:settings-section-account >> text:****")).toBe(true);
+      // The account opens the index as a card: who is signed in and the connection's status.
+      expect(app.texts("id:settings-account")).toEqual(["ceo@mail.test"]);
       // The index lists sections only; their rows live on the pages they push.
       expect(app.shows("id:phone-settings >> text:Sign out")).toBe(false);
       expect(app.shows("id:member-reporter")).toBe(false);
       // iOS has the appearance as segments; Android has no such section.
       expect(app.shows(`id:phone-settings >> text:${platform === "ios" ? "Appearance & language" : "Language"}`)).toBe(true);
-      // Members: a page of members, each pushing its own page with models and autonomy as radio rows.
+      // Members: a page of members, each pushing its own page with its AIs in order and autonomy as radio rows.
       await app.press("id:settings-section-members");
       await app.waitFor("id:phone-settings-members");
       await app.press("id:member-reporter");
       await app.waitFor("id:phone-member");
-      await app.press("id:cli-reporter-claude");
+      await app.press("id:ai-reporter-remove-codex");
       await app.waitUntil(() => puts.length === 1);
       await app.press("id:autonomy-reporter-assisted");
       await app.waitUntil(() => puts.length === 2);
@@ -3120,7 +3176,7 @@ describe("phones", () => {
       await app.back();
       await app.waitUntil(() => !app.shows("id:phone-settings-account"));
       await app.press("id:page-chat-open");
-      await app.waitUntil(() => !app.shows("id:phone-settings"));
+      await app.waitUntil(() => !app.shows("id:page-team"));
       expect(app.shows("id:composer")).toBe(true);
     });
   }
@@ -3640,6 +3696,35 @@ describe("commands", () => {
     expect(app.count("id:account-enabled-gw")).toBe(0);
   });
 
+  test("Antigravity has a row among the AI accounts once a machine or the primary knows it", async () => {
+    const settings = (efforts: Record<string, readonly string[]>, current = {}) => ({ body: { current, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2 }, options: { clis: [], autonomy: [], models: { claude: ["opus"], efforts, default: "Opus 5.6", assistant: "Sonnet 5.6" } } } });
+    const old = { claude: ["low"], codex: ["low"] }, signedIn = { ...status, hosts: [{ ...status.hosts[0], accounts: [{ cli: "agy", name: "default", auth: "oauth", mode: "auto", state: "ok", active: true }] }] };
+    for (const [efforts, st, shown] of [[old, status, false], [old, signedIn, true], [{ ...old, agy: ["low"] }, status, true]] as const) {
+      const puts: any[] = [];
+      const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
+        ...server([], [], { n: 0 }),
+        [`GET ${URL}/api/status`]: { body: st }, [`GET ${URL}/api/secrets`]: { body: { secrets: [] } },
+        [`GET ${URL}/api/settings`]: settings(efforts),
+        [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { puts.push(JSON.parse(r.body!)); return settings(efforts, puts.at(-1)); },
+      } });
+      await app.waitFor("id:user-menu"); await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-claude");
+      await app.waitFor("id:account-codex.default");
+      if (shown) await app.waitFor("id:account-agy.default");
+      expect(app.count("id:account-agy.default")).toBe(shown ? 1 : 0);
+      if (st === signedIn) expect(app.count("id:account-status-agy.default-active")).toBe(1);
+      if (shown) {
+        expect(app.shows("text:Antigravity, each machine's own sign-in, priority 0")).toBe(true);
+        await app.press("id:account-agy.default");
+        await app.waitFor("text:Antigravity signs in on each machine with agy login; nothing to paste here.");
+        await app.clear("id:account-priority"); await app.type("id:account-priority", "2");
+        await app.press("id:account-save");
+        await app.waitUntil(() => puts.length === 1);
+        expect(puts).toEqual([{ claude_accounts: { "agy.default": { label: "", priority: 2 } } }]);
+      }
+      app.dispose();
+    }
+  });
+
   test("an account's cooldown names the machines cooling and drops one already over", async () => {
     const posts: { text: string; reply_to?: string }[] = [], puts: any[] = [], updates = { n: 0 };
     const keys = [{ name: "CLAUDE_ACCOUNT_GW_API_KEY", updated: "2026-12-01T00:00:00Z" }, { name: "CLAUDE_ACCOUNT_OLD_API_KEY", updated: "2026-12-01T00:00:00Z" }];
@@ -3931,22 +4016,21 @@ describe("commands", () => {
       };
       for (const id of ["slack", "discord"]) {
         const app = await start(id);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
-        await app.press(`id:${id}-agent-menu`);
-        await app.waitFor(`id:${id}-agent-default >> text:Now Claude only, set in Members`);
-        await app.waitFor(`id:${id}-agent-codex >> text:Only Codex`);
-        await app.waitFor(`id:${id}-agent-codex,claude >> text:Codex first, then Claude on failure or when out of quota`);
-        await app.press(`id:${id}-agent-codex,claude`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Codex → Claude`);
-        // the closing menu still covers its button
-        await app.waitUntil(() => !app.shows(`id:${id}-agent-default`));
+        // an empty list follows the lead
+        await app.waitFor(`id:ai-${id}-none >> text:Same as Lead: Claude only`);
+        await app.press(`id:ai-${id}-add-codex`);
+        await app.waitUntil(() => puts.length === 1);
+        expect(puts.pop()).toEqual({ [id]: { cli: ["codex"] } });
+        expect(app.count(`id:ai-${id}-none`)).toBe(0);
+        await app.press(`id:ai-${id}-add-claude`);
+        await app.waitUntil(() => puts.length === 1);
         expect(puts.pop()).toEqual({ [id]: { cli: ["codex", "claude"] } });
+        expect(app.texts(`id:ai-${id}-place-claude`)).toEqual(["2"]);
         // the other one keeps its own
         expect(current[id === "slack" ? "discord" : "slack"].cli).toEqual(id === "slack" ? undefined : []);
-        await app.press(`id:${id}-agent-menu`);
-        await app.press(`id:${id}-agent-default`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
-        expect(puts.pop()).toEqual({ [id]: { cli: [] } });
+        // all of them off: back to the lead's
+        for (const cli of ["codex", "claude"]) { await app.press(`id:ai-${id}-remove-${cli}`); await app.waitUntil(() => puts.length === 1); expect(puts.pop()).toEqual({ [id]: { cli: cli === "codex" ? ["claude"] : [] } }); }
+        await app.waitFor(`id:ai-${id}-none >> text:Same as Lead: Claude only`);
       }
       // before the setting existed, a primary with `cli` in settings.json reported (and had saved) one name
       for (const old of [{}, { cli: "codex" }, { cli: "auto" }]) {

@@ -8,7 +8,7 @@
 <br>
 <br>
 
-<img src="https://img.shields.io/badge/Agents-Claude%20Code%20%2B%20Codex-5F6167?style=flat-square&labelColor=0F1011" alt="Agents: Claude Code and Codex">
+<img src="https://img.shields.io/badge/Agents-Claude%20Code%20%2B%20Codex%20%2B%20Antigravity-5F6167?style=flat-square&labelColor=0F1011" alt="Agents: Claude Code, Codex and Antigravity">
 <img src="https://img.shields.io/badge/Runs%20on-your%20own%20computers-5F6167?style=flat-square&labelColor=0F1011" alt="Runs on your own computers">
 <img src="https://img.shields.io/badge/Cloudflare-free%20plan-5F6167?style=flat-square&labelColor=0F1011" alt="Cloudflare free plan">
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-5F6167?style=flat-square&labelColor=0F1011" alt="AGPL-3.0"></a>
@@ -22,7 +22,7 @@
 
 Zeno takes your to-do list to zero: agents on your own computers do the work, and come to you only for what is yours to decide
 
-**[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new) &emsp; [Donate](https://zeno.eggfine.com/donate/)
+**[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Docs](https://zeno.eggfine.com/docs/) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new) &emsp; [Donate](https://zeno.eggfine.com/donate/)
 
 </div>
 
@@ -50,7 +50,7 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 
 **A team of your own**
 
-- **Claude Code and Codex**: signed in on your computers, or with an API key. Each member can have its own model and thinking level
+- **Claude Code, Codex and Antigravity**: signed in on your computers, or with an API key. Each member, and the assistant that answers your messages, can have its own model and thinking level
 - **Learns how you decide**: it asks a lot at first. Later it answers by itself what your past decisions already answer, unless you switch that off
 - **Nothing hidden**: members, rules and memory are text you can read and change in the app
 - **Routines**: a daily report, a dependency check, new issues sorted. All off until you turn them on
@@ -104,7 +104,7 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 
 ## Install
 
-You need a computer that stays on, **Claude Code** or **Codex** on it, and a free **Cloudflare** account. That computer becomes the primary:
+You need a computer that stays on, **Claude Code** or **Codex** on it, and a free **Cloudflare** account. The [docs](https://zeno.eggfine.com/docs/) go through every step. In short, log in to Cloudflare on that computer with `bunx wrangler login` (it needs [Bun](https://bun.sh)), then make it the primary:
 
 ```bash
 # macOS or Linux
@@ -116,9 +116,8 @@ curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary
 & ([scriptblock]::Create((irm https://zeno.eggfine.com/install.ps1))) --primary
 ```
 
-1. Log in to Cloudflare when it asks you to. Once is enough.
-2. Open the pairing link it prints on your phone, or paste it into the app. That device is signed in, with no email or authenticator to set up.
-3. Say what you want done.
+1. Open the pairing link it prints on your phone, or paste it into the app. That device is signed in, with no email or authenticator to set up.
+2. Say what you want done.
 
 A link works once, for ten minutes. `zeno pair` makes another, and so does Settings, Account on a device that is signed in.
 
@@ -187,7 +186,7 @@ Zeno is free. What the agents use counts toward your own Claude or ChatGPT plan,
 
 Read and change files in your work folders, run commands, create branches and open pull requests. Merging, releasing, changing a repository's settings, force-pushing and pushing to main need your OK. Deleting a repository, touching its secrets or wiping your home folder is never allowed.
 
-With Claude Code these limits are enforced before a command runs. Codex has only its instructions to go by. Settings, How it works lists them all, and takes commands of your own to forbid.
+With Claude Code and Antigravity these limits are enforced before a command runs. Codex has only its instructions to go by. Settings, How it works lists them all, and takes commands of your own to forbid.
 
 </details>
 
@@ -196,9 +195,9 @@ With Claude Code these limits are enforced before a command runs. Codex has only
 
 <br>
 
-> Done by [Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)
+> Done by [<picture><source media="(prefers-color-scheme: dark)" srcset="website/public/signature-dark.png"><img src="website/public/signature.png" width="20" height="16" align="absmiddle" alt=""></picture>Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)
 
-It tells people that an AI did this, and which model. It follows the language the team writes in, and you can write your own in Settings, How it works.
+It tells people that an AI did this, whose it is, and which model. The name is filled in once, from the GitHub account `gh` is signed in to on the primary; change it under `[owner] github` in config.toml. The line follows the language the team writes in, and you can write your own in Settings, How it works. The icon shows on GitHub, where text can hold pictures; a line of your own goes out as you wrote it.
 
 </details>
 
@@ -286,4 +285,4 @@ Built with [Native Shell](https://github.com/longbridge/nsh), [Lucide](https://l
 
 [AGPL-3.0](LICENSE) (`AGPL-3.0-only`), © 2026 EggFine. If you change Zeno and let others use it over a network, you have to offer them your version's source.
 
-Noop's code, © 2026 Jason Lee, stays available under the [MIT License](LICENSE-MIT). Its notice and those of other parts are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Zeno is not affiliated with Anthropic, OpenAI or Cloudflare; Claude, ChatGPT, Codex and Cloudflare are their owners' trademarks.
+Noop's code, © 2026 Jason Lee, stays available under the [MIT License](LICENSE-MIT). Its notice and those of other parts are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Zeno is not affiliated with Anthropic, OpenAI, Google or Cloudflare; Claude, ChatGPT, Codex, Antigravity, Gemini and Cloudflare are their owners' trademarks.

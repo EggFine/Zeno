@@ -1,0 +1,130 @@
+---
+// 怎么部署 Zeno，中文版。Deploy.en.astro 是同样内容的英文版：两边一起改，章节 id 保持一致。
+import Command from '../layouts/Command.astro';
+const language = 'zh-CN';
+const repo = 'https://github.com/EggFine/Zeno';
+const site = new URL(import.meta.env.BASE_URL, Astro.site).href.replace(/\/$/, '');
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+<section>
+  <h2 id="parts">会部署什么</h2>
+  <ul>
+    <li><strong>一个 Worker</strong>，在你自己的 Cloudflare 账号里。它保存团队共享的数据，也提供网页版。免费套餐就够用。</li>
+    <li><strong>一台主机</strong>，也就是一台常开的电脑。它让成员干活、按时启动例行任务、回答会话。</li>
+    <li><strong>更多电脑和设备</strong>，可选。电脑开着就来帮忙，手机和浏览器通过 Worker 的地址登录。</li>
+  </ul>
+  <p>电脑只会主动连接 Worker，所以哪一台都不用对外开放端口。</p>
+</section>
+
+<section>
+  <h2 id="before">准备工作</h2>
+  <ul>
+    <li><strong>一台常开的电脑</strong>，macOS、Linux 或 Windows 都行。用 Mac 的话，请在它自己桌面上的终端里操作，不要用 SSH，并保持登录和唤醒，合盖会让团队暂停。</li>
+    <li><strong>Git。</strong>Windows 安装 <a href="https://git-scm.com/downloads/win">Git for Windows</a>，macOS 运行 <code>xcode-select <span>--install</span></code>。Linux 还需要 <code>curl</code> 和 <code>unzip</code>。</li>
+    <li><strong><a href="https://code.claude.com/docs/en/setup">Claude Code</a> 或 <a href="https://developers.openai.com/codex/cli">Codex</a></strong>，在这台电脑上装好并登录，用的系统账号要和运行 Zeno 的一致。有其中一个就行。</li>
+    <li><strong><a href="https://cli.github.com">GitHub CLI</a></strong>，用 <code>gh auth login</code> 登录。要让团队处理 PR 和 issue 时才需要。</li>
+    <li><strong>一个 Cloudflare 账号</strong>，免费的就行。</li>
+  </ul>
+  <p>部署方式有两种。多数人适合<a href="#terminal">用终端部署</a>：主机会部署 Worker，以后也由它更新。用<a href="#button">按钮部署</a>时，主机不用登录 Cloudflare，但 Worker 要你自己更新。</p>
+  <p>之前用的是 Noop？请在安装 Zeno 之前<a href={`${repo}/blob/main/docs/README.zh.md#常见问题`}>把数据带过来</a>。</p>
+</section>
+
+<section>
+  <h2 id="terminal">用终端部署</h2>
+  <ol class="docs-steps">
+    <li>
+      <h3>登录 Cloudflare</h3>
+      <p>安装脚本会用这个登录来部署 Worker。登录要用到 <a href="https://bun.sh">Bun</a>，Zeno 本身也靠它运行。</p>
+      <Command language={language} id="login-unix" label="macOS / Linux" text={`curl -fsSL https://bun.sh/install | bash\nexport PATH="$HOME/.bun/bin:$PATH"\nbunx wrangler login`} />
+      <Command language={language} id="login-windows" label="Windows（PowerShell）" text={`powershell -c "irm bun.sh/install.ps1 | iex"\n$env:Path += ";$HOME\\.bun\\bin"\nbunx wrangler login`} />
+      <p>浏览器会自动打开，在里面点允许。电脑上没有浏览器时，改为运行 <code>bunx wrangler login <span>--device</span></code>，在另一台设备上确认。</p>
+    </li>
+    <li>
+      <h3>安装主机</h3>
+      <Command language={language} id="primary-unix" label="macOS / Linux" text={`curl -fsSL ${site}/install.sh | bash -s -- --primary`} />
+      <Command language={language} id="primary-windows" label="Windows（PowerShell）" text={`& ([scriptblock]::Create((irm ${site}/install.ps1))) --primary`} />
+      <p>它会把 Zeno 装到 <code>~/.zeno</code>，部署一个名为 <code>zeno</code> 的 Worker，再装好一个会自动启动的后台服务。</p>
+      <p>如果你的 Cloudflare 账号从没用过 Worker，中途会让你注册一个 <code>workers.dev</code> 子域名。你取的名字会成为地址的一部分：<code>https://zeno.&lt;你的子域&gt;.workers.dev</code>。</p>
+    </li>
+    <li>
+      <h3>登录一台设备</h3>
+      <p>安装结束时会显示一个这样的链接：</p>
+      <Command language={language} output text={`在要登录的设备上打开这个链接（10 分钟内有效，只能用一次）：\n\nhttps://zeno.<你的子域>.workers.dev/#pair=AB12CD34`} />
+      <p>在手机或电脑上打开它，或者粘贴到应用里，不需要邮箱和验证器。要登录下一台设备，在主机上运行 <code>zeno pair</code>。</p>
+    </li>
+    <li>
+      <h3>检查是否正常运行</h3>
+      <p>在主机上打开一个新的终端：</p>
+      <Command language={language} id="status" text="zeno status" />
+      <p><code>service</code> 一行应显示 <code>running</code>，<code>server</code> 一行应显示 <code>connected</code>。接下来，告诉团队你想做什么就行。</p>
+    </li>
+  </ol>
+</section>
+
+<section>
+  <h2 id="button">用按钮部署</h2>
+  <p>Cloudflare 会在网页上用一个小模板帮你构建好 Worker，然后你把主机连上去。</p>
+  <ol class="docs-steps">
+    <li>
+      <h3>部署 Worker</h3>
+      <p><a class="button primary" href={`https://deploy.workers.cloudflare.com/?url=${repo}/tree/main/deploy/cloudflare`} target="_blank" rel="noopener">部署到 Cloudflare</a></p>
+      <p>Cloudflare 会把模板复制到你 GitHub 账号下的一个新仓库，并让你填两个值：</p>
+      <ul>
+        <li><code>HUB_TOKEN</code>：一长串随机字符，比如 <code>openssl rand -hex 32</code> 的输出（Windows 上在 Git Bash 里运行）。你的电脑要用它连接，请保存好，不要告诉别人。</li>
+        <li><code>HUB_OWNER_EMAIL</code>：你的邮箱。用邮箱登录时，只有它能登录。</li>
+      </ul>
+    </li>
+    <li>
+      <h3>连接主机</h3>
+      <p>在 Cloudflare 后台复制 Worker 的地址，然后在常开的那台电脑上运行下面的命令，地址和 token 换成你自己的：</p>
+      <Command language={language} id="connect-unix" label="macOS / Linux" text={`curl -fsSL ${site}/install.sh | bash -s -- --primary https://zeno.<你的子域>.workers.dev --token <HUB_TOKEN>`} />
+      <Command language={language} id="connect-windows" label="Windows（PowerShell）" text={`& ([scriptblock]::Create((irm ${site}/install.ps1))) --primary https://zeno.<你的子域>.workers.dev --token <HUB_TOKEN>`} />
+    </li>
+    <li>
+      <h3>登录并检查</h3>
+      <p>安装结束时同样会显示登录链接，接着按<a href="#terminal">上面的第 3、4 步</a>做。</p>
+    </li>
+    <li>
+      <h3>让主机接管 Worker（可选）</h3>
+      <p>用按钮部署的 Worker 还不能推送通知，也不会自己更新。在主机上登录并部署一次，以后这两件事就都由主机来做：</p>
+      <Command language={language} id="adopt" text={`bunx wrangler login\nzeno cloud deploy`} />
+    </li>
+  </ol>
+</section>
+
+<section>
+  <h2 id="computers">添加更多电脑</h2>
+  <p>和主机一样，每台都要装好 Git 和已登录的 Claude Code 或 Codex，但不用登录 Cloudflare。先在主机上生成一个链接：</p>
+  <Command language={language} id="pair" text="zeno pair" />
+  <p>再到新电脑上运行安装脚本，问到时把链接粘贴进去：</p>
+  <Command language={language} id="more-unix" label="macOS / Linux" text={`curl -fsSL ${site}/install.sh | bash`} />
+  <Command language={language} id="more-windows" label="Windows（PowerShell）" text={`irm ${site}/install.ps1 | iex`} />
+  <p>一个链接只能登录一台电脑或设备，生成新的，上一个就作废，所以请一台一台地加。</p>
+  <p>和别人共用的电脑，请改装 <a href={`${repo}/blob/main/docs/guest-workers.md`}>Guest worker</a>，它拿不到团队的数据和密钥。</p>
+</section>
+
+<section>
+  <h2 id="devices">在设备上使用</h2>
+  <p>你的 Zeno 地址用任何浏览器都能打开。macOS、Windows、Linux、Android 和 iOS 的应用在<a href={`${base}/zh-CN/`}>首页</a>下载。新设备用 <code>zeno pair</code> 给的链接登录，也可以在已登录的设备上打开「设置 &gt; 账号」生成链接。</p>
+</section>
+
+<section>
+  <h2 id="updates">更新</h2>
+  <p>每台电脑都会自己检查新版本，先测试，没通过就退回旧版本，等手上的任务做完再重启。主机只要登录着 Cloudflare，也会一并更新 Worker。想马上更新：</p>
+  <Command language={language} id="update" text={`zeno update\nzeno restart --force`} />
+  <p>如果用的是按钮部署，又没做它的最后一步，就要由你来更新 Worker：在 Cloudflare 后台打开它，重试最近一次构建。</p>
+  <p>要让某台电脑上的 Zeno 停下，运行 <code>zeno stop</code>。它会先等正在做的任务完成。再运行 <code>zeno start</code> 就会恢复。</p>
+</section>
+
+<section>
+  <h2 id="problems">遇到问题</h2>
+  <dl class="docs-problems">
+    <div><dt>提示“先登录你自己的 Cloudflare 账号”</dt><dd>安装时没有登录，所以 Worker 没有部署。运行 <code>bunx wrangler login</code>，重新运行一次安装命令，再运行 <code>zeno restart <span>--force</span></code>。</dd></div>
+    <div><dt>找不到 <code>zeno</code> 命令</dt><dd>打开一个新的终端。在 macOS 和 Linux 上，PATH 里要有 <code>~/.local/bin</code>：把 <code>export PATH="$HOME/.local/bin:$PATH"</code> 加到 <code>~/.zshrc</code> 或 <code>~/.bashrc</code>。</dd></div>
+    <div><dt>登录后有多个 Cloudflare 账号</dt><dd><code>bunx wrangler whoami</code> 会列出它们和各自的 ID。运行安装脚本前先选定一个：<code>export CLOUDFLARE_ACCOUNT_ID=&lt;ID&gt;</code>，PowerShell 里用 <code>$env:CLOUDFLARE_ACCOUNT_ID = "&lt;ID&gt;"</code>。Zeno 会记住它。</dd></div>
+    <div><dt>提示“could not sync from …”</dt><dd>地址不对，或者 token 不是你填给 Cloudflare 的那个 <code>HUB_TOKEN</code>。换成正确的，再运行一次命令。</dd></div>
+    <div><dt>登录链接打不开或已失效</dt><dd>每个链接只能登录一台设备，10 分钟内有效。在主机上运行 <code>zeno pair</code> 再生成一个。</dd></div>
+    <div><dt>没人用电脑时，团队就停了</dt><dd>电脑睡眠或注销了。笔记本请不要合盖。不该睡眠的 Linux 机器，可以运行 <code>sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target</code>。</dd></div>
+    <div><dt>其他情况</dt><dd>安装日志在 <code>~/.zeno/install.log</code>。后台服务的日志在 <code>~/.zeno/data/logs/daemon.log</code>，Linux 上用 <code>journalctl --user -u zeno</code> 查看。<code>zeno doctor</code> 检查 Zeno 用到的工具，<code>zeno fix "哪里不对"</code> 会让 AI 来排查。还解决不了，就<a href={`${repo}/issues`}>提一个 issue</a>。</dd></div>
+  </dl>
+</section>

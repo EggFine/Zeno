@@ -50,7 +50,7 @@ test("the fixed part is the same for every task, member, machine and minute", ()
 test("the two parts together still say everything", () => {
   writeFileSync(P("agents", "lead", "memory.md"), "LEAD-MEMORY\n");
   const fixed = fixedPrompt(cfg), task = taskPrompt({ ...lead, depth: "4" }, "THE-BODY", cfg, "LOAD-NOTE");
-  for (const s of ["CACHE-POLICY", "# Owner profile & principles", "# Fleet roster", "# What leaves the hub", "# Channels", "# Result", '"wait_check"', "# Briefing"]) expect(fixed).toContain(s);
+  for (const s of ["CACHE-POLICY", "# Owner profile & principles", "# Fleet roster", "# Progress", "# What leaves the hub", "# Channels", "# Result", '"wait_check"', "# Briefing"]) expect(fixed).toContain(s);
   for (const s of [ROOT, "`studio`", "LEAD-MEMORY", "Agent: lead", "AI team (Opus 5.6)", "# Owner decision precedents", "# Recent fleet journal", "LOAD-NOTE", "# Run deadline", "# Task T-0001: One", "THE-BODY", "result block", "# Follow-up limit"]) expect(task).toContain(s);
   expect(task).not.toContain("in this conversation");
   expect(taskPrompt(lead, "THE-BODY", cfg, "", undefined, undefined, true)).toContain("You have worked on this task before, in this conversation.");

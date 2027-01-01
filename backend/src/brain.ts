@@ -1,5 +1,5 @@
 // Chat brain: the owner's main channel, ChatGPT-style. Every owner message that isn't a bare decision answer ("D-0012 A")
-// goes to a fast model (Claude Haiku via the local `claude` CLI, on the primary daemon) that runs a short agent loop over
+// goes to a fast model (Claude via the local `claude` CLI on the primary daemon, or another CLI: assistant.ts) that runs a short agent loop over
 // zeno's own tools (backend/cloud/src/tools.ts — the same tools the MCP server offers): it can answer directly, look things up,
 // create/amend/cancel/reprioritise/reassign tasks, answer decisions and write memory. No canned replies: when it has
 // nothing useful to say it posts nothing.
@@ -13,10 +13,10 @@ import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
+import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
 import { cliOf } from "../cloud/src/models";
 import { stopRun } from "./runner";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
 
@@ -83,7 +83,7 @@ async function ghJson(args: string[]): Promise<any | null> {
 /** A task is one conversation: the owner's message on a finished task puts it back in the queue, same id, its runs as context. */
 export function reopenTask(file: string, text: string) {
   const { meta, body } = readDoc(file);
-  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, stalls: undefined, wakes: undefined, run_limits: undefined, stuck_notified: undefined, cancelled: undefined, stop: undefined, resumed: "yes" },
+  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, stalls: undefined, wakes: undefined, run_limits: undefined, stuck_notified: undefined, cancelled: undefined, stop: undefined, resumed: "yes", discussion: undefined },
     `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n\nReopened by the owner's message above: the earlier runs are your context, act on it now.\n`);
   unlinkSync(file);
 }
@@ -166,6 +166,7 @@ export function dataActs(host: string, io = { pull: _pull, push: _commitPush }):
         const f = findTask(op.id, ["failed", "rejected", "done", "blocked"]);
         if (!f) return { ok: false, error: `${op.id} has not ended` };
         const { meta } = readDoc(f);
+        if (meta.discussion) return { ok: false, error: ONLY_DISCUSSED(op.id) };
         if (meta.decision && existsSync(P("decisions", "open", `${meta.decision}.md`))) return { ok: false, error: `${op.id} waits for the owner's answer to ${meta.decision}` };
         reopenTask(f, L("Try this again.", "再试一次。"));
         return done(L(`🔁 ${op.id} runs again, as you asked`, `🔁 ${op.id} 按你的要求重新开始`), { state: "queued" });
@@ -230,19 +231,23 @@ export function memoryLine(text: string, day: string): string {
   return `- ${one}${tagged ? "" : ` _(owner, ${day}, via chat)_`}\n`;
 }
 
-const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, no repo context for the CLI to load
+export const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, no repo context for the CLI to load
 
 /** `claude -p` in stream-json mode, spawned ahead of time so a message only pays for the model call (~1.5 s), not the
  * CLI start (~2 s). One process per conversation (no history carries over); the next one is spawned as this one is used. */
+/** What a session may use beyond talking: `tools` (read-only ones), what of it stays refused (`deny`), where it runs, and folders
+ *  it may also read. */
+export type Session = { tools?: string; deny?: string[]; cwd?: string; dirs?: string[] };
+
 class ClaudeProcessModel implements Model {
   private next: { proc: ReturnType<typeof Bun.spawn>; system: string } | null = null;
-  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private account?: Account, private effort = "") {}
+  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private account?: Account, private effort = "", private session: Session = {}) {}
   private spawn(system: string) {
     mkdirSync(BRAIN_DIR, { recursive: true });
     const authEnv = this.account ? accountEnv(this.account) : {};
     const proc = Bun.spawn([this.cli, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
-      "--no-session-persistence", "--system-prompt", system, ...claudeAuthArgs(authEnv)], { cwd: BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...userSettingsEnv(), ...authEnv } });
+      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", this.session.tools ?? "", ...(this.session.deny?.length ? ["--disallowedTools", this.session.deny.join(",")] : []), ...(this.session.dirs ?? []).flatMap((d) => ["--add-dir", d]), "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+      "--no-session-persistence", "--system-prompt", system, ...claudeAuthArgs(authEnv)], { cwd: this.session.cwd ?? BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...userSettingsEnv(), ...authEnv } });
     return { proc, system };
   }
   /** Spawn the next process now (the daemon calls this at start), so the first message is fast too. */
@@ -253,7 +258,7 @@ class ClaudeProcessModel implements Model {
     this.warm(system);
     const { proc } = this.next!;
     this.next = null;
-    setTimeout(() => this.warm(system), 0); // the one after
+    if (!this.session.tools) setTimeout(() => this.warm(system), 0); // the one after
     const stdin = proc.stdin as import("bun").FileSink;
     const reader = (proc.stdout as ReadableStream<Uint8Array>).getReader();
     const dec = new TextDecoder();
@@ -290,7 +295,7 @@ class ClaudeProcessModel implements Model {
 /** Chat shares the task runner's account priority, cooldowns, and assisted login. */
 export class ClaudeModel implements Model {
   private processes = new Map<string, ClaudeProcessModel>();
-  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private effort = "") {}
+  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private effort = "", private session: Session = {}) {}
   cool() { for (const p of this.processes.values()) p.cool(); }
   private candidates() {
     return accounts(loadConfig(), "claude").filter(usable);
@@ -300,7 +305,7 @@ export class ClaudeModel implements Model {
     const key = `${a.name}:${a.auth ?? "default"}:${sharedKeyId(a)}`;
     let model = this.processes.get(key);
     if (!model) {
-      model = new ClaudeProcessModel(this.model, this.cli, this.timeoutMs, a, this.effort);
+      model = new ClaudeProcessModel(this.model, this.cli, this.timeoutMs, a, this.effort, this.session);
       this.processes.set(key, model);
     }
     return model;
@@ -310,11 +315,17 @@ export class ClaudeModel implements Model {
   warm(system: string) {
     void sharedSecrets(loadConfig()).catch(() => {}).then(() => { const a = this.candidates()[0]; if (a) this.process(a).warm(system); });
   }
-  async open(system: string) {
+  open(system: string) { return onAccount(() => this.candidates(), (a, prompt) => this.process(a).open(prompt), "Claude").open(system); }
+}
+
+/** A conversation on the accounts of one CLI that work, in order: one that hits a limit or has no login is parked, as a task's
+ *  would be, and the next one goes on. */
+export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, system: string) => ReturnType<Model["open"]>, name: string): Model {
+  return { open: async (system) => {
     const cfg = loadConfig();
     await sharedSecrets(cfg).catch(() => {});
-    const models: Model[] = this.candidates().map((a) => ({ open: async (prompt: string) => {
-      const session = await this.process(a).open(prompt);
+    const models: Model[] = list(cfg).filter(usable).map((a) => ({ open: async (prompt: string) => {
+      const session = await open(a, prompt);
       return {
         close: () => session.close(),
         send: async (text: string, pictures?: Picture[]) => {
@@ -327,9 +338,9 @@ export class ClaudeModel implements Model {
         },
       };
     } }));
-    if (!models.length) throw new Error("No Claude account available");
+    if (!models.length) throw new Error(`No ${name} account available`);
     return new FallbackModel(models, undefined, (err) => classify(String(err)) !== null || gatewayRefused(String(err))).open(system);
-  }
+  } };
 }
 
 /** Tries each model in turn: when one fails mid-conversation (timeout, quota, logged out, process died), the next one
@@ -379,6 +390,8 @@ How to decide:
   for the fleet's part) before answering; never create a task just to look up a state you can read yourself.
   Answer with the state itself (merged/open, waiting on whom, what blocks it). Never talk about your own lookup:
   no ${L(`"Zeno has no record of …", "all I know is …", "I sent someone to check"`, `"Zeno 里没有…的记录", "我只知道…", "已派人去查"`)}. If the tools really return nothing, say so in one sentence.
+- A question that takes reading code, a PR or a result to answer well, or that asks for your judgment (${L(`"why does X", "is this approach right", "A or B"`, `"为什么…", "这样做对吗", "A 好还是 B 好"`)}):
+  start_discussion, reply "". It is not work: nothing is to be changed, so never create_task for it.
 - Real work (code, PR review, release prep, investigation, anything that takes more than a minute): create_task with a
   clear title and the owner's request in details (quote it; add the context that the agent needs, e.g. which PR/repo,
   and "follows" when it continues or corrects a task from the channel). Agents do the work; you never claim to do it.
@@ -597,14 +610,14 @@ export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?
     const r = await st.act({ tool: "amend_task", id: o.reply, text: o.text });
     if (r.ok) return { ok: true, id: o.reply, amended: true, why, note: L(`The chat assistant is unavailable right now, so I added this to ${o.reply}.`, `聊天助手暂时不可用，已把这句话追加到 ${o.reply}。`) };
   }
-  const noAccount = /No Claude account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
+  const noAccount = /No \w+ account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
   const silent = /no answer/.test(why); // the model answered, but with neither a reply nor any work
   const details = `${silent ? "The chat assistant ended without a reply or a task" : `The chat assistant was unavailable (${why})`}, so nothing triaged this message. Read the channel before it: if it continues an existing task, answer there; otherwise handle it as a new request.`;
   const r = await st.act({ tool: "create_task", title: o.text.split("\n")[0].slice(0, 80), details });
   const id = typeof r.id === "string" ? r.id : undefined;
   if (!r.ok) return { ok: false, amended: false, why, note: L("The chat assistant is unavailable and this message could not be saved as a task; please send it again.", "聊天助手暂时不可用，这句话没能保存成任务，请再发一次。") };
   if (silent) return { ok: true, id, amended: false, why, note: L(`The assistant did not act on this, so the lead has it now: ${id}.`, `助手没有处理这句话，已经交给负责人：${id}。`) };
-  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no Claude account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 Claude 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
+  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no AI account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 AI 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
   return { ok: true, id, amended: false, why, note: L(`The assistant is unavailable right now, so the lead has this: ${id}.`, `助手暂时不可用，已经交给负责人：${id}。`) };
 }
 

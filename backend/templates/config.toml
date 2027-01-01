@@ -2,7 +2,7 @@
 
 [owner]
 name = "Your Name"
-github = "your-github"
+github = "your-github"                # the first machine puts in the account its gh is signed in to; "" = name nobody
 language = "__LANGUAGE__"              # "en" or "zh": what the team writes in; follows the language picked in the app
 # signature = "— {zeno} for {owner} ({agent}, {model})"  # replaces the line under what Zeno posts for you; also in Settings → How it works
 
@@ -45,14 +45,17 @@ stale_repo_days = 7                   # target/ of repos (and, on macOS, Xcode D
 
 [clis]
 # Which CLI runs a task, strongest first: a `cli` pinned on the task (`zeno add --cli …`, a routine's cli) > the
-# owner's per-member config below (Settings → Members) > the planner's per-task suggestion > either, Claude first.
+# owner's order below, a member's own or the one for all (Settings → Members) > the planner's per-task suggestion >
+# Claude, then Codex. What an order leaves out is not used.
 # Claude Opus = challenging work (development, debugging, architecture, UI, judge, learning, evolution).
 # Codex (ChatGPT) = routine work. The planner only suggests, so it can never override a member pinned here.
+# agy (Google Antigravity) runs only where you name it, or on a machine that has neither of the others.
 timeout_minutes = 90
 # Runs of 30+ minutes reserve 10 minutes for checkpoint recovery by default. Set 0 to disable or another value to override.
 # checkpoint_minutes = 10
+# preference = ["claude", "codex"]    # the order of every member without one of its own, of "claude", "codex" and "agy"
 [clis.agents]
-# reviewer = ["codex", "claude"]      # per-member order; ["codex"] = codex only (unless codex has no usable account)
+# reviewer = ["codex", "claude"]      # per-member order of "claude", "codex" and "agy"; ["codex"] = codex only
 [clis.claude]
 permission_mode = "bypassPermissions" # hard gates still apply via --disallowedTools (backend/src/gates.ts)
 # model = "claude-opus-5-6"           # unset = Zeno's default (DEFAULT_CLAUDE_MODEL), which moves with Zeno updates; set it only to pin
@@ -60,13 +63,22 @@ permission_mode = "bypassPermissions" # hard gates still apply via --disallowedT
 [clis.codex]
 # model = "gpt-5.5-codex"
 # effort = "high"                     # minimal | low | medium | high | xhigh | max; unset = Codex's own setting on that machine
+[clis.agy]
+# model = "gemini-4-neon-high"        # a name from `agy models`; unset = the one chosen in Antigravity on that machine
+# effort = "high"                     # low | medium | high | xhigh | max, as far as the model has them
 # [clis.members.reviewer.claude]      # one member's own model and thinking level (Settings → Members); a task can ask for others
 # model = "opus"
 # effort = "max"
 
 [assistant]                           # reads the owner's chat messages, answers, and turns work into tasks
+# clis = ["claude", "codex"]          # tried in this order, nobody else; unset = those installed (agy only where it is alone)
+# [assistant.claude]                  # a model and thinking level for each: assistant.claude, assistant.codex, assistant.agy
 # model = "claude-sonnet-5-6"
-# effort = "low"
+# effort = "low"                      # unset = the model's default; "low" on Codex
+
+# [router]
+# discuss_model = "claude-opus-5-6"   # answers what the owner asks on a task or PR; unset = the same default as the agents
+# discuss_timeout_seconds = 120       # no answer by then → the next model, then it is handled as an ordinary message; to a running task, for all models together
 
 [autonomy]
 level = "onboarding"                  # onboarding → assisted → autonomous. Only the owner changes this
@@ -93,6 +105,7 @@ quiet_hours = "23:30-08:30"           # no menus at night (tasks keep running)
 # [[accounts]]
 # cli = "codex"
 # name = "chatgpt-pro"   # isolated CODEX_HOME
+# Antigravity has one sign-in per machine (`agy login`, or the link Zeno sends you).
 
 [medic]                               # AI self-repair (hub fix; auto on install/update/daemon failures)
 enabled = true                        # false: only when you run `zeno fix` (Settings → Version)

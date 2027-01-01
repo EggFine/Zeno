@@ -21,7 +21,7 @@ import { b64dec, b64enc, handleFiles, handleOwnerWrite, handleReadFiles, initFil
 import { SEARCH_ROWS, searchStep } from "../../../src/state/chat-search";
 import { withMemberFile } from "../../../src/state/roles";
 import { FREE, LEAN, SHED, TARGET, latestOnly } from "./budget";
-import { type Ask, askOf } from "./models";
+import { AGENT_CLIS, type Ask, askOf } from "./models";
 import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
 import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
@@ -471,7 +471,7 @@ export class Hub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets("host")) try { ws.send('{"type":"inbox"}'); } catch {}
   }
 
-  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}): Ev {
+  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean; act?: boolean } = {}): Ev {
     if (clientId) {
       const previous = this.sql.exec("SELECT json FROM events WHERE json_extract(json, '$.client_id') = ? LIMIT 1", clientId).toArray()[0];
       if (previous) return JSON.parse(previous.json as string) as Ev;
@@ -582,7 +582,7 @@ export class Hub extends DurableObject<Env> {
   ownerOk(email: unknown) { const o = this.owners(); return !o.length || o.includes(normEmail(email)); }
   /** "machine" for HUB_TOKEN, the session for an owner session, null otherwise. A session whose email left the
    *  allow-list, or that went unused for SESSION_IDLE_MS, is deleted on sight. */
-  async who(req: Request, url: URL): Promise<"machine" | { session: string; scope: "owner" | "mcp" } | null> {
+  async who(req: Request, url: URL): Promise<"machine" | { session: string; scope: "owner" | "mcp"; email?: string } | null> {
     const t = this.credential(req, url);
     if (!t) return null;
     if (sameStr(t, this.env.HUB_TOKEN)) return "machine";
@@ -598,7 +598,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (now - (r.last_seen as number) > SEEN_EVERY) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
     const scope = r.scope === "mcp" || (r.scope == null && String(r.ua ?? "").startsWith("mcp:")) ? "mcp" : "owner";
-    return { session: id, scope };
+    return { session: id, scope, email: String(r.email) };
   }
 
   async auth(p: string, req: Request): Promise<Response> {
@@ -645,7 +645,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/auth/pair") {
       // hashed first: from reading the pairing to using it up nothing awaits, so requests at the same moment cannot share a try
       const code = normCode(body?.code), hash = await sha256(`pair:${code}`);
-      const c = this.get("pair") as { hash: string; expires: number; tries: number } | null;
+      const c = this.get("pair") as { hash: string; expires: number; tries: number; email?: string } | null;
       const gone = () => { this.sql.exec("DELETE FROM kv WHERE k = 'pair'"); this.mem.delete("pair"); };
       if (!c || c.expires < now) { if (c) gone(); return json({ error: L("This link has expired. Make a new one: run zeno pair on your computer, or add a device in Settings", "这个链接已失效。请重新生成：在电脑上运行 zeno pair，或在已登录设备的设置里添加设备") }, 401); }
       if (!CODE_RE.test(code) || !sameStr(hash, c.hash)) {
@@ -653,7 +653,7 @@ export class Hub extends DurableObject<Env> {
         return json({ error: L("The pairing code is wrong", "配对码不对") }, 401);
       }
       gone(); // once
-      const session = await this.newSession(this.owners()[0] ?? "owner", req.headers.get("user-agent") ?? "");
+      const session = await this.newSession(c.email ?? this.owners()[0] ?? "owner", req.headers.get("user-agent") ?? "");
       this.alert(L("New login", "新登录"), [L("Method: pairing link", "方式：配对链接"), ...this.origin(req),
         "", L("If this was not you: run zeno revoke-sessions on your host to sign out everything at once.", "如果不是你：在你的主机上运行 zeno revoke-sessions，立即退出所有设备。")]);
       return json({ session });
@@ -863,7 +863,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/host/pair" && m === "POST") { // `zeno pair`, or Settings on a device that is signed in; a new code replaces the last
       const code = newCode(), expires = Date.now() + CODE_TTL;
-      this.set("pair", { hash: await sha256(`pair:${code}`), expires, tries: 0 });
+      this.set("pair", { hash: await sha256(`pair:${code}`), expires, tries: 0, ...(who !== "machine" ? { email: who.email } : {}) }); // the new device is the same owner's
       return json({ code, url: pairLink(url.origin, code), expires });
     }
     if (p === "/api/host/login-code") { // `zeno login` on the owner's machine, when email isn't configured
@@ -945,7 +945,7 @@ export class Hub extends DurableObject<Env> {
     }
 
     if (p === "/api/messages" && m === "POST") {
-      const { text = "", reply_to, attachments, thread, client_id, channel, ask, now } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown; ask?: unknown; now?: unknown };
+      const { text = "", reply_to, attachments, thread, client_id, channel, ask, now, act } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown; ask?: unknown; now?: unknown; act?: unknown };
       const room = typeof channel === "string" && channel ? channelsView(this.mcp.store()).channels.find((c) => c.slug === channel)?.slug : undefined;
       if (channel !== undefined && channel !== "" && !room) return json({ error: "channel not found" }, 400);
       if (client_id !== undefined && (typeof client_id !== "string" || !/^[\w:-]{1,100}$/.test(client_id)))
@@ -955,7 +955,8 @@ export class Hub extends DurableObject<Env> {
       if (files.some((f) => !this.sql.exec("SELECT 1 FROM media WHERE id = ? LIMIT 1", f.slice(7)).toArray().length))
         return json({ error: "attachment not found" }, 400);
       if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
-      return json(this.ownerMessage(text, reply_to, files, thread === true && /^T-/.test(reply_to ?? ""), client_id as string | undefined, room, { ...(askOf(ask) ? { ask: askOf(ask) } : {}), ...(now === true ? { now: true } : {}) }));
+      const inTask = thread === true && /^T-/.test(reply_to ?? "");
+      return json(this.ownerMessage(text, reply_to, files, inTask, client_id as string | undefined, room, { ...(askOf(ask) ? { ask: askOf(ask) } : {}), ...(now === true ? { now: true } : {}), ...(inTask && act === true ? { act: true } : {}) }));
     }
 
     // The owner's files for a message (paste / drop / pick in the app): any type, ≤ 25 MB, kept with the media.
@@ -972,7 +973,10 @@ export class Hub extends DurableObject<Env> {
       return json({ url: `/media/${id}` });
     }
 
-    if (p === "/api/status") return json(this.statusView());
+    if (p === "/api/status") { // whose session it is goes only to the one asking, never into the pushed $status frames
+      const account = who === "machine" ? this.owners()[0] : who.email;
+      return json({ ...this.statusView(), ...(account && validEmail(account) ? { account } : {}) }); // paired without HUB_OWNER_EMAIL: "owner"
+    }
     if (p === "/api/prs" && m === "GET") return json(this.get("prs") ?? { items: [], repos: [], updatedAt: "", ops: [] });
     if (p === "/api/prs/refresh" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
@@ -1023,7 +1027,7 @@ export class Hub extends DurableObject<Env> {
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !status)
         return json({ error: "repo, number and status required" }, 400);
       const opId = `override:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_override", repo, number, status, reason: typeof b.reason === "string" ? b.reason.slice(0, 800) : "", dispatchFix: b.dispatchFix === true, opId });
+      this.toInbox({ type: "pr_override", repo, number, status, reason: typeof b.reason === "string" ? b.reason.slice(0, 4000) : "", dispatchFix: b.dispatchFix === true, opId });
       return json({ ok: true, queued: true, opId });
     }
     if (p === "/api/prs/action" && m === "POST") {
@@ -1182,7 +1186,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/fleet/auth" && m === "POST") { // owner: pin how one machine signs in to a CLI; the primary writes fleet/auth.json
       if (who === "machine") return json({ error: "forbidden" }, 403);
       const { host, cli, mode } = (await req.json().catch(() => ({}))) as { host?: unknown; cli?: unknown; mode?: unknown };
-      if (typeof host !== "string" || !/^[\w.-]{1,64}$/.test(host) || (cli !== "claude" && cli !== "codex") || typeof mode !== "string" || !/^[\w.-]{1,40}$/.test(mode)) return json({ error: "host, cli and mode required" }, 400);
+      if (typeof host !== "string" || !/^[\w.-]{1,64}$/.test(host) || !AGENT_CLIS.includes(String(cli)) || typeof mode !== "string" || !/^[\w.-]{1,40}$/.test(mode)) return json({ error: "host, cli and mode required" }, 400);
       this.toInbox({ type: "auth", host, cli, mode });
       return json({ ok: true });
     }

@@ -24,7 +24,7 @@ function worker(env: Record<string, string> = { HUB_OWNER_EMAIL: "me@example.com
     const r: Response = await Hub.prototype.handle.call(self, new Request(`https://hub.test${path}`, { method: "POST", headers: { "x-as": as, "user-agent": "test" }, body: JSON.stringify(body ?? {}) }));
     return { status: r.status, ...(await r.json() as any) };
   };
-  return { call, alerts, kv, sessions: () => db.query("SELECT * FROM sessions").all() as any[] };
+  return { hub: self, call, alerts, kv, sessions: () => db.query("SELECT * FROM sessions").all() as any[] };
 }
 
 test("a pairing link signs one device in, once, and the owner hears of it", async () => {
@@ -38,6 +38,27 @@ test("a pairing link signs one device in, once, and the owner hears of it", asyn
   expect(w.alerts).toHaveLength(1);
   expect((await w.call("", "/api/auth/pair", { code })).status).toBe(401);
   expect(w.sessions()).toHaveLength(1);
+});
+
+test("the app is told whose session it is, by GET /api/status alone", async () => {
+  const account = async (env: Record<string, string>, own: boolean) => {
+    const w = worker(env), { code } = await w.call("machine", "/api/host/pair"), { session } = await w.call("", "/api/auth/pair", { code });
+    Object.assign(w.hub, { who: Hub.prototype.who, hostOnline: () => true }); // the real check, by the session just made
+    const r: Response = await w.hub.handle(new Request("https://hub.test/api/status", { headers: { authorization: `Bearer ${own ? session : env.HUB_TOKEN}` } }));
+    expect(r.status).toBe(200);
+    expect(JSON.stringify(w.hub.statusView())).not.toContain("@"); // what is pushed to every device
+    return (await r.json() as any).account;
+  };
+  const env = { HUB_TOKEN: "machine-key", HUB_OWNER_EMAIL: "Me@example.com, other@example.com" };
+  expect([await account(env, true), await account(env, false)]).toEqual(["me@example.com", "me@example.com"]);
+  expect(await account({ HUB_TOKEN: "machine-key" }, true)).toBeUndefined(); // no owner email: nothing to tell
+});
+
+test("a link made on a signed-in device signs in the same owner, not the first one", async () => {
+  const w = worker({ HUB_OWNER_EMAIL: "me@example.com,other@example.com" });
+  w.hub.who = async (req: Request) => (req.headers.get("x-as") ? { session: "s", scope: "owner", email: "other@example.com" } : null);
+  await w.call("", "/api/auth/pair", { code: (await w.call("owner", "/api/host/pair")).code });
+  expect(w.sessions()).toMatchObject([{ email: "other@example.com", scope: "owner" }]);
 });
 
 test("only the machine key or a signed-in device makes one; a connector's token does not", async () => {

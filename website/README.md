@@ -2,6 +2,10 @@
 
 Static Astro site using Bun, deployed on Cloudflare. Fonts are bundled locally. English lives at `/`, Simplified Chinese at `/zh-CN/`.
 
+A visitor whose browser prefers Chinese is taken from an English address to the same page in Chinese, by a script in the head of `src/layouts/Base.astro`. The language link stores a choice (`zeno-language`), and that wins. An address with `/zh-CN/` in it is never changed.
+
+`/docs/` says how to deploy Zeno. Its text is in `src/docs/`, one file for each language, with the same section ids and commands in both (a test compares them). The steps are those of the installers, `backend/src/setup.ts`, `backend/src/cloud.ts` and `deploy/cloudflare`: change it with them.
+
 ```sh
 cd website
 bun install --frozen-lockfile
@@ -15,7 +19,7 @@ The site is built for https://zeno.eggfine.com. Set `SITE_URL` for another addre
 
 `.github/workflows/website.yml` builds and tests pull requests and `main`; Cloudflare deploys (below). The site is separate from `web/`, the page each owner's own Worker serves.
 
-`public/install.sh`, `install.ps1`, `install-client.sh` and `install-client.ps1` are symlinks to the repository's installers, so the published installers always match `main`. `public/icon.png` is rendered from `assets/icon/icon.png`, and the ring in `src/layouts/Mark.astro` holds the paths of `assets/icon/icon.svg` and `tray.svg`. `public/og.png` (link previews) is a picture of the hero, and `public/screenshot.png` (the Linux package, `nsh.json`) is the app's Today page: retake them when those change. `public/donate-*` are the author's own payment codes, the ones of HyperGO's site, shown by `src/layouts/Donate.astro`.
+`public/install.sh`, `install.ps1`, `install-client.sh` and `install-client.ps1` are symlinks to the repository's installers, so the published installers always match `main`. `public/icon.png` is rendered from `assets/icon/icon.png`, and the ring in `src/layouts/Mark.astro` holds the paths of `assets/icon/icon.svg` and `tray.svg`. `public/signature.png` and `signature-dark.png` are the icon in the line under what Zeno posts on GitHub, for light and dark pages, drawn from `assets/icon/signature.svg` and `signature-dark.svg` at four times their size: every comment posted so far loads them from `/signature.png` and `/signature-dark.png`, so never move or remove them. `public/og.png` (link previews) is a picture of the hero, and `public/screenshot.png` (the Linux package, `nsh.json`) is the app's Today page: retake them when those change. `public/donate-*` are the author's own payment codes, the ones of HyperGO's site, shown by `src/layouts/Donate.astro`.
 
 ## Cloudflare
 

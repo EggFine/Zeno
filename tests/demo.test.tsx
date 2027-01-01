@@ -23,6 +23,23 @@ describe("demo server", () => {
     expect(frames.some((f) => f.includes("$status"))).toBe(true);
   });
 
+  test("a question is discussed where it is asked, and only an agreed step starts work", async () => {
+    const hub = createDemoHub({ pace: 0 });
+    const thread = async (id: string) => ((await hub.handle("GET", `/api/tasks/get?id=${id}`)).data as { state: string; events: { from: string; text: string; proposal?: string; thread?: boolean }[] });
+    const sent = (await hub.handle("POST", "/api/prs/action", { repo: "longbridge/nsh", number: 8559, action: "custom", note: "Is this safe to merge?" })).data as { taskId: string };
+    const talk = await thread(sent.taskId);
+    expect(talk.state).toBe("discussion");
+    expect(talk.events.map((e) => e.from)).toEqual(["owner", "hub"]);
+    await hub.handle("POST", "/api/messages", { text: talk.events[1].proposal, reply_to: sent.taskId, thread: true, act: true });
+    expect((await thread(sent.taskId)).state).toBe("done");
+
+    // in the main chat: one answer, kept with the general discussion, and no new work
+    const before = hub.status().tasks.done;
+    for (const text of ["Is the cache worth it?", "And for search?"]) await hub.handle("POST", "/api/messages", { text });
+    expect(hub.status().tasks.done).toBe(before);
+    expect((await thread("T-0100")).events.filter((e) => e.proposal).length).toBe(2);
+  });
+
   test("answering the open decision closes it", async () => {
     const hub = createDemoHub({ pace: 0 });
     expect(hub.status().decisions.map((d) => d.id)).toEqual(["D-0041", "P-0007"]);
@@ -165,5 +182,16 @@ describe("demo in the app", () => {
     await app.wait(300);
     expect(app.shows("id:page-pr")).toBe(false);
     expect(app.shows("id:page-task")).toBe(true);
+  });
+
+  test("a press on the conversation ends typing, so the single-key shortcuts act on it", async () => {
+    const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@zeno.example", "hub.notifyAsked": "1" };
+    const app = await open("../App.tsx", { network: {}, storage, width: 1100, height: 800, platform: "linux" });
+    await app.waitFor("text:/Merge PR #42/");
+    await app.type("id:composer", "Hold on");
+    await app.drag("id:timeline", { x: 1, y: 0 }, { hold: 0 }); // a click: nothing there is pressable
+    await app.keyboard.press("shift+/");
+    await app.waitFor("text:Focus the message box");
+    expect(app.value("id:composer")).toBe("Hold on");
   });
 });

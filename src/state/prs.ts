@@ -1,4 +1,5 @@
 // Pure PR types and client/server shared helpers (zero NSH / Node imports so backend, Worker and client share them).
+import { withoutIcon } from "./signature";
 
 export type PrReviewStatus = "approved" | "changes_requested" | "needs_decision" | "pending";
 export type PrReviewSource = "github" | "ledger" | "owner" | "none";
@@ -141,6 +142,10 @@ export type PrItem = {
   staleRcDays: number;
   risks: PrRiskFlags;
   ledger?: PrLedgerEntry;
+  /** When the head commit was made; known once the PR's details were fetched. */
+  headCommittedAt?: string;
+  /** The owner's answer to a decision card that the approval of this very commit rests on. */
+  ownerAccepted?: { id: string; at: string };
   /** Full internal review rounds from `reviews/<owner>__<repo>#<n>.md` (newest first, private to Zeno). */
   ledgerRounds?: PrLedgerEntry[];
   /** Relative data-repo path to the full internal ledger file, e.g. `reviews/longbridge__nsh#8625.md`. */
@@ -324,7 +329,7 @@ export function prCounts(items: PrItem[]) {
 
 /** Clean short excerpt from a GitHub PR markdown body (2–3 readable lines, skipping HTML comments & boilerplate headers). */
 export function prExcerpt(body: string, maxChars = 220): string {
-  const cleaned = body
+  const cleaned = withoutIcon(body)
     .replace(/<!--[\s\S]*?-->/g, "")
     .replace(/```[\s\S]*?```/g, "")
     .split("\n")

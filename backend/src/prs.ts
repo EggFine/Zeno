@@ -8,7 +8,7 @@
 // - Token-saving agent dispatch for conflicts (zero-token git merge-tree preflight + T-16383 hold-until-merged),
 //   stale Request Changes (>7d follow-up / close evaluation), review, and CI fixes.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import type {
   PrActionKind,
@@ -28,8 +28,9 @@ import type {
   PrStoryItem,
 } from "../../src/state/prs";
 import { coversPrAction, prExcerpt, prLedgerRejection, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
-import { parseTaskBody } from "../cloud/src/tools";
-import { type Cfg, L, P, _commitPush, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
+import { parseTaskBody, prLinks, runTexts, taskPrs } from "../cloud/src/tools";
+import { cutText } from "../../src/state/signature";
+import { type Cfg, L, P, _commitPush, fileId, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
 import { agentMergeRepos } from "./merge";
 import {
   type MergeEntry, classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, mergeRequestView, putMergeEntry,
@@ -236,10 +237,12 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   unreviewedHead?: boolean;
   /** The entry `risks` were read from: an older round says nothing about what a later head changed. */
   latestText?: string;
+  /** Decision cards an approval of the current head names. */
+  approvedOn: string[];
 } {
   const risks: PrRiskFlags = { apiChange: false, perfRegression: false };
   const rawSections = content.split(/^##\s+/m).slice(1);
-  if (!rawSections.length) return { rounds: [], reportPaths: [], risks };
+  if (!rawSections.length) return { rounds: [], reportPaths: [], risks, approvedOn: [] };
 
   const entries: (PrLedgerEntry & { raw: string })[] = [];
   const reportPaths = new Set<string>();
@@ -301,6 +304,7 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
 
   // Latest decisive entry (or latest entry if none decisive)
   const latest = [...entries].reverse().find((e) => e.verdict !== "note") ?? entries.at(-1);
+  const approvedOn = latest?.verdict === "approve" && latest.matchesHead ? [...new Set(latest.raw.match(/\bD-[A-Z]?\d{3,}\b/g) ?? [])] : [];
   if (latest) {
     // The heading names the task, head and verdict, so it can raise a flag but is never the text shown for it.
     const [heading = "", ...lines] = latest.raw.split("\n");
@@ -326,9 +330,9 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   }
 
   const rounds = entries.map(({ raw: _, ...e }) => e).reverse().slice(0, 6);
-  if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead };
+  if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
-  return { entry, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText };
+  return { entry, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
 }
 
 /** Text of the `## Public API` section of a PR description, up to the next heading of its level or above, "" without one. */
@@ -396,7 +400,7 @@ const PR_INDEX_FIELDS = `
 
 /** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
 const PR_DETAIL_FIELDS = `
-  state body
+  state body headRefOid
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
   reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
   comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
@@ -494,7 +498,7 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
     const body = String(r.body ?? "").trim();
     const state = String(r.state ?? "");
     if (!body && state !== "APPROVED" && state !== "CHANGES_REQUESTED") continue;
-    candidates.push({ author: String(r.author?.login ?? ""), state, body: body.slice(0, 1200), at: String(r.submittedAt ?? "") });
+    candidates.push({ author: String(r.author?.login ?? ""), state, body: cutText(body, 1200), at: String(r.submittedAt ?? "") });
   }
   for (const c of node.comments?.nodes ?? []) {
     const body = String(c?.body ?? "").trim();
@@ -502,7 +506,7 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
     // Include Zeno verdict comments (start with ✅ / ❌ / 💡)
     if (/^[✅❌💡]/.test(body)) {
       const state = body.startsWith("✅") ? "APPROVED_COMMENT" : body.startsWith("❌") ? "CHANGES_REQUESTED_COMMENT" : "DECISION_COMMENT";
-      candidates.push({ author: String(c.author?.login ?? ""), state, body: body.slice(0, 1200), at: String(c.createdAt ?? "") });
+      candidates.push({ author: String(c.author?.login ?? ""), state, body: cutText(body, 1200), at: String(c.createdAt ?? "") });
     }
   }
   candidates.sort((a, b) => b.at.localeCompare(a.at));
@@ -531,7 +535,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       author: String(r.author?.login ?? "unknown"),
       ...(r.author?.avatarUrl ? { avatarUrl: String(r.author.avatarUrl) } : {}),
       state,
-      body: body.slice(0, 2000),
+      body: cutText(body, 2000),
       at: String(r.submittedAt ?? ""),
     });
   }
@@ -546,7 +550,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       author: String(c.author?.login ?? "unknown"),
       ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
       ...(state ? { state } : {}),
-      body: body.slice(0, 2000),
+      body: cutText(body, 2000),
       at: String(c.createdAt ?? ""),
     });
   }
@@ -561,7 +565,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
         author: String(c.author?.login ?? "unknown"),
         ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
         path: c.path ? String(c.path) : undefined,
-        body: body.slice(0, 1500),
+        body: cutText(body, 1500),
         at: String(c.createdAt ?? ""),
       });
     }
@@ -647,98 +651,120 @@ export function resolveReviewStatus(opts: {
 
 type LocalPrLinks = {
   tasks: Map<string, PrLinkedTask[]>;
-  reports: Map<string, PrPrivateReport[]>;
+  reports: Map<string, TaskReport[]>;
   decisions: Map<string, string>;
+  task?: (id: string, before?: string) => PrLinkedTask | undefined;
 };
 
 let cachedLinks: { at: number; value: LocalPrLinks } | null = null;
 
-/** Scan local tasks (open + recent completed/failed) & open decisions (cached 15s so switching repos stays instant). */
-function scanLocalPrLinks(): LocalPrLinks {
+const PR_REF_RE = /\b([\w.-]+\/[\w.-]+)#(\d+)\b/g;
+/** The PRs a text names, as a link or as owner/repo#12. */
+const extractKeys = (text: string): string[] =>
+  [...new Set([...prLinks(text), ...[...text.matchAll(PR_REF_RE)].map((m) => `${m[1].toLowerCase()}#${m[2]}`)])];
+
+type IndexedTask = { stamp: string; created?: string; item: PrLinkedTask; keys: string[]; reports: TaskReport[] };
+type TaskReport = PrPrivateReport & { taskId?: string };
+/** Task files as last read, by path: there are thousands of finished ones and they hardly change, so each is read once. */
+const taskIndex = new Map<string, IndexedTask>();
+/** Finished tasks older than this are not searched for PRs; one that a PR itself names (its branch, its ledger) still is found. */
+const LINK_DAYS = 21;
+
+function indexTask(path: string, state: string, st = statSync(path)): IndexedTask {
+  const stamp = `${st.mtimeMs}:${st.size}`;
+  const known = taskIndex.get(path);
+  if (known?.stamp === stamp) return known;
+  const { meta, body } = readDoc(path);
+  const id = meta.id || fileId(path);
+  const parsed = parseTaskBody(meta.title ?? id, body);
+  const lastRun = parsed.runs.at(-1);
+  // Avoid false links when a task's text mentions another PR in passing: what the task was started for and what its runs
+  // reported come first, then the title and the results, and only then the body.
+  let keys = taskPrs(meta, ...runTexts(body));
+  if (!meta.pr && !meta.prs) {
+    const title = String(meta.title ?? ""), repo = String(meta.repo ?? "").trim().toLowerCase();
+    let named = extractKeys(title);
+    if (!named.length && REPO_RE.test(repo)) named = [...title.matchAll(/(?:^|[\s(])#(\d+)\b/g)].map((m) => `${repo}#${m[1]}`);
+    keys = [...new Set([...keys, ...named])];
+  }
+  // the request alone: a result whose links did not count (a digest) is not read again
+  if (!keys.length && !meta.prs) keys = extractKeys(body.split(/^## Run /m, 1)[0].slice(0, 1800));
+  const summary = lastRun?.summary?.trim().slice(0, 400);
+  const action = taskPrAction(meta);
+  const item: PrLinkedTask = {
+    id,
+    title: meta.title ?? id,
+    state: state === "waiting" && (meta.wake_at || meta.wait_kind) ? "parked" : state === "done" && meta.discussion ? "discussion" : state,
+    agent: meta.agent ?? "lead",
+    ...(action ? { action } : {}),
+    updatedAt: meta.finished ?? meta.started ?? meta.created ?? lastRun?.ts,
+    ...(summary ? { summary } : {}),
+  };
+  // Private internal reports referenced in the task body or run summary
+  const reports: TaskReport[] = [];
+  const subtitle = `${id}, ${meta.agent ?? "agent"}`;
+  if (keys.length) {
+    for (const m of body.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) reports.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle, taskId: id });
+    for (const m of body.matchAll(/(\/media\/[\p{L}\p{M}\p{N}_.-]+\.m(?:arkdown|d))\b/giu)) reports.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle, taskId: id });
+  }
+  const entry = { stamp, created: meta.created, item, keys, reports };
+  taskIndex.set(path, entry);
+  return entry;
+}
+
+/** A task by its id, wherever it is; with `before`, only one that was there by then. */
+function linkedTaskById(id: string, before?: string): PrLinkedTask | undefined {
+  for (const state of ["active", "inbox", "waiting", "blocked", "done", "failed"]) {
+    const p = P("tasks", state, `${id}.md`);
+    try {
+      if (!existsSync(p)) continue;
+      const t = indexTask(p, state);
+      return before && Date.parse(t.created ?? "") > Date.parse(before) ? undefined : t.item;
+    } catch { /* moved meanwhile */ }
+  }
+}
+
+const TASK_RANK: Record<string, number> = { active: 0, inbox: 1, waiting: 2, parked: 2, blocked: 3 };
+/** Running and queued ones first, then the newest. */
+const byTaskOrder = (a: PrLinkedTask, b: PrLinkedTask) =>
+  (TASK_RANK[a.state] ?? 4) - (TASK_RANK[b.state] ?? 4) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? "");
+/** Tasks a PR shows. The whole snapshot goes through the cloud in one piece, so the list stays short. */
+const TASKS_PER_PR = 10;
+
+/** Scan local tasks (open, and finished in the last LINK_DAYS) & open decisions (cached 15s so switching repos stays instant). */
+async function scanLocalPrLinks(): Promise<LocalPrLinks> {
   if (!testModeNoDisk && cachedLinks && Date.now() - cachedLinks.at < 15_000) {
     return cachedLinks.value;
   }
   const tasks = new Map<string, PrLinkedTask[]>();
-  const reports = new Map<string, PrPrivateReport[]>();
+  const reports = new Map<string, TaskReport[]>();
   const decisions = new Map<string, string>();
-  const PR_URL_RE = /github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)/gi;
-  const PR_REF_RE = /\b([\w.-]+\/[\w.-]+)#(\d+)\b/g;
+  const there = new Set<string>();
+  let read = 0;
+  const since = Date.now() - LINK_DAYS * 86_400_000;
 
-  const extractKeys = (text: string): string[] => {
-    const out = new Set<string>();
-    for (const m of text.matchAll(PR_URL_RE)) out.add(`${m[1].toLowerCase()}#${m[2]}`);
-    for (const m of text.matchAll(PR_REF_RE)) out.add(`${m[1].toLowerCase()}#${m[2]}`);
-    return [...out];
-  };
-
-  const addReport = (key: string, r: PrPrivateReport) => {
-    const arr = reports.get(key) ?? [];
-    if (!arr.some((x) => x.path === r.path)) {
-      arr.push(r);
-      reports.set(key, arr);
-    }
-  };
-
-  // Open tasks: scan all; done/failed: scan the 120 newest files to stay fast and cheap.
-  const scanFolder = (state: string, limit?: number) => {
-    let paths = list(P("tasks", state), /^T-.*\.md$/);
-    if (limit && paths.length > limit) paths = paths.slice(-limit);
-    for (const p of paths) {
-      const { meta, body } = readDoc(p);
-      const explicitPr = meta.pr ? String(meta.pr).toLowerCase() : "";
-      const explicitKeys = explicitPr ? extractKeys(explicitPr) : [];
-      // Avoid false links when a task body mentions another PR in passing: prefer explicit `meta.pr`, then title PR refs, and only fall back to body.
-      const titleStr = String(meta.title ?? "");
-      let titleKeys = extractKeys(titleStr);
-      if (!titleKeys.length && meta.repo && REPO_RE.test(String(meta.repo).trim().toLowerCase())) {
-        const repoSlug = String(meta.repo).trim().toLowerCase();
-        const nums = [...titleStr.matchAll(/(?:^|[\s(])#(\d+)\b/g)].map((m) => `${repoSlug}#${m[1]}`);
-        if (nums.length) titleKeys = [...new Set(nums)];
-      }
-      const keys = explicitKeys.length ? explicitKeys : titleKeys.length ? titleKeys : extractKeys(body.slice(0, 1800));
-      if (!keys.length) continue;
-      const parsed = parseTaskBody(meta.title ?? meta.id, body);
-      const lastRun = parsed.runs.at(-1);
-      const summary = lastRun?.summary?.trim().slice(0, 400);
-      const action = taskPrAction(meta);
-      const taskItem: PrLinkedTask = {
-        id: meta.id,
-        title: meta.title ?? meta.id,
-        state: state === "waiting" && (meta.wake_at || meta.wait_kind) ? "parked" : state,
-        agent: meta.agent ?? "lead",
-        ...(action ? { action } : {}),
-        updatedAt: meta.finished ?? meta.started ?? meta.created ?? lastRun?.ts,
-        ...(summary ? { summary } : {}),
-      };
-      // Extract private internal reports referenced in the task body or run summary
-      const reportRefs: PrPrivateReport[] = [];
-      for (const m of body.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) {
-        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle: `${meta.id}, ${meta.agent ?? "agent"}` });
-      }
-      for (const m of body.matchAll(/(\/media\/[\p{L}\p{M}\p{N}_.-]+\.m(?:arkdown|d))\b/giu)) {
-        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle: `${meta.id}, ${meta.agent ?? "agent"}` });
-      }
-      for (const k of keys) {
-        const listForPr = tasks.get(k) ?? [];
-        if (!listForPr.some((x) => x.id === taskItem.id)) {
-          listForPr.push(taskItem);
-          tasks.set(k, listForPr);
-        }
-        for (const r of reportRefs) addReport(k, r);
+  for (const state of ["active", "inbox", "waiting", "blocked", "done", "failed"]) {
+    for (const p of list(P("tasks", state), /^T-.*\.md$/)) {
+      let t: IndexedTask;
+      try {
+        const st = statSync(p);
+        if ((state === "done" || state === "failed") && st.mtimeMs < since) continue;
+        // the first scan after a start reads thousands of files: let the daemon breathe in between
+        if (!taskIndex.has(p) && ++read % 100 === 0) await Bun.sleep(0);
+        t = indexTask(p, state, st);
+      } catch { continue; } // moved to another folder since it was listed
+      there.add(p);
+      for (const k of t.keys) {
+        const forPr = tasks.get(k) ?? [];
+        if (!forPr.some((x) => x.id === t.item.id)) tasks.set(k, [...forPr, t.item]);
+        const docs = reports.get(k) ?? [];
+        for (const r of t.reports) if (!docs.some((x) => x.path === r.path && x.taskId === r.taskId)) docs.push(r);
+        if (docs.length) reports.set(k, docs);
       }
     }
-  };
-
-  for (const s of ["active", "inbox", "waiting", "blocked"]) scanFolder(s);
-  scanFolder("done", 120);
-  scanFolder("failed", 40);
-
-  // Sort each PR's tasks: active/queued first, then newest updatedAt
-  const rank = (s: string) => (s === "active" ? 0 : s === "inbox" ? 1 : s === "waiting" || s === "parked" ? 2 : s === "blocked" ? 3 : 4);
-  for (const [k, arr] of tasks) {
-    arr.sort((a, b) => rank(a.state) - rank(b.state) || (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
-    tasks.set(k, arr.slice(0, 6));
   }
+  for (const p of taskIndex.keys()) if (!there.has(p)) taskIndex.delete(p);
+  for (const arr of tasks.values()) arr.sort(byTaskOrder);
 
   for (const p of list(P("decisions", "open"), /^D-.*\.md$/)) {
     const { meta, body } = readDoc(p);
@@ -746,9 +772,22 @@ function scanLocalPrLinks(): LocalPrLinks {
       if (!decisions.has(k)) decisions.set(k, meta.id);
     }
   }
-  const value = { tasks, reports, decisions };
+  const value: LocalPrLinks = { tasks, reports, decisions, task: linkedTaskById };
   if (!testModeNoDisk) cachedLinks = { at: Date.now(), value };
   return value;
+}
+
+/** The newest of these cards that the owner answered about this PR with its current commit there. An answer from before the
+ *  commit may be what the commit was made for ("only if you change X"), so it accepts nothing about it. */
+function ownerAnswerOn(repo: string, number: number, cards: string[], committedAt: unknown): PrItem["ownerAccepted"] {
+  const names = new RegExp(`${repo.replace(/[.]/g, "\\.")}(?:/pull/|#)${number}(?!\\d)`, "i");
+  return cards.flatMap((id) => {
+    const p = P("decisions", "closed", `${id}.md`);
+    if (!existsSync(p)) return [];
+    const { meta, body } = readDoc(p);
+    return /^owner/.test(meta.answered_by ?? "") && meta.ignored !== "yes" && Date.parse(meta.answered) > Date.parse(String(committedAt ?? "")) && names.test(`${meta.question ?? ""}\n${meta.options ?? ""}\n${body}`)
+      ? [{ id, at: String(meta.answered ?? "") }] : [];
+  }).sort((a, b) => b.at.localeCompare(a.at))[0];
 }
 
 export function normalizePrNode(
@@ -756,8 +795,10 @@ export function normalizePrNode(
   opts: {
     ownerGithub: string;
     involvesMe: boolean;
-    links: { tasks: Map<string, PrLinkedTask[] | PrLinkedTask>; reports?: Map<string, PrPrivateReport[]>; decisions: Map<string, string> };
+    links: { tasks: Map<string, PrLinkedTask[] | PrLinkedTask>; reports?: Map<string, TaskReport[]>; decisions: Map<string, string>; task?: LocalPrLinks["task"] };
     readLedger?: (repo: string, number: number) => string | null;
+    /** When this head was committed, if an opened PR told: the list does not ask GitHub for it (slow for a hundred PRs). */
+    headDate?: (id: string, head: string) => string | undefined;
     nowMs?: number;
   },
 ): PrItem | null {
@@ -790,6 +831,8 @@ export function normalizePrNode(
   });
 
   const commitNode = node.commits?.nodes?.[0]?.commit;
+  const headCommittedAt = commitNode?.committedDate ? String(commitNode.committedDate) : opts.headDate?.(id, headSha);
+  const ownerAccepted = ownerAnswerOn(repo, number, parsedLedger.approvedOn, headCommittedAt);
   const ci = normalizeCi(commitNode?.statusCheckRollup);
   const unresolvedThreads = (node.reviewThreads?.nodes ?? []).filter((t: any) => t && t.isResolved === false).length;
 
@@ -813,11 +856,23 @@ export function normalizePrNode(
 
   // Linked tasks (active + completed)
   const rawTaskEntry = opts.links.tasks.get(id);
-  const linkedTasks: PrLinkedTask[] = Array.isArray(rawTaskEntry)
+  const named: PrLinkedTask[] = Array.isArray(rawTaskEntry)
     ? rawTaskEntry
     : rawTaskEntry
       ? [rawTaskEntry]
       : [];
+  // The task whose branch this is, from the moment the PR opens: agents push as the owner, to `agent/<task>-…`. Anyone
+  // else can name a branch the same, so only on the owner's PRs; and another team of the owner's counts its tasks from 1
+  // too, so only a task older than the PR. And the tasks that reviewed it, from the ledger.
+  const own = !!opts.ownerGithub && author.toLowerCase() === opts.ownerGithub.toLowerCase();
+  const branchTask = own ? String(node.headRefName ?? "").match(/(?:^|[^A-Za-z0-9])(T-[A-Z]?\d{4,})(?![A-Za-z0-9])/)?.[1] : undefined;
+  const ownTask = branchTask ? named.find((t) => t.id === branchTask) ?? opts.links.task?.(branchTask, String(node.createdAt ?? "")) : undefined;
+  const reviewers = [...new Set(parsedLedger.rounds.map((r) => r.taskId).filter((t): t is string => !!t))]
+    .filter((t) => t !== branchTask && !named.some((x) => x.id === t)).map((t) => opts.links.task?.(t)).filter((t): t is PrLinkedTask => !!t);
+  const related = [...named.filter((t) => t !== ownTask), ...reviewers].sort(byTaskOrder);
+  // the PR's own task always has a place, however many reviews came after it
+  const linkedTasks = (ownTask ? [ownTask, ...related.slice(0, TASKS_PER_PR - 1)] : related.slice(0, TASKS_PER_PR)).sort(byTaskOrder)
+    .map((t, i) => (i > 2 && (t.summary?.length ?? 0) > 160 ? { ...t, summary: `${t.summary!.slice(0, 159)}…` } : t));
   const activeTask = linkedTasks.find((t) => ["active", "inbox", "waiting", "parked", "blocked"].includes(t.state));
 
   // Private internal reports: ledger file + reports referenced in ledger + reports referenced in tasks
@@ -831,7 +886,9 @@ export function normalizePrNode(
   for (const rp of parsedLedger.reportPaths) {
     pushReport({ path: rp, name: basename(rp), kind: rp.startsWith("/media/") ? "media" : "file", subtitle: rp });
   }
-  for (const tr of opts.links.reports?.get(id) ?? []) pushReport(tr);
+  // of the tasks shown: a PR many tasks worked on would carry all their reports in every snapshot
+  const shown = new Set(linkedTasks.map((t) => t.id));
+  for (const tr of opts.links.reports?.get(id) ?? []) if (!tr.taskId || shown.has(tr.taskId)) pushReport({ path: tr.path, name: tr.name, kind: tr.kind, subtitle: tr.subtitle });
 
   // Build concise execution story ("经过") combining internal review rounds & task runs
   const story: PrStoryItem[] = [];
@@ -887,6 +944,8 @@ export function normalizePrNode(
     staleRcDays,
     risks,
     ledger: parsedLedger.entry,
+    ...(headCommittedAt ? { headCommittedAt } : {}),
+    ...(ownerAccepted ? { ownerAccepted } : {}),
     ...(parsedLedger.rounds.length ? { ledgerRounds: parsedLedger.rounds } : {}),
     ...(ledgerRaw ? { ledgerPath: relLedger } : {}),
     latestReview: pickLatestReview(node),
@@ -928,7 +987,8 @@ function loadDiskCacheOnce() {
     const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
-        items: parsed.items,
+        // details from before they came with the commit's date count as old: kept, and fetched again when the PR is opened
+        items: parsed.items.map((x) => (x.headCommittedAt || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
@@ -1051,6 +1111,9 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
   const ledger = parseReviewLedger(readLedgerFile(item.repo, item.number) ?? "", item.headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
+  // of this head only: the PR may have a newer one than the list knew
+  const headCommittedAt = commitNode?.committedDate && String(detailNode.headRefOid ?? "") === item.headSha ? String(commitNode.committedDate) : undefined;
+  const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
   const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
   return {
@@ -1063,6 +1126,8 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     latestReview,
     discussions,
     risks,
+    headCommittedAt,
+    ownerAccepted,
     detailFetchedAt: now(),
   };
 }
@@ -1191,7 +1256,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     const queryRepos = targetRepo ? [targetRepo] : repos;
     // Strictly query configured repositories (never pull unrelated repos from global `author:@me` / `review-requested:@me` search when repos are configured)
     const queries = buildPrGraphqlQueries(queryRepos, queryRepos.length === 0);
-    const links = scanLocalPrLinks();
+    const links = await scanLocalPrLinks();
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
     const byId = new Map<string, PrItem>();
     const errors: string[] = [];
@@ -1213,7 +1278,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
         const nodes: any[] = val?.pullRequests?.nodes ?? val?.nodes ?? [];
         const personal = alias === "mine" || alias === "reviewRequested";
         for (const n of nodes) {
-          const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links });
+          const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links,
+            headDate: (id, head) => { const p = prevById.get(id); return p?.headSha === head ? p.headCommittedAt : undefined; } });
           if (!item) continue;
           const prev = prevById.get(item.id);
           const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : (prev?.mergeable ?? "UNKNOWN");
@@ -1630,6 +1696,9 @@ export type OverridePrInput = {
   opId?: string;
 };
 
+/** Longer than anyone types into the field: what the owner writes reaches the agent whole. */
+const MAX_REASON = 4000;
+
 type OverrideResult = { ok: true; message: string; taskId?: string } | { ok: false; error: string };
 const overriding = new Map<string, { asked: string; run: Promise<OverrideResult> }>();
 
@@ -1657,7 +1726,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
   const repo = String(input.repo ?? "").trim().toLowerCase();
   const number = Number(input.number);
   const targetStatus = input.status;
-  const reason = String(input.reason ?? "").trim().slice(0, 800);
+  const reason = String(input.reason ?? "").trim().slice(0, MAX_REASON);
   if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0 || (targetStatus !== "approved" && targetStatus !== "changes_requested")) {
     return { ok: false, error: L("Invalid override request.", "无效的状态改判参数。") };
   }
@@ -1715,12 +1784,14 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
   } catch {
     /* ignore local write error; retried in locked commit */
   }
+  const accepted = snapshot.items.find((x) => x.id === prId && x.headSha === live.headRefOid)?.ownerAccepted;
   snapshot = {
     ...snapshot,
     items: sortPrs(snapshot.items.map((x) => {
       if (x.id !== prId) return x;
       return {
         ...x,
+        ownerAccepted: undefined,
         reviewStatus: targetStatus,
         reviewSource: "owner",
         reviewStale: false,
@@ -1731,7 +1802,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
           date: day,
           headSha: shortSha,
           verdict: targetStatus === "approved" ? "approve" : "changes_requested",
-          summary: reason || (targetStatus === "approved" ? "Owner override: Approved" : "Owner override: Request Changes"),
+          summary: reason.slice(0, 500) || (targetStatus === "approved" ? "Owner override: Approved" : "Owner override: Request Changes"),
           ownerOverride: true,
           matchesHead: true,
         },
@@ -1752,7 +1823,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
 
   // 4. Commit & push the ledger update in data repo
   await locked(async () => {
-    journal(hostName(cfg), `🏷️ owner override ${prId} -> ${targetStatus}${reason ? `: ${reason.slice(0, 80)}` : ""}`);
+    journal(hostName(cfg), `🏷️ owner override ${prId} -> ${targetStatus}${reason ? `: ${reason.slice(0, 80)}` : targetStatus === "changes_requested" ? " (no reason written)" : ""}`);
     await _commitPush(`owner override ${prId}`).catch(() => {});
   });
 
@@ -1770,13 +1841,19 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
       repo,
       number,
       action: input.dispatchFix ? "fix_review" : "write_review",
-      note: reason ? `Owner requested changes on ${prId}: ${reason}` : `Follow up on owner's Request Changes for ${prId}.`,
+      note: reason ? `Owner requested changes on ${prId}: ${reason}` : noReasonNote(prId, accepted),
     });
     if (act.ok) taskId = act.taskId;
   }
 
   return { ok: true, message, taskId };
 }
+
+/** What an agent is told when the owner gave no reason; it must not take a guess for the owner's wish. */
+const noReasonNote = (prId: string, accepted: PrItem["ownerAccepted"]) => `The owner set ${prId} to Changes requested. This counts over an earlier word that it is approved and that you stop. **No reason was written.**${accepted ? ` The approval of this same commit rests on the owner's answer to ${accepted.id}, so the press may be a mistake: read that answer first.` : ""}
+
+- Points that are already written down and still open (the ledger, a review or a comment on the PR) are what to work on; the summary says that you took them from there.
+- With no such point, change nothing and post nothing on the PR. Ask the owner via \`needs_decision\` what to change, in one short card: say that no reason was written, and give "a mistake, restore the approval" as an option${accepted ? ", first" : ""}.`;
 
 export type EditPrTitleInput = {
   repo: string;
@@ -1935,6 +2012,50 @@ let talkToTask = async (id: string, text: string): Promise<boolean> => {
 };
 export function setPrTaskTalk(fn: typeof talkToTask) { talkToTask = fn; }
 
+export type PrTalk = { id: string; url: string; repo: string; number: number; title: string; note: string; existing: string | null };
+/** Takes what the owner wrote about a PR into its discussion; resolves with the task that holds it, before the answer. */
+let discussPr: ((pr: PrTalk) => Promise<string>) | null = null;
+export function setPrDiscuss(fn: typeof discussPr) { discussPr = fn; }
+
+/** The PR shows its discussion at once: the task files are read again only with the next refresh. */
+function linkDiscussion(prId: string, taskId: string) {
+  snapshot = { ...snapshot, items: snapshot.items.map((x) => x.id !== prId || x.linkedTasks?.some((t) => t.id === taskId) ? x
+    : { ...x, linkedTasks: [{ id: taskId, title: L("Discussion", "讨论"), state: "discussion", agent: "lead", updatedAt: now() }, ...(x.linkedTasks ?? [])] }) };
+  notifyPrListeners(true);
+}
+
+const diffs = new Map<string, string>(); // by PR and head: a discussion asks for the same one again and again
+/** A PR as a discussion needs it: its facts, the review ledger and its diff, cut to size. */
+export async function prForDiscussion(pr: string, maxDiff = 70_000): Promise<string> {
+  const id = pr.toLowerCase(), [repo, num] = id.split("#");
+  if (!REPO_RE.test(repo ?? "") || !/^\d+$/.test(num ?? "")) return "";
+  const x = snapshot.items.find((i) => i.id === id);
+  const key = `${id}@${x?.headSha ?? ""}`;
+  let diff = x?.headSha ? diffs.get(key) : undefined;
+  const [view, fresh] = await Promise.all([
+    ghExec(["pr", "view", num, "-R", repo, "--json", "title,body,state,isDraft,author,headRefName,baseRefName,mergeable,reviewDecision,additions,deletions,files,comments,reviews,statusCheckRollup"]).catch(() => null),
+    diff === undefined ? ghExec(["pr", "diff", num, "-R", repo]).catch(() => null) : null,
+  ]);
+  if (fresh?.code === 0) {
+    diff = fresh.out;
+    if (diffs.size > 20) diffs.clear();
+    if (x?.headSha) diffs.set(key, diff);
+  }
+  let facts = "";
+  try {
+    const v = JSON.parse(view?.code === 0 ? view.out : "");
+    const checks = (v.statusCheckRollup ?? []).map((c: any) => `${c.name ?? c.context}: ${c.conclusion || c.state || c.status}`);
+    const said = [...(v.reviews ?? []).map((r: any) => ({ at: r.submittedAt, who: r.author?.login, text: `[${r.state}] ${r.body}` })), ...(v.comments ?? []).map((c: any) => ({ at: c.createdAt, who: c.author?.login, text: c.body }))]
+      .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-15).map((c) => `- ${c.at} ${c.who}: ${String(c.text).slice(0, 1200)}`);
+    facts = [`${id} ${v.title}\nState: ${v.state}${v.isDraft ? " (draft)" : ""}, ${v.headRefName} → ${v.baseRefName}, by ${v.author?.login}, mergeable ${v.mergeable}, review ${v.reviewDecision || "none"}, +${v.additions} −${v.deletions}`,
+      `Files: ${(v.files ?? []).slice(0, 80).map((f: any) => `${f.path} (+${f.additions} −${f.deletions})`).join(", ")}`,
+      checks.length && `Checks: ${checks.slice(0, 40).join("; ")}`, v.body && `Description:\n${String(v.body).slice(0, 5000)}`, said.length && `Reviews and comments:\n${said.join("\n")}`].filter(Boolean).join("\n\n");
+  } catch { facts = x ? `${id} ${x.title}\n${x.headRef} → ${x.baseRef}\n(GitHub did not answer: this may be out of date)` : `${id} (GitHub did not answer)`; }
+  const ledger = readLedgerFile(repo, Number(num));
+  return [facts, ledger && `Our own review notes:\n${ledger.slice(0, 8000)}`,
+    diff === undefined ? "The diff could not be read." : `Diff${diff.length > maxDiff ? ` (the first ${maxDiff} of ${diff.length} characters; say so when the answer may be in the rest)` : ""}:\n${diff.slice(0, maxDiff)}`].filter(Boolean).join("\n\n");
+}
+
 const dispatching = new Map<string, Promise<unknown>>();
 /** One at a time for a PR: a task is found by its file, which the press before this one may not have written yet. */
 function dispatchPrTask(cfg: Cfg, input: DispatchPrActionInput): Promise<DispatchResult> {
@@ -1951,7 +2072,7 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
   const repo = String(input.repo ?? "").trim().toLowerCase();
   const number = Number(input.number);
   const action = input.action;
-  const note = String(input.note ?? "").trim().slice(0, 1200);
+  const note = String(input.note ?? "").trim().slice(0, MAX_REASON + 200);
   if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0) {
     return { ok: false, error: L("Invalid PR reference.", "无效的 PR 信息。") };
   }
@@ -1975,6 +2096,15 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
       recordOp({ id: opId, prId, kind: "action", state: "done", message, taskId: existing });
       return { ok: true, taskId: existing, reused: true, message };
     }
+  }
+
+  // the owner writes in the PR's conversation: it is talked over there; an order starts the work from that same task
+  if (action === "custom" && note && discussPr) {
+    const taskId = await discussPr({ id: prId, url: prUrl, repo, number, title: snapshot.items.find((x) => x.id === prId)?.title ?? "", note, existing: findExistingPrTask(prId, action) });
+    cachedLinks = null;
+    linkDiscussion(prId, taskId);
+    recordOp({ id: opId, prId, kind: "action", state: "done", message: L(`In ${taskId}`, `在 ${taskId} 里讨论`), taskId });
+    return { ok: true, taskId, message: L(`In ${taskId}`, `在 ${taskId} 里讨论`) };
   }
 
   // the owner's own words go to the agent that is on it: a second one would work on the same branch

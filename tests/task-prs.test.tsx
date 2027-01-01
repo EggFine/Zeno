@@ -1,0 +1,80 @@
+/** A task and its pull requests: each page leads to the other, and a pull request shows its task's whole conversation. */
+import { expect, open, test } from "nsh/test";
+
+const URL = "http://hub.test:8787";
+const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+const merged = (n: number) => `acme/web#${n}`;
+const done = { id: "T-0005", title: "Fix the login page", agent: "lead", state: "done", created: at(90), updated: at(10), finished: at(10), prs: [merged(12)] };
+const pr = {
+  id: "acme/web#7", repo: "acme/web", number: 7, url: "https://github.com/acme/web/pull/7", title: "Fix login", body: "", excerpt: "", author: "me", isDraft: false,
+  createdAt: at(80), updatedAt: at(20), baseRef: "main", headRef: "agent/T-0005-login", headSha: "aaaa", additions: 1, deletions: 1, changedFiles: 1, mergeable: "MERGEABLE",
+  allowedMethods: ["squash"], reviewStatus: "approved", reviewSource: "github", reviewStale: false, staleRcDays: 0, risks: { apiChange: false, perfRegression: false },
+  unresolvedThreads: 0, ci: { state: "none", total: 0, passed: 0, failed: 0, pending: 0, checks: [] }, involvesMe: true, detailFetchedAt: at(1),
+  linkedTasks: [{ id: "T-0005", title: done.title, state: "done", agent: "lead" }],
+};
+const WIDE = { width: 1280, height: 860, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
+type App = Awaited<ReturnType<typeof open>>;
+const go = async (app: App, ...at: string[]) => { for (const x of at) { await app.waitFor(x); await app.press(x); } };
+const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unknown> } = {}) => {
+  const task = { ...done, ...o.task };
+  return open("../App.tsx", {
+    storage: { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" }, locale: "en-US", ...(o.size ?? WIDE),
+    network: {
+      [`GET ${URL}/api/feed`]: { body: { events: [] } },
+      [`GET ${URL}/api/feed?*`]: { body: { events: [] } },
+      [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [task], hosts: [] } },
+      [`GET ${URL}/api/settings`]: { status: 500 },
+      [`GET ${URL}/api/prs`]: { body: { items: [pr], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
+      [`GET ${URL}/api/tasks?*`]: { body: { tasks: [task], total: 1 } },
+      [`GET ${URL}/api/tasks/get?*`]: { body: { ...task, request: "Please fix the login page", runs: [{ ts: at(12), host: "studio", cli: "claude", status: "done", summary: "The login page works again." }], decisions: [], events: [
+        { id: "x1", ts: at(40), from: "lead@studio", kind: "notice", ref: "T-0005", thread: true, text: "Found the cause.", attachments: ["/media/1731000000000-report.md", "/media/1731000000000-trace.log"] },
+        { id: "x2", ts: at(30), from: "owner", kind: "owner", ref: "T-0005", thread: true, text: "", attachments: ["/media/1731000000000-login.pdf"] },
+      ] } },
+    },
+  } as any);
+};
+
+for (const [name, size] of [["wide", WIDE], ["phone", PHONE]] as const) {
+  test(`${name}: a task's page lists its pull requests, the open one that names it and the merged one it reported`, async () => {
+    const app = await start({ size });
+    await go(app, "id:page-tasks-open", name === "wide" ? "text:Fix the login page" : "id:tab-page-2 >> text:Fix the login page"); // a phone keeps Today mounted beside it, which names it too
+    await app.waitFor("id:task-prs");
+    await app.waitFor("id:msg-pr-open-web#7");
+    await app.waitFor("id:task-pr-acme/web#12");
+    expect(app.count("id:task-prs-more")).toBe(0);
+    // the open one leads to its page
+    await app.press("id:msg-pr-open-web#7");
+    await app.waitFor("id:pr-detail-title");
+  });
+
+  test(`${name}: a pull request shows its task's whole conversation: the request, what was said, the files and the result`, async () => {
+    const app = await start({ size });
+    await go(app, name === "wide" ? "id:page-prs-open" : "text:Pull Requests", "text:Fix login");
+    if (app.count("id:pr-tab-chat")) await app.press("id:pr-tab-chat");
+    await app.waitFor("id:pr-chat-task-title");
+    await app.waitFor("text:Please fix the login page");
+    await app.waitFor("text:Found the cause.");
+    await app.waitFor("text:report"); // in the reader
+    await app.waitFor("text:trace.log");
+    await app.waitFor("text:login.pdf"); // sent without a word
+    await app.waitFor("text:The login page works again.");
+  });
+}
+
+test("a task with many merged pull requests shows the newest, the rest a press away", async () => {
+  const app = await start({ task: { prs: Array.from({ length: 30 }, (_, i) => merged(i + 101)) } });
+  await go(app, "id:page-tasks-open", "text:Fix the login page");
+  await app.waitFor("id:task-pr-acme/web#130");
+  expect(app.count("id:task-pr-acme/web#101")).toBe(0);
+  expect(app.texts("id:task-prs-more")).toEqual(["Show 22 more"]);
+  await app.press("id:task-prs-more");
+  await app.waitFor("id:task-pr-acme/web#101");
+  expect(app.count("id:task-prs-more")).toBe(0);
+});
+
+test("a task without pull requests has no such part", async () => {
+  const app = await start({ task: { id: "T-0006", title: "Sum up the week", prs: [] } });
+  await go(app, "id:page-tasks-open", "text:Sum up the week");
+  await app.waitFor("id:task-title");
+  expect(app.count("id:task-prs")).toBe(0);
+});

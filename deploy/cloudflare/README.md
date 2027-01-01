@@ -13,7 +13,7 @@ It holds no Zeno code itself. The build (`npm run build`, see `build.mjs`) downl
    - `HUB_TOKEN`: a long random string, for example from `openssl rand -hex 32`. Your machines use it to connect. Keep it.
    - `HUB_OWNER_EMAIL`: your email address. Only this address can sign in.
 3. Note the Worker address, e.g. `https://zeno.<you>.workers.dev`.
-4. On an always-on macOS or Linux machine, connect it as the primary:
+4. On a computer that stays on, connect it as the primary (for Windows, see the [docs](https://zeno.eggfine.com/docs/#button)):
 
    ```bash
    curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary https://zeno.<you>.workers.dev --token <HUB_TOKEN>

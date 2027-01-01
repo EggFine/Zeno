@@ -90,7 +90,7 @@ for (const colorScheme of ["dark", "light"] as const) describe(`the composer, pi
     await app.waitFor("id:to-end");
     expect(seeThrough("id:to-end")).toBe(true);
     later.push({ id: "new", ts: new Date().toISOString(), from: "agent", kind: "notice", text: "New" });
-    await app.waitFor("1 new messages", { timeout: 10000 });
+    await app.waitFor("1 new message", { timeout: 10000 });
     expect(seeThrough("id:to-end")).toBe(true);
   });
 });

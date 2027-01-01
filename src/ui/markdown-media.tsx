@@ -4,9 +4,10 @@ import { effect, Image, openUrl, signal, Text, untracked, Video, View } from "ns
 import type { TextViewDocument, TextViewImage } from "nsh/base";
 import { L } from "../state/i18n";
 import { loadable, mediaOf } from "../state/markdown-media";
+import { pictureFor } from "../state/signature";
 import { Icon } from "./icons";
 import { type MediaItem, MediaMenu, openMedia, viewerOpen } from "./media-viewer";
-import { alpha, colors, radius } from "./theme";
+import { alpha, colors, isDark, radius } from "./theme";
 
 /** Opens the viewer on `src`, to page through every image and video of `doc`. */
 function openIn(doc: TextViewDocument, src: string, from?: ViewRef, at?: number) {
@@ -15,12 +16,15 @@ function openIn(doc: TextViewDocument, src: string, from?: ViewRef, at?: number)
   void (start < 0 ? openMedia([{ src }], 0, from) : openMedia(items, start, from));
 }
 
-/** An image of the document: as wide as it asks to be or is, at most the text's width. In a link (`linked`) a press is the link's. */
-export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; doc: () => TextViewDocument }) {
+/** An image of the document: as wide as it asks to be or is, at most the text's width. In a link (`linked`) a press is the link's.
+ *  `ink`: on the owner's bubble, which is light where the app is dark. */
+export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; ink?: boolean; doc: () => TextViewDocument }) {
   let box: ViewRef | undefined;
   const natural = signal<{ width: number; height: number } | null>(null);
+  const shown = () => pictureFor(props.image.src, isDark() !== !!props.ink);
+  const failed = signal("");
   // a source no image loads from shows its alt text, as one that failed does
-  const gone = signal(untracked(() => !loadable(props.image.src)));
+  const gone = () => !loadable(props.image.src) || failed() === shown();
   effect(() => {
     const src = props.image.src;
     if (!untracked(gone)) void Image.getSize(src).then((s) => natural.set({ width: s.width, height: s.height }), () => {}); // `onError` says that it failed
@@ -35,13 +39,15 @@ export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; d
     const { width: w, height: h } = props.image;
     return w ?? (typeof h === "number" ? h * ratio() : natural()?.width ?? 0);
   };
+  /** An icon in a line of text, like the one of Zeno's signature: in the middle of the line, and not rounded into a dot. */
+  const icon = () => typeof props.image.height === "number" && props.image.height <= 24;
   const zoom = () => openIn(props.doc(), props.image.src, box);
   const picture = () => (
-    <Image src={props.image.src} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => gone.set(true)} style={{ width: "100%", aspectRatio: ratio(), borderRadius: 8, objectFit: "contain" }} />
+    <Image src={shown()} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => failed.set(shown())} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
   );
   return (
     <If when={!gone()} else={<Text style={{ color: colors.muted }}>{props.image.alt ?? ""}</Text>}>
-      <View ref={(r: ViewRef) => { box = r; }} style={{ width: width(), maxWidth: "100%" }}>
+      <View ref={(r: ViewRef) => { box = r; }} style={{ width: width(), maxWidth: "100%", ...(icon() ? { verticalAlign: "middle" } : {}) }}>
         <MediaMenu src={props.image.src} onZoom={props.linked ? undefined : zoom}>
           <If when={!props.linked} else={picture()}>
             <View testID="markdown-image" role="button" accessibilityLabel={props.image.alt || L("View full size", "查看大图")} onPress={zoom} style={{ cursor: "zoom-in" }}>

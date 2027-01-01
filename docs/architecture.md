@@ -20,6 +20,7 @@
 - Every file version is kept in `history` (90 days / 20k rows, latest per path always kept; past 500 MB only that latest version, and none for `reports/`) and can be reverted — this is how self-evolution edits are audited and undone.
 - The primary mirrors chat events to the Worker and long-polls its inbox (`GET /api/host/inbox?wait=25`: the Worker holds the request until something arrives) for the owner's messages, settings and MCP writes (`backend/src/cloud.ts`).
 - Chat brain (`backend/src/brain.ts`): every owner message that isn't a bare `D-0012 A` goes to the chat assistant's model (Claude Sonnet unless Settings → Members → Chat assistant says otherwise, via the local `claude` CLI, a pre-spawned warm process) that runs a short agent loop over Zeno's tools (`backend/cloud/src/tools.ts`, shared with the MCP server): answer, look up, create/amend/cancel/reprioritise/reassign tasks, answer decisions, remember, edit or delete memories. The owner's model login stays on the primary; only the message and the reply cross the Worker. Latency per message: `~/.zeno/brain.jsonl`.
+- Discussion (`backend/src/discuss.ts`): what the owner writes on a task's page or in a PR's conversation is answered right there by a strong model with read-only access (the task's file and conversation, the PR with its diff, the repo's checkout), which returns its conclusion only. It changes nothing, and a task that is running goes on meanwhile. An order (`MODE: work`), or no verdict in time (`router.discuss_timeout_seconds`), goes through the chat brain as before: a running task then stops to hear it, unless the owner chose "When it is done". Files for a running task, one-word controls ("pause", "retry") and short answers to an open card skip the discussion, and none of them waits behind a question that is still open: each message gets its verdict at once, only the answers come in turn. An answer may carry a `proposal`; the owner confirms it in the composer and it comes back with `act: true`, which starts the work without discussing it again. A PR without a task gets one in `tasks/done/` marked `discussion: yes`, which an order reopens; a question asked in the main chat (`start_discussion`) is answered there and kept in the one task marked `discussion: general`, which is used again and again and never run. Every exchange is written to the task's file as `## Discussion <time>` (a file keeps its newest 80 at most; older ones move to `reports/discussions/`, `<month>.md` for the general one and `<task>.md` for any other, never while the task runs). No tokens are streamed: a discussion costs the Worker the message, one answer event and one task-file push. The dots while it thinks are drawn by the client from the message itself.
 
 ## Layout
 
@@ -61,7 +62,8 @@ Three old server paths stay as stubs, because installed copies use them (`backen
 | `backend/src/core.ts` | config, local paths (`HOME_DIR`), tasks, claims, journal, `locked()` |
 | `backend/src/sync.ts` | file sync with the Worker (CAS commit, pull, merge of append-only files) |
 | `backend/src/integrity.ts` | torn-write protection: spots zero-filled files, durable writes, restores memory files, daily memory snapshots |
-| `backend/src/runner.ts` | prompt building and running Claude Code / Codex |
+| `backend/src/runner.ts` | prompt building and running Claude Code / Codex / Antigravity |
+| `backend/src/assistant.ts`, `backend/src/brain.ts` | the chat assistant: which CLI and model it runs on, and what it does with a message |
 | `backend/src/prompt-cache.ts` | what keeps a run's repeated input in the model provider's cache: see "What a run sends" |
 | `backend/src/decisions.ts`, `backend/src/autonomy.ts` | the judge, proposals, graduated autonomy |
 | `backend/src/gates.ts`, `backend/src/github.ts` | hard gates, GitHub quota etiquette |
@@ -101,10 +103,35 @@ sentence goes depends on how often it changes:
   in that conversation (`--resume`), with its current task message. It starts afresh when the cache is about to be
   dropped (an hour on a subscription, five minutes with an API key, as the run itself reported), after 150,000 tokens, after
   a stall or an error, and when the member, account, model, thinking level, folder or fixed part is another one.
-- Claude Code before 2.1.281, a custom `command` and Codex get one prompt with the fixed part first.
+- Claude Code before 2.1.281, a custom `command`, Codex and Antigravity get one prompt with the fixed part first.
 - The judge works the same way: the owner's rules are its fixed part, past rulings and the question its message.
 - Each run's log names how much of its input came from the cache, and `zeno metrics` sums it up (`input_tokens`). A fall
   means that something early in the prompt began to change.
+
+## The agent CLIs
+
+`AGENT_CLIS` (`backend/cloud/src/models.ts`) names them. Settings → Members has a list for each member, for all of
+them and for the chat assistant: the CLIs on it are tried from the top, and one that is not on it is not used. Each keeps
+its own model and thinking level. In the settings these are `clis.agents.<member>`, `clis.preference` and
+`assistant.clis`; while nobody set an order for a member or for all, the planner may pick Claude or Codex by the task.
+
+| | Claude Code | Codex | Antigravity (`agy`) |
+|---|---|---|---|
+| Used without being chosen | yes | yes, after Claude | no; only where it is the one CLI on the machine |
+| Hard gates (`gates.ts`) | `--disallowedTools` | instructions only | `permissions.deny` in the run's `--settings` |
+| Progress list | TodoWrite | | `zeno plan …`, read from its event stream |
+| Shared MCP servers | private file, `--mcp-config` | `-c` and the environment | private workspace folder, `--add-dir` |
+| Login from the app | link, then a code | link and device code | link, then a code (`agy login --no-browser`) |
+| Accounts per machine | any number | any number | one |
+| A task goes on in its conversation | yes | no | no |
+| `zeno learn` reads its history | yes | yes | no: it keeps it in a format of its own |
+| Guest machines | yes | yes | no: it would load a strange repository's hooks |
+
+Antigravity is opt-in because a task's prompt carries the team's memory, and that goes to one more company only when the
+owner says so. The chat assistant gets no tools on any of them: Claude `--tools ""`, Codex without its shell in a read-only
+sandbox, Antigravity an agent of its own with an empty tool list and every permission denied. Codex starts one process per
+answer and is sent the conversation again; pictures go to Claude and Codex only. Where Claude is on the assistant's list, a
+small Claude model is tried after everyone on it, for when only the chosen model is stuck or used up.
 
 ## Worker API
 
@@ -127,6 +154,6 @@ Auth: the machine token (hosts) or an owner session (clients), from a one-time p
 
 - The lead agent owns every task and decides how much process it needs; other roles are spawned as parallel sub-agents.
 - Hard gates (`backend/src/gates.ts`) are enforced through Claude Code's `--disallowedTools`, not model judgment: merge, approve, release, publish, force-push, pushing to main, repo/secret admin, GitHub REST loops. Running one requires an owner decision, which unlocks the approvable gates (merge, approve, release, publish, push) for that task only; repo deletion, secrets, `rm -rf /` or `~` and `[gates] extra` stay blocked.
-- Anything posted outside Zeno carries the agent's signature (`src/state/signature.ts`, shared with the app's preview): Zeno's own line in the team's language, or the owner's text (`[owner] signature`, Settings → How it works).
+- Anything posted outside Zeno carries the agent's signature (`src/state/signature.ts`, shared with the app's preview): Zeno's own line in the team's language, with the icon on GitHub (`website/public/signature.png`, `signature-dark.png` on dark pages), or the owner's text (`[owner] signature`, Settings → How it works).
 - A machine that starts none of the queued work says why in its heartbeat (`stall`), and the app shows it (`src/state/queue.ts`). It costs no request of its own.
 - Failures are retried; tooling problems go to the medic; the owner is told only about failures of work they asked for, in one plain sentence.

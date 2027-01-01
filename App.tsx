@@ -46,6 +46,7 @@ import { Speech } from "nsh-extra";
 import fs from "fs/promises";
 import type { InputRef, InputStyle, JSX, ScrollRef, ViewRef, ViewStyle } from "nsh";
 import type { SpeechSession } from "nsh-extra";
+import { TabPager } from "./src/ui/tab-pager";
 import { Popover, Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, Toast, ToastStack, Button as BaseButton, ContextMenu, Dialog, Menu, MenuItem, Submenu, Input, NavPage, NavStack, NumberInput, Radio, RadioGroup, Scrollbar, Sheet, TextView, createNavStack, type MarkdownExtension, type TextViewBlock, type TextViewClasses, type TextViewCustomNode, type TextViewInline } from "nsh/base";
 // MenuButton through the namespace: runtimes before NSH's native iOS controls (longbridge/nsh#1736) lack the export, and
 // a missing named import would fail to link. Without it iOS keeps the drawn menu.
@@ -65,6 +66,7 @@ type MenuButtonProps = { testID?: string; accessibilityLabel?: string; title?: s
 const MenuButton = (nshBase as { MenuButton?: (props: MenuButtonProps) => JSX.Element }).MenuButton;
 import { createSettingsToast, SettingsToast } from "./src/settings/settings-toast";
 import { agentDisplayName } from "./src/state/avatars";
+import { ANSWER_MS, awaitingAnswer, openProposal, settleThinking } from "./src/state/discuss";
 import { queueReason, type QueueReason, setupMissing } from "./src/state/queue";
 import { searchWords } from "./src/state/chat-search";
 import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
@@ -88,7 +90,7 @@ import { createTimelineWindow } from "./src/state/timeline";
 import { ShellUpdate } from "./src/overlays/shell-update";
 import { CHECK_EVERY_MS, createUpdates, shellLine, type ShellInfo, type ShellUpdateState, type UpdateState } from "./src/state/update";
 import { PrsPage, type PrsBar, type PrsHubBridge } from "./src/prs/PrsPage";
-import { forgetPrRows, PrRows, type PrRowsHost } from "./src/prs/PrRows";
+import { forgetPrRows, PrRows, TaskPrs, type PrRowsHost } from "./src/prs/PrRows";
 import { createPrMerge, PrMergeDialog, tellPrOp } from "./src/prs/merge";
 import { prCounts, type PrSnapshot } from "./src/state/prs";
 import {
@@ -109,6 +111,7 @@ import {
   radius,
   scrollbarTheme,
   Spinner,
+  ThinkingDots,
   toastGlassSurface,
   tints,
   Tooltip,
@@ -158,10 +161,12 @@ import {
   PageHeader,
   pageContent,
   font,
+  footRoom,
   leading,
   Segmented,
   usesFormSheet,
 } from "./src/ui";
+import { OrderList } from "./src/ui/order-list";
 import {
   answeredIds,
   answerOf,
@@ -180,6 +185,8 @@ import {
   isHubLine,
   ASSISTANT,
   EVERYONE,
+  knownClis,
+  orderOf,
   claudeModelOf,
   effortLabel,
   modelName,
@@ -212,8 +219,8 @@ import {
   waiting,
   wsUrl,
   autonomyLabel,
-  cliKey,
   cliLabel,
+  cliName,
   intervalsWith,
   activityLine,
   everyLabel,
@@ -377,6 +384,9 @@ const OFFLINE_AFTER = 5;
 const PING_EVERY = 25_000;
 const STALE_AFTER = 60_000;
 
+/** Where the signed-in email of a server is kept between starts. */
+const accountKeyOf = (url: string) => `hub.account:${url}`;
+
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
   const status = signal<Status | null>(null);
@@ -384,6 +394,14 @@ function createHub(cfg: Config) {
   const conn = signal<Conn>("connecting");
   const blockedIp = signal("");
   const loaded = signal(false);
+  /** The signed-in email. The server tells it: a pairing link signs a device in without one being typed. The last one is
+   *  kept for the next start, and the one typed at an email sign-in stands in on a server too old to tell. */
+  const account = signal(isDemo(cfg.url) ? DEMO_EMAIL : "");
+  const accountKey = accountKeyOf(cfg.url);
+  if (!isDemo(cfg.url)) void (async () => {
+    const saved = (await Storage.getItem(accountKey)) || (await Storage.getItem(KEYS.email));
+    if (saved && saved !== DEMO_EMAIL && !untracked(account)) account.set(saved);
+  })();
   const headers = { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" };
   const prsCacheKey = `hub.prs.cache:${cfg.url}`;
   let disposed = false;
@@ -531,7 +549,11 @@ function createHub(cfg: Config) {
   async function loadStatus() {
     try {
       const r = await hubFetch(`${cfg.url}/api/status`, { headers });
-      if (r.ok) status.set((await r.json()) as Status);
+      if (!r.ok) return;
+      const next = (await r.json()) as Status;
+      if (disposed) return; // signed out meanwhile: the email stays forgotten
+      status.set(next);
+      if (next.account && next.account !== untracked(account)) { account.set(next.account); void Storage.setItem(accountKey, next.account); }
     } catch {
       /* the feed reports the connection */
     }
@@ -688,7 +710,7 @@ function createHub(cfg: Config) {
     return ((await r.json()) as { url: string }).url;
   }
 
-  async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}) {
+  async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean; act?: boolean } = {}) {
     const attachments: string[] = [];
     for (const f of files) attachments.push(await upload(f));
     const r = await hubFetch(`${cfg.url}/api/messages`, {
@@ -777,7 +799,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -880,6 +902,9 @@ function Mark(props: { size?: number }) {
 
 /** Opens a task's page from a T-0000 in any text (set by the channel). */
 let taskLink: (id: string) => void = () => {};
+/** A task opened to go on talking about it: its page puts the caret in the box, with the step to confirm already in it. */
+const discussing = signal<{ id: string; act?: string } | null>(null);
+const discussTask = (id: string, act?: string) => { discussing.set({ id, ...(act ? { act } : {}) }); taskLink(id); };
 /** What the PRs under a message work with (set by the channel). */
 let prHost: PrRowsHost | null = null;
 
@@ -1114,7 +1139,7 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
         document={doc()}
         selectable
         classes={props.classes}
-        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} doc={doc} />}
+        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} ink={props.ink} doc={doc} />}
         onLinkPress={({ url }) => {
           const task = taskTagId(url);
           if (task) taskLink(task);
@@ -1646,7 +1671,7 @@ function ReportsPage(props: { docs: (DocRef & { ts: string })[]; wide: boolean; 
       }>
         <If when={props.wide} else={
           <Scroll testID="reports-list" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-            <View style={{ padding: 8, gap: 1 }}>
+            <View style={{ padding: 8, paddingBottom: footRoom(8), gap: 1 }}>
               {props.docs.map((r) => { const d = () => r; return (
                 <View role="button" testID="reports-item" accessibilityLabel={titleOf(d().src) ?? d().name} onPress={() => props.onOpen(d())}
                   hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
@@ -1899,7 +1924,7 @@ function askLine(text: string): string {
 
 /** A message's quick actions under it (like ChatGPT's): copy its text, reply to what it is about. Shown on hover
  * on a desktop, always on a phone (no hover there). */
-function MsgActions(props: { text: string; show: () => boolean; onReply?: () => void; align?: "flex-start" | "flex-end"; id: string; unread?: () => boolean; onToggleRead?: () => void }) {
+function MsgActions(props: { text: string; show: () => boolean; onReply?: () => void; align?: "flex-start" | "flex-end"; id: string; unread?: () => boolean; onToggleRead?: () => void; onDiscuss?: () => void }) {
   const copied = signal(false);
   let t: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(t));
@@ -1925,6 +1950,9 @@ function MsgActions(props: { text: string; show: () => boolean; onReply?: () => 
       <IconButton testID={`copy-${props.id}`} icon={copied() ? "check" : "copy"} label={copied() ? L("Copied", "已复制") : L("Copy", "复制")} size="sm" tooltip={false} onPress={copy} />
       <If when={props.onReply}>
         <IconButton testID={`reply-${props.id}`} icon="reply" label={L("Reply", "回复")} size="sm" tooltip={false} onPress={() => props.onReply?.()} />
+      </If>
+      <If when={props.onDiscuss}>
+        <IconButton testID={`discuss-${props.id}`} icon="chat" label={L("Discuss in its task", "在任务里讨论")} size="sm" onPress={() => props.onDiscuss?.()} />
       </If>
     </View>
   );
@@ -2077,9 +2105,14 @@ function Message(props: {
   onToggleRead?: () => void;
   /** In the main chat: a message about a task carries a light line naming the task and its state, pressed to open it. */
   taskRef?: boolean;
+  /** The answer's proposed step can still be taken; pressed, it goes to the composer to be confirmed. */
+  onAct?: () => ((proposal: string) => void) | undefined;
 }) {
   const e = props.event;
+  if (e.thinking) return <ThinkingRow />;
   const ask = isAsk(e);
+  /** In the main chat: a message about a task can be talked over there, in its own conversation. */
+  const onDiscuss = () => (!ask && props.taskRef && /^T-/.test(e.ref ?? "") ? () => discussTask(e.ref!) : undefined);
   // an agent's message about a task can be replied to: the reply goes to that task
   const replyable = !ask && !isHub(e.from) && !!e.ref && /^T-\d{4,}$/.test(e.ref);
   const over = signal(false);
@@ -2129,7 +2162,7 @@ function Message(props: {
           <View style={{ flex: 1 }} />
           {/* with a pointer the actions sit in the header and show on hover; a phone keeps them under the message */}
           <If when={!touch && e.text.trim()}>
-            <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onReply={e.ref && !(ask && !done()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} align="flex-end" />
+            <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} align="flex-end" />
           </If>
         </View>
         {ask ? (
@@ -2163,6 +2196,9 @@ function Message(props: {
         ) : (
           body
         )}
+        <If when={e.proposal ? props.onAct?.() : undefined}>
+          {(act) => <View style={{ alignSelf: "flex-start", marginTop: 6 }}><Button testID={`act-${e.id}`} size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => act()(e.proposal!)} /></View>}
+        </If>
         <If when={prHost && prIds().length ? prHost : null}>
           {(host) => <PrRows host={host()} ids={prIds()} />}
         </If>
@@ -2170,7 +2206,7 @@ function Message(props: {
           {(t) => <TaskRefLine id={e.ref!} title={t().title} state={t().state} />}
         </If>
         <If when={touch && e.text.trim()}>
-          <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onReply={e.ref && !(ask && !done()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} />
+          <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} />
         </If>
       </View>
     </View>
@@ -2184,6 +2220,18 @@ function LoginCode(props: { id: string; onSubmit: (code: string) => void }) {
     <View style={{ width: "100%", maxWidth: 460, flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
       <View style={{ flex: 1, minWidth: 0 }}><Field label={L("Code from the sign-in page", "登录页给出的授权码")} value={code()} onChange={code.set} onSubmit={send} testID={`login-code-${props.id}`} placeholder={L("Paste it here", "粘贴到这里")} /></View>
       <Button testID={`login-send-${props.id}`} label={L("Submit", "提交")} variant="primary" disabled={!code().trim()} onPress={send} />
+    </View>
+  );
+}
+
+/** Zeno preparing an answer: its name as on the answer that takes this place, and breathing dots. */
+function ThinkingRow() {
+  return (
+    <View testID="thinking" style={{ paddingVertical: 10, gap: 4 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", minHeight: 22 }}>
+        <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{displayName("hub")}</Text>
+      </View>
+      <ThinkingDots />
     </View>
   );
 }
@@ -2233,10 +2281,11 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
 }
 
 /** A task's state as a status dot: running blue, waiting yellow, done green, failed red, the rest grey. */
-const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting", paused: "idle" };
+const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting", paused: "idle", discussion: "idle" };
 
 /** A task's state: its label, color (its dot's, `TONE`) and mark. */
 const STATE_OF = (): Record<string, [string, string, string]> => ({
+  discussion: [L("Discussion", "讨论"), colors.muted, "…"],
   active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), colors.muted, "○"], waiting: [L("Waiting on subtasks", "等子任务"), statusColor("waiting"), "○"], nohost: [L("Waiting for a machine", "等机器"), statusColor("waiting"), "○"], parked: [L("Waiting on external result", "等外部结果"), statusColor("waiting"), "○"],
   paused: [L("Paused", "已暂停"), colors.muted, "○"], blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), colors.muted, "✓"], cancelled: [L("Cancelled", "已取消"), colors.muted, "✕"],
 });
@@ -2264,6 +2313,8 @@ function since(iso?: string, end?: string): string {
 }
 
 const HISTORY_PAGE = 50;
+/** The most the server gives at once. */
+const HISTORY_MOST = 200;
 
 /** One event read record, shared by all views on this device. The old chat watermark migrates once. */
 function createMessageReads(hub: Hub) {
@@ -2344,7 +2395,7 @@ type TaskActs = { busy: boolean; finish: () => void; cancel: () => void };
 const CHANNEL_HEAD = 52;
 const TASK_HEAD = 72;
 const AT_TASK_END = 24;
-type TaskRow = Row | { key: string; head: true } | { key: string; section: true } | { key: string; activity: true };
+type TaskRow = Row | { key: string; head: true } | { key: string; section: true } | { key: string; thinking: true } | { key: string; activity: true };
 
 /** One channel: its goal (editable), archive, and the tasks and cards that belong to it, newest first. */
 /** A channel's head above its conversation: name and purpose together, actions out of the way. The conversation itself is the main chat's. */
@@ -2453,26 +2504,33 @@ function FilterChip(props: { label: string; on: boolean; testID: string; onPress
   );
 }
 
+/** What `TaskHistory` shows and how it was asked for: the same page again after a phone is turned (see `content`). */
+const createHistory = () => ({
+  tasks: signal<TaskInfo[]>([]),
+  total: signal<number | null>(null),
+  query: signal(""),
+  searched: signal(""), // the query the shown results are for
+  state: signal(""), // the status filter: "" for every task, else a HISTORY_FILTER id
+  sort: signal(""), // the order: "" newest change first, "created" newest task first
+  error: signal(""),
+  loading: signal(false),
+  searching: signal(false), // a first page is on its way (the field's spinner), not a "Load more"
+  asked: 0, // the newest request; an older answer that lands late is dropped
+});
+
 /** 全部任务: every task the team has, newest first, a page at a time. */
-function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => void }) {
-  const tasks = signal<TaskInfo[]>([]);
-  const total = signal<number | null>(null);
-  const error = signal("");
-  const loading = signal(false);
-  const query = signal("");
-  const searched = signal(""); // the query the shown results are for
-  const searching = signal(false); // a first page is on its way (the field's spinner), not a "Load more"
-  const state = signal(""); // the status filter: "" for every task, else a HISTORY_FILTER id
-  const sort = signal(""); // the order: "" newest change first, "created" newest task first
-  let asked = 0; // the newest request; an older answer that lands late is dropped
-  async function load(reset: boolean) {
-    const mine = ++asked;
+function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
+  const kept = props.kept;
+  const { tasks, total, query, searched, state, sort, error, loading, searching } = kept;
+  /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
+  async function load(reset: boolean, again = false) {
+    const mine = ++kept.asked;
     loading.set(true);
     const offset = reset ? 0 : untracked(tasks).length;
-    const q = reset ? untracked(query).trim() : untracked(searched);
-    if (reset) { searched.set(q); searching.set(true); }
-    const r = await props.hub.api("GET", `/api/tasks?limit=${HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
-    if (mine !== asked) return;
+    const q = reset && !again ? untracked(query).trim() : untracked(searched);
+    if (reset) { searched.set(q); searching.set(!again); }
+    const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
+    if (mine !== kept.asked) return;
     loading.set(false);
     searching.set(false);
     if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
@@ -2483,7 +2541,17 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
   }
   /** A running task's steps come with the status, not with the history. */
   const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
-  void load(true);
+  // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
+  const on = computed(() => props.on());
+  let read = untracked(total) !== null;
+  let carried = !untracked(error) && (read || untracked(loading)); // over a turn of the phone: the tasks just shown, or on their way: nothing to read
+  effect(() => {
+    if (!on()) return;
+    if (carried) { carried = false; return; }
+    const again = read;
+    read = true;
+    untracked(() => void load(true, again));
+  });
   return (
     <Scroll testID="task-history" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
@@ -2597,7 +2665,7 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
   const toggle = (id: string) => open.update((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
   return (
     <Scroll testID="chat-search" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(20) }}>
         {/* on Return, not on every keystroke: each step reads up to a thousand messages on the server */}
         <SearchField testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
           placeholder={L("Search what was said", "搜索说过的话")} clearLabel={L("Clear search", "清除搜索")} loading={loading()} hint={query().trim() !== searched()} />
@@ -2814,6 +2882,16 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
   );
 }
 
+/** Above a composer that holds an agreed step: sending starts the work. */
+function ActHint(props: { onCancel: () => void }) {
+  return (
+    <View testID="act-hint" style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 4 }}>
+      <Text style={{ flexShrink: 1, fontSize: 13, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
+      <Button testID="act-cancel" size="sm" variant="ghost" label={L("Cancel", "取消")} onPress={props.onCancel} />
+    </View>
+  );
+}
+
 function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boolean; beside: () => boolean; onTalk: (talk: SideTalk | null) => void; onAccounts: () => void; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
   // a task past the status snapshot's newest few is read on its own
   const older = signal<(TaskInfo & { decisions?: string[]; events?: HubEvent[] }) | null>(null);
@@ -2850,11 +2928,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     }
     return out;
   });
+  /** Its pull requests: what it reported, and the open ones that name it (by their branch, before its first result). */
+  const prIds = computed(() => [...new Set([...(older()?.prs ?? []), ...(t()?.prs ?? []),
+    ...props.hub.prs().items.filter((p) => p.linkedTasks?.some((x) => x.id === props.id)).map((p) => p.id.toLowerCase())])]);
+  const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: older()?.runs ?? t()?.runs }, talk()));
   /** The questions this task put to the owner, oldest first, each with its answer (or that it still waits), and the last run's
    *  result: the head sums up what was decided and where it ended, so the owner need not read the whole conversation. */
   const decisions = computed(() => {
-    const seen = new Set<string>(), all = talk(), feed = heard(), out: { ref: string; ts: string; question: string; answer: string | null; ignored: boolean }[] = [];
+    const seen = new Set<string>(), all = conversation(), feed = heard(), out: { ref: string; ts: string; question: string; answer: string | null; ignored: boolean }[] = [];
     for (const e of all) {
+      if (e.act) { out.push({ ref: "", ts: e.ts, question: firstLine(e.text), answer: L("Agreed in discussion", "讨论后定下"), ignored: false }); continue; }
       if (!isAsk(e) || seen.has(e.ref!)) continue;
       seen.add(e.ref!);
       const a = answerOf(feed, e.ref!);
@@ -2865,7 +2948,6 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     return out;
   });
   const lastRun = computed(() => { const r = older()?.runs ?? t()?.runs ?? []; const x = r[r.length - 1]; return x && t()?.state !== "active" && x.summary ? x : null; });
-  const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: older()?.runs ?? t()?.runs }, talk()));
   const timeline = computed(() => rows(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
   const answering = signal<ReadonlySet<string>>(new Set());
@@ -2878,7 +2960,38 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       .finally(() => answering.update((s) => { const next = new Set(s); next.delete(ref); return next; }));
   }
   const text = signal("");
+  // an answer still to come, looked at again when it would be overdue
+  const clockTick = signal(0);
+  const waitingFor = computed(() => { clockTick(); return awaitingAnswer(conversation(), Date.now(), props.id); });
+  effect(() => {
+    const e = waitingFor();
+    if (!e) return;
+    const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
+    cleanup(() => clearTimeout(t));
+  });
+  const proposal = computed(() => openProposal(conversation(), props.id)?.id);
   let taskComposer: InputRef | undefined;
+  /** The box holds an agreed step: sent, it is done rather than discussed. */
+  const acting = signal(false);
+  let wantsCaret = false;
+  const confirmAct = (what: string) => {
+    text.set(what);
+    acting.set(true);
+    hint.set("");
+    wantsCaret = true;
+    taskComposer?.focus();
+  };
+  effect(() => { if (!text().trim()) acting.set(false); });
+  effect(() => {
+    const d = discussing();
+    if (d?.id !== props.id) return;
+    untracked(() => {
+      discussing.set(null);
+      wantsCaret = true;
+      if (d.act) confirmAct(d.act);
+      else taskComposer?.focus();
+    });
+  });
   let taskCaret: { start: number; end: number } | null = null;
   const note = signal("");
   const hint = signal("");
@@ -2887,12 +3000,13 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const files = createAttachments();
   async function say() {
     const v = text().trim();
-    const sent = files.list();
+    const sent = files.list(), act = acting();
     if (!v && !sent.length) return;
     // reads as sent at once; only a failure brings the words back to the box, with the reason
     const id = `local:${++said}`;
-    saying.update((l) => [...l, { id, ts: sentAt(untracked(conversation)), from: "owner", kind: "owner", ref: props.id, thread: true, text: v, ...(sent.length ? { attachments: sent.map((f) => f.preview) } : {}) }]);
+    saying.update((l) => [...l, { id, ts: sentAt(untracked(conversation)), from: "owner", kind: "owner", ref: props.id, thread: true, ...(act ? { act } : {}), text: v, ...(sent.length ? { attachments: sent.map((f) => f.preview) } : {}) }]);
     text.set("");
+    hint.set("");
     note.set("");
     files.note.set(null);
     files.list.set([]);
@@ -2900,9 +3014,10 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40);
     try {
       const now = untracked(() => t()?.state === "active" && atOnce());
-      await props.hub.send(v, props.id, sent, true, undefined, undefined, now ? { now } : {});
+      await props.hub.send(v, props.id, sent, true, undefined, undefined, { ...(now ? { now } : {}), ...(act ? { act } : {}) });
     } catch (e) {
       text.update((now) => (now.trim() ? `${v}\n${now}` : v));
+      acting.set(act);
       files.list.update((now) => [...sent, ...now]);
       note.set(String((e as Error)?.message ?? e));
     }
@@ -2935,7 +3050,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   cleanup(() => props.onActions?.(null));
   // Top-aligned so the Task Header always sits cleanly at the top of the page (never sinking into empty space);
   // long conversations (> 8 items) still open at the latest message so the owner sees recent progress immediately.
-  const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(props.beside() ? [] : [...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline()]), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
+  const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(props.beside() ? [] : [...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline(), ...(waitingFor() ? [{ key: "thinking", thinking: true as const }] : [])]), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
   const rowCount = computed(() => list().length);
   effect(() => { const n = rowCount(); if (!untracked(props.beside) && n > 8 && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40); });
   const taskRow = (row: TaskRow): JSX.Element => {
@@ -2947,8 +3062,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
             <Indicator status={TONE[t()!.state ?? ""] ?? "idle"} />
             <Text testID="task-state" style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.muted }}>
-              {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? t()!.cli ?? ""), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
-                t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}, finished ${clock(t()!.finished!)}`, `用时 ${since(t()!.started, t()!.finished)}，${clock(t()!.finished!)} 结束`) : "",
+              {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? cliName(t()!.cli ?? "")), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
+                t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.started && t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}, finished ${clock(t()!.finished!)}`, `用时 ${since(t()!.started, t()!.finished)}，${clock(t()!.finished!)} 结束`) : "",
                 Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(L(", ", "，"))}
             </Text>
             <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{props.id}</Text>
@@ -2958,6 +3073,14 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         <TaskControls hub={props.hub} settings={props.settings} task={t()!} end={props.beside() && acts() ? { busy: acts() === "busy", finish: () => void finish(), cancel: () => void cancel() } : null} onNote={(text, bad) => { note.set(bad ? text : ""); hint.set(bad ? "" : text); }} />
         <If when={decisions().length ? decisions() : null}>
           {(items) => <TaskDecisions items={items()} result={lastRun()} pending={(ref) => !settled().has(ref)} />}
+        </If>
+        <If when={prHost && prIds().length ? prHost : null}>
+          {(host) => (
+            <View testID="task-prs" style={{ marginTop: 18, gap: 2 }}>
+              <SectionHead label={L("Pull requests", "关联 PR")} count={prIds().length} />
+              <TaskPrs host={host()} ids={prIds()} />
+            </View>
+          )}
         </If>
         <If when={outputs().length ? outputs() : null}>
           {(paths) => <TaskOutputs hub={props.hub} paths={paths()} />}
@@ -2989,22 +3112,27 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
       </View>
     );
+    if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow /></View>;
     if ("section" in row) return <View style={{ marginTop: 18 }}><SectionHead testID="task-talk-head" label={L("Conversation", "对话")} /></View>;
     if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: 13, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
     const e = row.event;
     if (e.from === "owner") return <OwnerBubble hub={props.hub} event={e} about={props.id} />;
     return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null}
       onAnswer={answer}
+      onAct={() => (proposal() === e.id ? confirmAct : undefined)}
       onReply={() => hint.set(L("Write your instructions in the box below.", "在下面的输入框继续说。"))} />;
   };
   const box = () => (
     <If when={t()}>
       <View
         onLayout={({ bounds }) => composerHeight.set(bounds.size.height)}
-        style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : 12, pointerEvents: "box-none" }}
+        style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : touch && !props.wide ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 12, pointerEvents: "box-none" }}
       >
         <If when={note()}>
           <Text style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>
+        </If>
+        <If when={acting()}>
+          <ActHint onCancel={() => { acting.set(false); text.set(""); }} />
         </If>
         <If when={hint() && !note()}>
           <Text style={{ fontSize: 13, color: colors.muted }}>{hint()}</Text>
@@ -3052,7 +3180,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
           <Input
             autoComplete="off"
             testID="task-composer"
-            ref={(r) => (taskComposer = r)}
+            ref={(r) => { taskComposer = r; if (r && wantsCaret) { wantsCaret = false; r.focus(); } }}
             onFocus={() => taskFocused.set(true)}
             onBlur={() => taskFocused.set(false)}
             onSelectionChange={({ start, end }) => (taskCaret = { start, end })}
@@ -3078,10 +3206,11 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   );
   /** The task's own conversation in the column beside its page. */
   let talkList: ListRef | undefined;
-  effect(() => { timeline().length; if (untracked(props.beside)) setTimeout(() => talkList?.scrollToEnd({ animated: false }), 40); });
+  const talkRows = computed((): TaskRow[] => [...timeline(), ...(waitingFor() ? [{ key: "thinking", thinking: true as const }] : [])]);
+  effect(() => { talkRows().length; if (untracked(props.beside)) setTimeout(() => talkList?.scrollToEnd({ animated: false }), 40); });
   const talkPane = () => (
     <View testID="task-talk" style={{ flex: 1, minWidth: 0 }}>
-      <List testID="task-talk-list" onTouchStartCapture={releaseKeyboard} keyboardShouldPersistTaps="handled" each={timeline()} keyExtractor={(row) => row.key} alignment="bottom" estimatedItemSize={100} ref={(r) => { talkList = r; }} style={{ flex: 1 }}
+      <List testID="task-talk-list" onTouchStartCapture={releaseKeyboard} keyboardShouldPersistTaps="handled" each={talkRows()} keyExtractor={(row) => row.key} alignment="bottom" estimatedItemSize={100} ref={(r) => { talkList = r; }} style={{ flex: 1 }}
         contentStyle={{ paddingTop: 12, paddingBottom: composerHeight() + 16 }} maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
         empty={() => <Text style={{ paddingHorizontal: 20, paddingTop: 8, fontSize: 15, lineHeight: 23, color: colors.muted }}>{L("Nothing was said about it yet.", "还没有人说过什么。")}</Text>}>
         {(item) => <View selectable style={{ paddingHorizontal: 20 }}><Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each></View>}
@@ -3149,7 +3278,7 @@ function Meter(props: { pct: number; tone?: "up" | "warn" | "danger" }) {
 const ACCOUNT_STATE = (): Record<string, [string, "neutral" | "warn" | "danger"]> => ({ ok: [L("Available", "可用"), "neutral"], cooldown: [L("Cooling down", "冷却中"), "warn"], login: [L("Sign-in needed", "需要登录"), "danger"], off: [L("Paused", "已暂停"), "neutral"] });
 /** An account's name as Settings → AI accounts shows it: the owner's label, else the built-in name. */
 const accountTitle = (a: { cli: string; name: string; label?: string }) => a.label || (a.name !== "default" && a.name !== "api" ? a.name
-  : a.cli === "claude" ? (a.name === "api" ? "claude-api" : "claude") : a.cli);
+  : a.cli === "claude" && a.name === "api" ? "claude-api" : cliName(a.cli).toLowerCase());
 
 const ago = (iso?: string) => { const s = since(iso); return s === L("just now", "刚刚") || !s ? s : L(`${s} ago`, `${s}前`); };
 
@@ -3192,8 +3321,8 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
     </View>
   );
   return (
-    <Scroll style={{ flex: 1 }}>
-      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 24 }}>
+    <Scroll testID="machine-page" style={{ flex: 1 }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24, paddingBottom: footRoom(24) }}>
         <If when={h()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
           <View style={{ gap: 8 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -3225,7 +3354,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
             <View style={{ gap: 8 }}>
               <If when={h()!.clis?.length}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                  <Each of={h()!.clis ?? []}>{(c) => <Badge label={c()} />}</Each>
+                  <Each of={h()!.clis ?? []}>{(c) => <Badge label={cliName(c())} />}</Each>
                 </View>
               </If>
               <Each of={clisWithAccounts()} key={(c) => c}>
@@ -3242,7 +3371,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                   return (
                     <View testID={`auth-${c()}`} style={{ gap: 6, marginTop: 4 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: colors.text }}>{c() === "claude" ? "Claude" : c() === "codex" ? "Codex" : c()}</Text>
+                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
                         <If when={list().length > 1}>
                           <Button size="sm" variant={mode() === "auto" ? "secondary" : "ghost"} disabled={mode() === "auto"}
                             label={mode() === "auto" ? L("Auto switching", "自动切换中") : L("Switch automatically", "改回自动切换")}
@@ -3339,7 +3468,7 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
   const online = () => (status()?.hosts ?? []).map((h) => h.host).join(L(", ", "、"));
   const steps = () => [
     { id: "machine", done: L(`Online: ${online()}`, `在线：${online()}`), label: L("A computer that stays on", "一台常开的电脑"), hint: L("Turn on the computer Zeno is installed on. Just installed? It shows up within two minutes.", "打开装了 Zeno 的电脑。刚装好的话，两分钟内会出现。") },
-    { id: "cli", done: L("Found", "已找到"), label: L("Claude Code or Codex on it", "电脑上有 Claude Code 或 Codex"), hint: L("Install one of them on that computer. Zeno finds it by itself.", "在那台电脑上安装其中一个，Zeno 会自己找到它。"),
+    { id: "cli", done: L("Found", "已找到"), label: L("Claude Code, Codex or Antigravity on it", "电脑上有 Claude Code、Codex 或 Antigravity"), hint: L("Install one of them on that computer. Zeno finds it by itself.", "在那台电脑上安装其中一个，Zeno 会自己找到它。"),
       act: { label: L("How to install", "怎么安装"), run: () => void openUrl("https://claude.com/claude-code") } },
     { id: "account", done: L("Ready", "可以用了"), label: L("An AI account", "一个 AI 账号"), hint: L("Add a subscription token or an API key once; every computer uses it.", "填一次订阅令牌或 API key，所有电脑共用。"),
       act: { label: L("Add an account", "添加账号"), run: props.onAccounts } },
@@ -3542,6 +3671,7 @@ function FocusCard(props: {
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
         {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => props.onReply(ref))}
         <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => props.onAnswer(ref, IGNORE))}</If>
+        <If when={props.item.task}>{quiet(`discuss-${ref}`, L("Talk it over first", "先聊聊"), () => discussTask(props.item.task!))}</If>
         <If when={props.item.task}>{quiet(`ask-task-${ref}`, L("See the task", "看任务"), () => props.onTask(props.item.task!))}</If>
         <If when={props.more}>{quiet("focus-next", L("Next one first", "先看下一件"), props.onNext)}</If>
       </View>
@@ -3735,10 +3865,13 @@ function Rail(props: { at: () => PageKey | null; waits: () => number; /** The co
 }
 
 /** A phone's pages, at the foot of the screen. */
-function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void }) {
+function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void; onHeight?: (h: number) => void; /** The keyboard lies over all of it. */ covered?: () => boolean }) {
+  const covered = () => !!props.covered?.();
   const pages: PageKey[] = ["today", "chat", "tasks", "team"];
   return (
-    <View testID="tabs" role="tablist" style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
+    <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)}
+      accessibilityElementsHidden={covered()} importantForAccessibility={covered() ? "no-hide-descendants" : "auto"}
+      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
       <Each of={pages}>{(p) => <PageButton tab page={p()} on={props.at() === p()} count={(p() === "today" ? props.waits() : p() === "chat" ? props.unread() : 0) || undefined} onPress={() => props.onGo(p())} />}</Each>
     </View>
   );
@@ -3764,9 +3897,8 @@ function ChannelPicker(props: { channels: Channels; reads: MessageReads; at: () 
 }
 
 function UserMenu(props: { /** In the narrow column of pages: a picture over a word. */ column?: boolean; hub: Hub; onSettings: () => void; onRules: () => void; reads: MessageReads }) {
-  /** The signed-in account: its email, shown as the local part; the server address stays out of the UI. */
-  const email = signal("");
-  void Storage.getItem(KEYS.email).then((e) => email.set(isDemo(props.hub.cfg.url) ? DEMO_EMAIL : e ?? ""));
+  /** The signed-in account: its email, shown as the local part where there is little room. */
+  const email = props.hub.account;
   const account = () => email().split("@")[0] ?? "";
   // A pointer gets a compact popup at the trigger; a finger gets the sheet at the bottom with rows it can hit. A phone's
   // browser counts too; a tablet's keeps the popup, as `Menu` makes no sheet of a window that wide.
@@ -3865,7 +3997,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
               <View style={{ gap: 16 }}>
                 <View style={{ gap: 2, paddingHorizontal: 20, paddingTop: 4 }}>
                   <Heading text={account() || L("Account", "账号")} />
-                  <If when={revealed() && email()}>
+                  <If when={email()}>
                     <Text style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
                   </If>
                 </View>
@@ -3929,11 +4061,11 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
         </View>
       }
     >
-      <View style={touch ? undefined : { width: Math.max(180, triggerWidth() - 10) }}>
+      <View style={touch ? undefined : { width: Math.max(216, triggerWidth() - 10) /* room for most emails */ }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: touch ? 12 : 10, paddingHorizontal: m.padX, paddingTop: touch ? 12 : 6, paddingBottom: touch ? 24 : 7 }}>
         <View style={{ flex: 1, minWidth: 0, gap: touch ? 4 : 1 }}>
           <Text style={{ fontSize: m.name, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
-          <If when={revealed() && email()}>
+          <If when={email()}>
             <Text style={{ fontSize: m.mail, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
           </If>
         </View>
@@ -4224,13 +4356,6 @@ const AUTONOMY_DETAIL = (): Record<string, string> => ({
   assisted: L("Handles routine work, asks you about important things", "常规的事自己做，重要的先问你"),
   autonomous: L("Decides on its own, asks only about high-risk things", "自己拿主意，只有高风险的事才问你"),
 });
-const cliDetail = (c: string[]) => {
-  const name = (x: string) => cliLabel([x]).replace(/^仅\s*|\s*only$/i, "");
-  return c.length === 1
-    ? L(`Only ${name(c[0]!)}`, `只用 ${name(c[0]!)}`)
-    : L(`${name(c[0]!)} first, then ${name(c[1]!)} on failure or when out of quota`, `先用 ${name(c[0]!)}，失败或额度用尽时换 ${name(c[1]!)}`);
-};
-
 /** The two entries above the members: the chat assistant, and what members without a choice of their own use. */
 const SHARED_MEMBERS = (): Record<string, { name: string; about: string }> => ({
   [ASSISTANT]: { name: L("Chat assistant", "聊天助手"), about: L("Reads what you write, answers you, and turns work into tasks.", "读你发的话，回答问题，把活派给成员。") },
@@ -4238,41 +4363,108 @@ const SHARED_MEMBERS = (): Record<string, { name: string; about: string }> => ({
 });
 const memberName = (id: string) => SHARED_MEMBERS()[id]?.name ?? displayName(id);
 
-/** The choices of `who`, one list for the wide page's menus and the phone's radio rows. */
+/** One choice of `who`: a menu on the wide page, and on a phone a menu or a group of rows. */
 type MemberChoice = { key: string; label: string; hint?: string; value: string; selected: string; options: DropdownOption[]; pick: (id: string) => void };
-function memberChoices(st: Settings, who: string): MemberChoice[] {
-  const v = st.view();
-  if (!v) return [];
-  const a = v.effective.agents.find((x) => x.id === who), m = v.options.models, out: MemberChoice[] = [];
-  const add = (c: Omit<MemberChoice, "value">) => out.push({ ...c, options: c.options.map((o) => ({ ...o, testID: `${c.key}-${who}-${o.id || "default"}` })), value: c.options.find((o) => o.id === c.selected)?.label ?? c.selected });
-  if (a) add({ key: "cli", label: L("Runs on", "用哪个 AI"), hint: L("Which to use first; switches to the next on failure or when out of quota.", "先用哪个；失败或额度用尽时换下一个。"),
-    options: v.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c) })), selected: cliKey(a.clis),
-    pick: (k) => { const c = v.options.clis.find((x) => cliKey(x) === k); if (c) st.save(patches.clis(who, c)); } });
-  const uses = (cli: string) => (a ? a.clis.includes(cli) : who === EVERYONE || cli === "claude");
-  if (m && uses("claude")) {
-    const own = runWithOf(v, who, "claude").model ?? "", top = who === ASSISTANT ? m.assistant : who === EVERYONE ? m.default : claudeModelOf(v, EVERYONE);
-    add({ key: "model-claude", label: L("Claude model", "Claude 模型"), selected: own,
+const memberChoice = (who: string, c: Omit<MemberChoice, "value">): MemberChoice =>
+  ({ ...c, options: c.options.map((o) => ({ ...o, testID: `${c.key}-${who}-${o.id || "default"}` })), value: c.options.find((o) => o.id === c.selected)?.label ?? c.selected });
+
+/** How `who` works with one CLI: its model (Claude's are picked, another CLI's is typed: `ModelField`) and thinking level. */
+function cliChoices(st: Settings, who: string, cli: string): MemberChoice[] {
+  const v = st.view(), m = v?.options.models, out: MemberChoice[] = [];
+  if (!v || !m) return out;
+  if (cli === "claude") {
+    const own = runWithOf(v, who, cli).model ?? "", top = who === ASSISTANT ? m.assistant : who === EVERYONE ? m.default : claudeModelOf(v, EVERYONE);
+    out.push(memberChoice(who, { key: "model-claude", label: L("Model", "模型"), selected: own,
       // `claude -p` never asks before it bills Fable to usage credits, so the choice has to say it
       hint: m.claude.includes("fable") ? L("Fable is the strongest. Some plans bill it to usage credits, without asking first.", "Fable 最强，但有些套餐会另外扣费，扣费前不会问你。") : undefined,
       options: [{ id: "", label: L(`Default (${top})`, `默认（${top}）`) }, ...[...new Set([...m.claude, ...(own ? [own] : [])])].map((id) => ({ id, label: modelName(id) }))],
-      pick: (id) => st.save(patches.runWith(who, "claude", { model: id })) });
+      pick: (id) => st.save(patches.runWith(v, who, cli, { model: id })) }));
   }
-  if (m) for (const cli of ["claude", "codex"]) if (uses(cli)) {
-    const base = who === ASSISTANT || who === EVERYONE ? "" : runWithOf(v, EVERYONE, cli).effort ?? "";
-    add({ key: `effort-${cli}`, label: cli === "claude" ? L("Claude thinking", "Claude 思考等级") : L("Codex thinking", "Codex 思考等级"),
-      hint: L("Higher thinks longer: better on hard work, slower, and it uses more quota.", "越高想得越久：难题做得更好，但更慢、更费额度。"), selected: runWithOf(v, who, cli).effort ?? "",
-      options: [{ id: "", label: base ? L(`Default (${effortLabel(base)})`, `默认（${effortLabel(base)}）`) : L("Default", "默认") }, ...(m.efforts[cli] ?? []).map((id) => ({ id, label: effortLabel(id) }))],
-      pick: (id) => st.save(patches.runWith(who, cli, { effort: id })) });
-  }
-  if (a) add({ key: "autonomy", label: L("Autonomy", "自主程度"), hint: L("How big a decision needs your input first.", "多大的事需要先问你。"),
-    options: v.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l] })), selected: a.autonomy, pick: (l) => st.save(patches.autonomy(who, l)) });
+  const base = who === ASSISTANT || who === EVERYONE ? "" : runWithOf(v, EVERYONE, cli).effort ?? "";
+  out.push(memberChoice(who, { key: `effort-${cli}`, label: L("Thinking", "思考等级"),
+    hint: L("Higher thinks longer: better on hard work, slower, and it uses more quota.", "越高想得越久：难题做得更好，但更慢、更费额度。"), selected: runWithOf(v, who, cli).effort ?? "",
+    options: [{ id: "", label: base ? L(`Default (${effortLabel(base)})`, `默认（${effortLabel(base)}）`) : L("Default", "默认") }, ...(m.efforts[cli] ?? []).map((id) => ({ id, label: effortLabel(id) }))],
+    pick: (id) => st.save(patches.runWith(v, who, cli, { effort: id })) }));
   return out;
+}
+/** What to know before the chat assistant answers with one of them. */
+const ASSISTANT_NOTE = (): Record<string, string> => ({
+  codex: L("It starts anew for each message, so an answer takes a few seconds longer.", "每条消息都要重新启动，回答会慢几秒。"),
+  agy: L("It cannot look at pictures here; a message with one goes to the next on the list.", "在这里看不了图片，带图的消息会交给下一个。"),
+});
+function CliSettings(props: { settings: Settings; who: string; cli: string }) {
+  return (
+    <>
+      <If when={props.who === ASSISTANT && ASSISTANT_NOTE()[props.cli]}>
+        {(note) => <Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 10, fontSize: touch ? 12.5 : 11.5, lineHeight: 17, color: colors.muted }}>{note()}</Text>}
+      </If>
+      <If when={props.cli !== "claude"}><ModelField settings={props.settings} who={props.who} cli={props.cli} /></If>
+      <Each of={cliChoices(props.settings, props.who, props.cli)} key={(c) => c.key}>
+        {(c, n) => <SettingsRow first={n() === 0} label={c().label} description={c().hint}
+          control={<Dropdown testID={`${c().key}-${props.who}`} label={c().label} value={c().value} options={c().options} selected={c().selected} onPick={(k) => c().pick(k)} />} />}
+      </Each>
+    </>
+  );
+}
+
+/** Which AIs do the work and in what order: whatever is on the list is used, top first, and nothing else. */
+function AiOrder(props: { id: string; order: string[]; known: string[]; onOrder: (order: string[]) => Promise<unknown>; least?: number; detail?: (cli: string) => string; settings?: (cli: string) => JSX.Element; none?: string }) {
+  return (
+    <OrderList
+      testID={`ai-${props.id}`} label={L("Which AI, first choice first", "用哪个 AI，排在前面的先用")}
+      known={props.known} order={props.order} onOrder={props.onOrder} least={props.least} name={cliName} detail={props.detail} settings={props.settings} none={props.none}
+      rest={props.order.length < props.known.length ? L("Not used. Drag one up to use it.", "没在用，拖上去就会用") : L("Drag one down here to leave it out.", "拖到这里就不用它")}
+      words={{ drag: (n) => L(`Move ${n}`, `拖动 ${n} 调整顺序`), up: L("Move up", "上移"), down: L("Move down", "下移"), add: (n) => L(`Use ${n}`, `使用 ${n}`), remove: (n) => L(`Leave out ${n}`, `不用 ${n}`) }}
+    />
+  );
+}
+/** The line under an AI on the list: its model, and its thinking level where one was chosen. */
+function cliDetail(v: SettingsView, who: string, cli: string): string {
+  const own = runWithOf(v, who, cli), all = who === ASSISTANT ? {} : runWithOf(v, EVERYONE, cli);
+  const named = cli === "claude" || own.model || all.model;
+  return v.options.models ? [named ? "" : L("Its default model", "默认模型"), runSummary(v, who, cli)].filter(Boolean).join(L(", ", "，")) : "";
+}
+const ORDER_TITLE = () => L("Which AI", "用哪个 AI");
+const ORDER_HINT = () => L("Tried from the top: the next one takes over when one fails or is out of quota. With one on the list, only that one is used.", "从上往下试，失败或额度用尽就换下一个。只放一个，就只用它。");
+
+/** The AI part of a member's settings: the list, each AI's model and thinking inside its row, and the way back to the order
+ *  every member follows. A primary from before the list has only the models to choose. */
+function MemberAi(props: { settings: Settings; who: string }) {
+  const st = props.settings, v = () => st.view()!, order = () => orderOf(v(), props.who);
+  const member = () => v().effective.agents.find((a) => a.id === props.who);
+  /** What decides the order while nobody set one here. */
+  const follows = () => (member()?.follows ? L("It follows the default for members. A change here is for this member alone.", "现在跟随「成员的默认设置」，在这里改只影响这个成员。")
+    : props.who === EVERYONE && v().effective.clis_auto ? L("Not set yet: the team picks by the task, usually Claude, then Codex. Once you change it, your order holds.", "还没排过：现在由团队按任务挑，通常先 Claude 再 Codex。你改过之后就按你的顺序来。") : "");
+  const canReset = () => !!v().effective.clis && !follows() && props.who !== ASSISTANT;
+  return (
+    <If when={order()} else={<Each of={knownClis(v()).filter((c) => props.who !== ASSISTANT || c === "claude")} key={(c) => c}>{(c) => (
+      <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: 13, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
+    )}</Each>}>
+      <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
+        <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(o) => st.save(patches.clis(props.who, o))}
+          detail={(cli) => cliDetail(v(), props.who, cli)} settings={v().options.models ? (cli) => <CliSettings settings={st} who={props.who} cli={cli} /> : undefined} />
+        <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: touch ? 12.5 : 11.5, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
+        <If when={canReset()}>
+          <View style={{ flexDirection: "row", paddingTop: 6 }}>
+            <Button testID={`ai-reset-${props.who}`} size="sm" pill variant="ghost" label={props.who === EVERYONE ? L("Let the team pick", "交给团队按任务挑") : L("Follow the default for members", "改回跟随默认设置")} onPress={() => void st.save(patches.clis(props.who, []))} />
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}
+/** How big a decision a member takes by itself; the shared entries have none. */
+function autonomyChoice(st: Settings, who: string): MemberChoice | undefined {
+  const v = st.view(), a = v?.effective.agents.find((x) => x.id === who);
+  if (!v || !a) return;
+  return memberChoice(who, { key: "autonomy", label: L("Autonomy", "自主程度"), hint: L("How big a decision needs your input first.", "多大的事需要先问你。"),
+    options: v.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l] })), selected: a.autonomy, pick: (l) => st.save(patches.autonomy(who, l)) });
 }
 
 /** What a member is set to, in one line. */
 const memberSummary = (v: SettingsView, id: string) => {
-  const a = v.effective.agents.find((x) => x.id === id);
-  return [a ? cliLabel(a.clis) : "", !a || a.clis.includes("claude") ? runSummary(v, id) : "", a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(L(", ", "，"));
+  const a = v.effective.agents.find((x) => x.id === id), order = orderOf(v, id);
+  return [order ? cliLabel(order) : "", runSummary(v, id), a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(L(", ", "，"));
 };
 const memberIds = (v: SettingsView) => [...(v.options.models ? [ASSISTANT, EVERYONE] : []), ...v.effective.agents.map((a) => a.id)];
 
@@ -4309,19 +4501,24 @@ function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange:
   );
 }
 
-/** Codex takes a model by its id, and which ones a login offers is only known to Codex: typed, not picked. */
-function CodexModelField(props: { settings: Settings; who: string }) {
-  const saved = () => { const v = props.settings.view(); return (v && runWithOf(v, props.who, "codex").model) ?? ""; };
+/** Codex and Antigravity take a model by its id, and which ones a login offers is only known to them: typed, not picked. */
+function ModelField(props: { settings: Settings; who: string; cli: string }) {
+  const saved = () => { const v = props.settings.view(); return (v && runWithOf(v, props.who, props.cli).model) ?? ""; };
   const draft = signal<string | undefined>(undefined);
   const ok = () => /^$|^[A-Za-z0-9][\w.:/@-]{0,99}$/.test((draft() ?? "").trim());
-  const submit = async () => { if (draft() !== undefined && ok() && (await props.settings.save(patches.runWith(props.who, "codex", { model: draft()!.trim() })))) draft.set(undefined); };
+  const submit = async () => {
+    const v = props.settings.view();
+    if (v && draft() !== undefined && ok() && (await props.settings.save(patches.runWith(v, props.who, props.cli, { model: draft()!.trim() })))) draft.set(undefined);
+  };
+  const name = () => cliName(props.cli), id = () => `model-${props.cli}-${props.who}`;
   return (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
-      <Field label={L("Codex model", "Codex 模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={`model-codex-${props.who}`}
-        placeholder={L("Default: what Codex uses on the machine", "默认：跟随机器上 Codex 的设置")}
-        hint={ok() ? L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样") : L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")} />
+      <Field label={L("Model", "模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={id()}
+        placeholder={L(`Default: what ${name()} uses on the machine`, `默认：跟随机器上 ${name()} 的设置`)}
+        hint={!ok() ? L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")
+          : props.cli === "agy" ? L("A model id, as agy models lists it", "填模型 ID，和 agy models 列出的写法一样") : L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样")} />
       <If when={draft() !== undefined && draft() !== saved()}>
-        <DraftActions testID={`model-codex-${props.who}`} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
+        <DraftActions testID={id()} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
       </If>
     </View>
   );
@@ -4445,6 +4642,8 @@ async function confirmLearning(): Promise<boolean> {
   });
   return r.action === "on";
 }
+/** Who does a routine, by name; undefined where there is no member to pick (learning, the usage report). */
+const routineMember = (r: Routine) => (r.agent ? displayName(r.agent) : undefined);
 /** Turns a routine on or off; one that reads the owner's history says what it reads first. */
 async function switchRoutine(settings: Settings, r: Routine, on: boolean) {
   if (on && r.kind === "learn" && !(await confirmLearning())) return;
@@ -4493,7 +4692,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
     void props.name;
     untracked(() => {
       const r = routine();
-      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent ?? "lead");
+      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent || "lead");
       when.set(r ? parseEvery(r.every) : { kind: "daily", at: "09:00" });
     });
   });
@@ -4551,8 +4750,8 @@ function RoutineRows(props: { settings: Settings }) {
             <View testID={`routine-edit-${r().name}`} role={canEditTeam(st) ? "button" : undefined} onPress={canEditTeam(st) ? () => editing.set(r().name) : undefined} hoverStyle={{ opacity: 0.8 }} style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
                 <Text style={{ fontSize: 13, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
-                <If when={r().agent && r().kind !== "usage-report"}>
-                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{displayName(r().agent)}</Text>
+                <If when={r().kind !== "usage-report" && routineMember(r())}>
+                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{routineMember(r())}</Text>
                 </If>
               </View>
               <If when={r().desc}>
@@ -4637,8 +4836,8 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <If when={st.view()?.effective.signature}>{(g) => (
             <Wrap title={L("Signature", "尾部标注")}>
               <SignatureEditor testID="signature" settings={st} draft={st.drafts.signature} saved={() => g().text} sample={L("Thanks, the fix is in #477.", "谢谢，已在 #477 修复。")}
-                by={() => ({ zeno: "Zeno", owner: g().owner })} save={(text) => st.save(patches.signature(text))}
-                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。")} />
+                by={() => ({ zeno: "Zeno", mark: `${MARK_AT}Zeno`, owner: g().owner })} save={(text) => st.save(patches.signature(text))}
+                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language. The icon shows on GitHub, with the default line.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。图标只在 GitHub 上、用默认标注时显示。")} />
             </Wrap>
           )}</If>
           <Wrap title={L("Each run", "每次运行")}>
@@ -4646,7 +4845,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
             {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every machine. The team looks for your repositories there.", "每行一个，所有机器共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
           </Wrap>
-          <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Claude is stopped before it runs a blocked command. Codex has no such stop: it only has its instructions to go by.", "Claude 会在执行前被拦下。Codex 没有这道拦截，只靠工作说明约束。")}>
+          <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Claude and Antigravity are stopped before they run a blocked command. Codex has no such stop: it only has its instructions to go by.", "Claude 和 Antigravity 会在执行前被拦下。Codex 没有这道拦截，只靠工作说明约束。")}>
             <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
             <SettingsRow label={L("Only with your OK", "你同意才做")} description={L("Merge a pull request, publish a release or a package, change a repository’s settings, force-push, push to main or master.", "合并 PR、发布版本或软件包、改仓库设置、强制推送、推送到 main 或 master。")} />
             <SettingsRow label={L("Never", "从不")} description={L("Delete a repository, touch its secrets, wipe the disk or your home folder, kill processes by name.", "删除仓库、动仓库密钥、清空磁盘或主目录、按名字批量结束进程。")} />
@@ -4673,20 +4872,17 @@ function MemberRows(props: { settings: Settings }) {
               <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
               <Text testID={`member-about-${id()}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
             </View>
-            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 260, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
+            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
             <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
           </SettingsItem>
           <If when={open() === id()}>
             <View testID={`member-choices-${id()}`} style={{ paddingLeft: 32, paddingBottom: 6 }}>
-              <Each of={memberChoices(st, id())} key={(c) => c.key}>
-                {(c, n) => (
-                  <>
-                    <If when={c().key === "effort-codex"}><CodexModelField settings={st} who={id()} /></If>
-                    <SettingsRow first={n() === 0} label={c().label} description={c().hint}
-                      control={<Dropdown testID={`${c().key}-${id()}`} label={c().label} value={c().value} options={c().options} selected={c().selected} onPick={(k) => c().pick(k)} />} />
-                  </>
-                )}
-              </Each>
+              <If when={orderOf(st.view()!, id())}><SettingsRow first label={ORDER_TITLE()} description={ORDER_HINT()} style={{ paddingBottom: 0 }} /></If>
+              <MemberAi settings={st} who={id()} />
+              <If when={autonomyChoice(st, id())}>{(c) => (
+                <SettingsRow label={c().label} description={c().hint}
+                  control={<Dropdown testID={`${c().key}-${id()}`} label={c().label} value={c().value} options={c().options} selected={c().selected} onPick={(k) => c().pick(k)} />} />
+              )}</If>
               <If when={!SHARED_MEMBERS()[id()] && canEditTeam(st)}>
                 <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
                   <Button testID={`member-edit-${id()}`} size="sm" pill icon="pencil" label={L("Name and instructions", "名字和工作说明")} onPress={() => editing.set(id())} />
@@ -5144,7 +5340,11 @@ const confirmSignature = async (): Promise<boolean> => (await showAlert({
   ],
 })).action === "edit";
 
-/** The line under what Zeno posts: how it reads under a message, and a field to change it, with a word first where it is Zeno's own. */
+/** Where the preview of a signature draws the mark. */
+const MARK_AT = "\u0000";
+
+/** The line under what Zeno posts: how it reads under a message, a field to change it, with a word first where it is Zeno's own, and
+ *  a button back to the default, which is there (dimmed) also while the default is in use, so that it can be found. */
 function SignatureEditor(props: {
   testID: string; settings: Settings; draft: Signal<string | undefined>; saved: () => string;
   /** The owner's line for everywhere, which one place follows while it has none of its own. */
@@ -5155,32 +5355,47 @@ function SignatureEditor(props: {
   const zh = () => (props.settings.view()?.effective.language ?? lang()) !== "en";
   const inUse = () => props.saved().trim() || props.shared?.().trim() || "";
   const line = (text: string) => signatureLine(text, { agent: agentDisplayName("lead", zh()), model: "Opus 5.6", ...props.by() }, zh());
+  // what is there without a text for this place, with its blanks
+  const standard = () => props.shared?.().trim() || signatureTemplate(zh());
+  // around the mark: one part where the line has none
+  const parts = () => line(cleanSignature(props.draft() ?? inUse()) || standard()).split(MARK_AT);
   const start = async () => {
     if (!untracked(inUse) && !(await confirmSignature())) return;
-    props.draft.set(untracked(inUse) || signatureTemplate(untracked(zh)));
+    props.draft.set(untracked(inUse) || untracked(standard));
   };
-  const send = () => void saveDraft(props.draft, (v) => props.save(cleanSignature(v)));
+  // the default is kept as "", so that it goes on following the language, and here the line for everywhere
+  const send = () => void saveDraft(props.draft, (v) => { const text = cleanSignature(v); return props.save(text === untracked(standard) ? "" : text); });
+  const reset = (isDefault: () => boolean, onPress: () => void) => (
+    <Button testID={`${props.testID}-reset`} size="sm" pill variant="ghost" label={L("Restore default", "恢复默认")} disabled={isDefault() || props.settings.saving() > 0} onPress={onPress} />
+  );
   return (
     <View style={{ gap: 12, paddingHorizontal: touch ? 16 : 14, paddingVertical: 12 }}>
       <View testID={`${props.testID}-preview`} style={{ gap: 4, paddingLeft: 12, borderLeftWidth: 3, borderColor: colors.border }}>
         <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
-        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>{line(props.draft() ?? inUse())}</Text>
+        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>
+          {parts()[0]}
+          <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", width: touch ? 18 : 17 }}><Mark size={touch ? 14 : 13} /></View></If>
+          {parts()[1] ?? ""}
+        </Text>
       </View>
       <If when={props.draft() !== undefined} else={
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
-          <If when={props.saved().trim()}>
-            <Button testID={`${props.testID}-reset`} size="sm" pill variant="ghost" label={L("Put it back", "恢复默认")} disabled={props.settings.saving() > 0} onPress={() => void props.save("")} />
-          </If>
-          <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
+        <View style={{ flexDirection: touch ? "column" : "row", alignItems: touch ? "stretch" : "center", gap: 8 }}>
+          <Text style={{ ...(touch ? {} : { flex: 1, minWidth: 0 }), fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
+          <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 6 }}>
+            {reset(() => !props.saved().trim(), () => void props.save(""))}
+            <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
+          </View>
         </View>
       }>
-        <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={signatureTemplate(zh())} />
+        <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={standard()} />
         <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
-          "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model. Empty it to put Zeno’s line back.",
-          "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。清空就恢复默认。",
+          "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model.",
+          "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。",
         )}</Text>
-        <DraftActions testID={props.testID} saveID={props.saveID} busy={props.settings.saving() > 0} onSave={send} onDiscard={() => props.draft.set(undefined)} />
+        <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", gap: 6 }}>
+          {reset(() => props.draft()?.trim() === standard(), () => props.draft.set(untracked(standard)))}
+          <DraftActions testID={props.testID} saveID={props.saveID} busy={props.settings.saving() > 0} onSave={send} onDiscard={() => props.draft.set(undefined)} />
+        </View>
       </If>
     </View>
   );
@@ -5221,7 +5436,7 @@ type SettingsTab = ReturnType<typeof SETTINGS_TABS>[number][0];
 const SETTINGS_ABOUT = (): Record<SettingsTab, string> => ({
   notify: L("When Zeno may interrupt you", "什么时候可以打扰你"), members: L("Who does what, and with which AI", "谁做什么，用哪个 AI"), routines: L("What runs by itself, and when", "定时自己做的事"),
   parallel: L("Language, limits, what to ask first", "语言、并行数、哪些先问你"), commands: L("Your own words behind a /", "输入 / 就能用的话"), mcp: L("Tools and keys for the team", "给团队用的工具和密钥"),
-  claude: L("Claude and Codex sign-ins", "Claude 和 Codex 的登录"), slack: L("Give work and answer there", "在 Slack 里派活和回复"), discord: L("Give work and answer there", "在 Discord 里派活和回复"),
+  claude: L("Claude, Codex, Antigravity", "Claude、Codex、Antigravity"), slack: L("Give work and answer there", "在 Slack 里派活和回复"), discord: L("Give work and answer there", "在 Discord 里派活和回复"),
   github: L("Repositories and merging", "关联的仓库，怎么合并"), storage: L("How long files are kept", "文件保留多久"), version: L("Updates and repairs", "更新和自动修复"), rules: L("What the team keeps to", "团队记住的规则和偏好"),
   licenses: L("The work of others inside", "里面用到的开源项目"), account: L("Devices and sign-in", "设备和登录"),
 });
@@ -5231,12 +5446,12 @@ const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "p
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
-  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex 角色 模型 自主 思考 等级 助手",
+  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex agy antigravity 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
   parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
   commands: "slash prompts 指令 斜杠",
   mcp: "servers tools keys secrets oauth 服务 工具 密钥",
-  claude: "token api key subscription account 令牌 订阅 账号",
+  claude: "token api key subscription account codex agy antigravity 令牌 订阅 账号",
   slack: "messages reply mentions dm token workspace 消息 回复 提及 私信 令牌 工作区",
   discord: "community server bot channels forum digest questions 社区 服务器 机器人 频道 论坛 汇总 问题",
   github: "pull requests pr repos repositories merge squash 仓库 合并 评审 项目",
@@ -5244,7 +5459,7 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   version: "update upgrade machines code 更新 升级 代码",
   rules: "memory preferences decisions 记忆 偏好 决策",
   licenses: "legal copyright notices third party mit apache 法律 版权 声明 第三方",
-  account: "sign out logout server connection language ip allow privacy hide show email 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱",
+  account: "sign out logout server connection language ip allow privacy hide show email address url 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱 地址",
 };
 
 /** The settings sections whose name or contents match the search. */
@@ -5257,9 +5472,10 @@ const matchTabs = (q: string): Set<SettingsTab> => {
 };
 
 /**
- * The server address, the sign-in email, account emails and IP addresses show as `****` while private info is hidden, so a
- * screenshot or someone looking over the shoulder does not leak them. One switch on the Account page shows or hides all of
- * them; hidden is the default and the choice is kept on this device.
+ * IP addresses and the emails of AI accounts show as `****` while private info is hidden, so a screenshot or someone
+ * looking over the shoulder does not leak them. One switch on the Account page shows or hides all of them; hidden is the
+ * default and the choice is kept on this device. The owner's own email always shows, and the server address has a row of
+ * its own (`AddressRow`).
  */
 const PRIVATE_KEY = "hub.showPrivate";
 const revealed = signal(false);
@@ -5267,11 +5483,23 @@ const MASK = "****";
 const setRevealed = (on: boolean) => { revealed.set(on); void Storage.setItem(PRIVATE_KEY, on ? "1" : "0"); };
 /** `value` as it is while private info is shown, else `****`. */
 const priv = (value: string) => revealed() ? value : MASK;
-/** The server as a title: its host without the scheme, `****` while hidden (the public demo hub stays readable). */
-const hostText = (url: string) => revealed() || isDemo(url) ? url.replace(/^https?:\/\//, "") : MASK;
-/** The one switch that shows or hides every private value in the app. */
+const PRIVATE_LABEL = () => L("Show IPs and AI account emails", "显示 IP 和 AI 账号邮箱");
+const PRIVATE_HINT = () => L("While this is off, IPs and the emails of AI accounts show as ****, so screenshots and screen sharing stay safe. The address under your account shows only when you press it.", "关闭时，IP 和 AI 账号的邮箱显示为 ****，截图或共享屏幕时不会泄露。账号下面的地址要点一下才显示。");
+/** The one switch that shows or hides every IP and AI account email in the app. */
 function PrivateSwitch() {
-  return <Switch testID="show-private" label={L("Show addresses and emails", "显示地址和邮箱")} checked={revealed()} onChange={setRevealed} />;
+  return <Switch testID="show-private" label={PRIVATE_LABEL()} checked={revealed()} onChange={setRevealed} />;
+}
+/** Who is signed in, as a title. A server without an owner email has none to tell. */
+const accountTitleOf = (hub: Hub) => hub.account() || L("My account", "我的账号");
+/** The server's address on the Account page: `****` until pressed, and hidden again the next time the page opens. */
+function AddressRow(props: { url: string }) {
+  const show = signal(false);
+  const text = () => show() ? props.url.replace(/^https?:\/\//, "") : MASK;
+  return (
+    <SetRow label={L("Address", "地址")} detail={text()} onPress={() => show.update((x) => !x)} testID="account-address"
+      accessibilityLabel={show() ? L(`Address, ${text()}. Press to hide`, `地址，${text()}，点按隐藏`) : L("Address, hidden. Press to show", "地址，已隐藏，点按显示")}
+      trailing={<Icon name={show() ? "eye-off" : "eye"} size={touch ? 20 : 16} tint={colors.muted} />} />
+  );
 }
 
 /** What the connection to the server is doing, for the settings' account card. */
@@ -5333,7 +5561,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             <Each of={SETTINGS_GROUPS.flat().filter((k) => found().has(k))} key={(k) => k}>
               {(k) => item(k(), SETTINGS_TABS().find((t) => t[0] === k())![1], SETTINGS_ABOUT()[k()])}
             </Each>
-            <If when={found().has("account")}>{item("account", L("Account", "账号"), `${hostText(props.hub.cfg.url)}${L(", ", "，")}${connLabel(props.hub.conn())}`)}</If>
+            <If when={found().has("account")}>{item("account", L("Account", "账号"), `${props.hub.conn() === "live" ? "" : connLabel(props.hub.conn()) + L(", ", "，")}${accountTitleOf(props.hub)}`)}</If>
             <If when={found().size === 0}>
               <Text testID="settings-search-empty" style={{ paddingHorizontal: 14, fontSize: 13, color: colors.faint }}>{L("No settings match", "没有匹配的设置")}</Text>
             </If>
@@ -5492,13 +5720,14 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               <SettingsItem first style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", gap: 10 }}>
                 <View style={{ flex: props.wide ? 1 : undefined, flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />
-                  <Text testID="account-url" style={{ flex: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{hostText(props.hub.cfg.url)}</Text>
+                  <Text testID="account-email" style={{ flex: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
                 </View>
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <Button size="sm" pill label={demoLabel(props.hub.cfg)} variant="secondary" onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" />
                   <Button size="sm" pill label={L("Sign out", "退出登录")} variant="danger" onPress={props.onDisconnect} testID="logout" />
                 </View>
               </SettingsItem>
+              <AddressRow url={props.hub.cfg.url} />
             </Group>
             <Group title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
               <PairDevice hub={props.hub} />
@@ -5506,10 +5735,10 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             <Group title={L("IP allow-list", "IP 白名单")} hint={ALLOW_HINT()}>
               <AllowIpRows hub={props.hub} settings={props.settings} />
             </Group>
-            <Group title={L("Privacy", "隐私保护")} hint={L("Server addresses, emails and IPs show as **** while this is off, so screenshots and screen sharing stay safe.", "关闭时，服务器地址、邮箱和 IP 都显示为 ****，截图或共享屏幕时不会泄露。")}>
+            <Group title={L("Privacy", "隐私保护")} hint={PRIVATE_HINT()}>
               <SettingsRow
                 first
-                label={L("Show addresses and emails", "显示地址和邮箱")}
+                label={PRIVATE_LABEL()}
                 control={<PrivateSwitch />}
               />
             </Group>
@@ -5835,13 +6064,13 @@ const CLAUDE_KEYS = [
   { name: "ANTHROPIC_BASE_URL", label: () => "Base URL", hint: () => L("Optional, for a gateway or proxy", "可选，用于网关或代理") },
 ];
 const ACCOUNTS_HINT = () => L(
-  "Every AI account the machines can use: Claude and Codex alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex uses each machine's own codex login. A task that does not ask for a CLI uses Claude accounts before Codex.",
-  "这里管理各机器能用的所有 AI 账号，Claude 与 Codex 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 使用各机器自己的 codex login。任务未指定 CLI 时，先用 Claude 账号，再用 Codex。",
+  "Every AI account the machines can use: Claude, Codex and Antigravity alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex and Antigravity use each machine's own sign-in (codex login, agy login). A task that does not ask for a CLI uses Claude accounts before Codex; Antigravity is only used where you chose it.",
+  "这里管理各机器能用的所有 AI 账号，Claude、Codex 和 Antigravity 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各机器自己的登录（codex login、agy login）。任务未指定 CLI 时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
 );
 
 /** One row of the Accounts list. `pref` is its key in settings.json (claude_accounts): "default" / "api" for the
- *  shared CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, a named account's lowercase name, "codex.default" for Codex. */
-type AccountRow = { pref: string; cli: "claude" | "codex"; kind: "oauth" | "api" | "login"; fallback: string; keys: string[]; prefix?: string; host?: boolean };
+ *  shared CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, a named account's lowercase name, "codex.default" for Codex, "agy.default" for Antigravity. */
+type AccountRow = { pref: string; cli: "claude" | "codex" | "agy"; kind: "oauth" | "api" | "login"; fallback: string; keys: string[]; prefix?: string; host?: boolean };
 
 /** Named Claude accounts, each stored as shared keys CLAUDE_ACCOUNT_<NAME>_TOKEN, or _API_KEY with an optional
  *  _BASE_URL (backend/src/accounts.ts namedAccounts). Every machine can use them; the machine page picks one or Auto. */
@@ -5882,10 +6111,12 @@ function AccountRows(props: { settings: Settings }) {
     }
     rows.push(...[...named.values()].sort((a, b) => a.pref.localeCompare(b.pref)));
     rows.push({ pref: "codex.default", cli: "codex", kind: "login", fallback: "codex", keys: [] });
-    // the order machines use them in: Claude, then Codex (the CLI preference), then within each CLI
+    // a primary that does not know Antigravity has no use for its row
+    if (st.view()?.options.models?.efforts.agy || st.hostAccounts().some((a) => a.cli === "agy")) rows.push({ pref: "agy.default", cli: "agy", kind: "login", fallback: "antigravity", keys: [] });
+    // the order machines use them in: Claude, then Codex, then Antigravity (the CLI preference), then within each CLI
     // backend/src/accounts.ts byPriority: priority, then subscriptions before API keys
-    const codex = (r: AccountRow) => ({ claude: 0, codex: 1 })[r.cli], api = (r: AccountRow) => (r.kind === "api" ? 1 : 0);
-    return rows.map((r, i) => ({ r, i })).sort((x, y) => codex(x.r) - codex(y.r) || prioOf(y.r) - prioOf(x.r) || api(x.r) - api(y.r) || x.i - y.i).map((x) => x.r);
+    const cli = (r: AccountRow) => ({ claude: 0, codex: 1, agy: 2 })[r.cli], api = (r: AccountRow) => (r.kind === "api" ? 1 : 0);
+    return rows.map((r, i) => ({ r, i })).sort((x, y) => cli(x.r) - cli(y.r) || prioOf(y.r) - prioOf(x.r) || api(x.r) - api(y.r) || x.i - y.i).map((x) => x.r);
   };
   const shown = (r: AccountRow) => pref(r.pref).label || r.fallback;
   /** The credential (token or API key, not the host) an account uses: the plain name, else the lowest numbered one. */
@@ -5904,6 +6135,7 @@ function AccountRows(props: { settings: Settings }) {
   });
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
   const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each machine's own login", "Codex，各机器自己的登录")
+    : r.cli === "agy" ? L("Antigravity, each machine's own sign-in", "Antigravity，各机器自己的登录")
     : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
   /** "Claude, API Key, Host" for an API account with its own host. */
   const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
@@ -6135,6 +6367,9 @@ function AccountRows(props: { settings: Settings }) {
           </If>
           <If when={cur()?.cli === "codex"}>
             <Text style={{ fontSize: 13, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
+          </If>
+          <If when={cur()?.cli === "agy"}>
+            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Antigravity signs in on each machine with agy login; nothing to paste here.", "Antigravity 在各机器上用 agy login 登录，这里不需要填写令牌。")}</Text>
           </If>
         </If>
         <Field label={L("Priority", "优先级")} value={prio()} onChange={(v) => { prio.set(v); note.set(""); }} placeholder="0" keyboardType="number-pad" maxLength={3} testID="account-priority"
@@ -6712,6 +6947,8 @@ function SetRow(props: {
   glass?: boolean;
   disabled?: boolean;
   onPress?: () => void;
+  /** What a screen reader says, when the label and value do not say it. */
+  accessibilityLabel?: string;
   testID?: string;
 }) {
   const press = () => (props.disabled ? undefined : props.onPress);
@@ -6719,7 +6956,7 @@ function SetRow(props: {
     <View
       role={props.onPress ? "button" : undefined}
       testID={props.testID}
-      accessibilityLabel={props.onPress ? [props.label, props.value].filter(Boolean).join("，") : undefined}
+      accessibilityLabel={props.onPress ? props.accessibilityLabel ?? [props.label, props.value].filter(Boolean).join("，") : undefined}
       accessibilityState={props.onPress ? { disabled: !!props.disabled } : undefined}
       onPress={press()}
       activeStyle={props.onPress && !props.disabled ? hovered() : undefined}
@@ -6764,28 +7001,16 @@ function SetRow(props: {
 
 /** Settings → Slack / Discord: which AI handles its messages, first choice first, apart from the lead's own order in
  *  Members. Hidden while the primary is too old to report it. */
-function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; order?: string[]; hint: string; save: (cli: string[]) => void }) {
-  const lead = () => props.settings.view()?.effective.agents.find((a) => a.id === "lead")?.clis;
-  const follow = () => L(`Same as ${displayName("lead")}`, `跟随${displayName("lead")}`);
-  const options = (): DropdownOption[] => [
-    { id: "", label: follow(), detail: lead() ? L(`Now ${cliLabel(lead()!)}, set in Members`, `当前：${cliLabel(lead()!)}，在「成员」里设置`) : undefined, testID: `${props.id}-agent-default` },
-    ...(props.settings.view()?.options.clis ?? []).map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c), testID: `${props.id}-agent-${cliKey(c)}` })),
-  ];
+function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; order?: string[]; hint: string; save: (cli: string[]) => Promise<unknown> }) {
+  const view = () => props.settings.view();
+  const lead = () => view()?.effective.agents.find((a) => a.id === "lead")?.clis ?? [];
   return (
-    <If when={props.order}>
-      <SettingsItem testID={`${props.id}-agent`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Agent priority", "Agent 优先级")}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{props.hint}</Text>
-        </View>
-        <Dropdown
-          testID={`${props.id}-agent-menu`}
-          label={L("Use", "使用")}
-          value={props.order!.length ? cliLabel(props.order!) : follow()}
-          options={options()}
-          selected={cliKey(props.order!)}
-          onPick={(id) => props.save(id ? id.split(",") : [])}
-        />
+    <If when={view() && props.order}>
+      <SettingsItem testID={`${props.id}-agent`} style={{ gap: 6 }}>
+        <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
+        <Text style={{ fontSize: 12.5, color: colors.faint }}>{props.hint}</Text>
+        <AiOrder id={props.id} order={props.order!} known={knownClis(view()!)} onOrder={props.save} least={0}
+          none={L(`Same as ${displayName("lead")}${lead().length ? `: ${cliLabel(lead())}` : ""}`, `跟随${displayName("lead")}${lead().length ? `：${cliLabel(lead())}` : ""}`)} />
       </SettingsItem>
     </If>
   );
@@ -7130,7 +7355,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
               </View>
               <Switch testID="discord-enabled" label={L("Watch Discord", "关注 Discord")} checked={v().rules.enabled} onChange={(on) => void save(patches.discord({ enabled: on }))} />
             </SettingsItem>
-            <WatchAgentRow id="discord" settings={st} order={v().rules.cli} save={(cli) => void save(patches.discord({ cli }))}
+            <WatchAgentRow id="discord" settings={st} order={v().rules.cli} save={(cli) => save(patches.discord({ cli }))}
               hint={L("For answers and the daily digest", "用于解答和每日汇总")} />
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
@@ -7283,7 +7508,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
               </View>
               <Switch testID="slack-enabled" label={L("Watch Slack", "关注 Slack")} checked={v().rules.enabled} onChange={(on) => void save(patches.slack({ enabled: on }))} />
             </SettingsItem>
-            <WatchAgentRow id="slack" settings={st} order={v().rules.cli} save={(cli) => void save(patches.slack({ cli }))}
+            <WatchAgentRow id="slack" settings={st} order={v().rules.cli} save={(cli) => save(patches.slack({ cli }))}
               hint={L("Handles your Slack messages", "处理 Slack 消息和代答")} />
             <If when={v().rules.enabled}>
               <SlackCheckRows hub={props.hub} view={v} reload={st.load} />
@@ -7387,7 +7612,7 @@ function Grouped(props: { testID?: string; settings?: Settings; children: JSX.El
     <View testID="grouped-page" style={{ flex: 1, backgroundColor: groupedPage() }}>
       <If when={props.settings}><SaveNote settings={props.settings!} /></If>
       <Scroll testID={props.testID} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: Math.max(32, safeArea().bottom + 16) }}>{props.children}</View>
+        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
       </Scroll>
     </View>
   );
@@ -7414,9 +7639,10 @@ const phoneSectionIcon = (s: PhoneSection): IconName => s === "general" ? "globe
  * 设置 on a phone: an index in the style of the system's Settings, one row per section. Each row pushes the section's
  * page on the navigation stack (notifications and memory push their own pages directly).
  */
-function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen: (r: Route) => void; onDisconnect: () => void }) {
+function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onOpen: (r: Route) => void; onDisconnect: () => void }) {
   const { view } = props.settings;
-  props.settings.load();
+  const on = computed(() => props.on());
+  effect(() => { if (on()) untracked(props.settings.load); });
   const notify = notifyModel(props.push, view, props.settings.save);
   const eff = () => view()?.effective;
   const row = (s: PhoneSection, first: boolean, value?: () => string | undefined) => (
@@ -7431,22 +7657,23 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
       testID={s === "notify" ? "settings-notify" : s === "rules" ? "settings-rules" : `settings-section-${s}`}
     />
   );
-  const on = () => (eff()?.routines ?? []).filter((r) => r.enabled).length;
+  const routinesOn = () => (eff()?.routines ?? []).filter((r) => r.enabled).length;
   return (
     <Grouped testID="phone-settings" settings={props.settings}>
       <Section>
-        {/* The connection, as the system's Settings opens with the account: the server, how it is connected. */}
+        {/* As the system's Settings opens with the account: who is signed in, and how the server is connected. */}
         <View
           role="button"
           testID="settings-section-account"
-          accessibilityLabel={`${phoneSectionTitle("account")}，${hostText(props.hub.cfg.url)}，${connLabel(props.hub.conn())}`}
+          accessibilityLabel={`${phoneSectionTitle("account")}，${accountTitleOf(props.hub)}，${connLabel(props.hub.conn())}`}
           onPress={() => props.onOpen({ name: "settings", section: "account" })}
           class="active:bg-raised"
           style={{ flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 16, paddingRight: 14, paddingVertical: 12 }}
         >
           <Mark size={52} />
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <Text style={{ fontSize: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{hostText(props.hub.cfg.url)}</Text>
+            {/* A long email is set smaller rather than cut: 158 is what the row holds beside it, 0.6 a letter's width at most. */}
+            <Text testID="settings-account" style={{ fontSize: Math.max(12, Math.min(17, Math.floor((windowSize().width - 158) / (0.6 * accountTitleOf(props.hub).length)))), fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
               <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
@@ -7461,7 +7688,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
       </Section>
       <Section title={L("Team", "团队")}>
         {row("members", true, () => eff() ? String(eff()!.agents.length) : undefined)}
-        {row("routines", false, () => eff() ? L(`${on()} on`, `${on()} 个开启`) : undefined)}
+        {row("routines", false, () => eff() ? L(`${routinesOn()} on`, `${routinesOn()} 个开启`) : undefined)}
         {row("parallel", false, () => eff() ? L(`${eff()!.max_parallel ?? 2} at once`, `同时 ${eff()!.max_parallel ?? 2} 个`) : undefined)}
       </Section>
       <Section title={L("Tools", "工具")}>
@@ -7544,7 +7771,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       <SetRow
                         first={i() === 0}
                         label={r().title ?? r().name}
-                        detail={displayName(r().agent)}
+                        detail={routineMember(r())}
                         value={routineValue(r())}
                         chevron
                         onPress={() => props.onOpen({ name: "routine", routine: r().name })}
@@ -7627,8 +7854,10 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           <SetRow
             first
             leading={<Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />}
-            label={hostText(props.hub.cfg.url)}
+            label={accountTitleOf(props.hub)}
+            testID="account-email"
           />
+          <AddressRow url={props.hub.cfg.url} />
           <SetRow label={demoLabel(props.hub.cfg)} onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" inset={0} />
         </Section>
         <Section title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
@@ -7637,8 +7866,8 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         <Section title={L("IP allow-list", "IP 白名单")} hint={ALLOW_HINT()}>
           <AllowIpRows hub={props.hub} settings={props.settings} />
         </Section>
-        <Section title={L("Privacy", "隐私")} hint={L("Server addresses, emails and IPs show as **** while this is off, so screenshots and screen sharing stay safe.", "关闭时，服务器地址、邮箱和 IP 都显示为 ****，截图或共享屏幕时不会泄露。")}>
-          <SetRow first label={L("Show addresses and emails", "显示地址和邮箱")} trailing={<PrivateSwitch />} />
+        <Section title={L("Privacy", "隐私")} hint={PRIVATE_HINT()}>
+          <SetRow first label={PRIVATE_LABEL()} trailing={<PrivateSwitch />} />
         </Section>
         <Section>
           <SetRow first label={L("Sign out", "退出登录")} tone="danger" onPress={() => void logout()} testID="logout" />
@@ -7718,16 +7947,14 @@ function PhoneMember(props: { id: string; settings: Settings }) {
   return (
     <Grouped testID="phone-member" settings={props.settings}>
       <If when={known()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
-        <Each of={memberChoices(props.settings, props.id)} key={(c) => c.key}>
-          {(c) => (
-            <>
-              <If when={c().key === "effort-codex"}><Section><CodexModelField settings={props.settings} who={props.id} /></Section></If>
-              <Section title={c().label} hint={c().hint}>
-                <Choices label={c().label} choices={c().options.map((o) => ({ id: o.id, label: o.label, testID: o.testID }))} selected={c().selected} onPick={(k) => c().pick(k)} />
-              </Section>
-            </>
-          )}
-        </Each>
+        <Section title={orderOf(view()!, props.id) ? ORDER_TITLE() : undefined} hint={orderOf(view()!, props.id) ? ORDER_HINT() : undefined}>
+          <MemberAi settings={props.settings} who={props.id} />
+        </Section>
+        <If when={autonomyChoice(props.settings, props.id)}>{(c) => (
+          <Section title={c().label} hint={c().hint}>
+            <Choices label={c().label} choices={c().options.map((o) => ({ id: o.id, label: o.label, testID: o.testID }))} selected={c().selected} onPick={(k) => c().pick(k)} />
+          </Section>
+        )}</If>
         <If when={!SHARED_MEMBERS()[props.id] && canEditTeam(props.settings)}>
           <Section>
             <SetRow first label={L("Name and instructions", "名字和工作说明")} chevron onPress={() => editing.set(true)} testID={`member-edit-${props.id}`} />
@@ -7750,7 +7977,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
       <If when={routine()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such routine", "没有这个例行任务")}</Text>}>
         {(r) => (
           <>
-            <Section hint={[r().desc, r().agent && L(`Done by ${displayName(r().agent)}.`, `由「${displayName(r().agent)}」执行。`)].filter(Boolean).join("\n")}>
+            <Section hint={[r().desc, routineMember(r()) && L(`Done by ${routineMember(r())}.`, `由「${routineMember(r())}」执行。`)].filter(Boolean).join("\n")}>
               <SetRow
                 first
                 label={L("Enabled", "启用")}
@@ -7880,7 +8107,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
   }
   return (
     <Scroll testID="rule-doc" style={{ flex: 1, backgroundColor: colors.background }} contentStyle={pageContent} keyboardShouldPersistTaps="handled">
-      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: Math.max(32, safeArea().bottom + 16) }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(32) }}>
         <PageHeader style={{ marginBottom: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <Text style={{ flex: 1, minWidth: 0, fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
@@ -8096,6 +8323,52 @@ const TODAY: Route = { name: "today" };
 /** The conversation: a page of its own on a phone, always beside the page on a wide window. */
 const CHANNEL: Route = { name: "channel" };
 const TASKS: Route = { name: "tasks" }, TEAM: Route = { name: "team" };
+/** A phone's tabs, in the order they stand beside each other. */
+const TABS: readonly Route[] = [TODAY, CHANNEL, TASKS, TEAM];
+/** The one page at the bottom of a phone's stack: it holds the tabs. Only the stack itself meets it (`createPages`). */
+const HOME: Route = { name: "today" };
+
+/**
+ * The stack of pages. On a phone (`tabbed`) its first page is always `HOME`, with the tabs side by side, and `tab` is
+ * the one shown; `routes` has that tab in its place. So the rest of the app reads and sets the same routes in every
+ * layout, and the others (a wide window, a narrow one on a desktop) have a page for each route.
+ */
+function createPages(routes: Route[], tabbed: () => boolean, /** The layout changes, and with it the pages that were tabs are made anew. */ turning: () => void) {
+  const isTab = (r: Route | undefined) => !!r && TABS.includes(r);
+  const tab = signal<Route>(isTab(routes[0]) ? routes[0]! : TODAY);
+  /** The tab a swipe came to rest on: what a page reads anew as it comes up waits for that. */
+  const rested = signal(untracked(tab));
+  const laid = (rs: readonly Route[]): Route[] => (untracked(tabbed) && isTab(rs[0]) ? [HOME, ...rs.slice(1)] : [...rs]);
+  const stack = createNavStack<Route>(laid(routes));
+  const shown = computed(() => stack.routes().map((r) => (r === HOME ? tab() : r)));
+  let covered = false;
+  const setRoutes = (rs: Route[]) => {
+    if (isTab(rs[0])) {
+      covered = untracked(stack.routes).length > 1 || rs.length > 1;
+      tab.set(rs[0]!);
+      rested.set(rs[0]!);
+    }
+    stack.setRoutes(laid(rs));
+  };
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => clearTimeout(rest));
+  // a window that grows or shrinks across the layouts: a page picked in the column is a phone's tab, and back
+  let was = untracked(tabbed);
+  effect(() => {
+    const now = tabbed();
+    if (now === was) return;
+    was = now;
+    const rs = untracked(shown);
+    turning();
+    setRoutes(now && rs[0] === TODAY && isTab(rs[1]) ? rs.slice(1) : [...rs]);
+  });
+  return {
+    stack, tab, rested, setRoutes, routes: shown, push: stack.push, pop: stack.pop, replace: stack.replace, remove: stack.remove,
+    swiped: (r: Route) => { tab.set(r); clearTimeout(rest); rest = setTimeout(() => rested.set(untracked(tab)), 250); },
+    /** The last change of tab came with a page over the tabs: that page moves, and the tab under it is just there. */
+    covered: () => covered,
+  };
+}
 /** What a page with a conversation of its own (a task, a pull request) puts in the column at the right. */
 type SideTalk = { title: string; detail: string; body: () => JSX.Element; focus?: () => void };
 
@@ -8127,7 +8400,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   reopenSettingsTab = null;
   if (resumeTab) settings.tab.set(resumeTab);
   // The pages: today at the bottom, or on a phone the tab picked; above it what a link, a list or the page column opened.
-  const nav = createNavStack<Route>(resumeTab ? (wide() ? [TODAY, TEAM] : [TEAM]) : [TODAY]);
+  const nav = createPages(resumeTab ? (wide() ? [TODAY, TEAM] : [TEAM]) : [TODAY], () => touch && !wide(), () => keepPlace());
   const top = () => { const r = nav.routes(); return r[r.length - 1]; };
   // Any page change (settings, a task, back) takes the keyboard down with the input it served.
   let lastTop: Route | undefined;
@@ -8229,6 +8502,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (remaining.length !== pending.length) outbox.set(remaining);
   });
 
+  // a "thinking" mark whose answer never came goes by itself
+  const thinkingTick = signal(0);
+  effect(() => {
+    const open = settleThinking(hub.events(), Date.now()).findLast((e) => e.thinking);
+    if (!open) return;
+    const t = setTimeout(() => thinkingTick.update((n) => n + 1), Math.max(0, Date.parse(open.ts) + ANSWER_MS - Date.now()) + 50);
+    cleanup(() => clearTimeout(t));
+  });
   /** The timeline: the hub's events and the messages on their way. */
   const shown = computed(() => {
     const slug = scope();
@@ -8239,9 +8520,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (slug) {
       const ch = untracked(scoped);
       const refs = scoped()?.refs ?? ch?.items.filter((i) => i.kind !== "report").map((i) => i.id) ?? [];
-      return merge(channelDigest(merge(channelFeed(), hub.events()), refs, slug, Infinity), outgoing);
+      thinkingTick();
+      return merge(settleThinking(channelDigest(merge(channelFeed(), hub.events()), refs, slug, Infinity), Date.now()), outgoing);
     }
-    return merge(hub.events().filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
+    thinkingTick();
+    return merge(settleThinking(hub.events(), Date.now()).filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
   });
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
   const answered = computed(() => answeredIds(merge(hub.events(), shown())));
@@ -8408,6 +8691,25 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const toEnd = (animated = false) => setTimeout(() => scroller?.scrollToEnd({ animated }), 40);
   // Switching between the main chat and a channel (or channel to channel) is entering too: start at the latest message.
   effect(() => { scope(); if (untracked(onChannel) && !jumping) { atEnd.set(true); unseen.set(0); toEnd(); } });
+  /** The tasks were on screen as the phone was turned: the page made anew for the other layout takes them over. */
+  let carryTasks = false;
+  /** A phone turned: the reader stays at the message they were at, the writer in the message box. */
+  function keepPlace() {
+    carryTasks = untracked(nav.routes).includes(TASKS);
+    setTimeout(() => { carryTasks = false; }, 300);
+    if (!untracked(onChannel)) return;
+    const row = untracked(atEnd) ? -1 : firstVisibleRow, writing = untracked(focused);
+    setTimeout(() => {
+      if (row >= 0) scroller?.scrollToIndex({ index: row, animated: false });
+      if (writing) composer?.focus();
+    }, 150);
+  }
+  // A phone keeps the conversation beside the other tabs: out of sight it goes to its end, where a swipe back enters it.
+  effect(() => {
+    if (!touch || wide() || nav.rested() === CHANNEL) return;
+    const t = setTimeout(() => scroller?.scrollToEnd({ animated: false }), 300);
+    cleanup(() => clearTimeout(t));
+  });
   // A channel's history arrives after the switch; land on its end unless the reader has scrolled up meanwhile.
   effect(() => { channelFeed(); if (untracked(atEnd) && !jumping) toEnd(); });
   // The list follows its end by itself (alignment="bottom"); scrolled further up than AT_END, it stays put and this counts what came below.
@@ -8960,6 +9262,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       default: return "team";
     }
   };
+  /** The tab a phone's bar marks: also while a page opened from it comes or goes over it, whatever that page is. */
+  const tabShown = (): PageKey => { const { name } = nav.tab(); return name === "channel" ? "chat" : name as PageKey; };
+  const tabsHeight = signal(0);
   // The tray menu counts the decisions waiting and opens the one the keys act on, or the team settings.
   effect(() => props.onTray?.({ pending: waitingCount(), review: () => { const ref = untracked(target); if (ref) pick(ref); }, settings: openTeam }));
   cleanup(() => props.onTray?.(null));
@@ -9041,7 +9346,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** The channel: the timeline and the composer. */
   const channelPage = () => (
     <View style={{ flex: 1, flexDirection: "row", minWidth: 0 }}>
-      <View testID="conversation" style={{ flex: 1, minWidth: 0, backgroundColor: wide() ? "transparent" : colors.background, paddingBottom: keyboardFrame().height }}>
+      <View testID="conversation" style={{ flex: 1, minWidth: 0, backgroundColor: wide() ? "transparent" : colors.background, paddingBottom: touch && !wide() ? 0 : keyboardFrame().height }}>
           <View
             testID="composer-area"
             style={{ flex: 1 }}
@@ -9065,7 +9370,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               onLayout={({ bounds }) => { timelineHeight = Math.max(1, bounds.size.height); }}
               onTouchStartCapture={() => {
                 cancelJump();
-                if ((platform.os === "ios" || platform.os === "macos") && focused()) composer?.blur();
+                // Ends typing, so J / K / R and the digits act on the decision pressed. The web does this by itself.
+                if (platform.os !== "android" && platform.os !== "web" && focused()) composer?.blur();
               }}
               style={{ flex: 1 }}
               scrollEventThrottle={100}
@@ -9159,6 +9465,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           target={target}
                           onAnswer={answer}
                           onReply={reply}
+                          onAct={() => (/^T-/.test(row.event.ref ?? "") && openProposal(hub.events(), row.event.ref)?.id === row.event.id ? (what) => discussTask(row.event.ref!, what) : undefined)}
                           selection={proposalSelection}
                           taskRef
                           unread={() => reads.loaded() && !isRead(row.event, reads.state())}
@@ -9191,7 +9498,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 >
                   <Icon name="arrow-down" size={15} tint={unseen() ? colors.onAccent : colors.text} />
                   <Text style={{ fontSize: 14, fontWeight: "600", color: unseen() ? colors.onAccent : colors.text }}>
-                    {unseen() ? L(`${unseen()} new messages`, `${unseen()} 条新消息`) : L("Back to bottom", "回到底部")}
+                    {unseen() ? L(`${unseen()} new message${unseen() === 1 ? "" : "s"}`, `${unseen()} 条新消息`) : L("Back to bottom", "回到底部")}
                   </Text>
                   <If when={!touch}>
                     <Text style={{ fontSize: 12, color: unseen() ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
@@ -9603,7 +9910,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     onRefresh: hub.refreshPrs,
     onLoadPrs: hub.loadPrs,
     onLoadDetail: hub.loadPrDetail,
-    onSendToTask: (taskId, text) => hub.send(text, taskId, [], true).then(() => {}),
+    onSendToTask: (taskId, text, act) => hub.send(text, taskId, [], true, undefined, undefined, act ? { act } : {}).then(() => {}),
     pendingPrOps: hub.pendingPrOps,
     prOpSettled: hub.prOpSettled,
     onMarkPrOpPending: hub.markPrOpPending,
@@ -9612,6 +9919,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     onOpenTask: openTask,
     onOpenDocFile: (path) => nav.push({ name: "doc", path }),
     onOpenMediaDoc: (path, name) => reading.set({ src: mediaUrl(hub.cfg.url, hub.cfg.token, path), name, at: readerAt() }),
+    files: (paths, mine) => <MediaRow hub={hub} paths={paths} gap={mine ? 6 : 10} align={mine ? "flex-end" : undefined} />,
     onOpenDecision: pick,
     onOpenGithubSettings: () => openSettingsAt("github"),
     onToast: settings.toast.show,
@@ -9633,6 +9941,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   cleanup(() => { prHost = null; forgetPrRows(); });
   effect(() => tellPrOp(prBridge));
   const talkOfPr = (t: { body: () => JSX.Element; focus: () => void } | null) => sideTalk.set(t && { title: L("About this PR", "关于这个 PR"), detail: L("Ask why, or have it changed", "问它为什么，或者让它改"), ...t });
+  /** Whether a page is the tab shown, where it is one of a phone's tabs (as it is made: turned, the phone makes it anew). */
+  const tabOn = (r: Route) => {
+    const alone = !touch || untracked(wide) || !TABS.includes(r);
+    return () => alone || nav.rested() === r;
+  };
+  // Turned, a large phone is wide: its tabs are pages of the stack then, made anew. The tasks searched for stay.
+  let history = createHistory();
+  const historyOf = () => (carryTasks ? history : (history = createHistory()));
   const content = (r: Route) => {
     switch (r.name) {
       case "today": return (
@@ -9641,7 +9957,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       );
       case "channel": return channelPage();
       case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} beside={aside} onTalk={(t) => sideTalk.set(t)} onAccounts={() => openSettingsAt("claude")} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
-      case "tasks": return <TaskHistory hub={hub} wide={wide()} onTask={openTask} />;
+      case "tasks": {
+        const kept = historyOf();
+        return <TaskHistory kept={kept} hub={hub} wide={wide()} on={tabOn(r)} onTask={openTask} />;
+      }
       case "search": return <ChatSearch hub={hub} wide={wide()} here={(id) => shown().some((e) => e.id === id)} onShow={showMessage} onTask={openTask} />;
       case "prs": return (
         <PrsPage
@@ -9661,7 +9980,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         return (
           <If
             when={wide()}
-            else={<PhoneSettings hub={hub} push={push} settings={settings} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />}
+            else={<PhoneSettings hub={hub} push={push} settings={settings} on={tabOn(r)} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />}
           >
             <TeamSettings hub={hub} push={push} settings={settings} wide={wide()} onRules={() => openRules(true)} onConnection={props.onConnection} onDisconnect={props.onDisconnect} onMachine={(host) => nav.push({ name: "host", host })} />
           </If>
@@ -9696,43 +10015,56 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       </If>
       <View testID="chat-pane" style={{ flex: 1, minWidth: 0, backgroundColor: colors.background, borderCurve: "continuous", overflow: "hidden",
         ...(wide() ? { ...paneGlass(), marginRight: aside() ? 0 : paneInset } : {}) }}>
-      <NavStack state={nav} testID="pages" style={{ flex: 1, minWidth: 0 }}>
-        {(route, index) => (
-          <NavPage
-            testID={`page-${route.name}`}
+      <NavStack state={nav.stack} testID="pages" style={{ flex: 1, minWidth: 0 }}>
+        {(page, index) => {
+          /** The page, or the tab shown of those the first page holds on a phone. */
+          const at = () => (page === HOME ? nav.tab() : page);
+          return <NavPage
+            testID={`page-${at().name}`}
             // a page picked in the column replaces the view at once; a page opened from a page follows the
             // platform: the system's transition on phones and tablets, at once on desktop
             animation={wide() && index() <= 1 ? "none" : "default"}
-            title={titleOf(route)}
-            header={systemHeader ? undefined : <Bar route={route} />}
+            title={titleOf(at())}
+            header={systemHeader ? undefined : <Bar route={at()} />}
             // a PR's bar holds its number and a button too: a short way back
-            headerBackTitle={route.name === "prs" && platform.os === "ios" ? "PRs" : backTitle(route)}
+            headerBackTitle={at().name === "prs" && platform.os === "ios" ? "PRs" : backTitle(at())}
             // iOS draws the bar's trailing buttons itself: today's search, a task's Done and Cancel
-            ios={route === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
-              : actsOf(route) && !actsOf(route)!.busy ? { headerRightItems: [
-                { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(route)?.finish() },
-                { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(route)?.cancel() },
+            ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
+              : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [
+                { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(at())?.finish() },
+                { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(at())?.cancel() },
               ] }
-              : prBarOf(route) ? { headerRightItems: prBarOf(route)!.items() } : undefined}
+              : prBarOf(at()) ? { headerRightItems: prBarOf(at())!.items() } : undefined}
             headerTitle={
               // phones: a folded page's compact title replaces the system title until its head is back in sight
-              systemHeader && folded(route) ? <FoldedTitle folded={folded(route)!} stacked /> : prBarOf(route)?.title?.()
+              systemHeader && folded(at()) ? <FoldedTitle folded={folded(at())!} stacked /> : prBarOf(at())?.title?.()
             }
-            headerRight={systemHeader && route === CHANNEL ? <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker>
-              : systemHeader && route === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" />
-              : systemHeader && actsOf(route) ? <TaskActButtons acts={actsOf(route)!} /> : prBarOf(route)?.right()}
+            headerRight={systemHeader && at() === CHANNEL ? <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker>
+              : systemHeader && at() === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" />
+              : systemHeader && actsOf(at()) ? <TaskActButtons acts={actsOf(at())!} /> : prBarOf(at())?.right()}
             // the page's own opaque fill is the system window's color (macOS's neutral #1e1e1e when dark), not the theme's: it
             // would hide the pane's fill and sit lighter than the cards on it
-            contentBackground={!seeThrough(route)}
-            style={{ backgroundColor: seeThrough(route) ? "transparent" : pageColor(route) }}
+            contentBackground={!seeThrough(at())}
+            style={{ backgroundColor: seeThrough(at()) ? "transparent" : pageColor(at()) }}
             // phones: the system header in the page's color (Android's own is a Material grey, off the theme)
-            headerStyle={systemHeader ? { backgroundColor: pageColor(route), color: colors.text, tintColor: colors.text } : undefined}
+            headerStyle={systemHeader ? { backgroundColor: pageColor(at()), color: colors.text, tintColor: colors.text } : undefined}
           >
-            {content(route)}
-          </NavPage>
-        )}
+            {page !== HOME ? content(page) : (
+              // The bar belongs to this page: one opened from it slides over both, and back uncovers both. Outside the stack
+              // the bar went at once as a page came, and the page under it grew while it was still in sight.
+              <View style={{ flex: 1 }}>
+                <TabPager tabs={TABS} at={nav.tab} onAt={nav.swiped} still={nav.covered} ready={hub.loaded} background={pageColor}>{content}</TabPager>
+                {/* The keyboard slides over the bar too; this is the room it takes above it. It is under the pager, not in the
+                    tabs: a scroll view it covers makes room of its own, which the system would add to the conversation's. */}
+                <View style={{ height: nav.routes().length === 1 ? Math.max(0, keyboardFrame().height - tabsHeight()) : 0 }} />
+                <Tabs at={tabShown} waits={() => queue().length} unread={() => reads.main().length} onGo={go} onHeight={tabsHeight.set} covered={() => keyboardFrame().height > 0 && keyboardFrame().height >= tabsHeight()} />
+              </View>
+            )}
+          </NavPage>;
+        }}
       </NavStack>
-      <If when={!wide() && nav.routes().length === 1 && keyboardFrame().height === 0}>
+      {/* a narrow window on a desktop: its pages change at once, and the bar with them */}
+      <If when={!touch && !wide() && nav.routes().length === 1 && keyboardFrame().height === 0}>
         <Tabs at={page} waits={() => queue().length} unread={() => reads.main().length} onGo={go} />
       </If>
       </View>
@@ -10040,8 +10372,36 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
   return { status: r.status, data };
 }
 
+/** A message that can be said again: one on screen follows the language when it is switched. */
+type Say = () => string;
+class Said extends Error {
+  constructor(readonly say: Say) { super(say()); }
+}
+
+/**
+ * The bar over the login: it drags the window, as the bars of the signed-in pages do, clear of the window's own buttons.
+ * It holds the language, which otherwise is only in the account menu and the settings.
+ */
+function LoginBar() {
+  return (
+    <View testID="login-bar" desktop={{ windowDrag: true }}
+      style={{ height: size.bar, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingLeft: (hasWindow ? titleBar().left : 0) + 12, paddingRight: (hasWindow ? titleBar().right : 0) + 12 }}>
+      {/* on touch screens the segments share the width they are given; large system text may take more */}
+      <View desktop={{ windowDrag: false }} style={{ minWidth: touch ? 176 : undefined }}>
+        <Segmented<string>
+          size="small"
+          accessibilityLabel={L("Language", "语言")}
+          value={lang()}
+          onChange={pickLang}
+          options={LANGS.map((l) => ({ value: l.id, label: l.label, testID: `login-lang-${l.id}` }))}
+        />
+      </View>
+    </View>
+  );
+}
+
 /** Login: a pairing link or code made on the owner's computer, or an email that gets a one-time code. On the web served by the hub the server is the page's own origin. */
-function Login(props: { url: string; served: boolean; email: string; pair?: string; notice?: string; onLogin: (c: Config) => void }) {
+function Login(props: { url: string; served: boolean; email: string; pair?: string; notice?: Say | null; onLogin: (c: Config) => void }) {
   const url = signal(props.url);
   const editUrl = signal(!props.served);
   const email = signal(props.email);
@@ -10050,13 +10410,18 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   /** Pairing needs nothing set up on the server, so a device that never used an email starts with it. */
   const step = signal<"pair" | "email" | "code">(props.email && !props.pair ? "email" : "pair");
   const pairCode = signal(props.pair ?? "");
-  const error = signal(props.notice ?? "");
+  const error = signal<Say | null>(props.notice ?? null);
   const busy = signal(false);
   const wait = signal(0);
   let timer: ReturnType<typeof setInterval> | undefined;
   cleanup(() => clearInterval(timer));
   const server = () => normalizeUrl(url());
-  const unreachable = () => L(`Can’t reach ${server()}. Check the address and your network.`, `连不上服务器 ${server()}，请检查地址和网络`);
+  /** What went wrong, for the error line. `at` is the address that was tried, whatever is typed since. */
+  const explain = (err: unknown, at: string): Say => {
+    if (err instanceof Said) return err.say;
+    if (err instanceof Error && err.message !== "unreachable") return () => err.message;
+    return () => L(`Can’t reach ${at}. Check the address and your network.`, `连不上服务器 ${at}，请检查地址和网络`);
+  };
 
   const viaCli = signal(false); // email not set up yet: the code is shown by `zeno login` on the owner's machine
   const viaDemo = signal(false); // the demo server (address "demo"): any code works
@@ -10064,19 +10429,20 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
     const e = email().trim();
     // The test account (App Review): straight into the on-device demo, whatever the server.
     if (!props.served && e.toLowerCase() === DEMO_EMAIL) return enterDemo();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return error.set(L("Enter a valid email address", "请填写有效的邮箱地址"));
-    if (!server()) return error.set(L("Enter the server address", "请填写服务器地址"));
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return error.set(() => L("Enter a valid email address", "请填写有效的邮箱地址"));
+    if (!server()) return error.set(() => L("Enter the server address", "请填写服务器地址"));
+    const at = server();
     busy.set(true);
-    error.set("");
+    error.set(null);
     try {
       const r = await postJson(`${server()}/api/auth/start`, { email: e });
-      if (r.status === 429) throw new Error(String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
+      if (r.status === 429) throw new Said(() => String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
       const ip = ipBlocked(r.status, r.data);
-      if (ip) throw new Error(L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
-      if (r.data.error === "totp_not_setup") throw new Error(L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
-      if (r.status === 403) throw new Error(L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
-      if (r.status === 503) throw new Error(L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));
-      if (r.status >= 400) throw new Error(L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
+      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
+      if (r.data.error === "totp_not_setup") throw new Said(() => L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
+      if (r.status === 403) throw new Said(() => L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
+      if (r.status === 503) throw new Said(() => L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));
+      if (r.status >= 400) throw new Said(() => L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
       await Storage.setItem(KEYS.email, e);
       viaCli.set(r.data.delivery === "cli");
       viaDemo.set(r.data.delivery === "demo");
@@ -10089,7 +10455,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         if (untracked(wait) === 0) clearInterval(timer);
       }, 1000);
     } catch (err) {
-      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10098,20 +10464,21 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   async function verify() {
     const c = code().toUpperCase().replace(/[^A-Z0-9]/g, ""), t = totp().replace(/\D/g, "");
     if (c.length !== CODE_LEN || t.length !== 6 || busy()) return;
+    const at = server();
     busy.set(true);
-    error.set("");
+    error.set(null);
     try {
       const r = await postJson(`${server()}/api/auth/verify`, { email: email().trim(), code: c, totp: t });
-      if (r.status === 401) throw new Error(typeof r.data.error === "string" ? r.data.error : L("The code is wrong or expired. Enter it again.", "验证码不对或已过期，请重新输入"));
+      if (r.status === 401) throw new Said(() => typeof r.data.error === "string" ? r.data.error : L("The code is wrong or expired. Enter it again.", "验证码不对或已过期，请重新输入"));
       if (r.status === 403 && typeof r.data.error === "string") throw new Error(r.data.error);
-      if (r.status === 429) throw new Error(String(r.data.error ?? L("Too many attempts. Try again later.", "尝试太频繁，请稍后再试")));
-      if (r.status >= 400 || typeof r.data.session !== "string") throw new Error(L(`The server returned ${r.status}`, `服务器返回 ${r.status}`));
+      if (r.status === 429) throw new Said(() => String(r.data.error ?? L("Too many attempts. Try again later.", "尝试太频繁，请稍后再试")));
+      if (r.status >= 400 || typeof r.data.session !== "string") throw new Said(() => L(`The server returned ${r.status}`, `服务器返回 ${r.status}`));
       await Storage.setItem(KEYS.url, server());
       await Storage.setItem(KEYS.token, r.data.session);
       props.onLogin({ url: server(), token: r.data.session });
     } catch (err) {
       totp.set(""); // a TOTP is good for 30 s: retype it; the email code stays (it survives a wrong TOTP)
-      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10134,21 +10501,22 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
     const c = pairCode().toUpperCase().replace(/[^A-Z0-9]/g, "");
     if (busy()) return;
     if (!props.served && isDemo(server())) return enterDemo();
-    if (!server()) return error.set(L("Enter the server address, or paste the whole link", "请填写服务器地址，或者直接粘贴整条链接"));
-    if (c.length !== CODE_LEN) return error.set(L(`The pairing code has ${CODE_LEN} characters`, `配对码是 ${CODE_LEN} 位`));
+    if (!server()) return error.set(() => L("Enter the server address, or paste the whole link", "请填写服务器地址，或者直接粘贴整条链接"));
+    if (c.length !== CODE_LEN) return error.set(() => L(`The pairing code has ${CODE_LEN} characters`, `配对码是 ${CODE_LEN} 位`));
+    const at = server();
     busy.set(true);
-    error.set("");
+    error.set(null);
     try {
       const r = await postJson(`${server()}/api/auth/pair`, { code: c });
       const ip = ipBlocked(r.status, r.data);
-      if (ip) throw new Error(L(`This device's public IP ${ip} isn't on the allow-list.`, `这台设备的公网 IP ${ip} 不在白名单里。`));
-      if (r.status === 404) throw new Error(L("This server is older and can’t pair yet. Update it, or sign in with email.", "这个服务器版本较旧，还不支持配对。请先更新它，或者用邮箱登录。"));
-      if (r.status >= 400 || typeof r.data.session !== "string") throw new Error(typeof r.data.error === "string" ? r.data.error : L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
+      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list.`, `这台设备的公网 IP ${ip} 不在白名单里。`));
+      if (r.status === 404) throw new Said(() => L("This server is older and can’t pair yet. Update it, or sign in with email.", "这个服务器版本较旧，还不支持配对。请先更新它，或者用邮箱登录。"));
+      if (r.status >= 400 || typeof r.data.session !== "string") throw new Said(() => typeof r.data.error === "string" ? r.data.error : L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
       await Storage.setItem(KEYS.url, server());
       await Storage.setItem(KEYS.token, r.data.session);
       props.onLogin({ url: server(), token: r.data.session });
     } catch (err) {
-      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10166,8 +10534,11 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   };
 
   return (
-    <Scroll style={{ flex: 1, backgroundColor: colors.background }} keyboardShouldPersistTaps="handled">
-      <View style={{ minHeight: windowSize().height - (touch ? safeArea().top : 0), alignItems: "center", justifyContent: "center", paddingHorizontal: 16, paddingTop: 48, paddingBottom: 48 }}>
+    <View style={{ flex: 1, backgroundColor: colors.background }}>
+    <LoginBar />
+    <Scroll style={{ flex: 1 }} keyboardShouldPersistTaps="handled">
+      {/* as much room below as the bar takes above, so the form stays in the middle of the window */}
+      <View style={{ minHeight: windowSize().height - (touch ? safeArea().top : 0) - size.bar, alignItems: "center", justifyContent: "center", paddingHorizontal: 16, paddingTop: 8, paddingBottom: 8 + size.bar }}>
         <View style={{ width: "100%", maxWidth: 440, gap: 24 }}>
           <View style={{ alignItems: "center", gap: 12 }}>
             <Mark size={48} />
@@ -10178,10 +10549,10 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
           </View>
           <View style={{ gap: 18, padding: 22, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
             <If when={step() === "pair"}>
-              <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(""); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
+              <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(null); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
                 placeholder="https://zeno.you.workers.dev/#pair=…" keyboardType="url" autoFocus testID="pair-link" />
               <If when={!props.served}>
-                <Field label={L("Pairing code", "配对码")} value={pairCode()} onChange={(v) => { error.set(""); onPair(v, pairCode.set); }} onSubmit={() => void pair()} placeholder="AB12-CD34" testID="pair-code" maxLength={200} hint={L("Not needed when you pasted the link.", "粘贴了整条链接就不用填。")} />
+                <Field label={L("Pairing code", "配对码")} value={pairCode()} onChange={(v) => { error.set(null); onPair(v, pairCode.set); }} onSubmit={() => void pair()} placeholder="AB12-CD34" testID="pair-code" maxLength={200} hint={L("Not needed when you pasted the link.", "粘贴了整条链接就不用填。")} />
               </If>
             </If>
             <If
@@ -10243,7 +10614,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                 />
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(""); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
+                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(null); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
                   <Text style={{ fontSize: 14, color: colors.muted }}>{L("‹ Use another email", "‹ 换个邮箱")}</Text>
                 </View>
                 <View style={{ flex: 1 }} />
@@ -10266,7 +10637,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
             <If when={error()}>
               <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.control, backgroundColor: tints.danger }}>
-                <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()}</Text>
+                <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()?.()}</Text>
               </View>
             </If>
             <If when={step() === "pair"}><Button testID="pair" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} grow onPress={() => void pair()} /></If>
@@ -10278,7 +10649,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
           </View>
           <If when={step() !== "code"}>
-            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(""); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
+            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(null); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
               <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
             </View>
           </If>
@@ -10293,6 +10664,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         </View>
       </View>
     </Scroll>
+    </View>
   );
 }
 
@@ -10361,7 +10733,7 @@ function App() {
   /** The code of the pairing link the page was opened with, on a device that is not signed in. */
   const pairWith = signal("");
   const email = signal("");
-  const notice = signal("");
+  const notice = signal<Say | null>(null);
   let openRef: string | null = null;
   // Analytics, off unless analytics.ts names an address (a constant, so the hooks' order never changes): a screen view per
   // page (login, chat, a task...), flushed in batches and when the app goes to the background.
@@ -10389,8 +10761,10 @@ function App() {
       ready.set(true);
     }, 0);
   };
-  async function forget(message: string) {
+  async function forget(message: Say | null) {
     await Storage.removeItem(KEYS.token);
+    // whoever signs in next on this server may be another owner
+    for (const at of [untracked(config)?.url, await Storage.getItem(REAL.url)]) if (at) await Storage.removeItem(accountKeyOf(at));
     await Storage.removeItem(REAL.url);
     await Storage.removeItem(REAL.token);
     await Storage.removeItem(REAL.email);
@@ -10413,14 +10787,14 @@ function App() {
               email={email()}
               notice={notice()}
               onLogin={(c) => {
-                notice.set("");
+                notice.set(null);
                 url.set(c.url);
                 config.set(c);
               }}
             />
           }
         >
-          {(c) => <Connected config={c()} openRef={openRef} onExpired={() => forget(L("Your session expired. Please sign in again.", "登录已过期，请重新登录"))} onLogout={() => forget("")} onTray={(chat) => trayChat.set(chat)} onMenu={(chat) => menuChat.set(chat)} />}
+          {(c) => <Connected config={c()} openRef={openRef} onExpired={() => forget(() => L("Your session expired. Please sign in again.", "登录已过期，请重新登录"))} onLogout={() => forget(null)} onTray={(chat) => trayChat.set(chat)} onMenu={(chat) => menuChat.set(chat)} />}
         </If>
       </If>
     </View>
