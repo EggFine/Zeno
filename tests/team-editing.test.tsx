@@ -222,7 +222,6 @@ test("Cancel while a memory file is being saved leaves the page on what was save
 
 for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`${layout}: memory is edited in place; a change the team made meanwhile is shown, not lost`, async () => {
   const log = newLog(), app = await open("../App.tsx", { storage: STORAGE, network: server(log, { conflict: "# Principles\n\n- The team wrote this.\n" }), ...size });
-  await app.waitFor(layout === "wide" ? "id:user-menu" : "id:page-team-open");
   if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); await app.press("id:settings-rules"); }
   else { await app.press("id:page-team-open"); await app.press("text:Rules & memory"); }
   await app.press("id:rule-memory/principles.md");

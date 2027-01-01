@@ -80,18 +80,36 @@ test("a task without pull requests has no such part", async () => {
   expect(app.count("id:task-prs")).toBe(0);
 });
 
+/** Sends "Is it safe?" about the pull request; the server turns it down once `fail` is called. */
+async function failingMessage(to: string, linkedTasks: readonly unknown[]) {
+  let fail!: () => void, asked = 0;
+  const held = new Promise<void>((done) => (fail = done));
+  const app = await start({ pr: { linkedTasks }, network: { [`POST ${URL}/api/${to}`]: async () => { asked++; await held; return { status: 500, body: { error: "down" } }; } } });
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => asked === 1);
+  return { app, fail };
+}
+
 for (const [name, to, linkedTasks] of [["in its task's conversation", "messages", pr.linkedTasks], ["before it has a task", "prs/action", []]] as const)
   test(`a message about a pull request that could not be sent (${name}) comes back above what was typed since`, async () => {
-    let fail!: () => void, asked = 0;
-    const held = new Promise<void>((done) => (fail = done));
-    const app = await start({ pr: { linkedTasks }, network: { [`POST ${URL}/api/${to}`]: async () => { asked++; await held; return { status: 500, body: { error: "down" } }; } } });
-    await go(app, "id:page-prs-open", "text:Fix login");
-    await app.waitFor("id:pr-composer-input");
-    await app.type("id:pr-composer-input", "Is it safe?");
-    await app.press("id:pr-composer-send");
-    await app.waitUntil(() => asked === 1);
+    const { app, fail } = await failingMessage(to, linkedTasks);
     await app.type("id:pr-composer-input", "And fast?");
     fail();
     await app.waitUntil(() => app.value("id:pr-composer-input") !== "And fast?");
     expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
   });
+
+test("a message about a pull request that could not be sent comes back also where the page was left and opened again", async () => {
+  const { app, fail } = await failingMessage("messages", pr.linkedTasks);
+  await go(app, "id:page-tasks-open");
+  await app.waitUntil(() => !app.shows("id:pr-composer-input"));
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "And fast?");
+  fail();
+  await app.waitUntil(() => app.value("id:pr-composer-input") !== "And fast?");
+  expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
+});

@@ -358,7 +358,7 @@ const VALID_FILTERS = new Set<PrFilter>(["ready", "merging", "conflicts", "chang
 let rememberedRepo = "";
 let rememberedFilter: PrFilter = "ready";
 /** What was typed for each PR and not sent: kept as its page closes, or as the detail moves beside the list. */
-const drafts = new Map<string, string>();
+const drafts = signal<ReadonlyMap<string, string>>(new Map());
 
 /** What a page on a phone shows in the navigation bar instead of in its own content. */
 export type PrsBar = {
@@ -425,8 +425,6 @@ export function PrsPage(props: {
   const feedback = signal<{ tone: "info" | "success" | "danger"; text: string } | null>(null);
 
   // Embedded PR Task Chat & persistent bottom composer state
-  const composerText = signal("");
-  const typedText = endsComposing(composerText, () => composer);
   const composerFocused = signal(false);
   const composerHeight = signal(66);
   const composerSending = signal(false);
@@ -571,6 +569,8 @@ export function PrsPage(props: {
     }
     return list[0] ?? null;
   });
+  const composerText = computed(() => drafts().get(current()?.id ?? "") ?? "");
+  const typedText = endsComposing(composerText, () => composer);
 
   // The room beside the list is gone (an iPad turned, a window narrowed): the PR picked there, if it is the one showing,
   // opens as its own page.
@@ -616,7 +616,6 @@ export function PrsPage(props: {
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
-      composerText.set(drafts.get(pr.id) ?? "");
       acting.set(false);
       activeChatTaskId.set(null);
       localChat.set([]);
@@ -659,9 +658,8 @@ export function PrsPage(props: {
   });
 
   const setDraft = (id: string, text: string) => {
-    if (text) drafts.set(id, text);
-    else drafts.delete(id);
-    if (untracked(current)?.id === id) { composerText.set(text); if (!text.trim()) acting.set(false); }
+    drafts.update((d) => { const next = new Map(d); if (text) next.set(id, text); else next.delete(id); return next; });
+    if (!text.trim() && untracked(current)?.id === id) acting.set(false);
   };
 
   function openEditTitle(pr: PrItem) {
@@ -751,10 +749,9 @@ export function PrsPage(props: {
     chatToEnd();
     /** It could not be sent: its words come back to the box, above what was typed since. */
     const giveBack = () => {
-      const now = drafts.get(pr.id) ?? "";
+      const now = untracked(drafts).get(pr.id) ?? "";
       setDraft(pr.id, now.trim() ? `${text}\n${now}` : text);
       if (act && untracked(current)?.id === pr.id) acting.set(true);
-      localChat.update((arr) => arr.filter((x) => x.id !== tempId));
     };
 
     try {
@@ -770,6 +767,7 @@ export function PrsPage(props: {
         });
         if (!r.ok) {
           giveBack();
+          localChat.update((arr) => arr.filter((x) => x.id !== tempId));
           feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
         }
@@ -781,6 +779,7 @@ export function PrsPage(props: {
       }
     } catch (e) {
       giveBack();
+      localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
       composerSending.set(false);
