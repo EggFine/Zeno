@@ -36,8 +36,12 @@ export function TabPager<T>(props: {
     const more = at.filter((i) => i >= 0 && i < props.tabs.length && !untracked(made).includes(i));
     if (more.length) made.set([...untracked(made), ...more]);
   };
+  let rest: ReturnType<typeof setTimeout> | undefined;
+  /** How far it is from resting on a tab. */
+  const off = () => Math.abs(x / untracked(width) - Math.round(x / untracked(width))) * untracked(width);
   const go = (animated: boolean) => {
     const to = heading * untracked(width);
+    clearTimeout(rest);
     sent = Math.abs(x - to) > 1;
     pager?.scrollTo({ x: to, animated });
   };
@@ -46,7 +50,8 @@ export function TabPager<T>(props: {
     if (i === heading) return;
     heading = i;
     make(i);
-    go(!untracked(reduceMotion) && !untracked(props.still));
+    // still gliding from a swipe, it is turned around on the way: a jump would be overrun by the rest of the glide
+    go(off() > 1 || (!untracked(reduceMotion) && !untracked(props.still)));
   });
   /** A finger brought the tab nearest to where the pager is. */
   const turned = () => {
@@ -58,10 +63,8 @@ export function TabPager<T>(props: {
   };
   // What shows at rest is the tab, however the pager came there: a browser does not say when a finger takes it, and a
   // screen reader turns the page with none. Between two tabs it goes on to the one it was on its way to.
-  let rest: ReturnType<typeof setTimeout> | undefined;
   const settle = () => {
-    const off = Math.abs(x / untracked(width) - Math.round(x / untracked(width))) * untracked(width) > 1;
-    if (!off || !sent) turned();
+    if (off() <= 1 || !sent) turned();
     sent = false;
     if (Math.abs(x - heading * untracked(width)) > 1) go(false);
   };

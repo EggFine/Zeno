@@ -115,6 +115,14 @@ test("a phone turned keeps the tab and the search in it, also where it is wide e
   await app.setViewport(412, 915); await app.wait(600);
   expect([app.count("id:tabs"), app.shows("id:page-tasks"), app.value("id:task-search")]).toEqual([1, true, "login"]);
   expect(Math.round(app.layout("id:tab-page-2")!.x)).toBe(0);
+  // the tasks just shown are not read again
+  expect(asked.length).toBe(1);
+  // turned on another tab, the one with the search is made anew later: a search nobody sees does not come back
+  await app.press("id:page-today-open"); await app.wait(600);
+  await app.setViewport(915, 412); await app.wait(600);
+  await app.setViewport(412, 915); await app.wait(600);
+  await app.press("id:page-tasks-open"); await app.wait(600);
+  expect([asked.length, app.value("id:task-search")]).toEqual([2, ""]);
   app.dispose();
 });
 
@@ -126,10 +134,11 @@ test("a phone turned keeps the reader's place in the conversation, and the messa
   expect(seen()).toContain(59);
   await app.type("id:composer", "half a");
   await app.scroll("id:timeline", -3000); await app.wait(600);
+  await app.waitUntil(() => !seen().includes(59));
   const before = seen();
-  expect(before).not.toContain(59);
   await app.setViewport(915, 412); await app.wait(900);
-  expect([app.count("id:tabs"), app.value("id:composer"), seen().some((n) => before.includes(n)), seen().includes(59)]).toEqual([0, "half a", true, false]);
+  await app.waitUntil(() => !seen().includes(59));
+  expect([app.count("id:tabs"), app.value("id:composer"), seen().some((n) => before.includes(n))]).toEqual([0, "half a", true]);
   app.dispose();
 });
 
