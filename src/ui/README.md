@@ -30,7 +30,7 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 | `CloseButton` | Closes a dialog or the settings, at the end of the header: a filled circle, 28 points (32 on a touch screen). |
 | `Input` | One-line text field, as tall as a `md` button. |
 | `Switch` | On / off. |
-| `Segmented` | One of a few short options, all in view (the appearance). `fill` spans the row; `glass` on a glass sheet. |
+| `Segmented` | One of a few, all in view (a filter, a page's sections, the appearance): a groove with a thumb that moves. `fill` spans the row; `glass` on a glass sheet; `bleed` scrolls sideways where the labels may not fit. `SegmentGroove` is the same around a menu's own radio items. |
 | `Badge` | Short tag. `variant`: neutral / accent / info / warn / danger. |
 | `Count` | A number that asks to be seen (unread). `variant`: accent / neutral. |
 | `Indicator` | Status mark, told apart by its shape. `status`: running / waiting / done / online / queued / idle / error. |

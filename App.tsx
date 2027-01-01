@@ -183,7 +183,9 @@ import {
   font,
   footRoom,
   leading,
+  SegmentGroove,
   Segmented,
+  pickedFill,
   usesFormSheet,
   textSize,
 } from "./src/ui";
@@ -1576,7 +1578,7 @@ function DocAttachment(props: { src: string; name: string; testID?: string }) {
       style={{
         flexDirection: "row", alignItems: "center", gap: 10, width: 480, maxWidth: "100%", paddingVertical: 8, paddingHorizontal: 10,
         borderRadius: radius.inset, borderCurve: "continuous", cursor: "pointer",
-        backgroundColor: active() ? alpha(colors.info, 0.08) : alpha(colors.text, 0.04),
+        backgroundColor: active() ? pickedFill() : alpha(colors.text, 0.04), ...eases("background-color"),
       }}
     >
       <Icon name="document" size={18} tint={active() ? colors.info : colors.muted} />
@@ -1670,8 +1672,8 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
             >
               <MenuPanel>
                 {others().map((r) => { const d = () => r; return (
-                    <MenuRow testID="doc-switch-item" icon={d().src === props.doc.src ? "check" : "document"} onSelect={() => props.onPick?.(d())}>
-                      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: textSize.note, color: colors.text, fontWeight: d().src === props.doc.src ? "600" : "400" }}>{titleOf(d().src) ?? d().name}</Text>
+                    <MenuRow testID="doc-switch-item" icon="document" checked={d().src === props.doc.src} onSelect={() => props.onPick?.(d())}>
+                      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: textSize.note, color: colors.text, fontWeight: d().src === props.doc.src ? "500" : "400" }}>{titleOf(d().src) ?? d().name}</Text>
                       <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
                     </MenuRow>
                 ); })}
@@ -1701,11 +1703,11 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
         <Scroll testID="doc-list" fadingEdgeLength={LIST_FADE} style={{ width: 220, flexShrink: 0, borderRightWidth: 0.5, borderColor: surfaceEdge() }}>
           <View style={{ padding: 6, gap: 1 }}>
             {others().map((r) => { const d = () => r; const on = () => d().src === props.doc.src; return (
-              <View role="button" testID="doc-list-item" accessibilityLabel={titleOf(d().src) ?? d().name} onPress={() => { if (!on()) props.onPick?.(d()); }}
-                hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
-                style={{ gap: 2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.control, cursor: "default", backgroundColor: on() ? alpha(colors.text, 0.08) : "transparent" }}>
-                <Text style={{ fontSize: textSize.note, color: colors.text, fontWeight: on() ? "600" : "400", numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
-                <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+              <View role="button" testID="doc-list-item" accessibilityLabel={titleOf(d().src) ?? d().name} accessibilityState={{ selected: on() }} onPress={() => { if (!on()) props.onPick?.(d()); }}
+                hoverStyle={on() ? undefined : { backgroundColor: alpha(colors.text, 0.05) }}
+                style={{ gap: 2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.control, cursor: "default", backgroundColor: on() ? pickedFill() : "transparent", ...eases("background-color") }}>
+                <Text style={{ fontSize: textSize.note, color: colors.text, fontWeight: "500", numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
+                <Text style={{ fontSize: textSize.small, color: on() ? colors.muted : colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
               </View>
             ); })}
           </View>
@@ -2591,37 +2593,6 @@ function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
   );
 }
 
-/** One of a few filters, pressed on or off. */
-function FilterChip(props: { label: string; on: boolean; testID: string; onPress: () => void }) {
-  return (
-    <View role="button" testID={props.testID} accessibilityState={{ selected: props.on }} onPress={props.onPress} hoverStyle={props.on ? undefined : { backgroundColor: colors.raised }} focusVisibleStyle={focusRing()}
-      style={{ height: touch ? 40 : 36, justifyContent: "center", paddingHorizontal: 14, borderRadius: corner.control, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on ? colors.accentFill : colors.surface }}>
-      <Text style={{ fontSize: textSize.note, color: props.on ? colors.onAccent : colors.text, fontWeight: props.on ? "500" : "400" }}>{props.label}</Text>
-    </View>
-  );
-}
-
-/** Filters side by side: they wrap where there is room, and on a phone (`line`) stay on one line that scrolls sideways, the one picked in sight. */
-function FilterLine(props: { line: boolean; at: () => string; children: (place: (id: string, x: number, width: number) => void) => JSX.Element }) {
-  let scroll: ScrollRef | undefined;
-  const places = new Map<string, { x: number; width: number }>();
-  const room = signal(0), length = signal(0);
-  effect(() => {
-    const id = props.at(), most = length() - room();
-    const p = places.get(id);
-    if (room() && p) scroll?.scrollTo({ x: Math.max(0, Math.min(most, p.x + p.width / 2 - room() / 2)), animated: !untracked(reduceMotion) });
-  });
-  const chips = () => props.children((id, x, width) => places.set(id, { x, width }));
-  return (
-    <If when={props.line} else={<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>{chips()}</View>}>
-      {/* edge to edge, over the page's own inset */}
-      <Scroll testID="task-filters" ref={(r) => { scroll = r; }} horizontal scrollbar={false} fadingEdgeLength={LIST_FADE} onLayout={({ bounds }) => room.set(bounds.size.width)} style={{ flexGrow: 0, marginHorizontal: -16 }}>
-        <View onLayout={({ bounds }) => length.set(bounds.size.width)} style={{ flexDirection: "row", gap: 6, paddingHorizontal: 16 }}>{chips()}</View>
-      </Scroll>
-    </If>
-  );
-}
-
 /** What `TaskHistory` shows and how it was asked for: the same page again after a phone is turned (see `content`). */
 const createHistory = () => ({
   tasks: signal<TaskInfo[]>([]),
@@ -2698,9 +2669,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         />
           <TaskOrder sort={sort()} onSort={(v) => { sort.set(v); void load(true); }} />
         </View>
-        <FilterLine line={touch && !props.wide} at={state}>
-          {(place) => <Each of={HISTORY_FILTER()}>{(f) => <View onLayout={({ bounds }) => place(f()[0], bounds.origin.x, bounds.size.width)}><FilterChip testID={`task-filter-${f()[0] || "all"}`} label={f()[0] ? f()[1] : L("All", "全部")} on={state() === f()[0]} onPress={() => { if (state() !== f()[0]) { state.set(f()[0]); void load(true); } }} /></View>}</Each>}
-        </FilterLine>
+        <Segmented<string> testID="task-filters" bleed={props.wide ? 32 : 16} accessibilityLabel={L("Filter tasks", "筛选任务")} value={state()} onChange={(v) => { state.set(v); void load(true); }}
+          options={HISTORY_FILTER().map((f) => ({ value: f[0], label: f[0] ? f[1] : L("All", "全部"), testID: `task-filter-${f[0] || "all"}` }))} />
         <If when={error()}><LoadError testID="task-history-error" text={error()} loading={loading()} onRetry={() => void load(!kept.next, true)} /></If>
         <If when={typed() && total() !== null}>
           <Text testID="task-search-here" style={{ fontSize: textSize.note, lineHeight: 18, color: colors.faint }}>
@@ -4011,7 +3981,7 @@ function PageButton(props: { page: PageKey; on: boolean; count?: number; onPress
   return (
     <View role={props.tab ? "tab" : "button"} testID={`page-${props.page}-open`} accessibilityLabel={props.count ? `${look()[0]}${L(", ", "，")}${props.count}` : look()[0]} accessibilityState={{ selected: props.on }} onPress={props.onPress}
       hoverStyle={props.on || props.tab ? undefined : { backgroundColor: colors.glassHover }} activeStyle={{ opacity: 0.7 }} focusVisibleStyle={focusRing()}
-      style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? colors.raised : "transparent" }}>
+      style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? pickedFill() : "transparent", ...eases("background-color") }}>
       <View style={{ position: "relative" }}>
         <Icon name={look()[1]} size={props.tab ? 23 : 21} weight={props.on ? 2 : 1.75} tint={props.on ? colors.text : colors.muted} />
         <If when={props.count}><View style={{ position: "absolute", left: 14, top: -8 }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
@@ -4102,17 +4072,13 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
   const sep = () => <MenuSep />;
   /** A group of rows on the drawn sheet. */
   const group = () => colors.surface;
-  /** The current appearance's segment: a raised field (iOS shows the system menu's checks instead). */
-  const selectedSegment = (): ViewStyle => ({ backgroundColor: colors.field, boxShadow: "0 1px 2px rgba(0,0,0,0.14)" });
-  /** One of the two appearances, as a segment whose raised thumb marks the current one. */
   /** One appearance of the account menu's segments: Auto (the system's, as it switches), Light or Dark. */
   const appearance = (pref: ThemePref, icon: IconName) => (
     <MenuItem testID={`theme-${pref}`} accessibilityLabel={themeTitle(pref)}
       role="menuitemradio" checked={themePref() === pref} closeOnSelect={false}
       onSelect={() => { if (themePref() !== pref) setTheme(pref); }}
-      activeStyle={hovered()}
-      style={{ ...(touch ? { flex: 1, minHeight: m.segH, flexDirection: "row", gap: 8, padding: 8 } : { width: m.seg, height: m.segH }), alignItems: "center", justifyContent: "center", borderRadius: corner.badge, borderCurve: "continuous",
-        ...(themePref() === pref ? selectedSegment() : {}) }}>
+      activeStyle={themePref() === pref ? undefined : hovered()}
+      style={{ ...(touch ? { flex: 1, minHeight: m.segH, flexDirection: "row", gap: 8, padding: 8 } : { width: m.seg, height: m.segH }), alignItems: "center", justifyContent: "center", borderRadius: corner.round, borderCurve: "circular" }}>
       <Icon name={icon} size={touch ? 20 : 14} tint={themePref() === pref ? colors.text : colors.muted} />
       <If when={touch}><Text style={{ fontSize: textSize.body, color: themePref() === pref ? colors.text : colors.muted }}>{themeTitle(pref)}</Text></If>
     </MenuItem>
@@ -4279,11 +4245,11 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       <View style={touch ? { gap: 8, paddingTop: 16, paddingHorizontal: 4 } : { ...row(), height: 34 }}>
         <If when={!touch}>{lead(isDark() ? "moon" : "sun")}</If>
         <Text style={{ ...(touch ? { paddingHorizontal: 12 } : { flex: 1 }), fontSize: textSize.note, color: touch ? colors.muted : colors.text }}>{L("Appearance", "外观")}</Text>
-        <View style={{ flexDirection: "row", gap: touch ? 4 : 2, padding: touch ? 4 : 2, borderRadius: touch ? corner.control : corner.badge, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.07) }}>
+        <SegmentGroove at={THEME_PREFS.indexOf(themePref())} of={THEME_PREFS.length} gap={touch ? 4 : 2}>
           {appearance("system", "sun-moon")}
           {appearance("light", "sun")}
           {appearance("dark", "moon")}
-        </View>
+        </SegmentGroove>
       </View>
       </View>
     </Menu>
@@ -4370,36 +4336,6 @@ function UpdateRow(props: { onRestart: () => void }) {
 }
 
 // ---------------------------------------------------------------- team settings
-
-function Chip(props: { label: string; on: boolean; onPress: () => void; testID?: string; accessibilityLabel?: string }) {
-  return (
-    <View
-      role="button"
-      testID={props.testID}
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={{ selected: props.on }}
-      onPress={props.onPress}
-      hoverStyle={props.on ? undefined : { backgroundColor: colors.glassHover }}
-      focusVisibleStyle={focusRing()}
-      style={{
-        minHeight: touch ? 36 : 26,
-        minWidth: 32,
-        justifyContent: "center",
-        alignItems: "center",
-        paddingHorizontal: 11,
-        borderRadius: corner.round,
-        borderCurve: "circular",
-        borderWidth: props.on ? 0 : 0.5,
-        borderColor: colors.glassRim,
-        backgroundColor: props.on ? colors.accentFill : "transparent",
-        cursor: "default",
-        ...eases("background-color, border-color"),
-      }}
-    >
-      <Text style={{ textAlign: "center", fontSize: textSize.small, fontWeight: props.on ? "600" : "500", color: props.on ? colors.onAccent : colors.text }}>{props.label}</Text>
-    </View>
-  );
-}
 
 /** A stepper for one machine's task priority: higher takes tasks first, 0 is the default, negative only when others can't. */
 function PriorityInput(props: { host: string; value: number; onChange: (value: number) => void }) {
@@ -5738,8 +5674,8 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
   const activeTitle = () => SETTINGS_TABS().find((t) => t[0] === tab())?.[1] ?? L("Settings", "设置");
   const item = (k: SettingsTab, title: string, detail: string) => (
     <View role="tab" testID={`settings-tab-${k}`} accessibilityLabel={title} accessibilityState={{ selected: on(k) }} onPress={() => goTab(k)}
-      hoverStyle={on(k) ? undefined : { backgroundColor: colors.hover }} focusVisibleStyle={focusRing()}
-      style={{ gap: 1, paddingHorizontal: 14, paddingVertical: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: on(k) ? colors.surface : "transparent" }}>
+      hoverStyle={on(k) ? undefined : { backgroundColor: colors.glassHover }} focusVisibleStyle={focusRing()}
+      style={{ gap: 1, paddingHorizontal: 14, paddingVertical: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: on(k) ? pickedFill() : "transparent", ...eases("background-color") }}>
       <Text style={{ fontSize: textSize.body, lineHeight: 20, fontWeight: on(k) ? "600" : "500", color: colors.text, numberOfLines: 1 }}>{title}</Text>
       <Text style={{ fontSize: textSize.small, lineHeight: 17, color: colors.muted, numberOfLines: 1 }}>{detail}</Text>
     </View>
@@ -8331,16 +8267,16 @@ function CommandList(props: {
                 paddingHorizontal: 10,
                 borderRadius: corner.badge,
                 borderCurve: "continuous",
-                backgroundColor: sel() ? colors.info : "transparent",
+                backgroundColor: sel() ? pickedFill() : "transparent",
                 cursor: "default",
                 ...eases("background-color"),
               }}
             >
-              <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.onAccent : colors.muted} />
-              <Text style={{ flexShrink: 0, maxWidth: 180, fontSize: textSize.note, fontWeight: "600", color: sel() ? colors.onAccent : colors.text, numberOfLines: 1 }}>{`/${c().name}`}</Text>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.small, color: sel() ? alpha(colors.onAccent, 0.82) : colors.muted, numberOfLines: 1 }}>{c().detail}</Text>
+              <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.text : colors.muted} />
+              <Text style={{ flexShrink: 0, maxWidth: 180, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{`/${c().name}`}</Text>
+              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{c().detail}</Text>
               <If when={sel() && !props.touch}>
-                <Text style={{ fontSize: textSize.small, fontWeight: "600", color: alpha(colors.onAccent, 0.85) }}>↵</Text>
+                <Text style={{ fontSize: textSize.small, fontWeight: "600", color: colors.muted }}>↵</Text>
               </If>
             </View>
           );

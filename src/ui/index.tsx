@@ -12,7 +12,7 @@ import { alpha, colors, finish, focusRing, hovered, isDark, mono, motion, radius
 import { corner, textSize } from "./tokens";
 
 export * from "./theme";
-export { Segmented } from "./segmented";
+export { Segmented, SegmentGroove } from "./segmented";
 export * from "./popup";
 export * from "./data-table";
 export * from "./slider";

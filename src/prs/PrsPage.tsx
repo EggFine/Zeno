@@ -58,6 +58,7 @@ import {
   corner,
   duration,
   eases,
+  edge,
   firstRead,
   Fold,
   unfold,
@@ -72,6 +73,7 @@ import {
   mono,
   SearchField,
   Segmented,
+  pickedFill,
   sink,
   Spinner,
   Switch,
@@ -909,7 +911,6 @@ export function PrsPage(props: {
 
   // ---- List column (minimal, high-signal, zero redundant counts)
   const prRow = (pr: () => PrItem) => {
-    const isSel = () => props.wide && current()?.id === pr().id;
     const conflict = () => pr().mergeable === "CONFLICTING";
     /** The author answered a Request Changes: the next step is the review's. */
     const pushedSince = () => pr().reviewStatus === "changes_requested" && pr().reviewStale;
@@ -926,20 +927,13 @@ export function PrsPage(props: {
       if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 2.35 };
       return { fg: colors.info, icon: "git-pr", weight: 2.3 };
     };
-    const rowBg = (): ViewStyle =>
-      isSel()
-        ? {
-            backgroundColor: alpha(colors.text, isDark() ? 0.10 : 0.065),
-          }
-        : {};
     return (
       <View
         role="button"
         testID={`pr-row-${pr().repo.replace("/", "-")}-${pr().number}`}
         accessibilityLabel={`${pr().repo}#${pr().number} ${cleanTitle(pr().title)}`}
-        accessibilityState={{ selected: isSel() }}
         onPress={() => props.onSelect(pr().id)}
-        hoverStyle={isSel() ? undefined : { backgroundColor: alpha(colors.text, isDark() ? 0.045 : 0.03) }}
+        hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.045 : 0.03) }}
         activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085), ...sink() }}
         focusVisibleStyle={focusRing()}
         style={{
@@ -955,7 +949,6 @@ export function PrsPage(props: {
           opacity: pendingOp() ? 0.72 : 1,
           cursor: "default",
           ...eases("background-color, opacity, transform", duration.settle),
-          ...rowBg(),
         }}
       >
         {/* Crisp 14px bold hollow-ring status icon, or live spinner while merging / updating review on GitHub */}
@@ -969,7 +962,7 @@ export function PrsPage(props: {
             style={{
               fontSize: controlFont,
               lineHeight: touch ? 20 : 18.5,
-              fontWeight: (pr().reviewStatus === "approved" && !conflict()) || isSel() ? "600" : "500",
+              fontWeight: pr().reviewStatus === "approved" && !conflict() ? "600" : "500",
               color: colors.text,
               numberOfLines: 2,
             }}
@@ -1241,7 +1234,6 @@ export function PrsPage(props: {
   };
   const prCard = (pr: () => PrItem) => {
     const on = () => current()?.id === pr().id;
-    const quiet = () => (on() ? alpha(colors.onAccent, 0.72) : colors.muted);
     const risky = () => pr().risks.perfRegression || pr().risks.apiChange;
     return (
       <View
@@ -1250,16 +1242,16 @@ export function PrsPage(props: {
         accessibilityLabel={`${pr().repo}#${pr().number} ${cleanTitle(pr().title)}`}
         accessibilityState={{ selected: on() }}
         onPress={() => props.onSelect(pr().id)}
-        hoverStyle={on() ? undefined : { backgroundColor: colors.hover }}
+        hoverStyle={on() ? undefined : { backgroundColor: colors.glassHover }}
         focusVisibleStyle={focusRing(2, true)}
-        style={{ width: 214, gap: 5, paddingHorizontal: 16, paddingVertical: 14, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: on() ? colors.accentFill : colors.surface }}
+        style={{ width: 214, gap: 5, paddingHorizontal: 15, paddingVertical: 13, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", borderWidth: 1, borderColor: on() ? "transparent" : alpha(colors.text, edge.rest), backgroundColor: on() ? pickedFill() : "transparent", ...eases("background-color, border-color") }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-          <Text testID={standing(pr()).testID} style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 18, color: quiet(), numberOfLines: 1 }}>{standing(pr()).text}</Text>
-          <If when={risky()}><Icon name="alert-triangle" size={12} weight={2} tint={on() ? colors.onAccent : colors.danger} /></If>
+          <Text testID={standing(pr()).testID} style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{standing(pr()).text}</Text>
+          <If when={risky()}><Icon name="alert-triangle" size={12} weight={2} tint={colors.danger} /></If>
         </View>
-        <Text style={{ fontSize: textSize.body, lineHeight: 20, fontWeight: "500", color: on() ? colors.onAccent : colors.text, numberOfLines: 2 }}>{cleanTitle(pr().title)}</Text>
-        <Text style={{ fontSize: textSize.small, lineHeight: 17, color: quiet(), numberOfLines: 1 }}>{[`#${pr().number}`, pr().author, agoShort(pr().updatedAt)].join(L(", ", "，"))}</Text>
+        <Text style={{ fontSize: textSize.body, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{cleanTitle(pr().title)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 17, color: colors.muted, numberOfLines: 1 }}>{[`#${pr().number}`, pr().author, agoShort(pr().updatedAt)].join(L(", ", "，"))}</Text>
       </View>
     );
   };
@@ -1292,11 +1284,11 @@ export function PrsPage(props: {
             accessibilityLabel={L("Pull requests being merged", "正在合并的 PR")}
             accessibilityState={{ selected: filter() === "merging" }}
             onPress={() => pickFilter(filter() === "merging" ? "ready" : "merging")}
-            hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05) }}
+            hoverStyle={filter() === "merging" ? undefined : { backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05) }}
             activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085), ...sink() }}
             focusVisibleStyle={focusRing()}
             style={{
-              ...eases("transform", duration.settle),
+              ...eases("background-color, transform", duration.settle),
               flexDirection: "row",
               alignItems: "center",
               gap: 7,
@@ -1305,7 +1297,7 @@ export function PrsPage(props: {
               borderRadius: corner.badge,
               borderCurve: "continuous",
               cursor: "default",
-              backgroundColor: filter() === "merging" ? tints.up : "transparent",
+              backgroundColor: filter() === "merging" ? pickedFill() : "transparent",
             }}
           >
             <Icon name="git-merge" size={13} weight={2.2} tint={colors.up} />
@@ -1862,38 +1854,11 @@ export function PrsPage(props: {
     const chatPane = () => (
             <View testID="pr-chat-pane" style={{ width: "100%", minWidth: 0, gap: 14 }}>
               <If when={prTaskList().length > 0}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <Each of={prTaskList()} key={(t) => t.id}>
-                    {(t) => {
-                      const active = () => focusedTaskId() === t().id;
-                      return (
-                        <View
-                          role="button"
-                          testID={`pr-chat-task-${t().id}`}
-                          onPress={() => activeChatTaskId.set(t().id)}
-                          hoverStyle={{ opacity: 0.85 }}
-                          focusVisibleStyle={focusRing()}
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 5,
-                            paddingHorizontal: 10,
-                            paddingVertical: 4,
-                            borderRadius: corner.round,
-                            backgroundColor: active() ? alpha(colors.text, isDark() ? 0.14 : 0.09) : alpha(colors.text, isDark() ? 0.05 : 0.035),
-                            cursor: "default",
-                          }}
-                        >
-                          <If when={t().state === "active"}>
-                            <Spinner size={10} tint={colors.info} />
-                          </If>
-                          <Text style={{ fontSize: textSize.small, fontWeight: active() ? "600" : "500", fontFamily: mono, color: active() ? colors.text : colors.muted }}>
-                            {t().id}
-                          </Text>
-                        </View>
-                      );
-                    }}
-                  </Each>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <View style={{ flexShrink: 1, minWidth: 0 }}>
+                    <Segmented<string> bleed={0} accessibilityLabel={L("Tasks of this pull request", "这个 PR 的任务")} value={focusedTaskId()} onChange={(id) => activeChatTaskId.set(id)}
+                      options={prTaskList().map((t) => ({ value: t.id, label: t.id, busy: t.state === "active", testID: `pr-chat-task-${t.id}` }))} />
+                  </View>
                   <If when={!!focusedTaskId()}>
                     <View
                       role="button"
@@ -2121,29 +2086,8 @@ export function PrsPage(props: {
     );
     const overrideFields = () => (
       <>
-        <If when={!usesFormSheet} else={
-          <Segmented fill accessibilityLabel={L("Review", "评审")} value={overrideTarget()} onChange={(v) => overrideTarget.set(v)}
-            options={[{ value: "changes_requested", label: L("Changes requested", "要修改"), testID: "pr-override-rc" }, { value: "approved", label: "Approved", testID: "pr-override-approved" }] as const} />
-        }>
-          <View style={{ flexDirection: "row", gap: 8 }}>
-            <Button
-              grow
-              pill
-              glass
-              variant={overrideTarget() === "changes_requested" ? "primary" : "secondary"}
-              label={L("Changes requested", "要修改")}
-              onPress={() => overrideTarget.set("changes_requested")}
-            />
-            <Button
-              grow
-              pill
-              glass
-              variant={overrideTarget() === "approved" ? "primary" : "secondary"}
-              label={L("Approved", "评审通过")}
-              onPress={() => overrideTarget.set("approved")}
-            />
-          </View>
-        </If>
+        <Segmented fill accessibilityLabel={L("Review", "评审")} value={overrideTarget()} onChange={(v) => overrideTarget.set(v)}
+          options={[{ value: "changes_requested", label: L("Changes requested", "要修改"), testID: "pr-override-rc" }, { value: "approved", label: L("Approved", "评审通过"), testID: "pr-override-approved" }] as const} />
         <If when={overrideTarget() === "changes_requested" && !!pr().ownerAccepted}>
           <View testID="pr-override-accepted" style={{ flexDirection: "row", gap: 8 }}>
             <View style={{ paddingTop: usesFormSheet ? 3 : 2 }}><Icon name="alert-triangle" size={14} weight={2} tint={colors.warn} /></View>

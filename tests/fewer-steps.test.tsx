@@ -76,7 +76,7 @@ for (const platform of ["android", "web", "ios"] as const) test(`${platform}: a 
   await app.waitFor("id:settings-section-general");
   expect(app.texts("id:settings-section-general").join("")).toContain("外观与语言");
   await app.press("id:settings-section-general"); await app.waitFor("id:settings-appearance-system");
-  expect(["system", "light", "dark"].map((t) => app.texts(`id:settings-appearance-${t}`).join(""))).toEqual(["跟随系统", "浅色", "深色"]);
+  expect(["system", "light", "dark"].map((t) => app.accessibility(`id:settings-appearance-${t}`)?.label)).toEqual(["跟随系统", "浅色", "深色"]);
   const ground = () => app.viewStyle("id:grouped-page")?.backgroundColor;
   const light = ground();
   await app.press("id:settings-appearance-dark");

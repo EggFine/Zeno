@@ -4,7 +4,7 @@
  */
 import type { AnimatedValue, TextStyle, ViewStyle } from "nsh";
 import { LayoutAnimation, platform, reduceMotion, safeArea, untracked } from "nsh";
-import { alpha, colors } from "./theme";
+import { alpha, colors, isDark } from "./theme";
 import { clearComposerGlass } from "./glass";
 
 /** A touch screen: 44-point targets. */
@@ -102,6 +102,12 @@ export const space = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 } as const;
  * takes `hover` / `press`, and the selected or checked one keeps `selected`.
  */
 export const fill = { rest: 0.07, hover: 0.12, press: 0.16, ghostHover: 0.1, ghostPress: 0.15, selected: 0.12, menuOpen: 0.06 } as const;
+
+/**
+ * What is picked in a list (a row, a card, a page of the rail): one wash of the text color everywhere, as strong on the
+ * page as on a card. Solid black is for the one button that matters, what waits for the owner and the owner's own messages.
+ */
+export const pickedFill = (): string => alpha(colors.text, isDark() ? 0.1 : 0.07);
 
 /** A control's edge: a neutral hairline of the text color, so it reads as part of the surface rather than a grey line. */
 export const edge = { rest: 0.11, hover: 0.18 } as const;
