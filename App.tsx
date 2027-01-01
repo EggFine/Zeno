@@ -100,7 +100,7 @@ import {
   focusRing,
   fieldFocus,
   hovered,
-  FormSheet,
+  FormDialog,
   type FormSheetAction,
   Icon,
   type IconName,
@@ -4712,7 +4712,7 @@ function MemberEditor(props: { settings: Settings; id: string | null; onClose: (
     props.onClose();
   }
   return (
-    <FormDialog testID="member-editor" open={props.id !== null} onClose={props.onClose} width={600} scroll small
+    <FormDialog testID="member-editor" open={props.id !== null} onClose={props.onClose} width={600} scroll
       title={isNew() ? L("New member", "新增成员") : L(`Edit ${displayName(props.id ?? "")}`, `编辑「${displayName(props.id ?? "")}」`)}
       action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "member-save" }}
       note={note()}>
@@ -4826,12 +4826,12 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
     if (r.action === "delete" && (await st.save(patches.routine(props.name!, { deleted: true })))) props.onClose();
   }
   return (
-    <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580} small
+    <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580}
       title={isNew() ? L("New routine", "新建例行任务") : routine()?.title ?? L("Routine", "例行任务")}
       subtitle={isNew() ? L("Something the team does by itself, again and again.", "让团队自己定期去做的事。") : fixed() ? routine()?.desc : undefined}
       aside={isNew() || fixed() ? undefined : routine()?.custom
-        ? <Button size="sm" pill label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="routine-delete" />
-        : <Button size="sm" pill label={L("Restore the original", "恢复默认")} variant="ghost" onPress={() => void st.save(patches.routine(props.name!, { title: "", prompt: "", agent: "", every: "" })).then((done) => done && props.onClose())} testID="routine-restore" />}
+        ? <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="routine-delete" />
+        : <Button label={L("Restore the original", "恢复默认")} variant="ghost" onPress={() => void st.save(patches.routine(props.name!, { title: "", prompt: "", agent: "", every: "" })).then((done) => done && props.onClose())} testID="routine-restore" />}
       action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "routine-save" }}
       note={note() || (clock() ? undefined : L("Write the time as 09:00", "时间写成 09:00 这样"))}>
       <If when={!fixed()}>
@@ -5628,25 +5628,13 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
   const on = (k: SettingsTab) => tab() === k;
   const query = signal("");
   const found = () => query().trim() ? matchTabs(query()) : new Set(SETTINGS_TABS().map((t) => t[0]));
-  const cmdEditing = () => on("commands") && props.settings.commandDraft.editing() !== undefined;
-  const goTab = (next: SettingsTab) => {
-    const cur = untracked(tab);
-    if (next === cur) return props.settings.commandDraft.editing.set(undefined); // back to the list
-    tab.set(next);
-  };
+  const goTab = (next: SettingsTab) => tab.set(next);
   let detailScroll: ScrollRef | undefined;
   effect(() => {
     tab();
-    cmdEditing();
     untracked(() => detailScroll?.scrollTo({ y: 0, animated: false }));
   });
-  const activeTitle = () => {
-    if (cmdEditing()) {
-      const ed = props.settings.commandDraft.editing();
-      return ed === "" ? L("New command", "新建指令") : `/${ed}`;
-    }
-    return SETTINGS_TABS().find((t) => t[0] === tab())?.[1] ?? L("Settings", "设置");
-  };
+  const activeTitle = () => SETTINGS_TABS().find((t) => t[0] === tab())?.[1] ?? L("Settings", "设置");
   const item = (k: SettingsTab, title: string, detail: string) => (
     <View role="tab" testID={`settings-tab-${k}`} accessibilityLabel={title} accessibilityState={{ selected: on(k) }} onPress={() => goTab(k)}
       hoverStyle={on(k) ? undefined : { backgroundColor: colors.hover }} focusVisibleStyle={focusRing()}
@@ -5685,7 +5673,6 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
         <Scroll ref={(r) => { detailScroll = r; }} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
           <View style={{ width: "100%", maxWidth: 620, alignSelf: "center", gap: 22, paddingHorizontal: 28, paddingTop: 2, paddingBottom: 76 /* clears a toast */ }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <If when={cmdEditing()}><IconButton icon="back" label={L("Back", "返回")} onPress={() => props.settings.commandDraft.editing.set(undefined)} testID="settings-back" /></If>
               <Text role="header" testID="settings-page-title" style={{ flex: 1, minWidth: 0, fontSize: 24, lineHeight: 32, fontWeight: "600", letterSpacing: -0.3, color: colors.text, numberOfLines: 1 }}>{activeTitle()}</Text>
             </View>
             <If when={error()}>
@@ -5741,16 +5728,9 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </If>
             </If>
             <If when={on("commands")}>
-              <If
-                when={cmdEditing()}
-                else={
-                  <Group title={L("Commands", "常用指令")} hint={L("Type / in the message box to use one. Built-in commands perform an action; ones you add send a message to the team.", "在输入框里输入 / 选用。内置指令执行操作，你添加的指令把一段话发给团队。")}>
-                    <CommandRows settings={props.settings} inlineEditor />
-                  </Group>
-                }
-              >
-                <CommandEditorPage settings={props.settings} />
-              </If>
+              <Group title={L("Commands", "常用指令")} hint={L("Type / in the message box to use one. Built-in commands perform an action; ones you add send a message to the team.", "在输入框里输入 / 选用。内置指令执行操作，你添加的指令把一段话发给团队。")}>
+                <CommandRows settings={props.settings} />
+              </Group>
             </If>
             <If when={on("mcp")}>
             <Group title={L("MCP servers", "MCP 服务")} hint={MCP_HINT()}>
@@ -5988,7 +5968,7 @@ async function updateAllMachines(hub: Hub) {
 
 /** One row per online machine with the commit it runs, then the button that updates them all. */
 /** The commands typed after "/" in the composer: the built-ins, the saved ones (deletable), and a form to add one. */
-function CommandRows(props: { settings: Settings; inlineEditor?: boolean }) {
+function CommandRows(props: { settings: Settings }) {
   const { view } = props.settings;
   const saved = () => savedCommands(view());
   const { name, text, editing, note } = props.settings.commandDraft;
@@ -6023,14 +6003,12 @@ function CommandRows(props: { settings: Settings; inlineEditor?: boolean }) {
         testID="command-new"
         control={<Icon name="chevron" size={14} tint={colors.faint} />}
       />
-      <If when={!props.inlineEditor}>
-        <CommandEditor settings={props.settings} />
-      </If>
+      <CommandEditor settings={props.settings} />
     </>
   );
 }
 
-/** Shared command editor logic for both desktop sub-page (`CommandEditorPage`) and mobile dialog (`CommandEditor`). */
+/** What the command's dialog holds and does. */
 function useCommandEditor(settings: Settings) {
   const { view, save } = settings;
   const { name, text, editing, note } = settings.commandDraft;
@@ -6060,70 +6038,7 @@ function useCommandEditor(settings: Settings) {
   return { name, text, editing, note, isNew, close, clean, ok, submit, remove };
 }
 
-/** Desktop Nex-style Settings sub-page for creating or editing a slash command (navigated via top NavPill). */
-function CommandEditorPage(props: { settings: Settings }) {
-  const ed = useCommandEditor(props.settings);
-  dialogLayer(() => ed.editing() !== undefined, ed.close, true);
-  return (
-    <View testID="command-editor" style={{ gap: 20 }}>
-      <Group
-        title={L("Command name", "指令名称")}
-        hint={ed.clean() ? L(`Type /${ed.clean()} in the message box to run it.`, `在输入框里输入 /${ed.clean()} 即可选用。`) : L("Type / and the name in the message box to run it.", "在输入框里输入 / 加名称即可选用。")}
-      >
-        <SettingsItem first style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ fontSize: 13, fontFamily: MONO, color: colors.faint }}>/</Text>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Input
-              autoComplete="off"
-              autoCorrect={false}
-              testID="command-name"
-              autoFocus={ed.isNew()}
-              value={ed.name()}
-              onChange={({ value }) => { ed.name.set(value); ed.note.set(""); }}
-              placeholder={L("e.g. daily-report", "例如：日报")}
-              class="placeholder:text-faint"
-              style={{ height: 28, fontSize: 13, color: colors.text, backgroundColor: "transparent", borderWidth: 0, paddingHorizontal: 0 }}
-            />
-          </View>
-        </SettingsItem>
-      </Group>
-
-      <Group
-        title={L("Message to the team", "发给团队的话")}
-        hint={L("Supports multiple lines. Sent directly when you pick this command from /.", "支持多行文本；在输入框用 / 触发时会直接发出这段指令。")}
-      >
-        {/* Zero vertical padding on multiline Input so scrolled text reaches right to the container edge cleanly */}
-        <View style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-          <Input
-            autoComplete="off"
-            testID="command-text"
-            multiline
-            value={ed.text()}
-            onChange={({ value }) => { ed.text.set(value); ed.note.set(""); }}
-            placeholder={L("e.g. Summarize today’s progress on each project as a daily report,\none section per project, conclusion first.", "例如：把今天各项目的进展整理成日报发给我，\n按项目分段，每段先说结论。")}
-            class="placeholder:text-faint"
-            style={{ width: "100%", height: 220, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontSize: 13, lineHeight: 20, color: colors.text }}
-          />
-        </View>
-      </Group>
-
-      <If when={ed.note()}>
-        <Text testID="command-note" style={{ fontSize: 12.5, color: colors.danger, paddingHorizontal: 4 }}>{ed.note()}</Text>
-      </If>
-
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <If when={!ed.isNew()}>
-          <Button size="sm" pill label={L("Delete", "删除")} variant="danger" onPress={() => void ed.remove()} testID="command-delete" />
-        </If>
-        <View style={{ flex: 1 }} />
-        <Button size="sm" pill label={L("Cancel", "取消")} variant="ghost" onPress={ed.close} testID="command-cancel" />
-        <Button size="sm" pill label={ed.isNew() ? L("Add", "添加") : L("Save", "保存")} variant="primary" disabled={!ed.ok()} onPress={() => void ed.submit()} testID="command-save" />
-      </View>
-    </View>
-  );
-}
-
-/** New / edit / delete one saved command, in a dialog on mobile. */
+/** New / edit / delete one saved command. */
 function CommandEditor(props: { settings: Settings }) {
   const ed = useCommandEditor(props.settings);
   return (
@@ -6136,10 +6051,9 @@ function CommandEditor(props: { settings: Settings }) {
       subtitle={ed.isNew() ? L("A message you send often, one / away in the message box.", "常发的一段话，在输入框里输入 / 即可选用。") : `/${ed.editing()}`}
       aside={
         <If when={!ed.isNew()}>
-          <Button size="sm" pill label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void ed.remove()} testID="command-delete" />
+          <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void ed.remove()} testID="command-delete" />
         </If>
       }
-      small
       action={{ label: ed.isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ed.ok(), onPress: () => void ed.submit(), testID: "command-save" }}
       note={ed.note()}
     >
@@ -8184,7 +8098,7 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
           </>
         )}
       </If>
-      <FormDialog testID="rule-add-editor" open={adding()} onClose={() => adding.set(false)} width={520} small title={L("Something to keep in mind", "要一直记住的事")}
+      <FormDialog testID="rule-add-editor" open={adding()} onClose={() => adding.set(false)} width={520} title={L("Something to keep in mind", "要一直记住的事")}
         subtitle={L("Every member reads it before each task.", "每个成员开工前都会读到。")}
         action={{ label: L("Add", "添加"), disabled: !saying().trim() || busy(), onPress: () => void add(), testID: "rule-add-save" }} note={note()}>
         <LongField label={L("What", "内容")} value={saying()} onChange={(v) => { saying.set(v); note.set(""); }} testID="rule-add-text" height={110} autoFocus
@@ -10329,99 +10243,6 @@ function DropTarget(props: { files: string[] }) {
 }
 
 // ---------------------------------------------------------------- connect
-
-/**
- * The settings editors' dialog (keys, MCP servers, commands): one frame for all of them. A floating card with a soft
- * drop instead of a hard edge, the title (and what it edits, `subtitle`) in the header without a rule under it, and
- * the footer's actions: a destructive one (`danger`) on the leading side, as quiet text, Cancel and the main action
- * on the trailing side. On iOS it is the system's sheet (`FormSheet`).
- */
-function FormDialog(props: {
-  testID: string;
-  open: boolean;
-  title: string;
-  subtitle?: string;
-  /** The subtitle is an identifier (a key's name): monospace. */
-  mono?: boolean;
-  width?: number;
-  onClose: () => void;
-  /** The main action. Cancel stands before it; on iOS it is the one in the sheet's bar. */
-  action: FormSheetAction;
-  /** Why it was not saved: after the fields, or in the sheet under its bar, where the keyboard does not cover it. */
-  note?: string;
-  /** Defaults to `<form>-note`. */
-  noteTestID?: string;
-  /** What else the form does (delete it, fill it in): the footer's leading side, or under the fields in the sheet. */
-  aside?: JSX.Element;
-  /** Small footer buttons. */
-  small?: boolean;
-  /** The body scrolls when it outgrows the window (the MCP server form). */
-  scroll?: boolean;
-  children: JSX.Element;
-}) {
-  dialogLayer(() => props.open, () => props.onClose(), true);
-  const cancelID = props.testID.replace(/-editor$/, "-cancel");
-  const noteID = props.noteTestID ?? props.testID.replace(/-editor$/, "-note");
-  if (usesFormSheet) return (
-    <FormSheet full testID={props.testID} open={props.open} title={props.title} action={props.action} onClose={props.onClose}
-      closeLabel={L("Close", "关闭")} closeTestID={cancelID} note={props.note} noteTestID={noteID}>
-      <If when={props.subtitle}>
-        <Text testID={`${props.testID}-subtitle`} style={{ fontSize: 14, lineHeight: 20, color: colors.muted, ...(props.mono ? { fontFamily: MONO } : {}) }}>{props.subtitle}</Text>
-      </If>
-      {props.children}
-      {props.aside}
-    </FormSheet>
-  );
-  const buttonSize = () => (props.small ? "sm" : undefined);
-  const body = <View style={{ gap: 18, paddingHorizontal: 24, paddingTop: 18, paddingBottom: 4 }}>
-    {props.children}
-    <If when={props.note}><Text testID={noteID} style={{ fontSize: 13, color: colors.danger }}>{props.note}</Text></If>
-  </View>;
-  return (
-    <Dialog
-      testID={props.testID}
-      open={props.open}
-      animation="fade"
-      onOpenChange={({ open }) => !open && props.onClose()}
-      backdropClass="bg-scrim"
-      style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
-    >
-      <View
-        style={{
-          width: "100%",
-          maxWidth: props.width ?? 460,
-          maxHeight: "100%",
-          borderRadius: corner.dialog,
-          borderCurve: "continuous",
-          borderWidth: 0.5,
-          borderColor: alpha(colors.text, isDark() ? 0.14 : 0.08),
-          backgroundColor: colors.surface,
-          boxShadow: isDark() ? "0 24px 56px -12px rgba(0,0,0,0.6), 0 2px 8px rgba(0,0,0,0.3)" : "0 24px 56px -16px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.06)",
-          overflow: "hidden",
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingLeft: 24, paddingRight: 14, paddingTop: 18 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 4, paddingTop: 2 }}>
-            <Text style={{ fontSize: font.lg, lineHeight: leading.lg, fontWeight: "600", color: colors.text }}>{props.title}</Text>
-            <If when={props.subtitle}>
-              <Text testID={`${props.testID}-subtitle`} style={{ fontSize: props.mono ? 12.5 : font.xs + 1, lineHeight: leading.xs + 2, color: colors.muted, numberOfLines: 2, ...(props.mono ? { fontFamily: MONO } : {}) }}>{props.subtitle}</Text>
-            </If>
-          </View>
-          <CloseButton label={L("Close", "关闭")} shortcut="Esc" onPress={props.onClose} />
-        </View>
-        <If when={props.scroll} else={body}>
-          <Scroll fadingEdgeLength={LIST_FADE} style={{ flexShrink: 1, minHeight: 0 }}>{body}</Scroll>
-        </If>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 24, paddingTop: 22, paddingBottom: 20 }}>
-          {props.aside}
-          <View style={{ flex: 1 }} />
-          <Button size={buttonSize()} pill={props.small} label={L("Cancel", "取消")} variant="ghost" onPress={props.onClose} testID={cancelID} />
-          <Button size={buttonSize()} pill={props.small} label={props.action.label} variant="primary" disabled={props.action.disabled} onPress={props.action.onPress} testID={props.action.testID} />
-        </View>
-      </View>
-    </Dialog>
-  );
-}
 
 /** A form field's label: quieter than the dialog's title, so the fields read as one group under it. */
 function FieldLabel(props: { label: string }) {

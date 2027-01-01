@@ -58,7 +58,7 @@ import {
   duration,
   focusRing,
   footRoom,
-  FormSheet,
+  FormDialog,
   Icon,
   IconButton,
   Input,
@@ -2194,14 +2194,14 @@ export function PrsPage(props: {
     );
     const sheets = () => (
       <>
-        <FormSheet
-          full
+        <FormDialog
+          width={480}
           testID="pr-edit-title-dialog"
           open={editTitleOpen()}
           onClose={() => editTitleOpen.set(false)}
-          closeLabel={L("Close", "关闭")}
-          closeTestID="pr-edit-title-cancel"
+          cancelTestID="pr-edit-title-cancel"
           title={L("Edit title", "修改标题")}
+          subtitle={`${shortRepoName(pr().repo)} #${pr().number}`}
           note={feedback()?.tone === "danger" ? feedback()!.text : undefined}
           action={{
             testID: "pr-edit-title-save",
@@ -2212,23 +2212,24 @@ export function PrsPage(props: {
           }}
         >
           {titleField()}
-        </FormSheet>
-        <FormSheet
+        </FormDialog>
+        <FormDialog
           testID="pr-override-dialog"
           open={overrideOpen()}
           onClose={() => overrideOpen.set(false)}
-          closeLabel={L("Close", "关闭")}
-          closeTestID="pr-override-cancel"
+          cancelTestID="pr-override-cancel"
           title={L("Override review", "改判评审状态")}
+          subtitle={`${shortRepoName(pr().repo)} #${pr().number}`}
           action={{
             testID: "pr-override-confirm",
             label: reasonMissing() ? L("Skip", "不写") : L("Apply", "确认"),
+            long: reasonMissing() ? L("Go on without a reason", "不写原因，继续") : L("Apply", "确认改判"),
             disabled: held(),
             onPress: () => void submitOverride(pr()),
           }}
         >
           {overrideFields()}
-        </FormSheet>
+        </FormDialog>
       </>
     );
 
@@ -2869,83 +2870,7 @@ export function PrsPage(props: {
           </>
         </If>
 
-        <If when={!usesFormSheet} else={sheets()}>
-          {/* Clean Borderless Edit PR Title Dialog */}
-          <Dialog
-            open={editTitleOpen()}
-            animation="fade"
-            backdropClass="bg-scrim"
-            onOpenChange={({ open }) => !open && editTitleOpen.set(false)}
-            style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
-          >
-            <View
-              testID="pr-edit-title-dialog"
-              style={{
-                width: "100%",
-                maxWidth: 480,
-                padding: 20,
-                gap: 14,
-                borderRadius: 16,
-                borderCurve: "continuous",
-                backgroundColor: colors.popover,
-                boxShadow: isDark()
-                  ? "0 20px 56px rgba(0,0,0,0.58), 0 0 0 0.5px rgba(255,255,255,0.10)"
-                  : "0 18px 48px rgba(15,23,42,0.16), 0 0 0 0.5px rgba(15,23,42,0.08)",
-              }}
-            >
-              <Text role="header" style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>
-                {L(`Edit the title of #${pr().number}`, `修改 #${pr().number} 的标题`)}
-              </Text>
-              {titleField()}
-              <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
-                <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => editTitleOpen.set(false)} />
-                <Button
-                  testID="pr-edit-title-save"
-                  pill
-                  glass
-                  variant="primary"
-                  label={L("Save", "保存")}
-                  loading={busyOp() === "title"}
-                  disabled={!editTitleDraft().trim() || !!busyOp()}
-                  onPress={() => void submitEditTitle(pr())}
-                />
-              </View>
-            </View>
-          </Dialog>
-
-          {/* Owner Override Dialog (centered over scrim) */}
-          <Dialog
-            open={overrideOpen()}
-            animation="fade"
-            backdropClass="bg-scrim"
-            onOpenChange={({ open }) => !open && overrideOpen.set(false)}
-            style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
-          >
-            <View style={{ width: "100%", maxWidth: 440, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.popover, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
-              <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10, height: 48, borderBottomWidth: 0.5, borderBottomColor: colors.line }}>
-                <Text role="header" style={{ flex: 1, fontSize: 15, fontWeight: "600", color: colors.text }}>
-                  {L(`Override the review of #${pr().number}`, `改判 #${pr().number} 的评审状态`)}
-                </Text>
-                <CloseButton label={L("Close", "关闭")} shortcut="Esc" onPress={() => overrideOpen.set(false)} />
-              </View>
-              <View style={{ padding: 20, gap: 14 }}>
-                {overrideFields()}
-                <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8, marginTop: 4 }}>
-                  <Button variant="secondary" pill glass label={L("Cancel", "取消")} onPress={() => overrideOpen.set(false)} />
-                  <Button
-                    testID="pr-override-confirm"
-                    pill
-                    glass
-                    variant="primary"
-                    label={reasonMissing() ? L("Go on without a reason", "不写原因，继续") : L("Apply", "确认改判")}
-                    disabled={held()}
-                    onPress={() => void submitOverride(pr())}
-                  />
-                </View>
-              </View>
-            </View>
-          </Dialog>
-        </If>
+        {sheets()}
       </View>
       </View>
     );
