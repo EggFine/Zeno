@@ -81,6 +81,7 @@ describe("waiting for an answer", () => {
     expect(awaitingAnswer([ask("a", 0)], now, "T-1", [held])).toBe(undefined);
     expect(unanswered([ask("a", 0)], now, "T-1", [held])?.held?.text).toBe("offline");
     expect(unanswered([ask("a", 0), reply("a", 9)], now, "T-1", [held, reply("a", 9)])).toBe(undefined);
+    expect([awaitingAnswer([ask("a", 0)], now, "T-1", [held], true)?.id, unanswered([ask("a", 0)], now, "T-1", [held], true)]).toEqual(["a", undefined]); // one is back
     // an order in the general discussion is answered with the task made from it
     const made = reply("a", 3, { ref: "T-9" });
     expect([awaitingAnswer([ask("a", 0)], now, "T-1", [made]), unanswered([ask("a", 0)], late, "T-1", [made])]).toEqual([undefined, undefined]);

@@ -16,19 +16,23 @@ const asked = (e: HubEvent) => e.from === "owner" && !!e.thread && !/^\s*[DLP]-[
 const answers = (x: HubEvent, e: HubEvent) => !x.failed && x.re === e.id;
 const follows = (x: HubEvent, e: HubEvent) => x.from !== "owner" && !x.re && x.ts > e.ts;
 
-/** The owner's newest message in a task's (or PR's) conversation that is still being answered. `feed`: everything said anywhere. */
-export function awaitingAnswer(events: HubEvent[], now: number, ref?: string, feed = events): HubEvent | undefined {
+/** The cloud's line for a message that came while every machine was offline names that message. Once one is back it is worked on. */
+const holds = (x: HubEvent, e: HubEvent, online?: boolean) => !online && x.ref === e.id;
+
+/** The owner's newest message in a task's (or PR's) conversation that is still being answered. `feed`: everything said anywhere,
+ *  `online`: a machine is connected to the cloud. */
+export function awaitingAnswer(events: HubEvent[], now: number, ref?: string, feed = events, online?: boolean): HubEvent | undefined {
   const all = said(events, ref);
   return all.findLast((e) => asked(e) && now - Date.parse(e.ts) < ANSWER_MS && !all.some((x) => follows(x, e)) &&
-    !feed.some((x) => x.re === e.id || x.ref === e.id)); // answered, could not be handled, or held until a machine is back
+    !feed.some((x) => x.re === e.id || holds(x, e, online))); // answered, could not be handled, or held until a machine is back
 }
 
 /** The owner's last message there when nothing came of it yet: the hub could not handle it (`told` says so), no machine is there to
  *  do it (`held` says so), or simply no answer so far. That last one is only the app's guess: it may still be in the queue. */
-export function unanswered(events: HubEvent[], now: number, ref?: string, feed = events): { event: HubEvent; told?: HubEvent; held?: HubEvent } | undefined {
+export function unanswered(events: HubEvent[], now: number, ref?: string, feed = events, online?: boolean): { event: HubEvent; told?: HubEvent; held?: HubEvent } | undefined {
   const all = said(events, ref), event = all.findLast(asked), age = event ? now - Date.parse(event.ts) : 0;
   if (!event || event.id.startsWith("local") || age >= STALE_MS || feed.some((x) => answers(x, event))) return undefined;
-  const told = feed.find((x) => x.re === event.id), held = feed.find((x) => x.ref === event.id);
+  const told = feed.find((x) => x.re === event.id), held = feed.find((x) => holds(x, event, online));
   if (told) return { event, told };
   if (all.some((x) => follows(x, event))) return undefined;
   return held ? { event, held } : age >= ANSWER_MS ? { event } : undefined;

@@ -88,6 +88,8 @@ export type PrsHubBridge = {
   onLoadPrs?: () => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
   /** `act`: an agreed step to carry out, not something to talk about. */
+  /** A machine is connected to the cloud (undefined: not said). */
+  online?: () => boolean | undefined;
   onSendToTask?: (taskId: string, text: string, act?: boolean) => Promise<void>;
   pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
   prOpSettled?: () => { prId: string; kind: "merge" | "override"; ok: boolean; /** The PR left the open ones with it. */ gone?: boolean; message: string; at: number } | null;
@@ -1485,14 +1487,14 @@ export function PrsPage(props: {
     };
     const focusedTask = () => prTaskList().find((t) => t.id === focusedTaskId());
     const heard = () => [...(b.events?.() ?? []), ...chatMessages()];
-    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now(), undefined, heard()); });
+    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now(), undefined, heard(), b.online?.()); });
     effect(() => {
       const e = waitingFor();
       if (!e) return;
       const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
       cleanup(() => clearTimeout(t));
     });
-    const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now(), undefined, heard()); });
+    const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now(), undefined, heard(), b.online?.()); });
     /** As on a task's page (App.tsx): sends the message that could not be handled once more. */
     const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length && !composerSending() ? () => void sendWords(pr(), e.text, false, true) : undefined; };
     const proposal = computed(() => openProposal(chatMessages())?.id);
