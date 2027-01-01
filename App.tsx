@@ -6812,7 +6812,7 @@ function McpEditor(props: { settings: Settings }) {
       width={540}
       scroll
       title={isNew() ? L("Add MCP server", "添加 MCP 服务") : L("Edit MCP server", "编辑 MCP 服务")}
-      subtitle={isNew() ? L("Every agent on every computer can use its tools.", "所有电脑上的成员都能使用它的工具。") : d.editing()}
+      subtitle={isNew() ? L("Every member can use its tools, on every computer.", "所有电脑上的成员都能使用它的工具。") : d.editing()}
       aside={
         <If when={!isNew()}>
           <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="mcp-delete" />

@@ -2087,7 +2087,7 @@ export function PrsPage(props: {
     // what is typed here never reaches GitHub as it is
     const reasonHint = () => (overrideTarget() === "approved"
       ? L("Note for the team, not posted on GitHub…", "备注，只给团队看，不发到 GitHub…")
-      : L("What to change; an agent words it for the author…", "要改什么，由成员改写后告诉作者…"));
+      : L("What to change; a member words it for the author…", "要改什么，由成员改写后告诉作者…"));
     const titleField = () => (
       <View style={fieldBox()}>
         <BaseInput
@@ -2172,19 +2172,19 @@ export function PrsPage(props: {
         <If when={reasonMissing()}>
           <Text testID="pr-override-no-reason" accessibilityLiveRegion="polite" style={{ fontSize: textSize.note, lineHeight: usesFormSheet ? 20 : 18, color: colors.warn }}>
             {overrideDispatch()
-              ? L("No reason yet. One sentence is enough, or the agent has to ask you. Press again to go on without it.", "还没写原因。写一句就行，否则成员还得回来问你。不想写就再点一次。")
+              ? L("No reason yet. One sentence is enough, or the member has to ask you. Press again to go on without it.", "还没写原因。写一句就行，否则成员还得回来问你。不想写就再点一次。")
               : L("No reason yet, so the author will not know what to change. Press again to go on without it.", "还没写原因，作者会不知道要改什么。不想写就再点一次。")}
           </Text>
         </If>
         <If when={overrideTarget() === "changes_requested"}>
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
             <Text style={{ flex: 1, fontSize: controlFont, color: usesFormSheet ? colors.text : colors.muted }}>
-              {L("Also ask an agent to fix this", "同时派成员按这个原因修改")}
+              {L("Also ask a member to fix this", "同时派成员按这个原因修改")}
             </Text>
             <Switch
               checked={overrideDispatch()}
               onChange={overrideDispatch.set}
-              label={L("Dispatch agent to fix", "同时派成员修改")}
+              label={L("Also ask a member to fix it", "同时派成员修改")}
             />
           </View>
         </If>

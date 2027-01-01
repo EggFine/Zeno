@@ -896,7 +896,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         const hit = demoPrs.find((x) => x.id === prId);
         if (!hit) return { status: 400, data: { error: "PR not found" } };
         if (hit.mergeable === "CONFLICTING") {
-          const note = L("An agent is resolving the conflicts", "成员正在解决冲突");
+          const note = L("A member is resolving the conflicts", "成员正在解决冲突");
           demoPrs = demoPrs.map((x) => (x.id === prId ? { ...x, merge: { state: "resolving", note, at: iso(0) } } : x));
           push({ $prs: { items: demoPrs, repos: demoRepos, updatedAt: iso(0), defaultMergeMethod: "squash", ops: demoPrOps } });
           return ok({ ok: true, waiting: true, message: `${prId}: ${note}` });
@@ -971,7 +971,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
             : L(`Review ${prId}`, `评审 ${prId}`);
         tasks.unshift({ id, title, agent: "dev", state: "active", host: "linux-box", created: iso(0), started: iso(0), updated: iso(0), cli: "claude", activity: { at: iso(0), step: "git merge origin/main", steps: 1 } });
         demoPrs = demoPrs.map((x) => x.id !== prId ? x : { ...x, activeTask: { id, title, state: "active", agent: "dev", action: action as PrActionKind, step: "git merge origin/main" },
-          ...(action === "resolve_conflict_and_merge" ? { merge: { state: "resolving" as const, note: L("An agent is resolving the conflicts", "成员正在解决冲突"), at: iso(0), taskId: id } } : {}) });
+          ...(action === "resolve_conflict_and_merge" ? { merge: { state: "resolving" as const, note: L("A member is resolving the conflicts", "成员正在解决冲突"), at: iso(0), taskId: id } } : {}) });
         const msg = L(`Dispatched ${id}`, `已派发任务 ${id}`);
         demoPrOps = [{ id: `action:${prId}:${Date.now()}`, prId, kind: "action" as const, state: "done" as const, message: msg, taskId: id, at: iso(0) }, ...demoPrOps].slice(0, 10);
         push({ $prs: { items: demoPrs, repos: demoRepos, updatedAt: iso(0), defaultMergeMethod: "squash", ops: demoPrOps } });
