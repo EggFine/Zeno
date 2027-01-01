@@ -8,7 +8,7 @@ import { L } from "../state/i18n";
 import { dialogLayer } from "../state/layers";
 import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prStanding, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
 import { withoutIcon } from "../state/signature";
-import { alpha, Button, colors, FormDialog, Icon, isDark, tints, usesFormSheet } from "../ui";
+import { alpha, Button, colors, FormDialog, Icon, isDark, tints, usesFormSheet, corner, textSize, controlFont } from "../ui";
 import type { PrsHubBridge } from "./PrsPage";
 
 /** Clean display copy: strip markdown inline backticks so the UI stays refined and editorial. */
@@ -216,11 +216,11 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
 // The sheet's follow iOS's grouped forms: a quiet header, inset to the text of the field under it. In dark mode it is
 // brighter than `muted`, which falls under 4.5:1 on the sheet's glass; so is a hint than `faint`.
 export const fieldLabel = (): TextStyle => usesFormSheet
-  ? { fontSize: 13, lineHeight: 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: 16 }
-  : { fontSize: 13, fontWeight: "500", color: colors.muted };
+  ? { fontSize: textSize.note, lineHeight: 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: 16 }
+  : { fontSize: textSize.note, fontWeight: "500", color: colors.muted };
 export const fieldHint = usesFormSheet ? "placeholder:text-muted-foreground" : "placeholder:text-faint";
 export const fieldBox = (): ViewStyle => ({
-  borderRadius: usesFormSheet ? 20 : 10,
+  borderRadius: usesFormSheet ? corner.group : corner.control,
   borderCurve: "continuous",
   // a sheet's fields are its system's quiet fills; the app's own dialog has the fields of every other form
   ...(usesFormSheet ? { backgroundColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(0,0,0,0.04)" } : { backgroundColor: colors.field, borderWidth: 1, borderColor: colors.fieldBorder }),
@@ -246,13 +246,13 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
             gap: 8,
             paddingHorizontal: 12,
             paddingVertical: 10,
-            borderRadius: 10,
+            borderRadius: corner.control,
             borderCurve: "continuous",
             backgroundColor: tints.warn,
           }}
         >
           <View style={{ marginTop: 1.5 }}><Icon name="alert-triangle" size={14} tint={colors.warn} /></View>
-          <Text style={{ flex: 1, fontSize: usesFormSheet ? 14 : 12.5, lineHeight: usesFormSheet ? 20 : 18, color: colors.text }}>
+          <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: usesFormSheet ? 20 : 18, color: colors.text }}>
             {pr().reviewStatus === "changes_requested"
               ? L("This PR currently has Request Changes. Confirm to bypass review and merge anyway.", "该 PR 当前为 Request Changes 状态，确认跳过评审直接合并。")
               : L("This PR has not been approved yet. Confirm to bypass review and merge anyway.", "该 PR 尚未通过 Approved 评审，确认跳过评审直接合并。")}
@@ -260,7 +260,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
         </View>
       </If>
       <If when={pr().ci.state === "pending"}>
-        <Text testID="pr-merge-testing" style={{ fontSize: usesFormSheet ? 14 : 12.5, lineHeight: usesFormSheet ? 20 : 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: usesFormSheet ? 16 : 0 }}>
+        <Text testID="pr-merge-testing" style={{ fontSize: textSize.small, lineHeight: usesFormSheet ? 20 : 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: usesFormSheet ? 16 : 0 }}>
           {(prStanding(pr()) === "testing" ? prStandingLabel("testing") : L("Tests still running", "测试还在跑"))
             + L(". If the repository requires them, it merges once they pass; if not, right away.", "。仓库要求测试通过的话，通过后再合并，否则马上合并。")}
         </Text>
@@ -288,7 +288,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
               borderWidth: 0,
               backgroundColor: "transparent",
               color: colors.text,
-              fontSize: usesFormSheet ? 16 : 13.5,
+              fontSize: controlFont,
             }}
           />
         </View>
@@ -316,7 +316,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
                 borderWidth: 0,
                 backgroundColor: "transparent",
                 color: colors.text,
-                fontSize: usesFormSheet ? 16 : 13.5,
+                fontSize: controlFont,
                 lineHeight: usesFormSheet ? 22 : 20,
               }}
             />

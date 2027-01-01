@@ -14,7 +14,7 @@ import { dialogLayer, showAlert } from "../state/layers";
 import { Icon, type IconName } from "./icons";
 import { menuBox, menuEnter, MenuPanel, MenuRow } from "./menu";
 import { alpha } from "./theme";
-import { touch } from "./tokens";
+import { touch, corner, textSize } from "./tokens";
 import { Tooltip } from "./tooltip";
 
 /** One page of the viewer. */
@@ -257,7 +257,7 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
   }
 
   const side = (left: boolean): ViewStyle => ({
-    position: "absolute", top: "50%", marginTop: -20, [left ? "left" : "right"]: 8, width: 40, height: 40, borderRadius: 20,
+    position: "absolute", top: "50%", marginTop: -20, [left ? "left" : "right"]: 8, width: 40, height: 40, borderRadius: corner.round,
     alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55), cursor: "pointer",
   });
   const inset = (edge: "top" | "right") => 8 + (phone ? safeArea()[edge] : 0);
@@ -295,7 +295,7 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
                         onPress={() => ((scales[i()]?.() ?? 1) > 1.01 ? zooms[i()]?.zoomTo({ scale: 1 }) : closeMedia())}
                         style={{ width: page().width || "100%", height: page().height || "100%", alignItems: "center", justifyContent: "center", cursor: "zoom-out" }}
                       >
-                        <If when={!broken().has(m().src)} else={<Text testID="media-broken" style={{ fontSize: 14, color: "#ffffff", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: alpha("#000000", 0.6) }}>{L("This image can’t be shown", "这张图片无法显示")}</Text>}>
+                        <If when={!broken().has(m().src)} else={<Text testID="media-broken" style={{ fontSize: textSize.note, color: "#ffffff", paddingHorizontal: 14, paddingVertical: 8, borderRadius: corner.control, backgroundColor: alpha("#000000", 0.6) }}>{L("This image can’t be shown", "这张图片无法显示")}</Text>}>
                           <Image src={m().src} onError={() => broken.set(new Set(untracked(broken)).add(m().src))} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
                         </If>
                       </View>
@@ -334,8 +334,8 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
       </If>
       <If when={many}>
         {/* at the top: a video's controls are along the bottom */}
-        <View style={{ position: "absolute", top: inset("top") + (touch ? 8 : 4), alignSelf: "center", paddingHorizontal: 10, height: 24, borderRadius: 12, justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
-          <Text style={{ fontSize: 12, color: "#ffffff", fontVariant: ["tabular-nums"] }}>{`${index() + 1} / ${items.length}`}</Text>
+        <View style={{ position: "absolute", top: inset("top") + (touch ? 8 : 4), alignSelf: "center", paddingHorizontal: 10, height: 24, borderRadius: corner.round, justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
+          <Text style={{ fontSize: textSize.small, color: "#ffffff", fontVariant: ["tabular-nums"] }}>{`${index() + 1} / ${items.length}`}</Text>
         </View>
       </If>
     </Carousel>

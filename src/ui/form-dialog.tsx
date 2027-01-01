@@ -6,7 +6,7 @@ import { dialogLayer } from "../state/layers";
 import { Button, CloseButton } from "./controls";
 import { FormSheet, type FormSheetAction, usesFormSheet } from "./form-sheet";
 import { alpha, colors, isDark } from "./theme";
-import { corner, font, leading } from "./tokens";
+import { corner, font, leading, textSize } from "./tokens";
 
 /**
  * The one dialog of the app for anything with fields (the settings editors, a PR's title, a merge): one frame for all of them. A floating card with a soft
@@ -47,7 +47,7 @@ export function FormDialog(props: {
     <FormSheet full testID={props.testID} open={props.open} title={props.title} action={props.action} onClose={props.onClose}
       closeLabel={L("Close", "关闭")} closeTestID={cancelID} note={props.note} noteTestID={noteID}>
       <If when={props.subtitle}>
-        <Text testID={`${props.testID}-subtitle`} style={{ fontSize: 14, lineHeight: 20, color: colors.muted, ...(props.mono ? { fontFamily: "monospace" } : {}) }}>{props.subtitle}</Text>
+        <Text testID={`${props.testID}-subtitle`} style={{ fontSize: textSize.note, lineHeight: 20, color: colors.muted, ...(props.mono ? { fontFamily: "monospace" } : {}) }}>{props.subtitle}</Text>
       </If>
       {props.children}
       {props.aside}
@@ -55,7 +55,7 @@ export function FormDialog(props: {
   );
   const body = <View style={{ gap: 18, paddingHorizontal: 24, paddingTop: 18, paddingBottom: 4 }}>
     {props.children}
-    <If when={props.note}><Text testID={noteID} style={{ fontSize: 13, color: colors.danger }}>{props.note}</Text></If>
+    <If when={props.note}><Text testID={noteID} style={{ fontSize: textSize.note, color: colors.danger }}>{props.note}</Text></If>
   </View>;
   return (
     <Dialog
@@ -84,7 +84,7 @@ export function FormDialog(props: {
           <View style={{ flex: 1, minWidth: 0, gap: 4, paddingTop: 2 }}>
             <Text role="header" style={{ fontSize: font.lg, lineHeight: leading.lg, fontWeight: "600", color: colors.text }}>{props.title}</Text>
             <If when={props.subtitle}>
-              <Text testID={`${props.testID}-subtitle`} style={{ fontSize: props.mono ? 12.5 : font.xs + 1, lineHeight: leading.xs + 2, color: colors.muted, numberOfLines: 2, ...(props.mono ? { fontFamily: "monospace" } : {}) }}>{props.subtitle}</Text>
+              <Text testID={`${props.testID}-subtitle`} style={{ fontSize: textSize.note, lineHeight: leading.xs + 2, color: colors.muted, numberOfLines: 2, ...(props.mono ? { fontFamily: "monospace" } : {}) }}>{props.subtitle}</Text>
             </If>
           </View>
           <CloseButton testID={props.closeTestID} label={L("Close", "关闭")} shortcut="Esc" onPress={props.onClose} />

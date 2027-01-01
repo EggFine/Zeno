@@ -27,7 +27,7 @@ export const menuPopup = (liquidMac = isLiquidMac): ViewStyle => {
     return {
       minWidth: 148,
       padding: 5,
-      borderRadius: 14,
+      borderRadius: corner.item,
       borderCurve: "continuous",
       borderWidth: 0,
       backgroundColor: "transparent",
@@ -45,7 +45,7 @@ export const menuPopup = (liquidMac = isLiquidMac): ViewStyle => {
   return {
     minWidth: 148,
     padding: 4,
-    borderRadius: 10,
+    borderRadius: corner.control,
     borderCurve: "continuous",
     borderWidth: 0.5,
     borderColor: colors.border,
@@ -101,8 +101,8 @@ export const menuRow = {
   padX: touch ? 12 : 9,
   gap: touch ? 10 : 8,
   icon: touch ? 18 : 14,
-  label: { fontSize: touch ? font.sm : 13, lineHeight: touch ? leading.sm : 17 },
-  detail: { fontSize: touch ? font.xs : 11.5, lineHeight: touch ? leading.xs : 15 },
+  label: { fontSize: font.sm, lineHeight: touch ? leading.sm : 17 },
+  detail: { fontSize: font.xs, lineHeight: touch ? leading.xs : 15 },
 } as const;
 
 /**

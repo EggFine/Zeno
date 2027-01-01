@@ -19,9 +19,9 @@ export const footRoom = (least: number) => (safeArea().bottom > 0 ? Math.max(lea
  * square of its size's height.
  */
 export const size = {
-  text: touch ? 17 : 15.5,
+  text: touch ? 17 : 15,
   line: touch ? 26 : 24,
-  small: touch ? 15 : 14.5,
+  small: touch ? 15 : 14,
   tiny: 13,
   field: touch ? 44 : 38,
   control: touch ? 44 : 36,
@@ -38,15 +38,25 @@ export const size = {
 };
 
 /**
- * Type steps (points), each with its line height: a label never sets its own. On a touch screen they follow iOS's
- * Dynamic Type defaults: xs Footnote 13, sm Subheadline 15, md Body 17.
+ * The sizes of type (points), and the only ones in the interface: a title, a page's text, what is said about it, and the
+ * smallest (times, counts, badges). `display` is a page's one large line. What is read at length (the conversation) has
+ * its own, `size.text`. `backend/test/look.spec.ts` keeps numbers out of the pages.
  */
-export const font = touch
-  ? ({ key: 12, badge: 12, xs: 13, sm: 15, md: 17, lg: 20 } as const)
-  : ({ key: 11.5, badge: 11.5, xs: 12, sm: 13.5, md: 15, lg: 17 } as const);
+export const textSize = touch
+  ? ({ small: 13, note: 14, body: 16, title: 20, display: 26 } as const)
+  : ({ small: 12, note: 13.5, body: 15, title: 20, display: 26 } as const);
+
+/**
+ * The text of every control at the `md` size (a field, a number input, a search field, a button, a dropdown, a row of
+ * settings): one size on the desktops. Phones keep fields at 16 pt, under which iOS zooms a focused field.
+ */
+export const controlFont = touch ? textSize.body : textSize.note;
+
+/** The type of the controls themselves, each with its line height: a label never sets its own. */
+export const font = { key: textSize.small, badge: textSize.small, xs: textSize.small, sm: controlFont, md: textSize.body, lg: textSize.title } as const;
 export const leading = touch
-  ? ({ key: 16, badge: 16, xs: 18, sm: 20, md: 22, lg: 25 } as const)
-  : ({ key: 16, badge: 16, xs: 16, sm: 19, md: 22, lg: 24 } as const);
+  ? ({ key: 16, badge: 16, xs: 18, sm: 21, md: 22, lg: 25 } as const)
+  : ({ key: 16, badge: 16, xs: 16, sm: 19, md: 22, lg: 25 } as const);
 
 /** What moves with a control's size: its height, side padding, gaps, glyph and type. Shared by every control. */
 export const controlMetrics = (sm: boolean) =>
@@ -55,8 +65,8 @@ export const controlMetrics = (sm: boolean) =>
     : { height: size.control, padX: 16, gap: 7, icon: 16, font: font.sm, line: leading.sm };
 
 /**
- * The corner-radius ladder, largest first: the composer, then fields, then buttons and rows, then icon buttons, then
- * badges and keys. Large and soft throughout, as in the website's picture of the app.
+ * The corner-radius ladder, largest first: 24 for what floats or leads a page, 20 for a card, 14 for a row, 12 for a
+ * control, 8 for a badge, and round. Large and soft throughout, as in the website's picture of the app.
  */
 export const corner = {
   composer: 24,
@@ -69,22 +79,18 @@ export const corner = {
   /** A settings card: a group of rows on one surface. */
   group: 20,
   /** A menu's popup. */
-  popup: 16,
+  popup: 14,
   /** Controls stay tight: a field (an input, a number input, a search field), then a button, then an icon button. */
   field: 12,
   control: 12,
   /** A list row. */
   item: 14,
-  icon: 11,
+  icon: 12,
   badge: 8,
-  key: 6,
+  key: 8,
+  /** A dot, a round button, a capsule. */
+  round: 999,
 } as const;
-
-/**
- * The text of every control at the `md` size (a field, a number input, a search field, a button, a dropdown): one size
- * on the desktops. Phones keep fields at 16 pt, under which iOS zooms a focused field.
- */
-export const controlFont = touch ? 16 : font.sm;
 
 /** Spacing steps (points). */
 export const space = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 } as const;

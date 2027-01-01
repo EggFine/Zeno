@@ -1,22 +1,19 @@
 /**
  * Unified Nex-style Settings primitives (Section, Card, Row, NavPill, Gradient Tile, Choices).
  *
- * Strict 3-size typographic scale across every Settings page:
- * - Page title: 15pt bold (drawn by the Settings shell title bar)
- * - Section headers, row labels, control values: 13pt
- * - Descriptions, captions, footnotes: 11.5pt (mono identifiers: 12pt)
+ * The type is `tokens.ts`'s: section headers, row labels and control values take `controlFont`, descriptions `textSize.small`.
  */
 import type { JSX, ViewStyle } from "nsh";
 import { platform, Text, View } from "nsh";
 import { Radio, RadioGroup } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { alpha, colors, isDark } from "./theme";
-import { corner, duration, touch } from "./tokens";
+import { corner, duration, touch, textSize, controlFont } from "./tokens";
 
 /** A row's side inset: on a touch screen the one of the phone's `SetRow`, so both kinds of row line up on a page. */
 const rowInset = touch ? 16 : 12;
 /** A row's label, the same size in every kind of settings row. */
-const rowFont = touch ? 16 : 13;
+const rowFont = controlFont;
 
 /** Subtle inset hairline between rows inside a settings card. */
 export const cardEdge = () => alpha(colors.text, isDark() ? 0.08 : 0.07);
@@ -30,11 +27,11 @@ export const cardFill = () => (isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0
 export function SettingsGroup(props: { title: string; subtitle?: string; hint?: string; aside?: JSX.Element; testID?: string; children: JSX.Element }) {
   const title = () => (
     <View style={{ paddingHorizontal: rowInset, gap: 2 }}>
-      <Text role="header" style={{ fontSize: touch ? 14 : 13, fontWeight: "600", color: colors.text }}>
+      <Text role="header" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>
         {props.title}
       </Text>
       <If when={props.subtitle}>
-        <Text style={{ fontSize: touch ? 12 : 11.5, color: colors.muted }}>{props.subtitle}</Text>
+        <Text style={{ fontSize: textSize.small, color: colors.muted }}>{props.subtitle}</Text>
       </If>
     </View>
   );
@@ -57,7 +54,7 @@ export function SettingsGroup(props: { title: string; subtitle?: string; hint?: 
         {props.children}
       </View>
       {props.hint ? (
-        <Text style={{ paddingHorizontal: rowInset, fontSize: touch ? 12 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>
+        <Text style={{ paddingHorizontal: rowInset, fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>
           {props.hint}
         </Text>
       ) : null}
@@ -110,7 +107,7 @@ export function SettingsRow(props: {
       <View style={{ flex: props.stacked ? undefined : 1, minWidth: 0, gap: 2 }}>
         <Text style={{ fontSize: rowFont, fontWeight: "400", color: colors.text, numberOfLines: 2 }}>{props.label}</Text>
         <If when={props.description}>
-          <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 15.5, color: colors.muted, numberOfLines: 3 }}>{props.description}</Text>
+          <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 15.5, color: colors.muted, numberOfLines: 3 }}>{props.description}</Text>
         </If>
       </View>
       <If when={props.control}>{props.control}</If>
@@ -192,7 +189,7 @@ export function SettingsChoices(props: { label: string; choices: SettingsChoice[
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ fontSize: rowFont, color: colors.text }}>{c().label}</Text>
               <If when={c().detail}>
-                <Text style={{ fontSize: touch ? 12.5 : 11.5, color: colors.muted }}>{c().detail}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.muted }}>{c().detail}</Text>
               </If>
             </View>
             <View style={{ width: 20, alignItems: "center" }}>

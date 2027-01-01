@@ -5,7 +5,7 @@ import { liquidGlassButton, sheetWash } from "./glass";
 import { Icon } from "./icons";
 import { Spinner } from "./index";
 import { alpha, colors, isDark } from "./theme";
-import { duration } from "./tokens";
+import { duration, corner, textSize } from "./tokens";
 
 /** iPhone and iPad: a form or a confirmation is a `FormSheet` there, and the app's own centered card elsewhere. */
 export const usesFormSheet = platform.os === "ios";
@@ -76,13 +76,13 @@ export function FormSheet(props: {
             <Icon name="close" size={20} tint={colors.text} />
           </BaseButton>
         </View>
-        <Text role="header" style={{ flexShrink: 1, fontSize: 17, lineHeight: 22, fontWeight: "600", textAlign: "center", color: colors.text, numberOfLines: 1 }}>{props.title}</Text>
+        <Text role="header" style={{ flexShrink: 1, fontSize: textSize.body, lineHeight: 22, fontWeight: "600", textAlign: "center", color: colors.text, numberOfLines: 1 }}>{props.title}</Text>
         <View style={{ flex: 1, minWidth: SIDE, alignItems: "flex-end" }}>
           <SheetAction action={props.action} />
         </View>
       </View>
       <If when={props.note}>
-        <Text testID={props.noteTestID} style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, fontSize: 14, lineHeight: 20, color: colors.danger }}>{props.note}</Text>
+        <Text testID={props.noteTestID} style={{ paddingHorizontal: 16, paddingTop: 4, paddingBottom: 8, fontSize: textSize.note, lineHeight: 20, color: colors.danger }}>{props.note}</Text>
       </If>
       <SheetBody testID={props.testID}>{props.children}</SheetBody>
     </Dialog>
@@ -107,9 +107,9 @@ function SheetAction(props: { action: FormSheetAction }) {
     <BaseButton testID={props.action.testID} accessibilityLabel={props.action.label} disabled={idle()} onPress={() => props.action.onPress()} class="active:opacity-80"
       style={{
         minWidth: 72, height: BAR, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", justifyContent: "center",
-        ...(off() ? { borderRadius: 999, borderWidth: 0, backgroundColor: alpha(colors.text, isDark() ? 0.1 : 0.06) } : liquidGlassButton("primary", idle())),
+        ...(off() ? { borderRadius: corner.round, borderWidth: 0, backgroundColor: alpha(colors.text, isDark() ? 0.1 : 0.06) } : liquidGlassButton("primary", idle())),
       }}>
-      <If when={props.action.loading} else={<Text style={{ fontSize: 17, lineHeight: 22, fontWeight: "600", color: ink(), numberOfLines: 1 }}>{props.action.label}</Text>}>
+      <If when={props.action.loading} else={<Text style={{ fontSize: textSize.body, lineHeight: 22, fontWeight: "600", color: ink(), numberOfLines: 1 }}>{props.action.label}</Text>}>
         <Spinner size={18} tint={ink()} />
       </If>
     </BaseButton>

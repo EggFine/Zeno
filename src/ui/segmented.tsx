@@ -2,7 +2,7 @@ import { platform, Text } from "nsh";
 import { Tab, Tabs } from "nsh/base";
 import { selectedGlass } from "./glass";
 import { alpha, colors, isDark } from "./theme";
-import { duration, fill } from "./tokens";
+import { duration, fill, textSize } from "./tokens";
 
 /**
  * Nex-exact Liquid Glass Segmented TabBar built on `nsh/base` `Tabs` + `Tab`.
@@ -95,7 +95,7 @@ export function Segmented<T extends string>(props: {
               <Text
                 style={{
                   numberOfLines: 1,
-                  fontSize: props.glass ? 15 : pointer ? 12.5 : props.size === "small" ? 13 : 14,
+                  fontSize: props.glass ? textSize.body : pointer || props.size === "small" ? textSize.small : textSize.note,
                   fontWeight: active() ? "600" : "500",
                   color: props.glass || active() ? colors.text : colors.muted,
                 }}
@@ -105,7 +105,7 @@ export function Segmented<T extends string>(props: {
               <If when={option().count !== undefined && option().count! > 0}>
                 <Text
                   style={{
-                    fontSize: pointer ? 11 : 12,
+                    fontSize: textSize.small,
                     fontWeight: "500",
                     color: active() ? colors.muted : colors.faint,
                     fontVariant: ["tabular-nums"],

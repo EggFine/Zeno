@@ -1,8 +1,9 @@
 /** A task in a list, the same two looks on every page: one at work is a card with its steps, any other is a line. */
 import { Text, View, windowSize } from "nsh";
 import { L } from "../state/i18n";
-import { type IndicatorStatus, statusColor, TaskMark } from "./controls";
+import { Indicator, type IndicatorStatus, statusColor, TaskMark } from "./controls";
 import { colors } from "./theme";
+import { textSize } from "./tokens";
 
 /** A task's state: its label, its color (its mark's) and a sign for plain text. */
 export const taskStates = (): Record<string, [label: string, color: string, sign: string]> => {
@@ -48,20 +49,22 @@ export type TaskLineProps = {
 export function TaskLine(props: TaskLineProps) {
   const narrow = () => props.stacked || windowSize().width < 700;
   const says = () => (props.quiet || props.state === "done" || !props.state ? "" : taskStates()[props.state]?.[0] ?? "");
+  /** Two lines: the title, and under it what there is to say. */
+  const under = () => narrow() && !!(says() || props.note);
   const note = () => (
-    <Text testID={props.noteTestID} style={{ ...(narrow() ? {} : { flexGrow: 1, flexShrink: 1, flexBasis: 0 }), minWidth: 0, fontSize: 13.5, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>
+    <Text testID={props.noteTestID} style={{ ...(narrow() ? {} : { flexGrow: 1, flexShrink: 1, flexBasis: 0 }), minWidth: 0, fontSize: textSize.note, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>
       <If when={says()}><Text style={{ color: taskStates()[props.state ?? ""]?.[1] ?? colors.muted }}>{says()}</Text></If>
       {[says() && props.note ? L(", ", "，") : "", props.note ?? ""].join("")}
     </Text>
   );
-  const title = () => <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 15, lineHeight: 21, color: colors.text, numberOfLines: 1 }}>{props.title}</Text>;
+  const title = () => <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, color: colors.text, numberOfLines: 1 }}>{props.title}</Text>;
   return (
-    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: narrow() && (says() || props.note) ? "flex-start" : "center", gap: 10 }}>
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: under() ? "flex-start" : "center", gap: 10, paddingVertical: under() ? 6 : 0 }}>
       <View style={{ width: 16, height: 21, alignItems: "center", justifyContent: "center" }}><TaskMark state={props.state} /></View>
       <If when={narrow()} else={<View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 10 }}>{title()}{note()}</View>}>
-        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>{title()}<If when={says() || props.note}>{note()}</If></View>
+        <View style={{ flex: 1, minWidth: 0, gap: 2 }}>{title()}<If when={under()}>{note()}</If></View>
       </If>
-      <If when={props.time}><Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 21, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.time}</Text></If>
+      <If when={props.time}><Text style={{ flexShrink: 0, fontSize: textSize.note, lineHeight: 21, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.time}</Text></If>
     </View>
   );
 }
@@ -71,12 +74,12 @@ export function TaskCard(props: { title: string; time?: string; plan?: { state: 
   return (
     <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <View style={{ width: 16, alignItems: "center" }}><TaskMark state="active" /></View>
-        <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.title}</Text>
-        <Text style={{ flexShrink: 0, fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.time ?? ""}</Text>
+        <Indicator status="running" />
+        <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.title}</Text>
+        <Text style={{ flexShrink: 0, fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.time ?? ""}</Text>
       </View>
       <If when={props.plan?.length}><StepBar plan={props.plan!} /></If>
-      <If when={props.note}><Text testID={props.noteTestID} style={{ fontSize: 13.5, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>{props.note}</Text></If>
+      <If when={props.note}><Text testID={props.noteTestID} style={{ fontSize: textSize.note, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>{props.note}</Text></If>
     </View>
   );
 }

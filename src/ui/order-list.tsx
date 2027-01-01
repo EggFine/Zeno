@@ -9,7 +9,7 @@ import { batch, createAnimatedValue, PanResponder, reduceMotion, signal, Text, u
 import { Icon } from "./icons";
 import { cardEdge } from "./settings";
 import { alpha, colors, isDark } from "./theme";
-import { corner, duration, touch } from "./tokens";
+import { corner, duration, touch, textSize, controlFont } from "./tokens";
 
 /** The line between the two, and the words that stand for an empty list. */
 const LINE = "·line", NONE = "·none";
@@ -186,14 +186,14 @@ export function OrderList(props: OrderListProps) {
             style={{ flex: 1, minWidth: 0, alignSelf: "stretch", flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 7, cursor: "default" }}
           >
             <If when={on() || nth() > 0}>
-              <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: nth() === 1 ? colors.text : alpha(colors.text, isDark() ? 0.14 : 0.1), alignItems: "center", justifyContent: "center" }}>
-                <Text testID={testID("place")} style={{ fontSize: 11.5, fontWeight: "600", color: nth() === 1 ? colors.background : colors.text }}>{nth() ? String(nth()) : ""}</Text>
+              <View style={{ width: 20, height: 20, borderRadius: corner.round, backgroundColor: nth() === 1 ? colors.text : alpha(colors.text, isDark() ? 0.14 : 0.1), alignItems: "center", justifyContent: "center" }}>
+                <Text testID={testID("place")} style={{ fontSize: textSize.small, fontWeight: "600", color: nth() === 1 ? colors.background : colors.text }}>{nth() ? String(nth()) : ""}</Text>
               </View>
             </If>
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-              <Text style={{ fontSize: touch ? 16 : 13, fontWeight: on() ? "600" : "400", color: on() ? colors.text : colors.muted, numberOfLines: 1 }}>{props.name(id)}</Text>
+              <Text style={{ fontSize: controlFont, fontWeight: on() ? "600" : "400", color: on() ? colors.text : colors.muted, numberOfLines: 1 }}>{props.name(id)}</Text>
               <If when={on() && props.detail?.(id)}>
-                <Text testID={testID("detail")} style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{props.detail!(id)}</Text>
+                <Text testID={testID("detail")} style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{props.detail!(id)}</Text>
               </If>
             </View>
             <If when={on() && props.settings}><Icon name={open() === id ? "chevron-up" : "chevron-down"} size={13} tint={colors.faint} /></If>
@@ -201,7 +201,7 @@ export function OrderList(props: OrderListProps) {
           <If when={canLeave() || !on()} else={<View style={{ width: 6 }} />}>
             <View testID={testID(on() ? "remove" : "add")} role="button" accessibilityLabel={on() ? props.words.remove(props.name(id)) : props.words.add(props.name(id))}
               onPress={() => (on() ? remove(id) : add(id))} hoverStyle={{ backgroundColor: colors.glassHover }} activeStyle={{ backgroundColor: colors.glassPressed }}
-              style={{ width: touch ? 44 : 28, height: touch ? 44 : 28, borderRadius: touch ? 22 : 14, alignItems: "center", justifyContent: "center", cursor: "default" }}>
+              style={{ width: touch ? 44 : 28, height: touch ? 44 : 28, borderRadius: corner.round, alignItems: "center", justifyContent: "center", cursor: "default" }}>
               <Icon name={on() ? "close" : "plus"} size={touch ? 16 : 14} tint={on() ? colors.faint : colors.info} />
             </View>
           </If>
@@ -221,10 +221,10 @@ export function OrderList(props: OrderListProps) {
           return (
             <View onLayout={({ bounds }) => { heights.set(me, bounds.size.height); }} style={{ paddingVertical: me === LINE ? 0 : 3, zIndex: top() === me ? 2 : 0, transform: [{ translateY: shift(me) }] }}>
               {me === LINE ? (
-                <Text testID={`${props.testID}-rest`} style={{ paddingTop: 10, paddingBottom: 4, paddingHorizontal: 4, fontSize: touch ? 12.5 : 11.5, lineHeight: 16, color: colors.muted }}>{props.rest}</Text>
+                <Text testID={`${props.testID}-rest`} style={{ paddingTop: 10, paddingBottom: 4, paddingHorizontal: 4, fontSize: textSize.small, lineHeight: 16, color: colors.muted }}>{props.rest}</Text>
               ) : me === NONE ? (
                 <View testID={`${props.testID}-none`} style={{ minHeight: touch ? 54 : 44, justifyContent: "center", paddingHorizontal: 12, paddingVertical: 7, borderRadius: corner.item, backgroundColor: alpha(colors.text, isDark() ? 0.07 : 0.045) }}>
-                  <Text style={{ fontSize: touch ? 14 : 12.5, lineHeight: 18, color: colors.muted }}>{props.none}</Text>
+                  <Text style={{ fontSize: textSize.small, lineHeight: 18, color: colors.muted }}>{props.none}</Text>
                 </View>
               ) : row(me)}
             </View>

@@ -10,6 +10,7 @@ import { L } from "../state/i18n";
 import { Icon, type IconName } from "./icons";
 import { createPresence, type PopupSide } from "./popup";
 import { alpha, colors, finish, focusRing, hovered, isDark, mono, motion, radius, tints, toneColor, toneTint, type Tone } from "./theme";
+import { corner, textSize } from "./tokens";
 
 export * from "./theme";
 export { Segmented } from "./segmented";
@@ -170,8 +171,8 @@ const pointer = (platform.idiom === "desktop" || platform.idiom === "mac");
  * demo's sections read the same on every page.
  */
 export const density = pointer
-  ? { title: 13, note: 12, body: 13, row: 36, pad: 14, gap: 12, surface: 10 }
-  : { title: 13, note: 13, body: 15, row: 48, pad: 16, gap: 12, surface: 16 };
+  ? { title: textSize.note, note: textSize.small, body: textSize.note, row: 36, pad: 14, gap: 12, surface: corner.control }
+  : { title: textSize.note, note: textSize.small, body: textSize.body, row: 48, pad: 16, gap: 12, surface: corner.item };
 
 /**
  * A section's title and what it shows, above its surface: 13 pt semibold on
@@ -186,7 +187,7 @@ function SectionHead(props: { title: string; subtitle?: JSX.Element; right?: JSX
           style={
             pointer
               ? { fontSize: density.title, fontWeight: "600", color: colors.text }
-              : { fontSize: 15, fontWeight: "600", color: colors.text }
+              : { fontSize: textSize.body, fontWeight: "600", color: colors.text }
           }
         >
           {props.title}
@@ -262,13 +263,13 @@ export function Caption(props: { label: JSX.Element; note?: JSX.Element }) {
 /** A large figure with a tinted note after it ("38 / 1k  would pass"). */
 export function Figure(props: { value: string; unit?: string; note?: string; tone?: Tone }) {
   return (
-    <Text style={{ fontSize: 32, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], letterSpacing: -0.5 }}>
+    <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], letterSpacing: -0.5 }}>
       {props.value}
       <If when={props.unit}>
-        <Text style={{ fontSize: 17, fontWeight: "400", color: colors.muted }}> {props.unit}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "400", color: colors.muted }}> {props.unit}</Text>
       </If>
       <If when={props.note}>
-        <Text style={{ fontSize: 15, fontWeight: "500", color: toneColor(props.tone ?? "accent") }}> {props.note}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "500", color: toneColor(props.tone ?? "accent") }}> {props.note}</Text>
       </If>
     </Text>
   );
@@ -277,8 +278,8 @@ export function Figure(props: { value: string; unit?: string; note?: string; ton
 export function Stat(props: { label: string; value: string; tone?: Tone; width?: `${number}%` }) {
   return (
     <View style={{ width: props.width, gap: 3, paddingVertical: 4 }}>
-      <Text style={{ fontSize: 12, color: colors.muted }}>{props.label}</Text>
-      <Text style={{ fontSize: 15, color: props.tone ? toneColor(props.tone) : colors.text, fontVariant: ["tabular-nums"] }}>
+      <Text style={{ fontSize: textSize.small, color: colors.muted }}>{props.label}</Text>
+      <Text style={{ fontSize: textSize.body, color: props.tone ? toneColor(props.tone) : colors.text, fontVariant: ["tabular-nums"] }}>
         {props.value}
       </Text>
     </View>
@@ -290,7 +291,7 @@ export function Legend(props: { color: string; label: string; value?: string }) 
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       <View style={{ width: 9, height: 9, borderRadius: 2.5, backgroundColor: props.color }} />
-      <Text style={{ fontSize: 13, color: colors.muted }}>
+      <Text style={{ fontSize: textSize.note, color: colors.muted }}>
         {props.label}
         <If when={props.value}>
           <Text style={{ color: colors.text, fontVariant: ["tabular-nums"] }}> {props.value}</Text>
@@ -411,8 +412,8 @@ export function Sheet(props: { open: boolean; onClose: () => void; children: JSX
         paddingTop: 8,
         paddingHorizontal: 16,
         paddingBottom: safeArea().bottom + 16,
-        borderTopLeftRadius: 16,
-        borderTopRightRadius: 16,
+        borderTopLeftRadius: corner.item,
+        borderTopRightRadius: corner.item,
         backgroundColor: colors.surface,
       }}
     >

@@ -2,9 +2,9 @@
   "name": "NSH Gallery UI",
   "cssVars": {
     "theme": {
-      "radius": "10px",
-      "radius-card": "12px",
-      "radius-control": "7px",
+      "radius": "12px",
+      "radius-card": "14px",
+      "radius-control": "8px",
       "brand-fill": "#111111",
       "on-brand": "#ffffff"
     },

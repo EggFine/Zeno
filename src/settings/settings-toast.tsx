@@ -1,7 +1,7 @@
 import { cleanup, Overlay, platform, reduceMotion, safeArea, signal, Text, View } from "nsh";
 import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
 import { L } from "../state/i18n";
-import { Button, colors, Icon, IconButton, toastGlassSurface } from "../ui";
+import { Button, colors, Icon, IconButton, toastGlassSurface, textSize } from "../ui";
 
 /** A phone shows it as a banner under the status bar; a desktop or the web at the bottom right, as Nex's notices do. */
 const mobile = platform.os === "ios" || platform.os === "android";
@@ -97,7 +97,7 @@ export function SettingsToast(props: { state: ReturnType<typeof createSettingsTo
               <View testID={failed() ? "settings-toast-failed" : "settings-toast-ok"}>
                 <Icon name={failed() ? "alert-triangle" : "check-circle"} size={15} tint={failed() ? colors.danger : colors.up} />
               </View>
-              <Text style={{ flexShrink: 1, minWidth: 0, fontSize: mobile ? 14 : 13, lineHeight: mobile ? 19 : 18, fontWeight: "500", color: colors.text, numberOfLines: failed() ? 4 : 2 }}>
+              <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: mobile ? 19 : 18, fontWeight: "500", color: colors.text, numberOfLines: failed() ? 4 : 2 }}>
                 {String(entry().value)}
               </Text>
               <If when={props.state.undo()}>

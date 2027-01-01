@@ -174,6 +174,7 @@ import {
   leading,
   Segmented,
   usesFormSheet,
+  textSize,
 } from "./src/ui";
 import { OrderList } from "./src/ui/order-list";
 import {
@@ -948,7 +949,7 @@ const paneGlass = (): ViewStyle => {
   const rim = alpha(colors.text, mac ? (isDark() ? 0.08 : 0.05) : (isDark() ? 0.12 : 0.08));
   return {
     marginTop: paneInset, marginBottom: paneInset,
-    borderRadius: 24, borderTopLeftRadius: 24, borderBottomLeftRadius: 24, borderTopRightRadius: 24, borderBottomRightRadius: 24,
+    borderRadius: corner.dialog, borderTopLeftRadius: corner.dialog, borderBottomLeftRadius: corner.dialog, borderTopRightRadius: corner.dialog, borderBottomRightRadius: corner.dialog,
     borderCurve: "continuous",
     borderWidth: mac ? 0 : 1, borderLeftWidth: mac ? 0 : 1, borderColor: rim, borderLeftColor: rim,
     ...(mac ? { backgroundColor: macPaneFill(), boxShadow: paneGlassEdge() }
@@ -1258,7 +1259,7 @@ function Media(props: { hub: Hub; path: string; /** Every attachment of its mess
             style={{ ...frame, ...size(), objectFit: "cover", backgroundColor: "#000000", pointerEvents: "none" }}
           />
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
-            <View style={{ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
+            <View style={{ width: 44, height: 44, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
               <Icon name="play" size={20} tint="#ffffff" />
             </View>
           </View>
@@ -1272,7 +1273,7 @@ function Media(props: { hub: Hub; path: string; /** Every attachment of its mess
       when={!gone()}
       else={
         <View testID="media-gone" style={{ ...frame, ...(compact ? tile : { width: THUMB, height: 72 }), alignItems: "center", justifyContent: "center" }}>
-          <Text style={{ fontSize: 13.5, color: colors.faint }}>{L("Image expired", "图片已过期")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Image expired", "图片已过期")}</Text>
         </View>
       }
     >
@@ -1308,7 +1309,7 @@ function FileAttachment(props: { src: string; name: string; testID?: string }) {
       }}
     >
       <Icon name="document" size={18} tint={colors.muted} />
-      <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{props.name}</Text>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{props.name}</Text>
       <Icon name="download" size={14} tint={colors.faint} />
     </View>
   );
@@ -1360,14 +1361,14 @@ function AudioAttachment(props: { src: string; name: string }) {
         accessibilityLabel={playing() ? L(`Pause ${props.name}`, `暂停 ${props.name}`) : L(`Play ${props.name}`, `播放 ${props.name}`)}
         onPress={toggle}
         hoverStyle={{ opacity: 0.85 }}
-        style={{ width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.accentFill, cursor: "pointer" }}
+        style={{ width: 28, height: 28, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: colors.accentFill, cursor: "pointer" }}
       >
         <Icon name={playing() ? "pause" : "play"} size={14} tint={colors.onAccent} />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.name}</Text>
-          <Text testID="audio-time" style={{ fontSize: 12, color: state() === "error" ? colors.danger : colors.faint, fontVariant: ["tabular-nums"] }}>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.name}</Text>
+          <Text testID="audio-time" style={{ fontSize: textSize.small, color: state() === "error" ? colors.danger : colors.faint, fontVariant: ["tabular-nums"] }}>
             {state() === "error" ? L("Can't play", "无法播放") : [playTime(time()), playTime(length())].filter(Boolean).join(" / ")}
           </Text>
         </View>
@@ -1408,7 +1409,7 @@ function MediaStrip(props: { hub: Hub; paths: string[]; gap: number }) {
   if (props.paths.length <= 1) return <Each of={props.paths}>{(a) => <Media hub={props.hub} path={a()} siblings={props.paths} />}</Each>;
   const over = signal(false);
   const side = (left: boolean): ViewStyle => ({
-    position: "absolute", top: "50%", marginTop: -14, [left ? "left" : "right"]: 6, width: 28, height: 28, borderRadius: 14,
+    position: "absolute", top: "50%", marginTop: -14, [left ? "left" : "right"]: 6, width: 28, height: 28, borderRadius: corner.round,
     alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.5), cursor: "pointer",
   });
   // as wide as its tiles (144 each), never wider than the column; past that the row scrolls
@@ -1512,8 +1513,8 @@ function FileChip(props: { file: Attachment; height: number }) {
     <View testID="pasted-doc" accessibilityLabel={props.file.name} style={{ width: 206, height: props.height, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, borderRadius: radius.inset, borderCurve: "continuous", borderWidth: 1, borderColor: colors.line, backgroundColor: colors.inset }}>
       <Icon name="document" size={18} tint={colors.muted} />
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <Text style={{ fontSize: 12.5, lineHeight: 17, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{shortName(props.file.name)}</Text>
-        <Text style={{ fontSize: 11.5, lineHeight: 15, color: colors.faint, numberOfLines: 1 }}>{fileSize(props.file.size)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 17, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{shortName(props.file.name)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 15, color: colors.faint, numberOfLines: 1 }}>{fileSize(props.file.size)}</Text>
       </View>
     </View>
   );
@@ -1568,8 +1569,8 @@ function DocAttachment(props: { src: string; name: string; testID?: string }) {
     >
       <Icon name="document" size={18} tint={active() ? colors.info : colors.muted} />
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-        <Text style={{ fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{stem()}</Text>
-        <Text style={{ fontSize: 12, lineHeight: 16, color: active() ? colors.info : colors.faint }}>
+        <Text style={{ fontSize: textSize.note, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{stem()}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 16, color: active() ? colors.info : colors.faint }}>
           {active() ? L("Markdown, reading", "Markdown，正在阅读") : L("Markdown report", "Markdown 报告")}
         </Text>
       </View>
@@ -1638,7 +1639,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
           {btn({ id: "doc-list-toggle", icon: "contents", label: docListShut() ? L("Show report list", "显示报告列表") : L("Hide report list", "隐藏报告列表"), pop: false, onPress: () => docListShut.set(!docListShut()) })}
         </If>
         <If when={!listed() && others().length > 1} else={
-          <Text testID="doc-title" style={{ flex: 1, minWidth: 0, marginLeft: 8, marginRight: 6, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
+          <Text testID="doc-title" style={{ flex: 1, minWidth: 0, marginLeft: 8, marginRight: 6, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
         }>
           <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", marginLeft: 4, marginRight: 6 }}>
             <Menu
@@ -1650,7 +1651,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
               trigger={
                 <View role="button" testID="doc-switch" accessibilityLabel={L("Recent reports", "最近的报告")} hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
                   style={{ flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4, height: 28, paddingHorizontal: 6, borderRadius: radius.control, cursor: "pointer" }}>
-                  <Text testID="doc-title" style={{ flexShrink: 1, minWidth: 0, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
+                  <Text testID="doc-title" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
                   <Icon name="chevron-down" size={13} tint={colors.faint} />
                 </View>
               }
@@ -1658,8 +1659,8 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
               <MenuPanel>
                 {others().map((r) => { const d = () => r; return (
                     <MenuRow testID="doc-switch-item" icon={d().src === props.doc.src ? "check" : "document"} onSelect={() => props.onPick?.(d())}>
-                      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: 13.5, color: colors.text, fontWeight: d().src === props.doc.src ? "600" : "400" }}>{titleOf(d().src) ?? d().name}</Text>
-                      <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+                      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: textSize.note, color: colors.text, fontWeight: d().src === props.doc.src ? "600" : "400" }}>{titleOf(d().src) ?? d().name}</Text>
+                      <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
                     </MenuRow>
                 ); })}
               </MenuPanel>
@@ -1671,7 +1672,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
           {btn({ id: "doc-older", icon: "chevron-down", label: L("Older report", "较早的报告"), disabled: at() < 0 || at() >= others().length - 1, onPress: () => go(1) })}
         </If>
         {btn({ id: "doc-zoom-out", icon: "zoom-out", label: L("Smaller text", "缩小文字"), disabled: step() === 0, onPress: () => step.set(Math.max(0, step() - 1)) })}
-        <Text testID="doc-scale" style={{ width: 36, textAlign: "center", fontSize: 11.5, fontVariant: ["tabular-nums"], color: colors.faint }}>{`${Math.round(DOC_SCALES[step()] * 100)}%`}</Text>
+        <Text testID="doc-scale" style={{ width: 36, textAlign: "center", fontSize: textSize.small, fontVariant: ["tabular-nums"], color: colors.faint }}>{`${Math.round(DOC_SCALES[step()] * 100)}%`}</Text>
         {btn({ id: "doc-zoom-in", icon: "zoom-in", label: L("Larger text", "放大文字"), disabled: step() === DOC_SCALES.length - 1, onPress: () => step.set(Math.min(DOC_SCALES.length - 1, step() + 1)) })}
         {/* the hub serves Markdown as an attachment (backend/cloud/src/uploads.ts), so opening the file saves it */}
         {btn({ id: "doc-download", icon: "download", label: L("Download", "下载"), onPress: () => void openUrl(props.doc.src).catch(() => {}) })}
@@ -1691,8 +1692,8 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
               <View role="button" testID="doc-list-item" accessibilityLabel={titleOf(d().src) ?? d().name} onPress={() => { if (!on()) props.onPick?.(d()); }}
                 hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
                 style={{ gap: 2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.control, cursor: "default", backgroundColor: on() ? alpha(colors.text, 0.08) : "transparent" }}>
-                <Text style={{ fontSize: 13, color: colors.text, fontWeight: on() ? "600" : "400", numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
-                <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, fontWeight: on() ? "600" : "400", numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
               </View>
             ); })}
           </View>
@@ -1738,8 +1739,8 @@ function ReportsPage(props: { docs: (DocRef & { ts: string })[]; wide: boolean; 
                   style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, paddingVertical: 10, borderRadius: radius.control }}>
                   <Icon name="document" size={17} tint={colors.muted} />
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={{ fontSize: 14.5, color: colors.text, numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
-                    <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+                    <Text style={{ fontSize: textSize.body, color: colors.text, numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
+                    <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
                   </View>
                   <Icon name="chevron" size={14} tint={colors.faint} />
                 </View>
@@ -1836,7 +1837,7 @@ function SendStatusPill(props: { state: SendState }) {
         <View style={{ opacity: pop, transform: [{ scale: pop }] }}><Icon name="check" size={14} weight={2.2} tint={colors.text} /></View>
       </If>
       <If when={props.state === "failed"}><Icon name="close" size={14} tint={colors.danger} /></If>
-      <Text style={{ fontSize: 13, fontWeight: "500", color: tint() }}>
+      <Text style={{ fontSize: textSize.note, fontWeight: "500", color: tint() }}>
         {props.state === "sent" ? L("Sent", "已发送") : L("Failed to send", "发送失败")}
       </Text>
     </View>
@@ -1932,7 +1933,7 @@ function ProposalList(props: { event: HubEvent; selection: Map<string, Signal<Se
                 testID={`proposal-${e.ref}-${it().n}`}
                 onPress={props.done ? undefined : () => toggle(it().n)}
                 hoverStyle={props.done ? undefined : { backgroundColor: colors.hover }}
-                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 13, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.background, cursor: props.done ? "default" : "pointer", opacity: props.done ? 0.5 : 1 }}
+                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 13, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: colors.background, cursor: props.done ? "default" : "pointer", opacity: props.done ? 0.5 : 1 }}
               >
                 <View style={{ marginTop: 1, width: 16, height: 16, borderRadius: 4, borderWidth: on() ? 0 : 1.5, borderColor: colors.fieldBorder, backgroundColor: on() ? colors.accentFill : "transparent", alignItems: "center", justifyContent: "center" }}>
                   <If when={on()}><Icon name="check" size={12} tint={colors.onAccent} /></If>
@@ -2080,14 +2081,14 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
               </If>
               {/* only while it can still be taken back; the row keeps its height when this goes */}
               <If when={props.out?.state === "held"}>
-                <View role="button" testID="recall-send" accessibilityLabel={L("Undo", "撤回")} onPress={() => props.onRecall?.()} hoverStyle={hovered()} style={{ height: touch ? 28 : 24, paddingHorizontal: 6, borderRadius: 6, justifyContent: "center", cursor: "pointer" }}>
+                <View role="button" testID="recall-send" accessibilityLabel={L("Undo", "撤回")} onPress={() => props.onRecall?.()} hoverStyle={hovered()} style={{ height: touch ? 28 : 24, paddingHorizontal: 6, borderRadius: corner.badge, justifyContent: "center", cursor: "pointer" }}>
                   <Text style={{ fontSize: size.tiny, fontWeight: "600", color: colors.muted }}>{L("Undo", "撤回")}</Text>
                 </View>
               </If>
               {/* The delivery mark floats left of the time, so it takes no room and never moves the header row. */}
               <View style={{ position: "relative", justifyContent: "center" }}>
                 <If when={justSent().has(e.id)}><View style={{ position: "absolute", left: -18, top: 0, bottom: 0, justifyContent: "center" }}><SentCheck /></View></If>
-                <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
               </View>
             </View>
           }
@@ -2116,8 +2117,8 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
               >
                 <Icon name="reply" size={13} tint={colors.faint} />
                 {/* what it answers, in words; its number only when the words are no longer loaded */}
-                <If when={asked()} else={<Text style={{ ...chipText, flexShrink: 0, fontFamily: MONO, fontSize: 12, color: colors.muted }}>{ref}</Text>}>
-                  <Text style={{ ...chipText, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontSize: 13, color: colors.faint }}>{asked()}</Text>
+                <If when={asked()} else={<Text style={{ ...chipText, flexShrink: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.muted }}>{ref}</Text>}>
+                  <Text style={{ ...chipText, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontSize: textSize.note, color: colors.faint }}>{asked()}</Text>
                 </If>
               </View>
             }
@@ -2129,7 +2130,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
                   <Text style={{ flexShrink: 1, fontSize: size.small, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{displayName(original()!.from)}</Text>
                 </If>
                 <If when={original()}>
-                  <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(original()!.ts)}</Text>
+                  <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(original()!.ts)}</Text>
                 </If>
                 <View style={{ flex: 1 }} />
                 <Button testID={`reply-goto-${ref}`} label={L("Go to message", "跳到原消息")} variant="ghost" size="sm" onPress={() => { peek.set(false); props.onRef?.(ref!); }} />
@@ -2154,8 +2155,8 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
           style={{
             paddingHorizontal: 16,
             paddingVertical: 10,
-            borderRadius: 20,
-            borderBottomRightRadius: 6,
+            borderRadius: corner.group,
+            borderBottomRightRadius: corner.badge,
             backgroundColor: colors.accentFill,
             gap: 4,
             // long code lines wrap or scroll inside the bubble, never widen it past the column
@@ -2238,7 +2239,7 @@ function Message(props: {
     // top-aligned on one shared line height: baseline alignment drifts once the text carries an inline chip
     return (
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 4 }}>
-        <Text style={{ fontSize: 12, lineHeight: 19, paddingTop: 1, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 19, paddingTop: 1, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
         <View selectable style={{ flex: 1, minWidth: 0 }}><Rich text={e.text} quiet /></View>
       </View>
     );
@@ -2247,13 +2248,13 @@ function Message(props: {
   const question = e.kind === "login" ? L("An AI account has to sign in", "有个 AI 账号需要登录") : askLine(e.text).replace(/[:：]$/, "") || e.ref || "";
   const onReply = () => (e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined);
   const shown = (
-    <View testID={`msg-${e.id}`} style={{ paddingVertical: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 14 }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
+    <View testID={`msg-${e.id}`} style={{ paddingVertical: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: corner.item }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
       <View style={{ minWidth: 0, gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{displayName(e.from)}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
+          <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{displayName(e.from)}</Text>
+          <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
           <If when={props.unread?.()}>
-            <View testID={`unread-dot-${e.id}`} accessibilityLabel={L("Unread", "未读")} style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: colors.text }} />
+            <View testID={`unread-dot-${e.id}`} accessibilityLabel={L("Unread", "未读")} style={{ width: 7, height: 7, borderRadius: corner.round, backgroundColor: colors.text }} />
           </If>
           {tag && !ask ? <Badge label={tag} /> : null}
           <View style={{ flex: 1 }} />
@@ -2265,29 +2266,29 @@ function Message(props: {
         {ask ? (
           <If when={done()} else={
             <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-              style={{ marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.onAccent, numberOfLines: 2 }}>{question}</Text>
-              <Text style={{ fontSize: 13.5, color: alpha(colors.onAccent, 0.8) }}>{L("Decide", "去决定")}</Text>
+              style={{ marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
+              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: colors.onAccent, numberOfLines: 2 }}>{question}</Text>
+              <Text style={{ fontSize: textSize.note, color: alpha(colors.onAccent, 0.8) }}>{L("Decide", "去决定")}</Text>
               <Icon name="chevron" size={14} tint={alpha(colors.onAccent, 0.8)} />
             </View>
           }>
             <View testID={`ask-done-${e.ref}`} style={{ marginTop: 2, gap: 6 }}>
               <View role="button" testID={`ask-open-${e.ref}`} accessibilityState={{ expanded: open() }} onPress={() => open.update((v) => !v)} hoverStyle={{ opacity: 0.8 }} style={{ gap: 4, cursor: "pointer" }}>
-                <Text style={{ fontSize: 15, lineHeight: 22, color: colors.muted }}>{question}</Text>
+                <Text style={{ fontSize: textSize.body, lineHeight: 22, color: colors.muted }}>{question}</Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <If when={withdrawn()} else={<If when={going()} else={<><Icon name="check" size={14} tint={colors.text} /><Text testID={`replied-${e.ref}`} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{chosenText(e, picked())}</Text></>}>
-                    {(o) => <Text testID={`going-${e.ref}`} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{L(`${choseText(o(), e)}, sending`, `${choseText(o(), e)}，正在发送`)}</Text>}
+                  <If when={withdrawn()} else={<If when={going()} else={<><Icon name="check" size={14} tint={colors.text} /><Text testID={`replied-${e.ref}`} style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{chosenText(e, picked())}</Text></>}>
+                    {(o) => <Text testID={`going-${e.ref}`} style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{L(`${choseText(o(), e)}, sending`, `${choseText(o(), e)}，正在发送`)}</Text>}
                   </If>}>
-                    <Text testID={`withdrawn-${e.ref}`} style={{ fontSize: 14, color: colors.muted }}>{L("Withdrawn", "已撤回")}</Text>
+                    <Text testID={`withdrawn-${e.ref}`} style={{ fontSize: textSize.note, color: colors.muted }}>{L("Withdrawn", "已撤回")}</Text>
                   </If>
                   <Icon name={open() ? "chevron-up" : "chevron-down"} size={12} tint={colors.faint} />
                 </View>
               </View>
               <If when={withdrawn()}>{(w) => <View testID={`withdrawn-reason-${e.ref}`} selectable={!touch}><Rich held={touch} text={w().withdrawn!} quiet /></View>}</If>
               <If when={open()}>
-                <View testID={`ask-record-${e.ref}`} style={{ gap: 10, padding: 14, borderRadius: 16, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.05) }}>
+                <View testID={`ask-record-${e.ref}`} style={{ gap: 10, padding: 14, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.05) }}>
                   {body}
-                  <Each of={e.options ?? []}>{(o) => <Text style={{ fontSize: 14, lineHeight: 20, color: colors.muted }}>{shortGitHubRefs(o())}</Text>}</Each>
+                  <Each of={e.options ?? []}>{(o) => <Text style={{ fontSize: textSize.note, lineHeight: 20, color: colors.muted }}>{shortGitHubRefs(o())}</Text>}</Each>
                 </View>
               </If>
             </View>
@@ -2327,7 +2328,7 @@ function ThinkingRow() {
   return (
     <View testID="thinking" style={{ paddingVertical: 10, gap: 4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 22 }}>
-        <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{displayName("hub")}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{displayName("hub")}</Text>
       </View>
       <ThinkingDots />
     </View>
@@ -2369,9 +2370,9 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
     <View role="link" testID={`task-ref-${props.id}`} accessibilityLabel={L(`Open task ${props.id}: ${props.title}`, `打开任务 ${props.id}：${props.title}`)} onPress={() => taskLink(props.id)}
       hoverStyle={{ opacity: 0.75 }} style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", maxWidth: "100%", marginTop: 6, cursor: "pointer" }}>
       <Icon name="chat" size={13} tint={colors.faint} />
-      <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
+      <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
       <If when={st()}>
-        <Text style={{ flexShrink: 0, fontSize: 12.5, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{st()![0]}</Text>
+        <Text style={{ flexShrink: 0, fontSize: textSize.small, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{st()![0]}</Text>
       </If>
     </View>
   );
@@ -2505,16 +2506,16 @@ function ChannelHeader(props: { channels: Channels; slug: string }) {
           {/* header: a channel reads like a room, name and purpose together, actions out of the way */}
           <View testID="channel-header" style={{ flexDirection: "row", alignItems: "flex-start", gap: 14, paddingBottom: 8 }}>
             <View style={{ width: 44, height: 44, borderRadius: radius.card, alignItems: "center", justifyContent: "center", backgroundColor: alpha(colors.accent, 0.12) }}>
-              <Text style={{ fontSize: 22, fontWeight: "700", color: colors.accent }}>#</Text>
+              <Text style={{ fontSize: textSize.title, fontWeight: "700", color: colors.accent }}>#</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Text style={{ flexShrink: 1, fontSize: 20, fontWeight: "700", color: colors.text, numberOfLines: 1 }}>{ch()!.name}</Text>
+                <Text style={{ flexShrink: 1, fontSize: textSize.title, fontWeight: "700", color: colors.text, numberOfLines: 1 }}>{ch()!.name}</Text>
                 <If when={ch()!.status === "archived"}><View testID="channel-archived"><Badge label={L("Archived", "已归档")} variant="warn" /></View></If>
                 <If when={ch()!.status === "active" && ch()!.stale}><View testID="channel-stale"><Badge label={L("Quiet 7 days", "7 天无动静")} /></View></If>
               </View>
               <If when={editing()} else={
-                <Text testID="channel-goal" style={{ fontSize: 14.5, lineHeight: 21, color: ch()!.goal ? colors.muted : colors.faint, userSelect: "text" }}>{ch()!.goal || L("No goal yet", "还没有目标")}</Text>
+                <Text testID="channel-goal" style={{ fontSize: textSize.body, lineHeight: 21, color: ch()!.goal ? colors.muted : colors.faint, userSelect: "text" }}>{ch()!.goal || L("No goal yet", "还没有目标")}</Text>
               }>
                 <View style={{ gap: 8, paddingTop: 4 }}>
                   <TextField
@@ -2585,8 +2586,8 @@ function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
 function FilterChip(props: { label: string; on: boolean; testID: string; onPress: () => void }) {
   return (
     <View role="button" testID={props.testID} accessibilityState={{ selected: props.on }} onPress={props.onPress} hoverStyle={props.on ? undefined : { backgroundColor: colors.raised }} focusVisibleStyle={focusRing()}
-      style={{ height: touch ? 40 : 36, justifyContent: "center", paddingHorizontal: 14, borderRadius: 12, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on ? colors.accentFill : colors.surface }}>
-      <Text style={{ fontSize: 14, color: props.on ? colors.onAccent : colors.text, fontWeight: props.on ? "500" : "400" }}>{props.label}</Text>
+      style={{ height: touch ? 40 : 36, justifyContent: "center", paddingHorizontal: 14, borderRadius: corner.control, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on ? colors.accentFill : colors.surface }}>
+      <Text style={{ fontSize: textSize.note, color: props.on ? colors.onAccent : colors.text, fontWeight: props.on ? "500" : "400" }}>{props.label}</Text>
     </View>
   );
 }
@@ -2693,7 +2694,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         </FilterLine>
         <If when={error()}><LoadError testID="task-history-error" text={error()} loading={loading()} onRetry={() => void load(!kept.next, true)} /></If>
         <If when={typed() && total() !== null}>
-          <Text testID="task-search-here" style={{ fontSize: 13, lineHeight: 18, color: colors.faint }}>
+          <Text testID="task-search-here" style={{ fontSize: textSize.note, lineHeight: 18, color: colors.faint }}>
             {listed().length
               ? L(`${listed().length} of the ${tasks().length} tasks shown here. ${touch ? "Search" : "Return"} looks through all of them.`, `已读到的 ${tasks().length} 个里有 ${listed().length} 个，${touch ? "点键盘上的“搜索”" : "按回车"}查全部`)
               : L(`None of the ${tasks().length} tasks shown here. ${touch ? "Search" : "Return"} looks through all of them.`, `已读到的 ${tasks().length} 个里没有，${touch ? "点键盘上的“搜索”" : "按回车"}查全部`)}
@@ -2702,13 +2703,13 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         {/* what was asked for, not what stands in the search field by now */}
         <If when={!typed() && state() && !searched() && total() !== null && !error()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text testID="task-filter-count" style={{ fontSize: 13, color: colors.faint }}>
+            <Text testID="task-filter-count" style={{ fontSize: textSize.note, color: colors.faint }}>
               {total() === 0 ? L(`No ${historyFilterLabel(state()).toLowerCase()} tasks`, `没有${historyFilterLabel(state())}的任务`) : L(`${total()} ${historyFilterLabel(state()).toLowerCase()}`, `${total()} 个${historyFilterLabel(state())}`)}
             </Text>
           </View>
         </If>
         <If when={!typed() && searched() && total() !== null && !error()}>
-          <Text style={{ fontSize: 13, color: colors.faint }}>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>
             {total() === 0
               ? L(`No tasks match “${searched()}”`, `没有与“${searched()}”匹配的任务`)
               : L(`${total()} ${total() === 1 ? "task matches" : "tasks match"} “${searched()}”`, `${total()} 个任务与“${searched()}”匹配`)}
@@ -2719,7 +2720,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         <Each of={groupByDay(listed(), (t) => t.updated ?? "")} key={(g) => g.key}>
           {(g) => (
         <View>
-          <Text style={{ fontSize: 13, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
+          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
           <Each of={g().items} key={(t) => t.id}>
             {(t) => (
               <ListRow
@@ -2785,26 +2786,26 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
         {/* on Return, not on every keystroke: each step reads up to a thousand messages on the server */}
         <SearchField autoFocus testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
           placeholder={L("Search what was said", "搜索说过的话")} clearLabel={L("Clear search", "清除搜索")} loading={loading()} hint={query().trim() !== searched()} />
-        <If when={error()}><Text testID="chat-search-error" style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
-        <If when={!searched() && !error()}><Text testID="chat-search-about" style={{ fontSize: 13, color: colors.faint }}>{L("Finds what you and the team said, in the chat and about tasks.", "能搜你和团队在会话和任务里说过的话。")}</Text></If>
+        <If when={error()}><Text testID="chat-search-error" style={{ fontSize: textSize.note, color: colors.danger }}>{error()}</Text></If>
+        <If when={!searched() && !error()}><Text testID="chat-search-about" style={{ fontSize: textSize.note, color: colors.faint }}>{L("Finds what you and the team said, in the chat and about tasks.", "能搜你和团队在会话和任务里说过的话。")}</Text></If>
         <Each of={found()} key={(e) => e.id}>
           {(e) => {
             const shown = () => open().has(e().id), task = () => (/^T-[A-Z]?\d{4,}$/.test(e().ref ?? "") ? e().ref! : "");
             return (
-              <View testID="chat-hit" style={{ gap: 8, paddingHorizontal: 10, paddingVertical: 10, marginHorizontal: -10, borderRadius: 10 }}>
+              <View testID="chat-hit" style={{ gap: 8, paddingHorizontal: 10, paddingVertical: 10, marginHorizontal: -10, borderRadius: corner.control }}>
                 <View role="button" testID={`chat-hit-${e().id}`} accessibilityState={{ expanded: shown() }} onPress={() => toggle(e().id)} hoverStyle={{ opacity: 0.8 }} style={{ flexDirection: "row", gap: 10, cursor: "pointer" }}>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                     <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{e().from === "owner" ? L("You", "你") : displayName(e().from)}</Text>
-                      <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(e().ts)}</Text>
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{e().from === "owner" ? L("You", "你") : displayName(e().from)}</Text>
+                      <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(e().ts)}</Text>
                     </View>
-                    <If when={!shown()}><Text style={{ fontSize: 14, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{excerpt(e().text, searchWords(searched())) || (e().attachments ?? []).map(attachmentName).join(L(", ", "，"))}</Text></If>
+                    <If when={!shown()}><Text style={{ fontSize: textSize.note, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{excerpt(e().text, searchWords(searched())) || (e().attachments ?? []).map(attachmentName).join(L(", ", "，"))}</Text></If>
                   </View>
                 </View>
                 <If when={shown()}>
                   {/* only to read: an old card takes no answer from here */}
                   <View testID={`chat-full-${e().id}`} style={{ gap: 10 }}>
-                    <Text style={{ userSelect: "text", fontSize: 14.5, lineHeight: 22, color: colors.text }}>{e().text}</Text>
+                    <Text style={{ userSelect: "text", fontSize: textSize.body, lineHeight: 22, color: colors.text }}>{e().text}</Text>
                     <View style={{ flexDirection: "row", gap: 8 }}>
                       <If when={props.here(e().id)}><Button size="sm" variant="secondary" label={L("Show in the chat", "在会话中查看")} onPress={() => props.onShow(e().id)} testID={`chat-show-${e().id}`} /></If>
                       <If when={task()}><Button size="sm" variant="secondary" label={L("Open the task", "打开任务")} onPress={() => props.onTask(task())} testID={`chat-task-${e().id}`} /></If>
@@ -2816,7 +2817,7 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
           }}
         </Each>
         <If when={searched() && !loading() && !error()}>
-          <Text testID="chat-search-reach" style={{ fontSize: 13, color: colors.faint }}>
+          <Text testID="chat-search-reach" style={{ fontSize: textSize.note, color: colors.faint }}>
             {next() ? (found().length ? L(`Searched back to ${since()}`, `已经找到 ${since()}`) : L(`Nothing since ${since()}`, `${since()} 以来没有找到`))
               : found().length ? L("That is all of it", "全部找完了") : L(`Nobody said “${searched()}”`, `没有找到“${searched()}”`)}
           </Text>
@@ -2975,7 +2976,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
             onPress={() => { if (!untracked(props.settings.view)) props.settings.load(); open.update((v) => !v); }} />
           </If>
           <If when={props.end}>{(a) => (
-            <If when={!a().busy} else={<Text style={{ fontSize: 13.5, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
+            <If when={!a().busy} else={<Text style={{ fontSize: textSize.note, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
               <Button testID="finish-task" icon="check" label={L("Mark as done", "标记完成")} onPress={() => a().finish()} />
               <Button testID="cancel-task" variant="danger" label={L("Cancel task", "取消任务")} onPress={() => a().cancel()} />
             </If>
@@ -2989,7 +2990,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
                 selected={priority() || (t().priority ?? "normal")} value={PRIORITY().find((o) => o.id === (priority() || (t().priority ?? "normal")))?.label ?? ""} onPick={(id) => priority.set(id)} />} />
             </If>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 8 }}>
-              <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its machine.", "会先停下，再按新的设置接着做。换机器时，还没推送的改动会留在原来那台上。") : ""}</Text>
+              <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its machine.", "会先停下，再按新的设置接着做。换机器时，还没推送的改动会留在原来那台上。") : ""}</Text>
               <Button testID="change-apply" size="sm" pill variant="primary" label={ended() ? L("Try again", "重试") : L("Apply", "应用")} disabled={!!busy() || (!changed() && !priority())} onPress={() => void apply()} />
             </View>
           </View>
@@ -3003,7 +3004,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
 function ActHint(props: { onCancel: () => void }) {
   return (
     <View testID="act-hint" style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 4 }}>
-      <Text style={{ flexShrink: 1, fontSize: 13, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
+      <Text style={{ flexShrink: 1, fontSize: textSize.note, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
       <Button testID="act-cancel" size="sm" variant="ghost" label={L("Cancel", "取消")} onPress={props.onCancel} />
     </View>
   );
@@ -3186,16 +3187,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if ("head" in row) return (
       <View style={{ paddingBottom: 14, gap: 18, ...(props.beside() ? {} : { borderBottomWidth: 0.5, borderBottomColor: colors.line }) }}>
         <View testID="task-head" style={{ gap: 8 }}>
-          <Text testID="task-title" style={{ userSelect: "text", fontSize: props.wide ? 27 : 24, lineHeight: props.wide ? 35 : 31, fontWeight: "600", letterSpacing: -0.4, color: colors.text }}>{t()!.title}</Text>
+          <Text testID="task-title" style={{ userSelect: "text", fontSize: textSize.display, lineHeight: props.wide ? 35 : 31, fontWeight: "600", letterSpacing: -0.4, color: colors.text }}>{t()!.title}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
             <Indicator status={taskDot[t()!.state ?? ""] ?? "idle"} />
-            <Text testID="task-state" style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
-            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.muted }}>
+            <Text testID="task-state" style={{ fontSize: textSize.note, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
+            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.muted }}>
               {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? cliName(t()!.cli ?? "")), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
                 t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.started && t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}, finished ${clock(t()!.finished!)}`, `用时 ${since(t()!.started, t()!.finished)}，${clock(t()!.finished!)} 结束`) : "",
                 Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(L(", ", "，"))}
             </Text>
-            <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{props.id}</Text>
+            <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint }}>{props.id}</Text>
           </View>
         </View>
         <If when={t()!.state === "active"}><RunProgress task={t()!} /></If>
@@ -3219,7 +3220,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
         <If when={t()!.state === "nohost"}>
           <View testID="task-nohost" style={{ marginTop: 16, paddingHorizontal: 14, paddingVertical: 11, borderRadius: radius.inset, backgroundColor: tints.warn }}>
-            <Text style={{ fontSize: 14, lineHeight: 21, color: colors.text }}>
+            <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.text }}>
               {L(`No ${needsLabel(t()!.needs)} is online, and other idle machines can’t take it. It starts automatically once one comes online; cancel it if you no longer need it.`, `现在没有在线的 ${needsLabel(t()!.needs)}，其他机器闲着也接不了它。有 ${needsLabel(t()!.needs)} 上线后会自动开始；用不上的话可以取消。`)}
             </Text>
           </View>
@@ -3233,8 +3234,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
           <View style={{ gap: 2, paddingLeft: 2 }}>
             <Each of={t()!.steps ?? []}>{(st) => (
               <View style={{ flexDirection: "row", gap: 10 }}>
-                <Text style={{ flexShrink: 0, width: 92, fontSize: 12.5, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>{`${st().day ?? ""} ${st().time ?? ""}`.trim()}</Text>
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 20, color: colors.muted }}>{st().text}</Text>
+                <Text style={{ flexShrink: 0, width: 92, fontSize: textSize.small, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>{`${st().day ?? ""} ${st().time ?? ""}`.trim()}</Text>
+                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.muted }}>{st().text}</Text>
               </View>
             )}</Each>
           </View>
@@ -3243,7 +3244,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     );
     if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow /></View>;
     if ("section" in row) return <View style={{ marginTop: 18 }}><SectionHead testID="task-talk-head" label={L("Conversation", "对话")} /></View>;
-    if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: 13, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
+    if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: textSize.note, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
     const e = row.event;
     if (e.from === "owner") return <OwnerBubble hub={props.hub} event={e} about={props.id} />;
     return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null} last={() => latest() === e.id}
@@ -3259,16 +3260,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : touch && !props.wide ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 12, pointerEvents: "box-none" }}
       >
         <If when={note()}>
-          <Text style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.danger }}>{note()}</Text>
         </If>
         <If when={acting()}>
           <ActHint onCancel={() => { acting.set(false); text.set(""); }} />
         </If>
         <If when={hint() && !note()}>
-          <Text style={{ fontSize: 13, color: colors.muted }}>{hint()}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.muted }}>{hint()}</Text>
         </If>
         <If when={files.note()}>
-          <Text testID="task-attach-note" style={{ fontSize: 13, color: colors.danger }}>{files.note()}</Text>
+          <Text testID="task-attach-note" style={{ fontSize: textSize.note, color: colors.danger }}>{files.note()}</Text>
         </If>
         <If when={files.list().length}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 4 }}>
@@ -3288,7 +3289,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
                     tooltip={touch ? undefined : <Tooltip label={L("Remove", "移除")} />}
                     onPress={() => files.unattach(a().id)}
                     hoverStyle={{ opacity: 0.85 }}
-                    style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: colors.text }}
+                    style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: colors.text }}
                   >
                     <Icon name="close" size={10} tint={colors.background} />
                   </View>
@@ -3299,7 +3300,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
         <If when={t()!.state === "active" && (!!text().trim() || !!files.list().length)}>
           <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 4 }}>
-            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L("It is working. It hears this", "它正在干活，这句话")}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted }}>{L("It is working. It hears this", "它正在干活，这句话")}</Text>
             <Dropdown testID="hear" label={L("When it hears this", "什么时候告诉它")} value={atOnce() ? L("at once", "马上告诉它") : L("when it is done", "等它做完再说")} selected={atOnce() ? "now" : "later"} onPick={(id) => atOnce.set(id === "now")}
               options={[{ id: "now", testID: "hear-now", label: L("At once", "马上告诉它"), detail: L("It stops this step and goes on with your words; what is done is kept. A mere question does not stop it.", "停下手头这一步，带着你的话接着做，已完成的保留。只是问进展的话不会打断它。") },
                 { id: "later", testID: "hear-later", label: L("When it is done", "等它做完再说"), detail: L("It finishes this run first, then takes your words in.", "先做完这一轮，再处理你的话。") }]} />
@@ -3342,7 +3343,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     <View testID="task-talk" style={{ flex: 1, minWidth: 0 }}>
       <List testID="task-talk-list" onTouchStartCapture={releaseKeyboard} keyboardShouldPersistTaps="handled" each={talkRows()} keyExtractor={(row) => row.key} alignment="bottom" estimatedItemSize={100} ref={(r) => { talkList = r; }} style={{ flex: 1 }}
         contentStyle={{ paddingTop: 12, paddingBottom: composerHeight() + 16 }} maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
-        empty={() => <Text style={{ paddingHorizontal: 20, paddingTop: 8, fontSize: 15, lineHeight: 23, color: colors.muted }}>{L("Nothing was said about it yet.", "还没有人说过什么。")}</Text>}>
+        empty={() => <Text style={{ paddingHorizontal: 20, paddingTop: 8, fontSize: textSize.body, lineHeight: 23, color: colors.muted }}>{L("Nothing was said about it yet.", "还没有人说过什么。")}</Text>}>
         {(item) => <View selectable={!touch} style={{ paddingHorizontal: 20 }}><Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each></View>}
       </List>
       {box()}
@@ -3428,19 +3429,19 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const details = signal(false);
   const stat = (label: string, value: string, pct: number, tone: "up" | "warn" | "danger", testID: string) => (
     <View testID={testID} style={{ flex: 1, minWidth: 0, gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 14 }}>
-      <Text style={{ fontSize: 13, color: colors.muted, numberOfLines: 1 }}>{label}</Text>
-      <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>{value}</Text>
+      <Text style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{label}</Text>
+      <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>{value}</Text>
       <Meter pct={pct} tone={tone} />
     </View>
   );
   /** One line of the details: what it is, and its value at the right. */
   const fact = (label: string, value: JSX.Element, first = false) => (
     <SettingsItem first={first} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-      <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 15 : 13, color: colors.muted }}>{label}</Text>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: controlFont, color: colors.muted }}>{label}</Text>
       {value}
     </SettingsItem>
   );
-  const plain = (text: string) => <Text style={{ flexShrink: 1, userSelect: "text", fontSize: touch ? 15 : 13, color: colors.text, numberOfLines: 1 }}>{text}</Text>;
+  const plain = (text: string) => <Text style={{ flexShrink: 1, userSelect: "text", fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{text}</Text>;
   const load = () => loadOf(h()!);
   const memUsed = () => 100 - (h()!.stats?.memFreePct ?? 100);
   const diskUsed = () => 100 - (h()!.stats?.diskFreePct ?? 100);
@@ -3449,21 +3450,21 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const row = (id: string, first: boolean, body: JSX.Element) => (
     <SettingsItem first={first} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", minHeight: size.row, cursor: "pointer" }}>{body}</SettingsItem>
   );
-  const none = (text: string) => <SettingsItem first><Text style={{ fontSize: touch ? 15 : 13, color: colors.faint }}>{text}</Text></SettingsItem>;
+  const none = (text: string) => <SettingsItem first><Text style={{ fontSize: controlFont, color: colors.faint }}>{text}</Text></SettingsItem>;
   /** The AI tools without an account of their own: the others are named by their accounts, once. */
   const bareClis = () => (h()?.clis ?? []).filter((c) => !clisWithAccounts().includes(c));
   return (
     <Scroll testID="machine-page" style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24, paddingBottom: footRoom(24) }}>
-        <If when={h()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
+        <If when={h()} else={<Text style={{ fontSize: textSize.body, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
           <View style={{ gap: 22 }}>
           <View style={{ gap: 6, paddingHorizontal: touch ? 16 : 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Indicator status="online" />
-              <Text style={{ flexShrink: 1, userSelect: "text", fontSize: 20, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{h()!.host}</Text>
+              <Text style={{ flexShrink: 1, userSelect: "text", fontSize: textSize.title, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{h()!.host}</Text>
               <If when={h()!.primary}><PrimaryBadge host={h()!.host} /></If>
             </View>
-            <Text testID="machine-state" style={{ fontSize: 14, color: colors.muted }}>
+            <Text testID="machine-state" style={{ fontSize: textSize.note, color: colors.muted }}>
               {[L("Online", "在线"), h()!.busy ? L(`${h()!.busy} running`, `${h()!.busy} 个任务进行中`) : L("idle", "空闲")].join(L(", ", "，"))}
             </Text>
           </View>
@@ -3492,7 +3493,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                   return (
                     <SettingsItem first={i() === 0} testID={`auth-${c()}`} style={{ gap: 2, paddingVertical: 10 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: touch ? 32 : 26 }}>
-                        <Text style={{ flex: 1, fontSize: touch ? 16 : 14, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
+                        <Text style={{ flex: 1, fontSize: controlFont, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
                         <If when={list().length > 1}>
                           <Button size="sm" variant={mode() === "auto" ? "secondary" : "ghost"} disabled={mode() === "auto"}
                             label={mode() === "auto" ? L("Auto switching", "自动切换中") : L("Switch automatically", "改回自动切换")}
@@ -3504,9 +3505,9 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                           <View testID={`auth-row-${c()}-${a().name}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: named(a()) ? 42 : 28 }}>
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                               <If when={named(a())}>
-                                <Text style={{ fontSize: touch ? 15 : 13, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
+                                <Text style={{ fontSize: controlFont, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
                               </If>
-                              <Text style={{ userSelect: "text", fontSize: touch ? 13 : 12, color: colors.muted, numberOfLines: 1 }}>
+                              <Text style={{ userSelect: "text", fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>
                                 {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(L(", ", "，"))}
                               </Text>
                             </View>
@@ -3520,10 +3521,10 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                         )}
                       </Each>
                       <If when={pending() === c()}>
-                        <Text style={{ fontSize: 13, color: colors.muted }}>{L("Switching… the machine picks it up with its next sync.", "切换中…机器下次同步时生效。")}</Text>
+                        <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("Switching… the machine picks it up with its next sync.", "切换中…机器下次同步时生效。")}</Text>
                       </If>
                       <If when={stuck()}>
-                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: 13, color: colors.danger }}>{L("The pinned account can't run right now, so this machine runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台机器不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
+                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: textSize.note, color: colors.danger }}>{L("The pinned account can't run right now, so this machine runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台机器不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
                       </If>
                     </SettingsItem>
                   );
@@ -3532,8 +3533,8 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
               <Each of={bareClis()} key={(c) => c}>
                 {(c, i) => (
                   <SettingsItem first={i() === 0 && !clisWithAccounts().length} testID={`machine-cli-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                    <Text style={{ flex: 1, fontSize: touch ? 16 : 14, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
-                    <Text style={{ fontSize: 13, color: colors.faint }}>{L("Installed", "已安装")}</Text>
+                    <Text style={{ flex: 1, fontSize: controlFont, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Installed", "已安装")}</Text>
                   </SettingsItem>
                 )}
               </Each>
@@ -3563,7 +3564,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                 <If when={h()!.rev}>{fact(L("Version", "版本"), <RevLink host={h()!} />)}</If>
                 <If when={h()!.seen}>{fact(L("Last seen", "最近在线"), plain(ago(h()!.seen)))}</If>
                 <If when={h()!.stats?.cores}>{fact(L("CPU cores", "处理器核心"), plain(String(h()!.stats?.cores ?? "")))}</If>
-                <If when={h()!.lan}>{fact(L("LAN IP", "局域网 IP"), <Text testID={`lan-${h()!.host}`} style={{ userSelect: "text", fontFamily: MONO, fontSize: 13, color: colors.text }}>{priv(h()!.lan!)}</Text>)}</If>
+                <If when={h()!.lan}>{fact(L("LAN IP", "局域网 IP"), <Text testID={`lan-${h()!.host}`} style={{ userSelect: "text", fontFamily: MONO, fontSize: textSize.note, color: colors.text }}>{priv(h()!.lan!)}</Text>)}</If>
               </SettingsGroup>
             </If>
           </View>
@@ -3584,7 +3585,7 @@ const whyQueued = (hub: Hub): QueueReason | null => queueReason(hub.status(), la
 function QueueNote(props: { reason: QueueReason; small?: boolean; onAccounts: () => void; testID: string }) {
   return (
     <View testID={props.testID} style={{ gap: props.small ? 4 : 8 }}>
-      <Text style={{ fontSize: props.small ? 12.5 : 14, lineHeight: props.small ? 18 : 21, color: props.small ? colors.warn : colors.text }}>{props.reason.text}</Text>
+      <Text style={{ fontSize: props.small ? textSize.small : textSize.note, lineHeight: props.small ? 18 : 21, color: props.small ? colors.warn : colors.text }}>{props.reason.text}</Text>
       <If when={props.reason.fix}>
         <View style={{ flexDirection: "row" }}><Button size="sm" variant="secondary" label={L("Open AI accounts", "打开 AI 账号")} onPress={props.onAccounts} testID={`${props.testID}-fix`} /></View>
       </If>
@@ -3617,11 +3618,11 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
       act: { label: L("Add an account", "添加账号"), run: props.onAccounts } },
   ] as { id: string; done: string; label: string; hint: string; act?: { label: string; run: () => void } }[];
   const setup = () => !!status() && missing().length > 0;
-  const text = { fontSize: 16, lineHeight: 24, color: colors.muted, textAlign: "center" } as const;
+  const text = { fontSize: textSize.body, lineHeight: 24, color: colors.muted, textAlign: "center" } as const;
   return (
     <View testID="welcome" style={{ alignItems: "center", paddingTop: isWide() ? 120 : 64, paddingBottom: 32, gap: 12 }}>
       <Mark size={44} />
-      <Text style={{ fontSize: 30, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
+      <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
       <Text style={text}>{lost() ? (props.hub.trouble() >= 500 ? L("The server answers with an error. Your messages show here once it works again.", "服务器返回了错误，恢复后这里会显示你的消息。") : L("Check this device’s network. Your messages show here once it is connected.", "请检查这台设备的网络，连上后这里会显示你的消息。"))
         : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。需要你拍板时，会在这里问你。")}</Text>
       <If when={setup()}>
@@ -3632,12 +3633,12 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
               const next = () => missing()[0] === x().id;
               return (
                 <View testID={`setup-${x().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderTopWidth: i() ? 0.5 : 0, borderTopColor: surfaceEdge() }}>
-                  <View style={{ width: 20, height: 20, marginTop: 1, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: done() ? tints.up : alpha(colors.text, 0.08) }}>
-                    <If when={done()} else={<Text style={{ fontSize: 12, fontWeight: "600", color: next() ? colors.text : colors.faint }}>{String(i() + 1)}</Text>}><Icon name="check" size={12} tint={colors.up} /></If>
+                  <View style={{ width: 20, height: 20, marginTop: 1, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: done() ? tints.up : alpha(colors.text, 0.08) }}>
+                    <If when={done()} else={<Text style={{ fontSize: textSize.small, fontWeight: "600", color: next() ? colors.text : colors.faint }}>{String(i() + 1)}</Text>}><Icon name="check" size={12} tint={colors.up} /></If>
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: 15, lineHeight: 21, fontWeight: "500", color: done() || next() ? colors.text : colors.muted }}>{x().label}</Text>
-                    <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{done() ? x().done : x().hint}</Text>
+                    <Text style={{ fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: done() || next() ? colors.text : colors.muted }}>{x().label}</Text>
+                    <Text style={{ fontSize: textSize.note, lineHeight: 19, color: colors.muted }}>{done() ? x().done : x().hint}</Text>
                   </View>
                   <If when={!done() && next() && x().act}><Button size="sm" label={x().act?.label ?? ""} onPress={() => x().act?.run()} testID={`setup-${x().id}-go`} /></If>
                 </View>
@@ -3651,8 +3652,8 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
           <Each of={STARTERS()} key={(x) => x}>
             {(x, i) => (
               <View testID={`starter-${i()}`} role="button" onPress={() => props.onStart(x())} hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.09 : 0.06) }}
-                style={{ paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032), cursor: "pointer" }}>
-                <Text style={{ fontSize: 14, lineHeight: 20, color: colors.text }}>{x().replace(/[:：]\s*$/, "")}</Text>
+                style={{ paddingHorizontal: 14, paddingVertical: 11, borderRadius: corner.control, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032), cursor: "pointer" }}>
+                <Text style={{ fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{x().replace(/[:：]\s*$/, "")}</Text>
               </View>
             )}
           </Each>
@@ -3661,10 +3662,10 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
       <If when={!touch && !lost()}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
           <Kbd keys="/" />
-          <Text style={{ fontSize: 14, color: colors.faint }}>{L("Start typing", "开始输入")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Start typing", "开始输入")}</Text>
           <View style={{ width: 12 }} />
           <Kbd keys="?" />
-          <Text style={{ fontSize: 14, color: colors.faint }}>{L("All shortcuts", "全部快捷键")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("All shortcuts", "全部快捷键")}</Text>
         </View>
       </If>
     </View>
@@ -3763,10 +3764,10 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
   return (
     <View role="button" testID={props.testID} accessibilityLabel={[props.letter, props.text, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
       hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background }}>
-      <If when={props.letter}><Text style={{ fontSize: 15, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
-      <Text style={{ flex: 1, minWidth: 0, fontSize: 15.5, lineHeight: 22, color: ink() }}>{props.text}</Text>
-      <If when={props.note}><Text style={{ fontSize: 13, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
+      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background }}>
+      <If when={props.letter}><Text style={{ fontSize: textSize.body, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 22, color: ink() }}>{props.text}</Text>
+      <If when={props.note}><Text style={{ fontSize: textSize.note, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
     </View>
   );
 }
@@ -3792,22 +3793,22 @@ function FocusCard(props: {
   const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c);
   const quiet = (testID: string, label: string, press: () => void) => <Button testID={testID} variant="ghost" size="sm" label={label} onPress={press} />;
   return (
-    <View testID={`ask-card-${ref}`} style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
+    <View testID={`ask-card-${ref}`} style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12, borderRadius: corner.dialog, borderCurve: "continuous", backgroundColor: colors.surface }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
-        <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: 13.5, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
+        <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
+        <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
       </View>
       <If when={props.item.unsent}>{(o) => (
         <View testID={`unsent-${ref}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 14, paddingRight: 6, paddingVertical: 6, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: tints.danger }}>
           <Icon name="alert-triangle" size={15} tint={colors.danger} />
-          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e, true)}`, `没发出去：${choseText(o(), e, true)}`)}</Text>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e, true)}`, `没发出去：${choseText(o(), e, true)}`)}</Text>
           <Button testID={`resend-${ref}`} size="sm" variant="secondary" label={L("Retry", "重试")} onPress={() => props.onRetry(o())} />
         </View>
       )}</If>
-      <Text testID="focus-title" style={{ userSelect: "text", fontSize: title.length > 48 ? 20 : isWide() ? 26 : 23, lineHeight: title.length > 48 ? 28 : isWide() ? 34 : 30, fontWeight: "600", letterSpacing: -0.3, color: colors.text }}>{title}</Text>
+      <Text testID="focus-title" style={{ userSelect: "text", fontSize: title.length > 48 ? textSize.title : textSize.display, lineHeight: title.length > 48 ? 28 : isWide() ? 34 : 30, fontWeight: "600", letterSpacing: -0.3, color: colors.text }}>{title}</Text>
       <If when={refs.length}>
         <View testID="focus-links" style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4, marginTop: -6 }}>
-          <Each of={refs}>{(x) => <Text role="link" onPress={() => void openUrl(x()[0]).catch(() => {})} style={{ fontSize: 14, lineHeight: 20, color: colors.text, textDecorationLine: "underline", textDecorationColor: colors.faint, cursor: "pointer" }}>{x()[1]}</Text>}</Each>
+          <Each of={refs}>{(x) => <Text role="link" onPress={() => void openUrl(x()[0]).catch(() => {})} style={{ fontSize: textSize.note, lineHeight: 20, color: colors.text, textDecorationLine: "underline", textDecorationColor: colors.faint, cursor: "pointer" }}>{x()[1]}</Text>}</Each>
         </View>
       </If>
       <If when={body}><View selectable testID="focus-body"><Rich text={body} context={(e?.options ?? []).join("\n")} /></View></If>
@@ -3833,8 +3834,8 @@ function FocusCard(props: {
 /** A heading between the parts of a page, quiet. */
 const PartHead = (props: { text: string; detail?: string }) => (
   <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
-    <Text style={{ fontSize: 14, color: colors.muted }}>{props.text}</Text>
-    <If when={props.detail}><Text style={{ fontSize: 13, color: colors.faint, fontVariant: ["tabular-nums"] }}>{props.detail}</Text></If>
+    <Text style={{ fontSize: textSize.note, color: colors.muted }}>{props.text}</Text>
+    <If when={props.detail}><Text style={{ fontSize: textSize.note, color: colors.faint, fontVariant: ["tabular-nums"] }}>{props.detail}</Text></If>
   </View>
 );
 
@@ -3862,11 +3863,11 @@ function Today(props: {
   const fresh = () => !now() && (!s() || setupMissing(s()).length > 0 || (!active().length && !rest().length));
   const trouble = () => ["offline", "unauthorized", "blocked"].includes(props.hub.conn());
   const ready = () => prCounts(props.hub.prs().items);
-  const gap = { borderRadius: 18, borderCurve: "continuous", backgroundColor: colors.surface } as const;
+  const gap = { borderRadius: corner.group, borderCurve: "continuous", backgroundColor: colors.surface } as const;
   const more = (testID: string, icon: IconName, label: string, value: string, press: () => void) => (
     <ListRow testID={testID} onPress={press} title={label} style={{ ...gap, minHeight: 52, paddingHorizontal: 16 }}>
-      <Icon name={icon} size={18} tint={colors.text} /><Text style={{ flex: 1, fontSize: 15.5, color: colors.text }}>{label}</Text>
-      <Text style={{ fontSize: 13.5, color: colors.muted }}>{value}</Text><Icon name="chevron" size={14} tint={colors.faint} />
+      <Icon name={icon} size={18} tint={colors.text} /><Text style={{ flex: 1, fontSize: textSize.body, color: colors.text }}>{label}</Text>
+      <Text style={{ fontSize: textSize.note, color: colors.muted }}>{value}</Text><Icon name="chevron" size={14} tint={colors.faint} />
     </ListRow>
   );
   const taken = () => { const o = props.last(); return o ? { o, text: choseText(o, props.hub.events().find((e) => e.ref === o.card!.ref && isAsk(e)) ?? props.hub.kept().find((e) => e.ref === o.card!.ref)) } : null; };
@@ -3876,7 +3877,7 @@ function Today(props: {
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 26, paddingHorizontal: isWide() ? 32 : 16, paddingTop: isWide() ? 4 : 12, paddingBottom: 32 }}>
         <If when={props.alone() && trouble()}>
           <View testID="today-connection" style={{ ...gap, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12 }}>
-            <Text style={{ flex: 1, fontSize: 14, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
+            <Text style={{ flex: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
               : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在允许名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
                 : troubleText(props.hub)}</Text>
             <If when={props.hub.conn() === "blocked"}><Button size="sm" label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(props.hub.blockedIp())} /></If>
@@ -3885,9 +3886,9 @@ function Today(props: {
         </If>
         <If when={reading()} else={<If when={fresh()} else={
           <If when={now()} else={
-            <View testID="all-clear" style={{ gap: 6, padding: isWide() ? 26 : 18, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
-              <Text style={{ fontSize: 22, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
-              <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.muted }}>{active().length ? L("The team goes on. What needs you shows up here.", "团队接着干活，有要你定的事会放到这里。") : L("The team is free. Tell it what to do next.", "团队现在闲着，可以告诉它接下来做什么。")}</Text>
+            <View testID="all-clear" style={{ gap: 6, padding: isWide() ? 26 : 18, borderRadius: corner.dialog, borderCurve: "continuous", backgroundColor: colors.surface }}>
+              <Text style={{ fontSize: textSize.title, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
+              <Text style={{ fontSize: textSize.body, lineHeight: 21, color: colors.muted }}>{active().length ? L("The team goes on. What needs you shows up here.", "团队接着干活，有要你定的事会放到这里。") : L("The team is free. Tell it what to do next.", "团队现在闲着，可以告诉它接下来做什么。")}</Text>
             </View>
           }>
             <Each of={now() ? [now()!] : []} key={(w) => `${w.ref}:${w.event?.id ?? ""}`}>
@@ -3947,9 +3948,9 @@ function Today(props: {
             <Each of={s()?.hosts ?? []} key={(h) => h.host}>{(h) => (
               <ListRow testID={`machine-${h().host}`} onPress={() => props.onMachine(h().host)} title={h().host}>
                 <View style={{ width: 16, alignItems: "center" }}><Indicator status="online" /></View>
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 15, color: colors.text, numberOfLines: 1 }}>{h().host}</Text>
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: colors.muted, numberOfLines: 1 }}>{(h().busy ?? 0) > 0 ? L(`${h().busy} running`, `${h().busy} 个任务在跑`) : L("Free", "空闲")}</Text>
-                <Text style={{ fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{L(`Load ${loadOf(h())}%`, `负载 ${loadOf(h())}%`)}</Text>
+                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, color: colors.text, numberOfLines: 1 }}>{h().host}</Text>
+                <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{(h().busy ?? 0) > 0 ? L(`${h().busy} running`, `${h().busy} 个任务在跑`) : L("Free", "空闲")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{L(`Load ${loadOf(h())}%`, `负载 ${loadOf(h())}%`)}</Text>
               </ListRow>
             )}</Each>
           </View>
@@ -3969,7 +3970,7 @@ function Today(props: {
       {(t) => (
         <View style={{ position: "absolute", left: 16, right: 16, bottom: isWide() ? 20 : 12, alignItems: "center", pointerEvents: "box-none" }}>
           <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96) }}>
-            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
+            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
             <Button testID="today-undo-press" variant="ghost" size="sm" label={L("Undo", "撤回")} onPress={() => props.onUndo(t().o)} />
           </View>
         </View>
@@ -3991,12 +3992,12 @@ function PageButton(props: { page: PageKey; on: boolean; count?: number; onPress
   return (
     <View role={props.tab ? "tab" : "button"} testID={`page-${props.page}-open`} accessibilityLabel={props.count ? `${look()[0]}${L(", ", "，")}${props.count}` : look()[0]} accessibilityState={{ selected: props.on }} onPress={props.onPress}
       hoverStyle={props.on || props.tab ? undefined : { backgroundColor: colors.glassHover }} activeStyle={{ opacity: 0.7 }} focusVisibleStyle={focusRing()}
-      style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? colors.raised : "transparent" }}>
+      style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? colors.raised : "transparent" }}>
       <View style={{ position: "relative" }}>
         <Icon name={look()[1]} size={props.tab ? 23 : 21} weight={props.on ? 2 : 1.75} tint={props.on ? colors.text : colors.muted} />
         <If when={props.count}><View style={{ position: "absolute", left: 14, top: -8 }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
       </View>
-      <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: props.on ? "600" : "400", color: props.on ? colors.text : colors.muted, numberOfLines: 1 }}>{look()[0]}</Text>
+      <Text style={{ fontSize: textSize.small, lineHeight: 16, fontWeight: props.on ? "600" : "400", color: props.on ? colors.text : colors.muted, numberOfLines: 1 }}>{look()[0]}</Text>
     </View>
   );
 }
@@ -4065,7 +4066,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
   /** iOS shows the system's own pull-down menu (`MenuButton`'s UIMenu) instead of the drawn one below. */
   const ios = platform.os === "ios";
   const m = touch
-    ? { row: 52, padX: 16, gap: 12, icon: 20, label: 16, value: 14, avatar: 44, name: 20, mail: 14, seg: 44, segH: 44, sepX: 12 }
+    ? { row: 52, padX: 16, gap: 12, icon: 20, label: textSize.body, value: textSize.note, avatar: 44, name: textSize.title, mail: textSize.note, seg: 44, segH: 44, sepX: 12 }
     // desktops: the shared menu row's measures (`menuRow`)
     : { row: menuRow.height, padX: menuRow.padX, gap: menuRow.gap, icon: menuRow.icon, label: menuRow.label.fontSize, value: font.xs, avatar: 30, name: font.sm, mail: font.xs, seg: 26, segH: 22, sepX: menuRow.padX };
   const sheet = (): ViewStyle => ({ left: 12, right: 12, bottom: Math.max(12, safeArea().bottom), padding: 12 });
@@ -4076,7 +4077,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
     // Windows: a popup's layer does not see the window under it, so its blur has nothing to blur; it stays all but opaque.
     // The web: the blur left the page's text readable through the menu, so that one is all but opaque too.
     : { ...glass(colors.surface, 12), ...(platform.os === "windows" ? { backgroundColor: alpha(colors.surface, 0.96) } : platform.os === "web" ? { backgroundColor: alpha(colors.popover, 0.985) } : {}), padding: 5 };
-  const row = (): ViewStyle => ({ flexDirection: "row", alignItems: "center", gap: m.gap, ...(touch ? { minHeight: m.row, paddingVertical: 12 } : { height: m.row }), paddingHorizontal: m.padX, borderRadius: touch ? 12 : 7, borderCurve: "continuous" });
+  const row = (): ViewStyle => ({ flexDirection: "row", alignItems: "center", gap: m.gap, ...(touch ? { minHeight: m.row, paddingVertical: 12 } : { height: m.row }), paddingHorizontal: m.padX, borderRadius: touch ? corner.control : corner.badge, borderCurve: "continuous" });
   const label = (text: string) => <Text style={{ flex: 1, minWidth: 0, fontSize: m.label, color: colors.text, ...(touch ? {} : { numberOfLines: 1 }) }}>{text}</Text>;
   const lead = (name: IconName) => <Icon name={name} size={m.icon} tint={colors.muted} />;
   const sep = () => <MenuSep />;
@@ -4091,10 +4092,10 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       role="menuitemradio" checked={themePref() === pref} closeOnSelect={false}
       onSelect={() => { if (themePref() !== pref) setTheme(pref); }}
       activeStyle={hovered()}
-      style={{ ...(touch ? { flex: 1, minHeight: m.segH, flexDirection: "row", gap: 8, padding: 8 } : { width: m.seg, height: m.segH }), alignItems: "center", justifyContent: "center", borderRadius: touch ? 8 : 6, borderCurve: "continuous",
+      style={{ ...(touch ? { flex: 1, minHeight: m.segH, flexDirection: "row", gap: 8, padding: 8 } : { width: m.seg, height: m.segH }), alignItems: "center", justifyContent: "center", borderRadius: corner.badge, borderCurve: "continuous",
         ...(themePref() === pref ? selectedSegment() : {}) }}>
       <Icon name={icon} size={touch ? 20 : 14} tint={themePref() === pref ? colors.text : colors.muted} />
-      <If when={touch}><Text style={{ fontSize: 16, color: themePref() === pref ? colors.text : colors.muted }}>{themeTitle(pref)}</Text></If>
+      <If when={touch}><Text style={{ fontSize: textSize.body, color: themePref() === pref ? colors.text : colors.muted }}>{themeTitle(pref)}</Text></If>
     </MenuItem>
   );
   const radio = (text: string, on: () => boolean, pick: () => void, testID: string) => (
@@ -4112,12 +4113,12 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
   const menuShown = signal(false);
   /** Exact laid-out width of the trigger, so that the popup lines up with its edges. */
   const triggerWidth = signal(220);
-  const triggerStyle = (): ViewStyle => ({ ...(menuShown() ? hovered() : {}), width: "100%", flexDirection: "row", alignItems: "center", gap: 8, minHeight: touch ? 44 : 36, paddingLeft: 10, paddingRight: 10, borderRadius: radius.control, borderCurve: "continuous", ...(props.column ? { flexDirection: "column", justifyContent: "center", gap: 3, minHeight: 56, paddingLeft: 4, paddingRight: 4, borderRadius: 16 } : {}) });
+  const triggerStyle = (): ViewStyle => ({ ...(menuShown() ? hovered() : {}), width: "100%", flexDirection: "row", alignItems: "center", gap: 8, minHeight: touch ? 44 : 36, paddingLeft: 10, paddingRight: 10, borderRadius: radius.control, borderCurve: "continuous", ...(props.column ? { flexDirection: "column", justifyContent: "center", gap: 3, minHeight: 56, paddingLeft: 4, paddingRight: 4, borderRadius: corner.item } : {}) });
   const triggerContent = () => props.column ? <>
     <Icon name="user" size={20} tint={colors.muted} />
-    <Text testID="user-account" style={{ maxWidth: "100%", fontSize: 12, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
+    <Text testID="user-account" style={{ maxWidth: "100%", fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
   </> : <>
-    <Text testID="user-account" style={{ flex: 1, fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
+    <Text testID="user-account" style={{ flex: 1, fontSize: textSize.note, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
     <Icon name="chevron-up" size={12} tint={colors.faint} />
   </>;
   if (ios) {
@@ -4134,7 +4135,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
     const then = (work: () => void) => () => { open.set(false); work(); };
     const icon = (name: IconName) => <Icon name={name} size={20} tint={colors.muted} />;
     // A component, so its color follows the appearance as it is switched on the sheet itself.
-    const Heading = (p: { text: string }) => <Text style={{ fontSize: 20, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.text}</Text>;
+    const Heading = (p: { text: string }) => <Text style={{ fontSize: textSize.title, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.text}</Text>;
     return (
       <>
         <View role="button" testID="user-menu" accessibilityLabel={menuLabel()} onPress={show} activeStyle={hovered()} style={triggerStyle()}>
@@ -4158,7 +4159,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
                 <View style={{ gap: 2, paddingHorizontal: 20, paddingTop: 4 }}>
                   <Heading text={account() || L("Account", "账号")} />
                   <If when={email()}>
-                    <Text style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
                   </If>
                 </View>
                 <View style={{ paddingHorizontal: 16 }}><AppearanceSegments glass testID="theme" /></View>
@@ -4176,7 +4177,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
                 <View style={{ gap: 12 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 8, paddingRight: 20 }}>
                     <View role="button" testID="menu-language-back" accessibilityLabel={L("Back", "返回")} onPress={() => page.set("menu")} activeStyle={hovered()}
-                      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 22 }}>
+                      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: corner.round }}>
                       <Icon name="back" size={20} tint={colors.text} />
                     </View>
                     <Heading text={L("Language", "语言")} />
@@ -4231,7 +4232,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
         </View>
       </View>
       <If when={!touch}>{sep()}</If>
-      <View style={touch ? { backgroundColor: group(), borderRadius: 12, borderCurve: "continuous" } : {}}>
+      <View style={touch ? { backgroundColor: group(), borderRadius: corner.control, borderCurve: "continuous" } : {}}>
         <MenuItem testID="mark-all-read" disabled={!props.reads.main().length} onSelect={props.reads.all} hoverStyle={menuRowHover()} activeStyle={menuRowHover()} disabledStyle={{ opacity: 0.4 }} style={row()}>
           {lead("check")}{label(L("Mark all as read", "全部已读"))}
         </MenuItem>
@@ -4241,7 +4242,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
         <MenuItem testID="settings" onSelect={props.onSettings} hoverStyle={menuRowHover()} activeStyle={menuRowHover()} style={row()}>
           {lead("settings")}
           {label(L("Settings…", "设置…"))}
-          <If when={touch} else={<Text style={{ fontSize: 12, color: colors.faint }}>{keymap.label("mod+,")}</Text>}><Icon name="chevron" size={14} tint={colors.faint} /></If>
+          <If when={touch} else={<Text style={{ fontSize: textSize.small, color: colors.faint }}>{keymap.label("mod+,")}</Text>}><Icon name="chevron" size={14} tint={colors.faint} /></If>
         </MenuItem>
         <Submenu offset={4}
           trigger={<View testID="menu-language" hoverStyle={menuRowHover()} activeStyle={menuRowHover()} style={row()}>
@@ -4258,8 +4259,8 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       </View>
       <View style={touch ? { gap: 8, paddingTop: 16, paddingHorizontal: 4 } : { ...row(), height: 34 }}>
         <If when={!touch}>{lead(isDark() ? "moon" : "sun")}</If>
-        <Text style={{ ...(touch ? { paddingHorizontal: 12 } : { flex: 1 }), fontSize: touch ? 14 : m.label, color: touch ? colors.muted : colors.text }}>{L("Appearance", "外观")}</Text>
-        <View style={{ flexDirection: "row", gap: touch ? 4 : 2, padding: touch ? 4 : 2, borderRadius: touch ? 12 : 8, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.07) }}>
+        <Text style={{ ...(touch ? { paddingHorizontal: 12 } : { flex: 1 }), fontSize: textSize.note, color: touch ? colors.muted : colors.text }}>{L("Appearance", "外观")}</Text>
+        <View style={{ flexDirection: "row", gap: touch ? 4 : 2, padding: touch ? 4 : 2, borderRadius: touch ? corner.control : corner.badge, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.07) }}>
           {appearance("system", "sun-moon")}
           {appearance("light", "sun")}
           {appearance("dark", "moon")}
@@ -4339,10 +4340,10 @@ function UpdateRow(props: { onRestart: () => void }) {
           <If when={state().kind === "installing"}>
             <Spinner size={12} tint={colors.muted} />
           </If>
-          <Text style={{ flexShrink: 1, fontSize: 13.5, color: state().kind === "installing" ? colors.muted : colors.info, numberOfLines: 1 }}>{label()}</Text>
+          <Text style={{ flexShrink: 1, fontSize: textSize.note, color: state().kind === "installing" ? colors.muted : colors.info, numberOfLines: 1 }}>{label()}</Text>
         </View>
         <If when={state().kind === "failed"}>
-          <Text style={{ fontSize: 12, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{(state() as { message?: string }).message}</Text>
+          <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{(state() as { message?: string }).message}</Text>
         </If>
       </View>
     </If>
@@ -4367,7 +4368,7 @@ function Chip(props: { label: string; on: boolean; onPress: () => void; testID?:
         justifyContent: "center",
         alignItems: "center",
         paddingHorizontal: 11,
-        borderRadius: 999,
+        borderRadius: corner.round,
         borderCurve: "circular",
         borderWidth: props.on ? 0 : 0.5,
         borderColor: colors.glassRim,
@@ -4377,7 +4378,7 @@ function Chip(props: { label: string; on: boolean; onPress: () => void; testID?:
         transitionDuration: 120,
       }}
     >
-      <Text style={{ textAlign: "center", fontSize: 12.5, fontWeight: props.on ? "600" : "500", color: props.on ? colors.onAccent : colors.text }}>{props.label}</Text>
+      <Text style={{ textAlign: "center", fontSize: textSize.small, fontWeight: props.on ? "600" : "500", color: props.on ? colors.onAccent : colors.text }}>{props.label}</Text>
     </View>
   );
 }
@@ -4458,7 +4459,7 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
       {(h, i) => (
         <SettingsItem testID={`tags-row-${h().host}`} first={i() === 0} style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-            <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text, marginRight: 4 }}>{h().host}</Text>
+            <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, marginRight: 4 }}>{h().host}</Text>
             <Each of={hostAbilities(h())}>{(t) => <Badge label={t()} variant="neutral" size="sm" pill />}</Each>
           </View>
           <View style={{ flexDirection: touch ? "column" : "row", gap: 8 }}>
@@ -4475,7 +4476,7 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
               class="placeholder:text-faint"
               hoverStyle={fieldHover()}
               focusStyle={fieldFocus()}
-              style={{ ...fieldLook(), ...(touch ? {} : { flex: 1, minWidth: 0 }), height: touch ? size.field : 28, fontSize: 12.5, borderRadius: 6 }}
+              style={{ ...fieldLook(), ...(touch ? {} : { flex: 1, minWidth: 0 }), height: touch ? size.field : 28, fontSize: textSize.small, borderRadius: corner.badge }}
             />
             <If when={changed(h())}>
               <DraftActions testID={`tags-${h().host}`} busy={saving().includes(h().host)} onSave={() => void commit(h())}
@@ -4556,7 +4557,7 @@ function CliSettings(props: { settings: Settings; who: string; cli: string }) {
   return (
     <>
       <If when={props.who === ASSISTANT && ASSISTANT_NOTE()[props.cli]}>
-        {(note) => <Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 10, fontSize: touch ? 12.5 : 11.5, lineHeight: 17, color: colors.muted }}>{note()}</Text>}
+        {(note) => <Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 10, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{note()}</Text>}
       </If>
       <If when={props.cli !== "claude"}><ModelField settings={props.settings} who={props.who} cli={props.cli} /></If>
       <Each of={cliChoices(props.settings, props.who, props.cli)} key={(c) => c.key}>
@@ -4598,12 +4599,12 @@ function MemberAi(props: { settings: Settings; who: string }) {
   const canReset = () => !!v().effective.clis && !follows() && props.who !== ASSISTANT;
   return (
     <If when={order()} else={<Each of={knownClis(v()).filter((c) => props.who !== ASSISTANT || c === "claude")} key={(c) => c}>{(c) => (
-      <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: 13, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
+      <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
     )}</Each>}>
       <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
         <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(o) => st.save(patches.clis(props.who, o))}
           detail={(cli) => cliDetail(v(), props.who, cli)} settings={v().options.models ? (cli) => <CliSettings settings={st} who={props.who} cli={cli} /> : undefined} />
-        <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: touch ? 12.5 : 11.5, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
+        <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
         <If when={canReset()}>
           <View style={{ flexDirection: "row", paddingTop: 6 }}>
             <Button testID={`ai-reset-${props.who}`} size="sm" pill variant="ghost" label={props.who === EVERYONE ? L("Let the team pick", "交给团队按任务挑") : L("Follow the default for members", "改回跟随默认设置")} onPress={() => void st.save(patches.clis(props.who, []))} />
@@ -4910,13 +4911,13 @@ function RoutineRows(props: { settings: Settings }) {
           <SettingsItem first={i() === 0} style={{ flexDirection: "row", alignItems: "center", minHeight: 48 }}>
             <View testID={`routine-edit-${r().name}`} role={canEditTeam(st) ? "button" : undefined} onPress={canEditTeam(st) ? () => editing.set(r().name) : undefined} hoverStyle={{ opacity: 0.8 }} style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                <Text style={{ fontSize: 13, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
+                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
                 <If when={r().kind !== "usage-report" && routineMember(r())}>
-                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{routineMember(r())}</Text>
+                  <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{routineMember(r())}</Text>
                 </If>
               </View>
               <If when={r().desc}>
-                <Text testID={`routine-desc-${r().name}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
+                <Text testID={`routine-desc-${r().name}`} style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
               </If>
             </View>
             <Dropdown
@@ -4968,7 +4969,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
   const draftRow = (id: string, label: string, hint: string, draft: typeof dirs, value: () => string, placeholder: string, patch: (v: string[]) => Record<string, unknown>) => (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
       <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
-      <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
+      <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
       <If when={draft() !== undefined && draft() !== value()}>
         <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void st.save(patch(lines(draft()!))).then((done) => done && draft.set(undefined))} />
       </If>
@@ -5030,10 +5031,10 @@ function MemberRows(props: { settings: Settings }) {
         <>
           <SettingsItem testID={`member-${id()}`} first={i() === 0} onPress={() => open.set(open() === id() ? "" : id())} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 52 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
-              <Text testID={`member-about-${id()}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
+              <Text style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
+              <Text testID={`member-about-${id()}`} style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
             </View>
-            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
+            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
             <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
           </SettingsItem>
           <If when={open() === id()}>
@@ -5092,10 +5093,10 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
           accessibilityLabel={`${props.label}${L(": ", "：")}${props.value}`}
           hoverStyle={{ backgroundColor: colors.glassHover }}
           activeStyle={{ backgroundColor: colors.glassPressed }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: 14, borderCurve: "circular", cursor: "default", transitionProperty: "background-color", transitionDuration: 120 }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: corner.item, borderCurve: "circular", cursor: "default", transitionProperty: "background-color", transitionDuration: 120 }}
         >
-          <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
-          <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
+          <View style={{ width: 20, height: 20, borderRadius: corner.round, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
             <Icon name="chevron-down" size={11} tint={colors.muted} />
           </View>
         </View>
@@ -5224,10 +5225,10 @@ function Steps(props: { steps: string[] }) {
       <Each of={props.steps}>
         {(s, i) => (
           <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
-            <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
-              <Text style={{ fontSize: 12.5, fontWeight: "700", color: colors.accent }}>{String(i() + 1)}</Text>
+            <View style={{ width: 22, height: 22, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
+              <Text style={{ fontSize: textSize.small, fontWeight: "700", color: colors.accent }}>{String(i() + 1)}</Text>
             </View>
-            <Text style={{ flex: 1, fontSize: 15, lineHeight: 22, color: colors.text }}>{s()}</Text>
+            <Text style={{ flex: 1, fontSize: textSize.body, lineHeight: 22, color: colors.text }}>{s()}</Text>
           </View>
         )}
       </Each>
@@ -5248,8 +5249,8 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Indicator status={push.info()?.subscribed ? "online" : push.info()?.permission === "denied" ? "error" : "idle"} />
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text }}>{push.info()?.device ?? L("This device", "本设备")}</Text>
-              <Text testID="push-state" style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted }}>{state()}</Text>
+              <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text }}>{push.info()?.device ?? L("This device", "本设备")}</Text>
+              <Text testID="push-state" style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted }}>{state()}</Text>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <If
@@ -5262,16 +5263,16 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
             </View>
           </View>
           <If when={push.needsHomeScreen()}>
-            <View style={{ gap: 8, padding: 12, borderRadius: 8, backgroundColor: colors.inset }}>
-              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}</Text>
+            <View style={{ gap: 8, padding: 12, borderRadius: corner.badge, backgroundColor: colors.inset }}>
+              <Text style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}</Text>
               <Steps steps={[L("In Safari, tap the Share button at the bottom", "在 Safari 里点底部的「分享」按钮"), L("Choose “Add to Home Screen”, then tap “Add”", "选「添加到主屏幕」，再点「添加」"), L("Open Zeno from the Home Screen, sign in, and tap “Turn on notifications” here", "从主屏幕打开 Zeno，登录后回到这里点「开启通知」")]} />
             </View>
           </If>
           <If when={push.info()?.permission === "denied" && !push.needsHomeScreen()}>
-            <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>{systemNotifications() ? L("Allow Zeno in System Settings → Notifications, then come back and turn them on.", "在系统设置 → 通知里允许 Zeno，再回来开启。") : L("Allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn them on.", "在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。")}</Text>
+            <Text style={{ fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{systemNotifications() ? L("Allow Zeno in System Settings → Notifications, then come back and turn them on.", "在系统设置 → 通知里允许 Zeno，再回来开启。") : L("Allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn them on.", "在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。")}</Text>
           </If>
           <If when={push.note()}>
-            <Text testID="push-note" style={{ fontSize: 12, lineHeight: 17, color: colors.danger }}>{push.note()}</Text>
+            <Text testID="push-note" style={{ fontSize: textSize.small, lineHeight: 17, color: colors.danger }}>{push.note()}</Text>
           </If>
         </SettingsItem>
       </Group>
@@ -5565,8 +5566,8 @@ function SignatureEditor(props: {
   return (
     <View style={{ gap: 12, paddingHorizontal: touch ? 16 : 14, paddingVertical: 12 }}>
       <View testID={`${props.testID}-preview`} style={{ gap: 4, paddingLeft: 12, borderLeftWidth: 3, borderColor: colors.border }}>
-        <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
-        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>
+        <Text style={{ fontSize: controlFont, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
+        <Text testID={`${props.testID}-line`} style={{ fontSize: textSize.small, lineHeight: touch ? 19 : 17, color: colors.muted }}>
           {parts()[0]}
           <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", width: touch ? 18 : 17 }}><Mark size={touch ? 14 : 13} /></View></If>
           {parts()[1] ?? ""}
@@ -5574,7 +5575,7 @@ function SignatureEditor(props: {
       </View>
       <If when={props.draft() !== undefined} else={
         <View style={{ flexDirection: touch ? "column" : "row", alignItems: touch ? "stretch" : "center", gap: 8 }}>
-          <Text style={{ ...(touch ? {} : { flex: 1, minWidth: 0 }), fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
+          <Text style={{ ...(touch ? {} : { flex: 1, minWidth: 0 }), fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
           <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 6 }}>
             {reset(() => !props.saved().trim(), () => void props.save(""))}
             <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
@@ -5582,7 +5583,7 @@ function SignatureEditor(props: {
         </View>
       }>
         <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={standard()} />
-        <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
+        <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
           "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model.",
           "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。",
         )}</Text>
@@ -5719,9 +5720,9 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
   const item = (k: SettingsTab, title: string, detail: string) => (
     <View role="tab" testID={`settings-tab-${k}`} accessibilityLabel={title} accessibilityState={{ selected: on(k) }} onPress={() => goTab(k)}
       hoverStyle={on(k) ? undefined : { backgroundColor: colors.hover }} focusVisibleStyle={focusRing()}
-      style={{ gap: 1, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14, borderCurve: "continuous", cursor: "pointer", backgroundColor: on(k) ? colors.surface : "transparent" }}>
-      <Text style={{ fontSize: 14.5, lineHeight: 20, fontWeight: on(k) ? "600" : "500", color: colors.text, numberOfLines: 1 }}>{title}</Text>
-      <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.muted, numberOfLines: 1 }}>{detail}</Text>
+      style={{ gap: 1, paddingHorizontal: 14, paddingVertical: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: on(k) ? colors.surface : "transparent" }}>
+      <Text style={{ fontSize: textSize.body, lineHeight: 20, fontWeight: on(k) ? "600" : "500", color: colors.text, numberOfLines: 1 }}>{title}</Text>
+      <Text style={{ fontSize: textSize.small, lineHeight: 17, color: colors.muted, numberOfLines: 1 }}>{detail}</Text>
     </View>
   );
   return (
@@ -5754,10 +5755,10 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
         <Scroll ref={(r) => { detailScroll = r; }} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
           <View style={{ width: "100%", maxWidth: 620, alignSelf: "center", gap: 22, paddingHorizontal: 28, paddingTop: 2, paddingBottom: 76 /* clears a toast */ }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <Text role="header" testID="settings-page-title" style={{ flex: 1, minWidth: 0, fontSize: 24, lineHeight: 32, fontWeight: "600", letterSpacing: -0.3, color: colors.text, numberOfLines: 1 }}>{activeTitle()}</Text>
+              <Text role="header" testID="settings-page-title" style={{ flex: 1, minWidth: 0, fontSize: textSize.display, lineHeight: 32, fontWeight: "600", letterSpacing: -0.3, color: colors.text, numberOfLines: 1 }}>{activeTitle()}</Text>
             </View>
             <If when={error()}>
-              <Text testID="settings-note" style={{ alignSelf: "flex-end", fontSize: 12.5, color: error() ? colors.danger : colors.up }}>{error()}</Text>
+              <Text testID="settings-note" style={{ alignSelf: "flex-end", fontSize: textSize.small, color: error() ? colors.danger : colors.up }}>{error()}</Text>
             </If>
             <SettingsLoadError settings={props.settings} />
             <If when={on("notify")}>
@@ -5796,7 +5797,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                     <HostPriorityRows hosts={e().hosts ?? []} settings={props.settings} row={(host, i, input, primary) => (
                       <SettingsItem first={i === 0} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                          <Text style={{ flexShrink: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{host}</Text>
+                          <Text style={{ flexShrink: 1, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{host}</Text>
                           <If when={primary}><PrimaryBadge host={host} /></If>
                         </View>
                         {input}
@@ -5885,7 +5886,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               <SettingsItem first style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", gap: 10 }}>
                 <View style={{ flex: props.wide ? 1 : undefined, flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />
-                  <Text testID="account-email" style={{ flex: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
+                  <Text testID="account-email" style={{ flex: 1, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
                 </View>
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <Button size="sm" pill label={demoLabel(props.hub.cfg)} variant="secondary" onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" />
@@ -5930,13 +5931,13 @@ function PairDevice(props: { hub: Hub }) {
   return (
     <>
       <SetRow first label={link() ? L("Make a new link", "重新生成链接") : L("Make a pairing link", "生成配对链接")} tone="accent" disabled={busy()} onPress={() => void make()} testID="pair-make" />
-      <If when={note()}><Text testID="pair-note" style={{ paddingHorizontal: touch ? 16 : 12, paddingBottom: 10, fontSize: 13, color: colors.danger }}>{note()}</Text></If>
+      <If when={note()}><Text testID="pair-note" style={{ paddingHorizontal: touch ? 16 : 12, paddingBottom: 10, fontSize: textSize.note, color: colors.danger }}>{note()}</Text></If>
       <If when={link()}>
         {(l) => (
           <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 12 }}>
-            <Text testID="pair-url" style={{ userSelect: "text", fontFamily: MONO, fontSize: 12.5, lineHeight: 18, color: colors.text }}>{l().url}</Text>
+            <Text testID="pair-url" style={{ userSelect: "text", fontFamily: MONO, fontSize: textSize.small, lineHeight: 18, color: colors.text }}>{l().url}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <Text style={{ flex: 1, fontSize: 13, color: colors.muted }}>{L(`Or enter the code ${l().code.slice(0, 4)}-${l().code.slice(4)} in the app`, `或者在应用里填配对码 ${l().code.slice(0, 4)}-${l().code.slice(4)}`)}</Text>
+              <Text style={{ flex: 1, fontSize: textSize.note, color: colors.muted }}>{L(`Or enter the code ${l().code.slice(0, 4)}-${l().code.slice(4)} in the app`, `或者在应用里填配对码 ${l().code.slice(0, 4)}-${l().code.slice(4)}`)}</Text>
               <Button testID="pair-copy" size="sm" pill label={copied() ? L("Copied", "已复制") : L("Copy the link", "复制链接")} onPress={() => void Clipboard.writeText(l().url).then(() => copied.set(true)).catch(() => {})} />
             </View>
           </View>
@@ -5985,7 +5986,7 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
   return (
     <View testID={props.testID} style={{ gap: 7 }}>
       <If when={props.title}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, fontWeight: "500", color: colors.muted }}>{props.title}</Text>
+        <Text style={{ paddingHorizontal: 32, fontSize: textSize.note, fontWeight: "500", color: colors.muted }}>{props.title}</Text>
       </If>
       {/* Phones draw a grouped card with no edge, as the system's Settings; elsewhere a hairline, as the composer's. */}
       <View style={{ marginHorizontal: 16, borderRadius: radius.card, borderCurve: "continuous", overflow: "hidden",
@@ -5993,7 +5994,7 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
           : touch ? { backgroundColor: groupedCard() }
           : { borderWidth: 0.5, borderColor: alpha(colors.text, 0.12), backgroundColor: colors.surface }) }}>{props.children}</View>
       <If when={props.hint}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.faint }}>{props.hint}</Text>
+        <Text style={{ paddingHorizontal: 32, fontSize: textSize.note, lineHeight: 18, color: colors.faint }}>{props.hint}</Text>
       </If>
     </View>
   );
@@ -6009,7 +6010,7 @@ function RevLink(props: { host: HostInfo }) {
       testID={`rev-${props.host.host}`}
       accessibilityLabel={L(`Version ${short()}`, `版本 ${short()}`)}
       onPress={props.host.rev_url ? () => void openUrl(props.host.rev_url!).catch(() => {}) : undefined}
-      style={{ fontFamily: MONO, fontSize: 13, color: props.host.rev_url ? linkColor() : colors.muted }}
+      style={{ fontFamily: MONO, fontSize: textSize.note, color: props.host.rev_url ? linkColor() : colors.muted }}
     >
       {short()}
     </Text>
@@ -6376,7 +6377,7 @@ function AccountRows(props: { settings: Settings }) {
     <CredentialRow title={title} masked={masked} value={values() ? values()![secret] ?? null : undefined} at={savedAt(secret)}
       draft={drafts()[secret]} onDraft={(v) => drafts.update((d) => ({ ...d, [secret]: v }))} onDelete={del} testID={`account-cred-${secret.toLowerCase()}`} />
   );
-  const heading = (t: string) => <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{t}</Text>;
+  const heading = (t: string) => <Text style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{t}</Text>;
   return (
     <>
       <Each of={list()} key={(r) => r.pref}>
@@ -6384,12 +6385,12 @@ function AccountRows(props: { settings: Settings }) {
           <SettingsItem first={i() === 0} testID={`account-${r().pref}`} onPress={() => edit(r())} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, fontWeight: "500", color: on(r()) ? colors.text : colors.muted, flexShrink: 1, numberOfLines: 1 }}>{shown(r())}</Text>
+                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: on(r()) ? colors.text : colors.muted, flexShrink: 1, numberOfLines: 1 }}>{shown(r())}</Text>
                 <If when={peekOf(r())}>
-                  <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
+                  <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
                 </If>
               </View>
-              <Text style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(L(", ", "，"))}</Text>
+              <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(L(", ", "，"))}</Text>
               <If when={statusOf(r()).length > 0}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
                   <Each of={statusOf(r())} key={(b) => b.testID}>
@@ -6453,7 +6454,7 @@ function AccountRows(props: { settings: Settings }) {
                 {credential(storedOf("base")!, "Host", false, () => void removeHost())}
               </If>
               <If when={!storedOf("base") && !addingHost()}>
-                <Text style={{ fontSize: 13, color: colors.faint }}>{L("None: the official Anthropic API", "未设置：使用 Anthropic 官方 API")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("None: the official Anthropic API", "未设置：使用 Anthropic 官方 API")}</Text>
                 <Button size="sm" variant="ghost" label={L("Set Host", "设置 Host")} onPress={() => addingHost.set(true)} testID="account-add-base" />
               </If>
               <If when={!storedOf("base") && addingHost()}>
@@ -6463,10 +6464,10 @@ function AccountRows(props: { settings: Settings }) {
             </View>
           </If>
           <If when={cur()?.cli === "codex"}>
-            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
           </If>
           <If when={cur()?.cli === "agy"}>
-            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Antigravity signs in on each machine with agy login; nothing to paste here.", "Antigravity 在各机器上用 agy login 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Antigravity signs in on each machine with agy login; nothing to paste here.", "Antigravity 在各机器上用 agy login 登录，这里不需要填写令牌。")}</Text>
           </If>
         </If>
         <Field label={L("Priority", "优先级")} value={prio()} onChange={(v) => { prio.set(v); note.set(""); }} placeholder="0" keyboardType="number-pad" maxLength={3} testID="account-priority"
@@ -6474,8 +6475,8 @@ function AccountRows(props: { settings: Settings }) {
         <If when={editing()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 13.5, color: colors.text }}>{L("Use this account", "使用这个账号")}</Text>
-              <Text style={{ fontSize: 12.5, color: colors.faint }}>{L("Off pauses it on every machine until switched back on.", "关闭后所有机器暂停使用，直到重新打开。")}</Text>
+              <Text style={{ fontSize: textSize.note, color: colors.text }}>{L("Use this account", "使用这个账号")}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.faint }}>{L("Off pauses it on every machine until switched back on.", "关闭后所有机器暂停使用，直到重新打开。")}</Text>
             </View>
             <Switch testID="account-enabled" label={L("Use this account", "使用这个账号")} checked={enabledDraft()} onChange={enabledDraft.set} />
           </View>
@@ -6507,8 +6508,8 @@ function CredentialRow(props: { title: string; masked: boolean; value: string | 
         hint={L("Saved when you press Save; left empty, the stored value stays.", "点保存后生效；清空则保持原值。")} />
     }>
       <View testID={props.testID} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30 }}>
-        <Text style={{ fontSize: 13.5, color: colors.text }}>{props.title}</Text>
-        <Text testID={`${props.testID}-value`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: 12.5, color: colors.muted, numberOfLines: 1, userSelect: show() || !props.masked ? "text" : "none" }}>{text()}</Text>
+        <Text style={{ fontSize: textSize.note, color: colors.text }}>{props.title}</Text>
+        <Text testID={`${props.testID}-value`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.muted, numberOfLines: 1, userSelect: show() || !props.masked ? "text" : "none" }}>{text()}</Text>
         <If when={props.masked && typeof props.value === "string"}>
           <IconButton icon={show() ? "eye-off" : "eye"} size="sm" label={show() ? L(`Hide ${props.title}`, `隐藏 ${props.title}`) : L(`Show ${props.title}`, `显示 ${props.title}`)}
             onPress={() => show.update((x) => !x)} testID={`${props.testID}-show`} />
@@ -6526,7 +6527,7 @@ function CredentialRow(props: { title: string; masked: boolean; value: string | 
 function SetSecretMark() {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <Text style={{ fontFamily: MONO, fontSize: 13, color: colors.faint }}>••••••</Text>
+      <Text style={{ fontFamily: MONO, fontSize: textSize.note, color: colors.faint }}>••••••</Text>
       <Icon name="chevron" size={14} tint={colors.faint} />
     </View>
   );
@@ -6607,7 +6608,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
       <Each of={list()} key={(v) => v}>
         {(v, i) => (
           <SettingsItem first={i() === 0} testID={`allow-row-${v()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Text style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{priv(v())}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{priv(v())}</Text>
             <If when={mine(v())}>
               <Badge label={L("This device", "本设备")} variant="info" />
             </If>
@@ -6629,7 +6630,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
         <View style={{ gap: 8, paddingHorizontal: 16, paddingVertical: 12 }}>
           <Separator top />
           <If when={note()}>
-            <Text testID="allow-note" style={{ fontSize: 13, color: colors.danger, userSelect: "text" }}>{note()}</Text>
+            <Text testID="allow-note" style={{ fontSize: textSize.note, color: colors.danger, userSelect: "text" }}>{note()}</Text>
           </If>
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
             <Button label={L("Discard", "放弃修改")} variant="ghost" disabled={busy() || !dirty()} onPress={() => { clear(); note.set(""); }} testID="allow-discard" />
@@ -6700,15 +6701,15 @@ function McpRows(props: { settings: Settings }) {
               style={{ flex: 1, minWidth: 0, gap: 3 }}
             >
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                <Text style={{ fontSize: touch ? 15 : 13, fontWeight: "500", color: s().enabled === false ? colors.faint : colors.text, numberOfLines: 1 }}>{s().name}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint }}>{s().type === "http" ? "HTTP" : "stdio"}</Text>
+                <Text style={{ fontSize: controlFont, fontWeight: "500", color: s().enabled === false ? colors.faint : colors.text, numberOfLines: 1 }}>{s().name}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint }}>{s().type === "http" ? "HTTP" : "stdio"}</Text>
               </View>
-              <Text style={{ fontFamily: MONO, fontSize: 12.5, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{s().type === "http" ? s().url : joinCommand([s().command ?? "", ...(s().args ?? [])])}</Text>
+              <Text style={{ fontFamily: MONO, fontSize: textSize.small, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{s().type === "http" ? s().url : joinCommand([s().command ?? "", ...(s().args ?? [])])}</Text>
               <If when={missingKeys(s()).length}>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L(`Not in Keys (each machine needs it set): ${missingKeys(s()).join(", ")}`, `「密钥」里没有，需各机器自行设置：${missingKeys(s()).join("、")}`)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Not in Keys (each machine needs it set): ${missingKeys(s()).join(", ")}`, `「密钥」里没有，需各机器自行设置：${missingKeys(s()).join("、")}`)}</Text>
               </If>
               <If when={canSignIn(s()) && signedIn(s().name)}>
-                <Text testID={`mcp-oauth-state-${s().name}`} style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L("Signed in for every machine", "已登录，所有机器共用")}</Text>
+                <Text testID={`mcp-oauth-state-${s().name}`} style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Signed in for every machine", "已登录，所有机器共用")}</Text>
               </If>
             </View>
             <If when={canSignIn(s())}>
@@ -6744,7 +6745,7 @@ function PairsField(props: { label: string; value: string; onChange: (v: string)
           onChange={({ value }) => props.onChange(value)}
           placeholder={props.placeholder}
           class="placeholder:text-faint"
-          style={{ width: "100%", height: 92, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontFamily: MONO, fontSize: 12.5, lineHeight: 20, color: colors.text }}
+          style={{ width: "100%", height: 92, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontFamily: MONO, fontSize: textSize.small, lineHeight: 20, color: colors.text }}
         />
       </View>
       <FieldHint text={props.hint} />
@@ -6847,8 +6848,8 @@ function SecretRows(props: { settings: Settings }) {
         {(k, i) => (
           <SettingsItem first={i() === 0} testID={`secret-row-${k().name}`} onPress={() => open(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
             <View accessibilityLabel={L(`Replace key ${k().name}`, `替换密钥 ${k().name}`)} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-              <Text style={{ fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{k().name}</Text>
-              <Text style={{ fontSize: 12.5, color: colors.faint }}>{L(`Set ${dayLabel(dayKey(k().updated))}`, `${dayLabel(dayKey(k().updated))}设置`)}</Text>
+              <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{k().name}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.faint }}>{L(`Set ${dayLabel(dayKey(k().updated))}`, `${dayLabel(dayKey(k().updated))}设置`)}</Text>
             </View>
             <SetSecretMark />
           </SettingsItem>
@@ -6965,7 +6966,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
     <>
       <SetRow first label={L("This app", "本机客户端")} value={client} testID="version-client"
         trailing={<Button label={checking() ? L("Checking…", "检查中…") : L("Check for updates", "检查更新")} size="sm" variant="secondary" loading={checking()} disabled={checking()} onPress={() => void checkNow()} testID="check-update" />}
-        below={<If when={checked()}><Text testID="check-update-result" style={{ fontSize: 13, lineHeight: 18, color: checked() === "failed" ? colors.danger : colors.muted }}>{checkedText()}</Text></If>} />
+        below={<If when={checked()}><Text testID="check-update-result" style={{ fontSize: textSize.note, lineHeight: 18, color: checked() === "failed" ? colors.danger : colors.muted }}>{checkedText()}</Text></If>} />
       <If when={shell}>
         <SetRow label={L("App shell", "外壳")} value={shell?.tone === "ok" ? shellText : undefined} detail={shell?.tone === "bad" ? shellText : undefined} tone={shell?.tone === "bad" ? "danger" : undefined} testID="version-shell" below={<ShellUpdate state={shellUpdate()} onUpdate={() => void (promptForUpdate ? askForUpdate(false) : updates.installShell())} />} />
       </If>
@@ -6986,7 +6987,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
                     <If when={line()!.busy}>
                       <Spinner size={12} tint={colors.muted} />
                     </If>
-                    <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 18, color: toneColor(line()!.tone) }}>{line()!.text}</Text>
+                    <Text style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 18, color: toneColor(line()!.tone) }}>{line()!.text}</Text>
                   </View>
                 </If>
               }
@@ -6998,7 +6999,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
         first={!hosts().length}
         label={summary()?.busy ? L("Updating…", "正在更新…") : L("Update all machines", "更新所有机器")}
         detail={summary()?.tone === "bad" ? undefined : summary()?.text}
-        below={<If when={summary()?.tone === "bad"}><Text testID="update-fleet-error" style={{ fontSize: 13, lineHeight: 18, color: colors.danger }}>{summary()!.text}</Text></If>}
+        below={<If when={summary()?.tone === "bad"}><Text testID="update-fleet-error" style={{ fontSize: textSize.note, lineHeight: 18, color: colors.danger }}>{summary()!.text}</Text></If>}
         tone="accent"
         disabled={!!summary()?.busy}
         onPress={() => void updateAllMachines(props.hub)}
@@ -7027,7 +7028,7 @@ function LicenseRows() {
             testID={`license-${i()}`}
           />
           <If when={open() === l().name}>
-            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
+            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: textSize.small, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
           </If>
         </>
       )}
@@ -7078,7 +7079,7 @@ function SetRow(props: {
           style={{
             flexShrink: 1,
             flexGrow: props.badge ? 0 : 1,
-            fontSize: touch ? 16 : 13,
+            fontSize: controlFont,
             fontWeight: props.tone === "accent" ? "500" : "400",
             textAlign: props.tone === "danger" && props.onPress && !props.trailing && !props.chevron ? "center" : "left",
             color: props.disabled ? colors.faint : props.tone === "danger" ? colors.danger : props.tone === "accent" ? colors.info : colors.text,
@@ -7090,12 +7091,12 @@ function SetRow(props: {
         {props.badge}
         </View>
         <If when={props.detail}>
-          <Text style={{ fontSize: 13, lineHeight: 18, color: colors.muted }}>{props.detail}</Text>
+          <Text style={{ fontSize: textSize.note, lineHeight: 18, color: colors.muted }}>{props.detail}</Text>
         </If>
         {props.below}
       </View>
       <If when={props.value}>
-        <Text style={{ flexShrink: 1, fontSize: touch ? 15 : 13, color: props.glass ? alpha(colors.text, 0.85) : colors.faint, numberOfLines: 1 }}>{props.value}</Text>
+        <Text style={{ flexShrink: 1, fontSize: controlFont, color: props.glass ? alpha(colors.text, 0.85) : colors.faint, numberOfLines: 1 }}>{props.value}</Text>
       </If>
       {props.trailing}
       <If when={props.chevron}>
@@ -7113,8 +7114,8 @@ function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; ord
   return (
     <If when={view() && props.order}>
       <SettingsItem testID={`${props.id}-agent`} style={{ gap: 6 }}>
-        <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
-        <Text style={{ fontSize: 12.5, color: colors.faint }}>{props.hint}</Text>
+        <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
+        <Text style={{ fontSize: textSize.small, color: colors.faint }}>{props.hint}</Text>
         <AiOrder id={props.id} order={props.order!} known={knownClis(view()!)} onOrder={props.save} least={0}
           none={L(`Same as ${displayName("lead")}${lead().length ? `: ${cliLabel(lead())}` : ""}`, `跟随${displayName("lead")}${lead().length ? `：${cliLabel(lead())}` : ""}`)} />
       </SettingsItem>
@@ -7167,19 +7168,19 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
     <>
       <SettingsItem first testID="slack-channel-dm" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Direct messages", "私信")}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L("Always allowed", "始终允许")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Direct messages", "私信")}</Text>
+          <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Always allowed", "始终允许")}</Text>
         </View>
       </SettingsItem>
       <Each of={props.channels} key={(c) => c}>
         {(c) => (
           <SettingsItem testID={`slack-channel-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <If when={props.names?.[c()]} else={
-              <Text testID={`slack-channel-name-${c()}`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{`#${c()}`}</Text>
+              <Text testID={`slack-channel-name-${c()}`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{`#${c()}`}</Text>
             }>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text testID={`slack-channel-name-${c()}`} style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`#${props.names![c()]}`}</Text>
-                <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{c()}</Text>
+                <Text testID={`slack-channel-name-${c()}`} style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`#${props.names![c()]}`}</Text>
+                <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{c()}</Text>
               </View>
             </If>
             <IconButton testID={`slack-channel-remove-${c()}`} icon="close" label={L(`Remove #${props.names?.[c()] ?? c()}`, `移除 #${props.names?.[c()] ?? c()}`)} size="sm" onPress={() => props.onRemove(c())} />
@@ -7258,8 +7259,8 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     <>
       <SettingsItem testID="slack-check" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Check permissions", "检查权限")}</Text>
-          <Text testID="slack-check-note" style={{ fontSize: 12.5, color: note() ? colors.danger : colors.faint, numberOfLines: 2 }}>
+          <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Check permissions", "检查权限")}</Text>
+          <Text testID="slack-check-note" style={{ fontSize: textSize.small, color: note() ? colors.danger : colors.faint, numberOfLines: 2 }}>
             {note() || L("Asks Slack whether the tokens, permissions and channels work", "向 Slack 确认令牌、权限和频道是否正常")}
           </Text>
         </View>
@@ -7271,10 +7272,10 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
             <SettingsItem testID="slack-check-summary" onPress={() => open.set(!expanded())} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <Indicator status={bad().some((i) => i.status === "fail") ? "error" : bad().length ? "waiting" : "online"} />
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text testID="slack-check-result" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
+                <Text testID="slack-check-result" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
                   {bad().length ? L(`${bad().length} of ${c().items.length} checks need attention`, `${c().items.length} 项检查中 ${bad().length} 项有问题`) : L(`All ${c().items.length} checks passed`, `${c().items.length} 项检查全部通过`)}
                 </Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L(`Checked at ${time(c().at)}`, `检查于 ${time(c().at)}`)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Checked at ${time(c().at)}`, `检查于 ${time(c().at)}`)}</Text>
               </View>
               <Icon name={expanded() ? "chevron-up" : "chevron-down"} size={14} tint={colors.faint} />
             </SettingsItem>
@@ -7284,8 +7285,8 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
                   <SettingsItem testID={`slack-check-item-${i().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingLeft: 34 }}>
                     <Icon name={i().status === "ok" ? "check" : "close"} size={14} tint={i().status === "ok" ? colors.up : i().status === "warn" ? colors.warn : colors.danger} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text style={{ fontSize: 13.5, color: colors.text, fontFamily: slackCheckLine(i(), props.view().names).mono ? MONO : undefined, numberOfLines: 1 }}>{slackCheckLine(i(), props.view().names).title}</Text>
-                      <Text style={{ fontSize: 12.5, color: i().status === "ok" ? colors.faint : i().status === "warn" ? colors.warn : colors.danger, numberOfLines: 3 }}>{slackCheckLine(i(), props.view().names).text}</Text>
+                      <Text style={{ fontSize: textSize.note, color: colors.text, fontFamily: slackCheckLine(i(), props.view().names).mono ? MONO : undefined, numberOfLines: 1 }}>{slackCheckLine(i(), props.view().names).title}</Text>
+                      <Text style={{ fontSize: textSize.small, color: i().status === "ok" ? colors.faint : i().status === "warn" ? colors.warn : colors.danger, numberOfLines: 3 }}>{slackCheckLine(i(), props.view().names).text}</Text>
                     </View>
                   </SettingsItem>
                 )}
@@ -7383,7 +7384,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
         <Each of={currentRepos()} key={(r) => r}>
           {(r) => (
             <SettingsItem style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text style={{ fontSize: 13, fontFamily: MONO, color: colors.text }}>{r()}</Text>
+              <Text style={{ fontSize: textSize.note, fontFamily: MONO, color: colors.text }}>{r()}</Text>
               <IconButton testID={`github-repo-remove-${r()}`} icon="close" size="sm" label={L(`Remove ${r()}`, `移除 ${r()}`)} onPress={() => removeRepo(r())} />
             </SettingsItem>
           )}
@@ -7392,7 +7393,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
 
       <Wrap title={L("Pull Requests", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Zeno.", "在 Zeno 中直接合并已通过 PR 时的默认合并方式。")}>
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontSize: 13.5, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
           <Segmented<"squash" | "merge" | "rebase">
             accessibilityLabel={L("Default merge method", "默认合并方式")}
             value={mergeMethod()}
@@ -7437,7 +7438,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
     { id: "intent", title: L("2. Turn on Message Content Intent", "2. 开启 Message Content Intent"), hint: L("Bot page → Privileged Gateway Intents. Without it Zeno cannot read questions", "Bot 页 → Privileged Gateway Intents，不开就读不到消息内容"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
   ];
   return (
-    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
           <W title="Discord" hint={L(
@@ -7448,12 +7449,12 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <Indicator status={DISCORD_STATE(v(), saved()).status} />
-                  <Text testID="discord-state" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
+                  <Text testID="discord-state" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
                 </View>
                 <If when={v().state === "connected" && v().bot}>
-                  <Text testID="discord-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
+                  <Text testID="discord-account" style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
                 </If>
-                <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
+                <Text style={{ fontSize: textSize.small, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，解答 ${v().replied} 条`)
                     : v().state === "error" ? discordError(v().error)
                     : v().state === "setup" && saved() ? L("Token saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
@@ -7474,8 +7475,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
               {(s, i) => (
                 <SettingsItem first={i() === 0} testID={`discord-step-${s().id}`} onPress={s().run} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{s().title}</Text>
-                    <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{s().hint}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{s().title}</Text>
+                    <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{s().hint}</Text>
                   </View>
                   <Button label={s().action} size="sm" variant="secondary" onPress={s().run} testID={`discord-step-${s().id}-open`} />
                 </SettingsItem>
@@ -7483,8 +7484,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             </Each>
             <SettingsItem testID="discord-key-DISCORD_BOT_TOKEN" onPress={() => openKey("DISCORD_BOT_TOKEN")} style={{ flexDirection: "row", alignItems: "center" }}>
               <View accessibilityLabel={L("Bot token", "Bot 令牌")} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}`, `${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}设置`) : DISCORD_KEYS[0]!.hint()}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}`, `${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}设置`) : DISCORD_KEYS[0]!.hint()}</Text>
               </View>
               <If when={has("DISCORD_BOT_TOKEN")} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey("DISCORD_BOT_TOKEN")} testID="discord-key-set" />}>
                 <SetSecretMark />
@@ -7492,8 +7493,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             </SettingsItem>
             <SettingsItem testID="discord-step-invite" onPress={invite} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("4. Invite the bot to your servers", "4. 邀请 Bot 加入服务器")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{v().app ? L("Opens Discord with the minimum permissions filled in: pick a server, then Authorize", "打开 Discord，最小权限已填好：选择服务器，点 Authorize") : L("Available once the bot is connected", "Bot 连上之后可用")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("4. Invite the bot to your servers", "4. 邀请 Bot 加入服务器")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{v().app ? L("Opens Discord with the minimum permissions filled in: pick a server, then Authorize", "打开 Discord，最小权限已填好：选择服务器，点 Authorize") : L("Available once the bot is connected", "Bot 连上之后可用")}</Text>
               </View>
               <Button label={L("Invite", "邀请")} size="sm" variant="secondary" disabled={!v().app} onPress={invite} testID="discord-invite" />
             </SettingsItem>
@@ -7503,13 +7504,13 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             "Messages in these channels, their threads and forum posts reach Zeno. Pick help, questions and feedback channels; leave out chatter.",
             "这些频道及其子区、论坛帖子里的消息会交给 Zeno。建议选帮助、提问、反馈类频道，闲聊频道不要选。",
           )}>
-            <If when={servers().length} else={<SettingsItem first testID="discord-no-servers"><Text style={{ fontSize: 13.5, color: colors.faint }}>{L("No servers yet. Connect the bot and invite it (step 4); its servers show up here.", "还没有服务器。连上 Bot 并邀请它（第 4 步）后，服务器会出现在这里。")}</Text></SettingsItem>}>
+            <If when={servers().length} else={<SettingsItem first testID="discord-no-servers"><Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("No servers yet. Connect the bot and invite it (step 4); its servers show up here.", "还没有服务器。连上 Bot 并邀请它（第 4 步）后，服务器会出现在这里。")}</Text></SettingsItem>}>
               <Each of={servers()} key={(g) => g.id}>
                 {(g, gi) => (
                   <>
                     <SettingsItem first={gi() === 0} testID={`discord-guild-${g().id}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                       <Icon name="layers" size={16} tint={colors.muted} />
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{g().name}</Text>
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{g().name}</Text>
                       <Dropdown
                         testID={`discord-add-${g().id}`}
                         label={L("Watch", "关注")}
@@ -7522,7 +7523,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                     <Each of={watchedIn(g().id)} key={(c) => c}>
                       {(c) => (
                         <SettingsItem testID={`discord-channel-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 40 }}>
-                          <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`#${chName(g(), c())}`}</Text>
+                          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`#${chName(g(), c())}`}</Text>
                           <IconButton testID={`discord-channel-remove-${c()}`} icon="close" label={L(`Stop watching #${chName(g(), c())}`, `不再关注 #${chName(g(), c())}`)} size="sm" onPress={() => setChannel(g(), c(), false)} />
                         </SettingsItem>
                       )}
@@ -7538,8 +7539,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
           )}>
             <SettingsItem first testID="discord-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Answers per day", "每天解答上限")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, questions wait for the digest", "超过上限后，问题留到每日汇总")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Answers per day", "每天解答上限")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, questions wait for the digest", "超过上限后，问题留到每日汇总")}</Text>
               </View>
               <Dropdown
                 testID="discord-limit-menu"
@@ -7589,7 +7590,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
   const create = () => { const m = sv()?.manifest; if (m) void openUrl(slackCreateUrl(m)).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器"))); };
   return (
-    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
           <W title="Slack" hint={L(
@@ -7600,13 +7601,13 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <Indicator status={SLACK_STATE(v(), saved()).status} />
-                  <Text testID="slack-state" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{SLACK_STATE(v(), saved()).label}</Text>
+                  <Text testID="slack-state" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{SLACK_STATE(v(), saved()).label}</Text>
                 </View>
                 {/* Connected: who on one line (the handle first, a long workspace name truncates), today's count on the next, so neither wraps mid-phrase. */}
                 <If when={v().state === "connected"}>
-                  <Text testID="slack-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().user}${L(", ", "，")}${v().team}`}</Text>
+                  <Text testID="slack-account" style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{`@${v().user}${L(", ", "，")}${v().team}`}</Text>
                 </If>
-                <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
+                <Text style={{ fontSize: textSize.small, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，代答 ${v().replied} 条`)
                     : v().state === "error" ? slackError(v().error)
                     : v().state === "setup" && saved() ? L("Tokens saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
@@ -7628,8 +7629,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           )}>
             <SettingsItem first testID="slack-step-create" onPress={create} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("1. Create the Slack app", "1. 创建 Slack App")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{L("Opens Slack with everything filled in: pick your workspace, then Create", "打开 Slack，配置已填好：选择工作区，点 Create")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("1. Create the Slack app", "1. 创建 Slack App")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Opens Slack with everything filled in: pick your workspace, then Create", "打开 Slack，配置已填好：选择工作区，点 Create")}</Text>
               </View>
               <Button label={L("Open Slack", "打开 Slack")} size="sm" variant="secondary" onPress={create} testID="slack-create" />
             </SettingsItem>
@@ -7637,8 +7638,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
               {(k, i) => (
                 <SettingsItem testID={`slack-key-${k().name}`} onPress={() => openKey(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View accessibilityLabel={k().label()} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
-                    <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${dayLabel(dayKey(has(k().name)!.updated))}`, `${dayLabel(dayKey(has(k().name)!.updated))}设置`) : k().hint()}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
+                    <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${dayLabel(dayKey(has(k().name)!.updated))}`, `${dayLabel(dayKey(has(k().name)!.updated))}设置`) : k().hint()}</Text>
                   </View>
                   <If when={has(k().name)} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey(k().name)} testID={`slack-key-set-${k().name}`} />}>
                     <SetSecretMark />
@@ -7654,8 +7655,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           )}>
             <SettingsItem first testID="slack-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Replies per day", "每天代答上限")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, every message waits for you", "超过上限后，消息都等你处理")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Replies per day", "每天代答上限")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, every message waits for you", "超过上限后，消息都等你处理")}</Text>
               </View>
               <Dropdown
                 testID="slack-limit-menu"
@@ -7733,7 +7734,7 @@ function Grouped(props: { testID?: string; settings?: Settings; children: JSX.El
 function SaveNote(props: { settings: Settings }) {
   return (
     <If when={props.settings.error()}>
-      <Text testID="settings-note" style={{ paddingHorizontal: 32, paddingVertical: 8, fontSize: 13, color: props.settings.error() ? colors.danger : colors.up }}>
+      <Text testID="settings-note" style={{ paddingHorizontal: 32, paddingVertical: 8, fontSize: textSize.note, color: props.settings.error() ? colors.danger : colors.up }}>
         {props.settings.error()}
       </Text>
     </If>
@@ -7788,7 +7789,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
             <Text testID="settings-account" style={{ fontSize: Math.max(12, Math.min(17, Math.floor((windowSize().width - 158) / (0.6 * accountTitleOf(props.hub).length)))), fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
-              <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
+              <Text testID="settings-conn" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
             </View>
           </View>
           <Icon name="chevron" size={16} tint={colors.faint} />
@@ -7984,7 +7985,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
   return (
     <Grouped testID="phone-notify" settings={props.settings}>
       <Section title={L("This device", "本设备")} hint={L("When on, important messages are pushed to this device.", "开启后，重要消息会推送到这台设备。")}>
-        <SetRow first label={push.info()?.device ?? L("This device", "本设备")} trailing={<Text testID="push-state" style={{ fontSize: 16, color: colors.muted }}>{notify.short()}</Text>} />
+        <SetRow first label={push.info()?.device ?? L("This device", "本设备")} trailing={<Text testID="push-state" style={{ fontSize: textSize.body, color: colors.muted }}>{notify.short()}</Text>} />
         <If
           when={push.info()?.subscribed}
           else={<SetRow label={L("Turn on notifications", "开启通知")} tone="accent" disabled={!push.canAsk() || push.busy()} onPress={push.enable} testID="push-enable" />}
@@ -7994,7 +7995,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
         </If>
       </Section>
       <If when={push.note()}>
-        <Text testID="push-note" style={{ marginTop: -20, paddingHorizontal: 32, fontSize: 13, color: colors.danger }}>{push.note()}</Text>
+        <Text testID="push-note" style={{ marginTop: -20, paddingHorizontal: 32, fontSize: textSize.note, color: colors.danger }}>{push.note()}</Text>
       </If>
       <If when={push.needsHomeScreen()}>
         <Section title={L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}>
@@ -8004,7 +8005,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
         </Section>
       </If>
       <If when={push.info()?.permission === "denied" && !push.needsHomeScreen()}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L(`${notify.state()}: allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn it on.`, `${notify.state()}：在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。`)}</Text>
+        <Text style={{ paddingHorizontal: 32, fontSize: textSize.note, lineHeight: 18, color: colors.muted }}>{L(`${notify.state()}: allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn it on.`, `${notify.state()}：在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。`)}</Text>
       </If>
       <If when={view()}>
         <Section title={L("What to push", "推送哪些")}>
@@ -8137,7 +8138,7 @@ function RulesList(props: { hub: Hub; /** In the settings window, whose page scr
   void load();
   return (
     <Page>
-      <Text style={{ paddingHorizontal: inset, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
+      <Text style={{ paddingHorizontal: inset, fontSize: textSize.note, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
       <If when={groups()} else={
         <If when={error()} else={<Skeleton testID="knowledge-reading" label={L("Loading", "正在读取")} boxed rows={5} />}><LoadError text={error()} onRetry={() => void load()} style={{ paddingHorizontal: inset }} /></If>
       }>
@@ -8219,17 +8220,17 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(32) }}>
         <PageHeader style={{ marginBottom: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ flex: 1, minWidth: 0, fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.title, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
             <If when={file() !== null && editableDoc(props.path) && draft() === undefined}>
               <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} onPress={() => { note.set(""); draft.set(file()!); }} />
             </If>
           </View>
-          <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint }}>{props.path}</Text>
+          <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint }}>{props.path}</Text>
         </PageHeader>
         <If when={draft() !== undefined}>
           <View style={{ gap: 10 }}>
             <LongField label={L("Text", "内容")} value={draft() ?? ""} onChange={(v) => { draft.set(v); note.set(""); }} testID="rule-text" height={Math.max(260, windowSize().height - 360)} autoFocus />
-            <If when={note()}><Text testID="rule-note" style={{ fontSize: 13, lineHeight: 19, color: colors.danger }}>{note()}</Text></If>
+            <If when={note()}><Text testID="rule-note" style={{ fontSize: textSize.note, lineHeight: 19, color: colors.danger }}>{note()}</Text></If>
             <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
               <Button testID="rule-cancel" size="sm" pill variant="ghost" label={L("Cancel", "取消")} onPress={() => { draft.set(undefined); note.set(""); }} />
               <Button testID="rule-save" size="sm" pill variant="primary" label={busy() ? L("Saving…", "保存中…") : L("Save", "保存")} disabled={busy() || (draft() === file() && !note())} onPress={() => void save()} />
@@ -8242,7 +8243,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
               <LoadError text={error() || L("This file no longer exists.", "这个文件已经不在了。")} onRetry={gone() ? undefined : () => void load()} />
             </If>
           }>
-            <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
+            <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
               <Rich text={text() ?? ""} />
             </If>
           </If>
@@ -8303,7 +8304,7 @@ function CommandList(props: {
                 gap: 9,
                 height: props.touch ? 40 : 32,
                 paddingHorizontal: 10,
-                borderRadius: 8,
+                borderRadius: corner.badge,
                 borderCurve: "continuous",
                 backgroundColor: sel() ? colors.info : "transparent",
                 cursor: "default",
@@ -8312,21 +8313,21 @@ function CommandList(props: {
               }}
             >
               <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.onAccent : colors.muted} />
-              <Text style={{ flexShrink: 0, maxWidth: 180, fontSize: 13, fontWeight: "600", color: sel() ? colors.onAccent : colors.text, numberOfLines: 1 }}>{`/${c().name}`}</Text>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: sel() ? alpha(colors.onAccent, 0.82) : colors.muted, numberOfLines: 1 }}>{c().detail}</Text>
+              <Text style={{ flexShrink: 0, maxWidth: 180, fontSize: textSize.note, fontWeight: "600", color: sel() ? colors.onAccent : colors.text, numberOfLines: 1 }}>{`/${c().name}`}</Text>
+              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.small, color: sel() ? alpha(colors.onAccent, 0.82) : colors.muted, numberOfLines: 1 }}>{c().detail}</Text>
               <If when={sel() && !props.touch}>
-                <Text style={{ fontSize: 11.5, fontWeight: "600", color: alpha(colors.onAccent, 0.85) }}>↵</Text>
+                <Text style={{ fontSize: textSize.small, fontWeight: "600", color: alpha(colors.onAccent, 0.85) }}>↵</Text>
               </If>
             </View>
           );
         }}
       </Each>
       <If when={!props.items.length}>
-        <Text style={{ paddingHorizontal: 10, paddingVertical: 10, fontSize: 13, color: colors.muted }}>{L("No matching commands", "没有匹配的指令")}</Text>
+        <Text style={{ paddingHorizontal: 10, paddingVertical: 10, fontSize: textSize.note, color: colors.muted }}>{L("No matching commands", "没有匹配的指令")}</Text>
       </If>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 30, paddingHorizontal: 10, marginTop: 4, borderTopWidth: 0.5, borderTopColor: cardEdge() }}>
         <If when={!props.touch}>
-          <Text style={{ flex: 1, fontSize: 11.5, color: colors.faint }}>{L("↑↓ Select, ↵ Run, Esc Close", "↑↓ 选择，↵ 执行，Esc 关闭")}</Text>
+          <Text style={{ flex: 1, fontSize: textSize.small, color: colors.faint }}>{L("↑↓ Select, ↵ Run, Esc Close", "↑↓ 选择，↵ 执行，Esc 关闭")}</Text>
         </If>
         <View
           testID="manage-commands"
@@ -8336,7 +8337,7 @@ function CommandList(props: {
           style={{ marginLeft: props.touch ? 0 : undefined, flexDirection: "row", alignItems: "center", gap: 4, cursor: "default" }}
         >
           <Icon name="sliders" size={12} tint={colors.info} />
-          <Text style={{ fontSize: 12, fontWeight: "500", color: colors.info }}>{L("Manage…", "管理指令…")}</Text>
+          <Text style={{ fontSize: textSize.small, fontWeight: "500", color: colors.info }}>{L("Manage…", "管理指令…")}</Text>
         </View>
       </View>
     </View>
@@ -8383,7 +8384,7 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
         style={{
           width: "100%",
           maxWidth: 520,
-          borderRadius: 16,
+          borderRadius: corner.item,
           borderWidth: 1,
           borderColor: colors.border,
           backgroundColor: colors.surface,
@@ -8391,14 +8392,14 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 14, height: 56, borderBottomWidth: 0.5, borderBottomColor: surfaceEdge() }}>
-          <Text style={{ flex: 1, fontSize: 17, fontWeight: "600", color: colors.text }}>{L("Keyboard shortcuts", "键盘快捷键")}</Text>
+          <Text style={{ flex: 1, fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L("Keyboard shortcuts", "键盘快捷键")}</Text>
           <CloseButton label={L("Close", "关闭")} shortcut="Esc" onPress={props.onClose} />
         </View>
         <View style={{ paddingVertical: 8 }}>
           <Each of={SHORTCUTS()}>
             {(s) => (
               <View style={{ flexDirection: "row", alignItems: "center", minHeight: 38, paddingHorizontal: 20, gap: 12 }}>
-                <Text style={{ flex: 1, fontSize: 15, color: colors.text }}>{s()[1]}</Text>
+                <Text style={{ flex: 1, fontSize: textSize.body, color: colors.text }}>{s()[1]}</Text>
                 <View style={{ flexDirection: "row", gap: 4 }}>
                   <Each of={s()[0].split(" | ")}>{(k) => <Kbd keys={k()} />}</Each>
                 </View>
@@ -8406,7 +8407,7 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
             )}
           </Each>
         </View>
-        <Text style={{ fontSize: 13, color: colors.faint, paddingHorizontal: 20, paddingBottom: 16 }}>{L("Single-key shortcuts work outside the message box; while typing, use the Alt (⌥) combinations.", "单键快捷键在输入框外生效；打字时用带 Alt（⌥）的组合键。")}</Text>
+        <Text style={{ fontSize: textSize.note, color: colors.faint, paddingHorizontal: 20, paddingBottom: 16 }}>{L("Single-key shortcuts work outside the message box; while typing, use the Alt (⌥) combinations.", "单键快捷键在输入框外生效；打字时用带 Alt（⌥）的组合键。")}</Text>
       </View>
     </Dialog>
   );
@@ -8941,7 +8942,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   );
   /** A task's Done and Cancel, as the bar's other small buttons. */
   const TaskActButtons = (p: { acts: TaskActs }) => (
-    <If when={!p.acts.busy} else={<Text style={{ fontSize: 13, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
+    <If when={!p.acts.busy} else={<Text style={{ fontSize: textSize.note, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
       <If when={touch || !wide()} else={
         <View style={{ flexDirection: "row", alignItems: "center", gap: macHead() ? 4 : 6 }}>
           <IconButton testID="finish-task" label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
@@ -9578,7 +9579,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 </If>
                 <If when={hub.loaded() && shown().length === 0}>
                   <View testID="chat-empty" style={{ paddingTop: 8 }}>
-                    <Text style={{ fontSize: 15, lineHeight: 23, color: colors.muted }}>{hub.conn() === "offline" ? L("What was said shows here once Zeno is reached.", "连上 Zeno 后，说过的话会显示在这里。") : L("Tell the team what you need done. It answers here.", "把要做的事告诉团队，它会在这里回你。")}</Text>
+                    <Text style={{ fontSize: textSize.body, lineHeight: 23, color: colors.muted }}>{hub.conn() === "offline" ? L("What was said shows here once Zeno is reached.", "连上 Zeno 后，说过的话会显示在这里。") : L("Tell the team what you need done. It answers here.", "把要做的事告诉团队，它会在这里回你。")}</Text>
                   </View>
                 </If>
               </View>}
@@ -9594,8 +9595,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           <ChannelHeader channels={channels} slug={row.head} />
                           <If when={shown().length === 0}>
                             <View testID="channel-empty" style={{ gap: 6, paddingVertical: 16 }}>
-                              <Text style={{ fontSize: 16, fontWeight: "600", color: colors.text }}>{L(`This is the start of #${scoped()?.name ?? row.head}`, `这里是 #${scoped()?.name ?? row.head} 的开始`)}</Text>
-                              <Text style={{ fontSize: 14, lineHeight: 21, color: colors.muted }}>{L("Results and decisions for this topic land here. What you say here stays here, out of the main chat.", "这个话题的结果和决策会出现在这里。在这里说的话只留在这里，不进主会话。")}</Text>
+                              <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L(`This is the start of #${scoped()?.name ?? row.head}`, `这里是 #${scoped()?.name ?? row.head} 的开始`)}</Text>
+                              <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.muted }}>{L("Results and decisions for this topic land here. What you say here stays here, out of the main chat.", "这个话题的结果和决策会出现在这里。在这里说的话只留在这里，不进主会话。")}</Text>
                             </View>
                           </If>
                         </View>
@@ -9612,7 +9613,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       return (
                         <View testID="unread" style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 16, marginBottom: 4 }}>
                           <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
-                          <Text style={{ fontSize: 12, fontWeight: "500", color: alpha(colors.danger, 0.8) }}>{L("New messages", "以下为新消息")}</Text>
+                          <Text style={{ fontSize: textSize.small, fontWeight: "500", color: alpha(colors.danger, 0.8) }}>{L("New messages", "以下为新消息")}</Text>
                           <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
                         </View>
                       );
@@ -9621,7 +9622,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       return (
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 24, marginBottom: 8 }}>
                           <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
-                          <Text style={{ fontSize: 13, fontWeight: "500", color: colors.faint }}>{dayLabel(row.day)}</Text>
+                          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.faint }}>{dayLabel(row.day)}</Text>
                           <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
                         </View>
                       );
@@ -9685,11 +9686,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   }}
                 >
                   <Icon name="arrow-down" size={15} tint={unseen() ? colors.onAccent : colors.text} />
-                  <Text style={{ fontSize: 14, fontWeight: "600", color: unseen() ? colors.onAccent : colors.text }}>
+                  <Text style={{ fontSize: textSize.note, fontWeight: "600", color: unseen() ? colors.onAccent : colors.text }}>
                     {unseen() ? L(`${unseen()} new message${unseen() === 1 ? "" : "s"}`, `${unseen()} 条新消息`) : L("Back to bottom", "回到底部")}
                   </Text>
                   <If when={!touch}>
-                    <Text style={{ fontSize: 12, color: unseen() ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
+                    <Text style={{ fontSize: textSize.small, color: unseen() ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
                   </If>
                 </View>
               </View>
@@ -9710,7 +9711,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 8, pointerEvents: "box-none" }}>
               <If when={hub.conn() === "blocked"}>
                 <View style={{ gap: 6, paddingHorizontal: 14, paddingVertical: 10, ...noticeGlass(radius.inset) }}>
-                  <Text style={{ fontSize: 14, color: colors.danger }}>
+                  <Text style={{ fontSize: textSize.note, color: colors.danger }}>
                     {L(`This device's public IP ${hub.blockedIp()} isn't on the Worker's allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect (or on the host); Zeno reconnects by itself.`,
                       `这台设备的出口 IP ${hub.blockedIp()} 不在允许名单（HUB_ALLOW_IPS）里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Zeno 会自动重连。`)}
                   </Text>
@@ -9737,7 +9738,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   }}
                 >
                   <If when={hub.conn() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
-                  <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
+                  <Text style={{ flexShrink: 1, fontSize: textSize.note, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
                     {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
                   </Text>
                   <If when={hub.conn() === "unauthorized"}>
@@ -9790,15 +9791,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 </Each>
                 <If when={replyTo()}>
                   {(ref) => (
-                    <View testID="reply-chip" style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", maxWidth: "100%", height: 30, paddingLeft: 10, paddingRight: 4, borderRadius: 8, backgroundColor: tints.accent }}>
-                      <Text style={{ ...chipText, flexShrink: 1, numberOfLines: 1, fontSize: 14, fontWeight: "500", color: colors.accent }}>{firstLine(replyNote() ?? shown().findLast((e) => e.ref === ref())?.text ?? ref()).replace(/\s+/g, " ").trim()}</Text>
+                    <View testID="reply-chip" style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", maxWidth: "100%", height: 30, paddingLeft: 10, paddingRight: 4, borderRadius: corner.badge, backgroundColor: tints.accent }}>
+                      <Text style={{ ...chipText, flexShrink: 1, numberOfLines: 1, fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{firstLine(replyNote() ?? shown().findLast((e) => e.ref === ref())?.text ?? ref()).replace(/\s+/g, " ").trim()}</Text>
                       <View
                         onPress={() => replyTo.set(null)}
                         role="button"
                         accessibilityLabel={L("Cancel reply", "取消回复")}
                         tooltip={<Tooltip label={L("Cancel reply", "取消回复")} shortcut="Esc" />}
                         hoverStyle={hovered()}
-                        style={{ width: 24, height: 24, borderRadius: 6, alignItems: "center", justifyContent: "center" }}
+                        style={{ width: 24, height: 24, borderRadius: corner.badge, alignItems: "center", justifyContent: "center" }}
                       >
                         <Icon name="close" size={13} tint={colors.accent} />
                       </View>
@@ -9836,7 +9837,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                               onPress={() => unattach(a().id)}
                               hoverStyle={{ opacity: 0.85 }}
                               style={{
-                                position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11,
+                                position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: corner.round,
                                 alignItems: "center", justifyContent: "center",
                                 backgroundColor: colors.text,
                               }}
@@ -9853,14 +9854,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   <View testID="send-choices" style={{ borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.04), overflow: "hidden" }}>
                     <RunChoices settings={settings} hub={hub} testID="ask" value={ask()} repo onChange={(v) => ask.set(v)} />
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 8 }}>
-                      <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{askSummary(ask()) ? L("Only for the next message: it becomes a task at once.", "只管接下来这一条：发出后直接变成任务。") : L("Leave it as it is and the assistant decides.", "都不选，就由助手决定。")}</Text>
+                      <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{askSummary(ask()) ? L("Only for the next message: it becomes a task at once.", "只管接下来这一条：发出后直接变成任务。") : L("Leave it as it is and the assistant decides.", "都不选，就由助手决定。")}</Text>
                       <If when={askSummary(ask())}><Button testID="ask-clear" size="sm" pill variant="ghost" label={L("Clear", "清空")} onPress={() => ask.set({})} /></If>
                       <Button testID="ask-done" size="sm" pill label={L("Done", "好了")} onPress={() => { askOpen.set(false); composer?.focus(); }} />
                     </View>
                   </View>
                 </If>
                 <If when={attachNote()}>
-                  {(note) => <Text testID="attach-note" style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>}
+                  {(note) => <Text testID="attach-note" style={{ fontSize: textSize.note, color: colors.danger }}>{note()}</Text>}
                 </If>
                 <Input
                   autoComplete="off"
@@ -9899,7 +9900,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     marginRight: compactComposer() && canDictate() ? (touch ? 44 : 36) + 8 : 0,
                     // desktops: a size under the messages', so the field reads as a field, not as another message
                     // (its line 22 pt, padded to the same 36 pt pill, so the text stays centred on the round buttons)
-                    minWidth: 0, fontSize: touch ? size.text : 15, lineHeight: touch ? 24 : 22, color: colors.text,
+                    minWidth: 0, fontSize: size.text, lineHeight: touch ? 24 : 22, color: colors.text,
                     // Windows, compact: the line sits 1.5 pt above the pill's middle, where its font's ink centres on the
                     // round buttons' (measured); other desktops keep an even inset
                     ...(compactComposer() && !touch
@@ -9917,13 +9918,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                         tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the machine", "选谁来做、用什么模型、哪个仓库、哪台机器")} />}
                         onPress={() => { if (!untracked(settings.view)) settings.load(); askOpen.update((v) => !v); }}
                         hoverStyle={hovered()}
-                        style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: touch ? 22 : 18, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
+                        style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: corner.round, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
                         <Icon name="sliders" size={touch ? 20 : 16} tint={askSummary(ask()) || askOpen() ? colors.info : colors.muted} />
-                        <If when={askSummary(ask())}><Text testID="send-options-summary" style={{ flexShrink: 1, minWidth: 0, fontSize: 13, color: colors.info, numberOfLines: 1 }}>{askSummary(ask())}</Text></If>
+                        <If when={askSummary(ask())}><Text testID="send-options-summary" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, color: colors.info, numberOfLines: 1 }}>{askSummary(ask())}</Text></If>
                       </View>
                     </If>
                     <If when={speech() !== "off"}>
-                      <Text testID="dictating" style={{ fontSize: 13, color: colors.accent, numberOfLines: 1 }}>
+                      <Text testID="dictating" style={{ fontSize: textSize.note, color: colors.accent, numberOfLines: 1 }}>
                         {speech() === "on" ? L("Listening…", "正在听…") : L("Recognizing…", "正在识别…")}
                       </Text>
                     </If>
@@ -9941,7 +9942,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       style={{
                         width: touch ? 44 : 36,
                         height: touch ? 44 : 36,
-                        borderRadius: touch ? 22 : 18,
+                        borderRadius: corner.round,
                         alignItems: "center",
                         justifyContent: "center",
                         backgroundColor: speech() === "off" ? undefined : tints.danger,
@@ -10001,9 +10002,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         ? { width: Math.max(0, chatRoom() - 160), minWidth: 0, alignItems: platform.os === "ios" ? "center" : "flex-start", overflow: "hidden" }
         : { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}
     >
-      <Text style={{ flexShrink: 1, minWidth: 0, maxWidth: "100%", fontSize: macHead() ? 14 : 16, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.folded.title}</Text>
+      <Text style={{ flexShrink: 1, minWidth: 0, maxWidth: "100%", fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.folded.title}</Text>
       <If when={p.folded.detail}>
-        <Text testID="page-title-detail" style={{ flexShrink: 4, minWidth: 0, maxWidth: "100%", fontSize: p.stacked || macHead() ? 12.5 : 13.5, color: colors.muted, numberOfLines: 1 }}>{p.folded.detail}</Text>
+        <Text testID="page-title-detail" style={{ flexShrink: 4, minWidth: 0, maxWidth: "100%", fontSize: p.stacked || macHead() ? textSize.small : textSize.note, color: colors.muted, numberOfLines: 1 }}>{p.folded.detail}</Text>
       </If>
     </View>
   );
@@ -10023,18 +10024,18 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>
           <View role="button" testID="channel-picker" accessibilityLabel={L("Choose a channel", "选择频道")} hoverStyle={{ opacity: 0.75 }} style={{ flexShrink: 1, minWidth: 0, gap: 1, cursor: "pointer" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text testID="talk-title" style={{ flexShrink: 1, minWidth: 0, fontSize: 16, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{scope() ? `# ${scoped()?.name ?? scope()}` : L("Talk to the team", "和团队说话")}</Text>
+              <Text testID="talk-title" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{scope() ? `# ${scoped()?.name ?? scope()}` : L("Talk to the team", "和团队说话")}</Text>
               <If when={reads.main().length && !scope()}><Count testID="channel-unread" accessibilityLabel={L(`${reads.main().length} unread`, `${reads.main().length} 条未读`)} value={reads.main().length} /></If>
               <Icon name="chevron-down" size={13} tint={colors.faint} />
             </View>
-            <Text style={{ fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{scope() ? scoped()?.goal || L("A channel", "频道") : L("What to do, what to change", "要做什么、改什么，都在这里说")}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{scope() ? scoped()?.goal || L("A channel", "频道") : L("What to do, what to change", "要做什么、改什么，都在这里说")}</Text>
           </View>
         </ChannelPicker>
       }>
         {(t) => (
           <View style={{ flexShrink: 1, minWidth: 0, gap: 1 }}>
-            <Text testID="talk-title" style={{ fontSize: 16, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-            <Text style={{ fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{t().detail}</Text>
+            <Text testID="talk-title" style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{t().detail}</Text>
           </View>
         )}
       </If>
@@ -10043,7 +10044,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** Pages of one centered column: their title stands on the column's own left edge, not on the window's. */
   const overColumn = (r: Route) => wide() && ["today", "tasks", "search"].includes(r.name);
   const title = (r: Route) => (
-    <If when={folded(r)} else={<Text testID="page-title" style={{ fontSize: wide() || below(r) ? 16 : 26, letterSpacing: wide() || below(r) ? 0 : -0.4, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{titleOf(r)}</Text>}>
+    <If when={folded(r)} else={<Text testID="page-title" style={{ fontSize: wide() || below(r) ? textSize.body : textSize.display, letterSpacing: wide() || below(r) ? 0 : -0.4, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{titleOf(r)}</Text>}>
       {(f) => <FoldedTitle folded={f()} />}
     </If>
   );
@@ -10081,7 +10082,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             style={{ height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
           >
             <Icon name="back" size={macHead() ? 16 : 18} tint={colors.accent} />
-            <Text style={{ maxWidth: 200, fontSize: macHead() ? 14 : 15, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text>
+            <Text style={{ maxWidth: 200, fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text>
           </View>
         )}
       </If>
@@ -10338,11 +10339,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   style={{ flex: 1, minWidth: 0, minHeight: 44, padding: 12, alignItems: "stretch", gap: 4 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <Indicator status="waiting" />
-                    <Text style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: "600", color: colors.muted, numberOfLines: 1 }}>
+                    <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.muted, numberOfLines: 1 }}>
                       {L("Needs your decision", "有件事等你决定")}
                     </Text>
                   </View>
-                  <Text style={{ fontSize: 16, color: colors.text, numberOfLines: 2 }}>{shortGitHubRefs(t().text)}</Text>
+                  <Text style={{ fontSize: textSize.body, color: colors.text, numberOfLines: 2 }}>{shortGitHubRefs(t().text)}</Text>
                 </BaseButton>
                 <BaseButton testID="dismiss-decision-notification" accessibilityLabel={L("Dismiss notification", "关闭通知")}
                   onPress={() => toast.set(null)} class="focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
@@ -10374,12 +10375,12 @@ function DropTarget(props: { files: string[] }) {
   };
   return (
     <View testID="drop-target" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, padding: 12, pointerEvents: "none" }}>
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: 20, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: colors.accent, backgroundColor: alpha(colors.background, 0.88) }}>
-        <View style={{ width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: corner.group, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: colors.accent, backgroundColor: alpha(colors.background, 0.88) }}>
+        <View style={{ width: 56, height: 56, borderRadius: corner.item, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
           <Icon name="document" size={28} tint={colors.accent} />
         </View>
-        <Text style={{ fontSize: 17, fontWeight: "600", color: colors.text }}>{L("Drop to attach", "松开以添加附件")}</Text>
-        <Text testID="drop-detail" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1, maxWidth: 360 }}>{detail()}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L("Drop to attach", "松开以添加附件")}</Text>
+        <Text testID="drop-detail" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1, maxWidth: 360 }}>{detail()}</Text>
       </View>
     </View>
   );
@@ -10453,7 +10454,7 @@ function Field(props: {
           ...fieldLook(),
           height: props.big ? 56 : touch ? 44 : 36,
           fontSize: controlFont,
-          ...(props.big ? { fontSize: 26, letterSpacing: 10, textAlign: "center", fontVariant: ["tabular-nums"] } : {}),
+          ...(props.big ? { fontSize: textSize.display, letterSpacing: 10, textAlign: "center", fontVariant: ["tabular-nums"] } : {}),
         }}
       />
       <If when={props.hint}>
@@ -10651,12 +10652,12 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         <View style={{ width: "100%", maxWidth: 440, gap: 24 }}>
           <View style={{ alignItems: "center", gap: 12 }}>
             <Mark size={48} />
-            <Text style={{ fontSize: 28, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Zeno", "登录 Zeno")}</Text>
-            <Text style={{ fontSize: 15.5, lineHeight: 23, color: colors.muted, textAlign: "center" }}>
+            <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Zeno", "登录 Zeno")}</Text>
+            <Text style={{ fontSize: textSize.body, lineHeight: 23, color: colors.muted, textAlign: "center" }}>
               {step() === "pair" ? L("On the computer that runs Zeno, run zeno pair. Open the link it gives you here, or paste it below.", "在运行 Zeno 的电脑上执行 zeno pair，在这台设备上打开它给的链接，或者粘贴到下面。") : step() === "email" ? L("Sign in with email. We’ll send you an 8-character code.", "用邮箱登录：我们会发一个 8 位验证码给你（字母和数字）。") : viaDemo() ? L(`Demo server: enter ${DEMO_CODE} and ${DEMO_TOTP}.`, `演示服务器：验证码填 ${DEMO_CODE}，两步验证码填 ${DEMO_TOTP}。`) : viaCli() ? L("Email isn’t set up yet. Run zeno login in your host’s terminal to see the code.", "还没配置发信邮箱：在你的主机终端运行 zeno login 查看验证码。") : L(`We sent a code to ${email().trim()}. Check your email.`, `验证码已发到 ${email().trim()}，请查收邮件。`)}
             </Text>
           </View>
-          <View style={{ gap: 18, padding: 22, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+          <View style={{ gap: 18, padding: 22, borderRadius: corner.item, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
             <If when={step() === "pair"}>
               <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(null); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
                 placeholder="https://zeno.you.workers.dev/#pair=…" keyboardType="url" autoFocus testID="pair-link" />
@@ -10684,9 +10685,9 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                     else={
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <Indicator status="online" />
-                        <Text style={{ flex: 1, fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{L(`Server: ${server()}`, `服务器：${server()}`)}</Text>
-                        <View role="button" accessibilityLabel={L("Change server", "更改服务器")} onPress={() => editUrl.set(true)} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
-                          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{L("Change", "更改")}</Text>
+                        <Text style={{ flex: 1, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{L(`Server: ${server()}`, `服务器：${server()}`)}</Text>
+                        <View role="button" accessibilityLabel={L("Change server", "更改服务器")} onPress={() => editUrl.set(true)} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: corner.badge }}>
+                          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{L("Change", "更改")}</Text>
                         </View>
                       </View>
                     }
@@ -10723,8 +10724,8 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                 />
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(null); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
-                  <Text style={{ fontSize: 14, color: colors.muted }}>{L("‹ Use another email", "‹ 换个邮箱")}</Text>
+                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(null); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: corner.badge }}>
+                  <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("‹ Use another email", "‹ 换个邮箱")}</Text>
                 </View>
                 <View style={{ flex: 1 }} />
                 <View
@@ -10734,9 +10735,9 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                   accessibilityState={{ disabled: wait() > 0 }}
                   onPress={() => wait() === 0 && !busy() && sendCode()}
                   hoverStyle={wait() ? undefined : hovered()}
-                  style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}
+                  style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: corner.badge }}
                 >
-                  <Text style={{ fontSize: 14, fontWeight: "500", color: wait() ? colors.faint : colors.accent, fontVariant: ["tabular-nums"] }}>
+                  <Text style={{ fontSize: textSize.note, fontWeight: "500", color: wait() ? colors.faint : colors.accent, fontVariant: ["tabular-nums"] }}>
                     {wait() ? L(`Resend (${wait()}s)`, `重新发送（${wait()}s）`) : L("Resend", "重新发送")}
                   </Text>
                 </View>
@@ -10746,7 +10747,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
             <If when={error()}>
               <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.control, backgroundColor: tints.danger }}>
-                <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()?.()}</Text>
+                <Text testID="login-error" style={{ fontSize: textSize.note, lineHeight: 20, color: colors.danger }}>{error()?.()}</Text>
               </View>
             </If>
             <If when={step() === "pair"}><Button testID="pair" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} grow onPress={() => void pair()} /></If>
@@ -10758,15 +10759,15 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
           </View>
           <If when={step() !== "code"}>
-            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(null); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
-              <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
+            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(null); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: corner.badge }}>
+              <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
             </View>
           </If>
           <If when={!props.served && step() !== "code"}>
             <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 4 }}>
-              <Text style={{ fontSize: 14, color: colors.muted }}>{L("No Zeno server yet?", "还没有 Zeno 服务器？")}</Text>
-              <View role="button" testID="try-demo" accessibilityLabel={L("Try the demo", "试用演示")} onPress={enterDemo} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 6, borderRadius: 6 }}>
-                <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{L("Try the demo", "试用演示")}</Text>
+              <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("No Zeno server yet?", "还没有 Zeno 服务器？")}</Text>
+              <View role="button" testID="try-demo" accessibilityLabel={L("Try the demo", "试用演示")} onPress={enterDemo} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 6, borderRadius: corner.badge }}>
+                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{L("Try the demo", "试用演示")}</Text>
               </View>
             </View>
           </If>
@@ -10924,9 +10925,9 @@ function SectionHead(props: { label: string; detail?: string; count?: number; op
     <View testID={props.testID} role={foldable() ? "button" : undefined} accessibilityState={foldable() ? { expanded: !!props.open } : undefined}
       onPress={props.onPress} hoverStyle={foldable() ? { opacity: 0.8 } : undefined}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 2, cursor: foldable() ? "pointer" : undefined }}>
-      <Text style={{ fontSize: 12, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
-      <If when={props.count}><Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
-      <If when={props.detail}><Text style={{ fontSize: 12, color: colors.faint }}>{props.detail}</Text></If>
+      <Text style={{ fontSize: textSize.small, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
+      <If when={props.count}><Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
+      <If when={props.detail}><Text style={{ fontSize: textSize.small, color: colors.faint }}>{props.detail}</Text></If>
       <If when={foldable()}>
         <View style={{ transform: [{ rotate: props.open ? "0deg" : "-90deg" }] }}><Icon name="chevron-down" size={11} tint={colors.faint} /></View>
       </If>
@@ -10944,15 +10945,15 @@ function TaskDecisions(props: { items: { ref: string; ts: string; question: stri
       <View style={{ width: 16, height: 20, alignItems: "center", justifyContent: "center" }}>{mark}</View>
       <View style={{ flexShrink: 1, minWidth: 0, flexGrow: 1, gap: 1 }}>
         <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-          <Text style={{ flexShrink: 1, minWidth: 0, flexGrow: 1, fontSize: 13.5, lineHeight: 20, color: colors.text }}>{title}</Text>
-          <Text style={{ flexShrink: 0, fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{time}</Text>
+          <Text style={{ flexShrink: 1, minWidth: 0, flexGrow: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{title}</Text>
+          <Text style={{ flexShrink: 0, fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{time}</Text>
         </View>
-        <Text style={{ fontSize: 13, lineHeight: 19, color: tint }}>{detail}</Text>
+        <Text style={{ fontSize: textSize.note, lineHeight: 19, color: tint }}>{detail}</Text>
       </View>
     </View>
   );
-  const ring = (c: string) => <View style={{ width: 13, height: 13, borderRadius: 7, borderWidth: 1.5, borderColor: c }} />;
-  const check = (c: string) => <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: c, alignItems: "center", justifyContent: "center" }}><Icon name="check" size={9} tint={colors.background} weight={3} /></View>;
+  const ring = (c: string) => <View style={{ width: 13, height: 13, borderRadius: corner.round, borderWidth: 1.5, borderColor: c }} />;
+  const check = (c: string) => <View style={{ width: 14, height: 14, borderRadius: corner.round, backgroundColor: c, alignItems: "center", justifyContent: "center" }}><Icon name="check" size={9} tint={colors.background} weight={3} /></View>;
   const failed = () => props.result && /fail|error/i.test(props.result.status);
   return (
     <View testID="task-decisions" style={{ marginTop: 18, gap: 8 }}>
@@ -10986,7 +10987,7 @@ function TaskOutputs(props: { hub: Hub; paths: string[] }) {
         </Each>
         <If when={props.paths.length > 3 && !all()}>
           <View testID="task-outputs-more" role="button" onPress={() => all.set(true)} hoverStyle={{ opacity: 0.8 }} style={{ alignSelf: "flex-start", paddingVertical: 2, cursor: "pointer" }}>
-            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L(`Show all ${props.paths.length}`, `显示全部 ${props.paths.length} 个`)}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted }}>{L(`Show all ${props.paths.length}`, `显示全部 ${props.paths.length} 个`)}</Text>
           </View>
         </If>
       </View>
@@ -10999,18 +11000,18 @@ function RunProgress(props: { task: TaskInfo }) {
   const plan = () => props.task.activity?.plan ?? [];
   const last = () => activityLine(props.task.activity);
   const mark = (state: string) => (
-    <View style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 10, alignItems: "center", justifyContent: "center",
+    <View style={{ width: 20, height: 20, flexShrink: 0, borderRadius: corner.round, alignItems: "center", justifyContent: "center",
       ...(state === "done" ? { backgroundColor: colors.text } : state === "active" ? { borderWidth: 6, borderColor: colors.text } : { borderWidth: 1.5, borderColor: alpha(colors.text, 0.28) }) }}>
       <If when={state === "done"}><Icon name="check" size={12} weight={2.5} tint={colors.background} /></If>
     </View>
   );
-  const latest = () => <If when={last()}>{(a) => <Text testID="task-activity" style={{ flexShrink: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: a().quiet ? colors.text : colors.muted, fontWeight: a().quiet ? "500" : "400" }}>{a().text}</Text>}</If>;
+  const latest = () => <If when={last()}>{(a) => <Text testID="task-activity" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 19, color: a().quiet ? colors.text : colors.muted, fontWeight: a().quiet ? "500" : "400" }}>{a().text}</Text>}</If>;
   return (
     <If when={plan().length || last()}>
       <View testID="task-progress" style={{ gap: 14, paddingHorizontal: 20, paddingVertical: 18, borderRadius: radius.card, borderCurve: "continuous", backgroundColor: colors.surface }}>
         <If when={plan().length} else={latest()}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: 16, rowGap: 4 }}>
-            <Text testID="task-step" style={{ fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.text }}>{stepText(plan())}</Text>
+            <Text testID="task-step" style={{ fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: colors.text }}>{stepText(plan())}</Text>
             {latest()}
           </View>
           <StepBar plan={plan()} />
@@ -11018,7 +11019,7 @@ function RunProgress(props: { task: TaskInfo }) {
             <Each of={plan()}>{(it) => (
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
                 {mark(it().state)}
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14.5, lineHeight: 20, color: it().state === "todo" ? colors.muted : colors.text, fontWeight: it().state === "active" ? "500" : "400" }}>{it().text}</Text>
+                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 20, color: it().state === "todo" ? colors.muted : colors.text, fontWeight: it().state === "active" ? "500" : "400" }}>{it().text}</Text>
               </View>
             )}</Each>
           </View>

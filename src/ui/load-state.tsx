@@ -5,6 +5,7 @@ import { L } from "../state/i18n";
 import { Button } from "./controls";
 import { Icon, type IconName } from "./icons";
 import { colors } from "./theme";
+import { textSize } from "./tokens";
 
 /** How many times the app has connected to the server, the last one included; set by the app. */
 export const connections = signal(0);
@@ -24,7 +25,7 @@ export function LoadError(props: { text: string; onRetry?: () => void; /** The r
   });
   return (
     <View testID={id()} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 8, ...props.style }}>
-      <Text style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, color: colors.danger }}>{props.text}</Text>
+      <Text style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 20, color: colors.danger }}>{props.text}</Text>
       <If when={props.onRetry}>
         <Button size="sm" label={L("Retry", "重试")} loading={props.loading} onPress={() => props.onRetry?.()} testID={`${id()}-retry`} />
       </If>
@@ -37,8 +38,8 @@ export function Empty(props: { text: string; detail?: string; icon?: IconName; t
   return (
     <View style={{ alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 24, paddingVertical: 36, ...props.style }}>
       <If when={props.icon}><View style={{ paddingBottom: 4 }}><Icon name={props.icon!} size={22} tint={colors.faint} /></View></If>
-      <Text testID={props.testID} style={{ maxWidth: 420, fontSize: 15, lineHeight: 21, color: colors.muted, textAlign: "center" }}>{props.text}</Text>
-      <If when={props.detail}><Text style={{ maxWidth: 420, fontSize: 13.5, lineHeight: 19, color: colors.faint, textAlign: "center" }}>{props.detail}</Text></If>
+      <Text testID={props.testID} style={{ maxWidth: 420, fontSize: textSize.body, lineHeight: 21, color: colors.muted, textAlign: "center" }}>{props.text}</Text>
+      <If when={props.detail}><Text style={{ maxWidth: 420, fontSize: textSize.note, lineHeight: 19, color: colors.faint, textAlign: "center" }}>{props.detail}</Text></If>
       {props.children}
     </View>
   );

@@ -6,7 +6,7 @@ import { computed, openUrl, signal, Text, untracked, View } from "nsh";
 import { Menu } from "nsh/base";
 import { L } from "../state/i18n";
 import { isPrMergeRequested, isPrReadyToMerge, prStanding, shortRepoName, type PrActionKind, type PrItem, type PrStanding } from "../state/prs";
-import { alpha, Button, colors, corner, focusRing, Icon, isDark, Spinner, touch, type IconName } from "../ui";
+import { alpha, Button, colors, corner, focusRing, Icon, isDark, Spinner, touch, type IconName, textSize } from "../ui";
 import { menuBox, menuEnter, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
 import { cleanTitle, forgetPrActions, mergedHere, mergeLabel, prActionOn, prActionOnLabel, prHeld, prPending, prStandingLabel, sendPrAction } from "./merge";
 import type { PrsHubBridge } from "./PrsPage";
@@ -49,7 +49,7 @@ export function PrRows(props: { host: PrRowsHost; ids: string[]; /** As wide as 
         <If when={more()}>
           <View role="button" testID="msg-prs-more" onPress={() => all.set(true)} hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }} focusVisibleStyle={focusRing()}
             style={{ height: touch ? 40 : 28, justifyContent: "center", paddingLeft: 32, borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}>
-            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L(`Show ${more()} more`, `还有 ${more()} 个`)}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted }}>{L(`Show ${more()} more`, `还有 ${more()} 个`)}</Text>
           </View>
         </If>
       </View>
@@ -81,14 +81,14 @@ export function TaskPrs(props: { host: PrRowsHost; ids: string[] }) {
                 hoverStyle={{ backgroundColor: alpha(colors.text, 0.08) }} focusVisibleStyle={focusRing()}
                 style={{ ...link, backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
                 <Icon name="git-pr" size={13} tint={colors.muted} />
-                <Text style={{ fontSize: 12.5, color: colors.text, fontVariant: ["tabular-nums"], cursor: "pointer", userSelect: "none" }}>{shortRepoName(id())}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.text, fontVariant: ["tabular-nums"], cursor: "pointer", userSelect: "none" }}>{shortRepoName(id())}</Text>
                 <Icon name="external-link" size={11} tint={colors.faint} />
               </View>
             )}
           </Each>
           <If when={rest().length > shown().length}>
             <View role="button" testID="task-prs-more" onPress={() => all.set(true)} hoverStyle={{ opacity: 0.8 }} focusVisibleStyle={focusRing()} style={link}>
-              <Text style={{ fontSize: 12.5, color: colors.muted, cursor: "pointer", userSelect: "none" }}>{L(`Show ${rest().length - shown().length} more`, `还有 ${rest().length - shown().length} 个`)}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.muted, cursor: "pointer", userSelect: "none" }}>{L(`Show ${rest().length - shown().length} more`, `还有 ${rest().length - shown().length} 个`)}</Text>
             </View>
           </If>
         </View>
@@ -165,10 +165,10 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
           <Spinner size={14} tint={under() === "merge" ? colors.up : colors.muted} />
         </If>
         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-          <Text style={{ minWidth: 0, fontSize: touch ? 14 : 13, lineHeight: 18, fontWeight: "500", color: props.ended ? colors.muted : colors.text, numberOfLines: 1 }}>{cleanTitle(pr().title)}</Text>
+          <Text style={{ minWidth: 0, fontSize: textSize.note, lineHeight: 18, fontWeight: "500", color: props.ended ? colors.muted : colors.text, numberOfLines: 1 }}>{cleanTitle(pr().title)}</Text>
           <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text style={{ fontSize: 12, lineHeight: 16, color: colors.faint, fontVariant: ["tabular-nums"] }}>{ref()}</Text>
-            <Text testID={`msg-pr-note-${ref()}`} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: note().tint, numberOfLines: 1 }}>{note().text}</Text>
+            <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.faint, fontVariant: ["tabular-nums"] }}>{ref()}</Text>
+            <Text testID={`msg-pr-note-${ref()}`} style={{ flexShrink: 1, fontSize: textSize.small, lineHeight: 16, color: note().tint, numberOfLines: 1 }}>{note().text}</Text>
           </View>
         </View>
       </View>
