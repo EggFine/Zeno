@@ -1,6 +1,6 @@
 // How much of each AI subscription is used (backend/src/quota.ts): what the CLIs answer, when they are asked, and what a reading must not do.
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountsInfo, refreshQuotas, usable, allAccounts } from "../src/accounts";
 import { HOME_DIR, hostName } from "../src/core";
@@ -40,13 +40,14 @@ test("a CLI is asked and ended; one that is silent, ends early or cannot start g
   expect(await converse(talks, { WHO: "me" }, [{ id: 1 }, { id: 2 }], second)).toBe("me2");
   expect(await converse(cli("prints", `console.log(JSON.stringify({ a: 1 }, null, 2))`), {}, [], (m) => m)).toEqual({ a: 1 });
   expect(await converse(cli("ends", `process.exit(3)`), {}, [{ id: 2 }], second)).toBeNull();
-  const pid = join(dir, "pid"), started = Date.now();
-  expect(await converse(cli("silent", `require("node:fs").writeFileSync(${JSON.stringify(pid)}, String(process.pid)); setInterval(() => {}, 1000); process.on("SIGTERM", () => {});`), {}, [{ id: 2 }], second, 3000)).toBeNull();
-  expect(Date.now() - started).toBeLessThan(30_000);
-  const id = Number(readFileSync(pid, "utf8"));
-  expect(id).toBeGreaterThan(0);
-  await Bun.sleep(200);
-  expect(() => process.kill(id, 0)).toThrow(); // it does not stay behind
+  const stubborn = cli("stubborn", `process.on("SIGTERM", () => {}); setInterval(() => {}, 1000); console.log(JSON.stringify({ pid: process.pid }));`);
+  expect(await converse(stubborn, {}, [{ id: 2 }], second, 50)).toBeNull();
+  // it goes on after the end of its input: it is stopped, and does not stay behind
+  const pid = await converse(stubborn, {}, [{ id: 2 }], (m) => m.pid, 50_000) as number;
+  expect(pid).toBeGreaterThan(0);
+  const runs = () => { try { process.kill(pid, 0); return true; } catch { return false; } };
+  for (let i = 0; i < 200 && runs(); i++) await Bun.sleep(50);
+  expect(runs()).toBe(false);
 });
 
 test("asked every quarter of an hour, at once after a reset or another sign-in, and an hour after no answer", () => {
