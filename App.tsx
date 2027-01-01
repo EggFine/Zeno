@@ -748,7 +748,7 @@ function createHub(cfg: Config) {
       parts += sent;
       uploaded.set(a, { url, parts });
       const took = Date.now() - started;
-      if (took < 4000) many = Math.min(many * 2, 8);
+      if (took < 4000) many = Math.min(many * 2, 32);
       else if (took > 15_000) many = 1;
     }
     if (url) return url;

@@ -69,6 +69,14 @@ test("a connection that turns slow in the middle still gets the picture through"
   app.dispose();
 });
 
+test("a picture gets through at 2 KB a second", async () => {
+  const log = newLog();
+  const app = await sending(log, () => { const ms = log.bytes.at(-1)!.length / 2; return ms < 60_000 ? { ...took(), delay: ms } : { error: "timed out", delay: 60_000 }; }, 160 * 1024);
+  await app.waitUntil(() => log.posts.length === 1, { timeout: 300_000 });
+  expect(log.bytes.map((b) => b.length)).toEqual([P, P, P, P, P]); // never more than one at a time
+  app.dispose();
+});
+
 test("a server from before parts gets the picture whole, and a small one always goes whole", async () => {
   for (const size of [P * 2, P]) {
     const log = newLog();

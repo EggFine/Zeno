@@ -4,9 +4,9 @@
 export const MAX_UPLOAD = 25 * 1024 * 1024;
 export const MAX_ATTACHMENTS = 10;
 /** The app sends a larger file in parts of this size (POST /api/uploads/part), each a request of its own. A phone waits a
- *  minute for a request's answer, which a poor uplink does not reach with a whole picture; a part gets through, and only
- *  the part that was cut off is sent again. */
-export const UPLOAD_PART = 128 * 1024;
+ *  minute for a request's answer, which a poor uplink does not reach with a whole picture (an Android emulator held to
+ *  40 kbit/s not even with 128 KB); a part gets through, and only the part that was cut off is sent again. */
+export const UPLOAD_PART = 32 * 1024;
 
 /** The parts of a file in one request (?n=&of=, then &name=&type= with the first, &id= with the others): which one they
  *  start with and the id they are stored under, or why they are refused. On a good connection a request carries several.
