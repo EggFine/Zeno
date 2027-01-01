@@ -5281,6 +5281,12 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
   );
 }
 
+/** What to save: the changed values, or for a list, which is saved whole (commands, MCP servers, repositories), a function that makes
+ *  the change on the settings as they are on the server, read just before. A list that could not be read looks empty, and one read
+ *  this morning lacks what another device has added since: saved like that, the rest would be gone for the whole team. It answers
+ *  with the reason (a text) when the change cannot be made there. */
+type SettingsChange = Record<string, unknown> | ((now: SettingsView) => Record<string, unknown> | string);
+
 /** The team's settings, shared by the settings page and the pages it pushes on phones. */
 function createSettings(hub: Hub) {
   const view = signal<SettingsView | null>(null);
@@ -5292,7 +5298,7 @@ function createSettings(hub: Hub) {
   let writes = Promise.resolve();
   let revision = 0;
   let confirmed: SettingsView | null = null;
-  const pending: { patch: Record<string, unknown> }[] = [];
+  const pending: { patch: SettingsChange }[] = [];
   function merge(base: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
     const result = { ...base };
     for (const [key, value] of Object.entries(patch)) {
@@ -5305,8 +5311,11 @@ function createSettings(hub: Hub) {
   }
   function refresh() {
     if (!confirmed) return;
-    const current = pending.reduce((state, item) => merge(state, item.patch), confirmed.current);
-    view.set(settingsShown({ ...confirmed, current }));
+    const next = pending.reduce((now, { patch }) => {
+      const p = typeof patch === "function" ? patch(settingsShown(now)) : patch;
+      return typeof p === "string" ? now : { ...now, current: merge(now.current, p) };
+    }, confirmed);
+    view.set(settingsShown(next));
   }
   let loading = false;
   const load = () => {
@@ -5337,7 +5346,7 @@ function createSettings(hub: Hub) {
   };
   /** Whether it was saved. What a control was editing must stay in it until this says so. `said`: what the toast says instead of
    *  "Saved", and what takes it back. */
-  async function save(patch: Record<string, unknown>, said?: { text: string; undo?: () => void }): Promise<boolean> {
+  async function save(patch: SettingsChange, said?: { text: string; undo?: () => void }): Promise<boolean> {
     revision++;
     error.set("");
     toast.dismiss();
@@ -5346,7 +5355,13 @@ function createSettings(hub: Hub) {
     pending.push(item);
     refresh();
     try {
-      const request = writes.then(() => hub.settings(patch));
+      const request = writes.then(async () => {
+        if (typeof patch !== "function") return hub.settings(patch);
+        confirmed = await hub.settings().catch((e: Error) => { throw new Error(L(`${e.message}. Nothing was changed.`, `${e.message}，什么都没改。`)); });
+        const p = patch(settingsShown(confirmed));
+        if (typeof p === "string") throw new Error(p);
+        return hub.settings(p);
+      });
       writes = request.then(() => {}, () => {});
       confirmed = await request;
       loadError.set("");
@@ -5437,13 +5452,14 @@ function createSettings(hub: Hub) {
 }
 type Settings = ReturnType<typeof createSettings>;
 /** Takes one entry off a saved list, with an Undo that puts it back where it was, in the list as it is by then. */
-function takeOff(list: () => string[], item: string, save: (next: string[], said: { text: string; undo?: () => void }) => Promise<boolean>) {
+function takeOff(list: () => string[], item: string, save: (change: ListChange, said: { text: string; undo?: () => void }) => Promise<boolean>) {
   const at = list().indexOf(item);
-  void save(list().filter((x) => x !== item), { text: L("Removed", "已移除"), undo: () => {
-    const now = list();
-    if (!now.includes(item)) void save([...now.slice(0, at), item, ...now.slice(at)], { text: L("Put back", "已放回") });
+  void save((now) => now.filter((x) => x !== item), { text: L("Removed", "已移除"), undo: () => {
+    if (!list().includes(item)) void save((now) => (now.includes(item) ? now : [...now.slice(0, at), item, ...now.slice(at)]), { text: L("Put back", "已放回") });
   } });
 }
+/** What is done to a list, whatever it holds by then. */
+type ListChange = (now: string[]) => string[];
 /** Asks before something that cannot be brought back goes; `lost` says what goes with it. */
 const confirmLoss = async (title: string, lost: string, label = L("Delete", "删除")): Promise<boolean> =>
   (await showAlert({ title, description: lost, actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label, role: "destructive" }] })).action === "delete";
@@ -6055,11 +6071,13 @@ function useCommandEditor(settings: Settings) {
     if (!n) return note.set(L("Give the command a name", "给指令起个名字"));
     if (!t) return note.set(L("Write what this command sends to the team", "写下这条指令要发给团队的话"));
     if (BUILTIN_COMMANDS().some((b) => b.name === n)) return note.set(L(`“${n}” is a built-in command`, `「${n}」是内置指令的名字`));
-    if (others().some((c) => c.name === n)) return note.set(L(`“/${n}” already exists`, `已经有一条「/${n}」`));
-    const list = savedCommands(view());
-    const i = list.findIndex((c) => c.name === editing());
-    const next = i < 0 ? [...list, { name: n, text: t }] : list.map((c, j) => (j === i ? { name: n, text: t } : c));
-    const was = editing(), saved = await save({ commands: next });
+    const was = editing(), taken = L(`“/${n}” already exists`, `已经有一条「/${n}」`);
+    if (others().some((c) => c.name === n)) return note.set(taken);
+    const saved = await save((now) => {
+      const list = savedCommands(now), i = list.findIndex((c) => c.name === was);
+      if (list.some((c, j) => c.name === n && j !== i)) return taken;
+      return { commands: i < 0 ? [...list, { name: n, text: t }] : list.map((c, j) => (j === i ? { name: n, text: t } : c)) };
+    });
     if (editing() !== was || clean() !== n || text().trim() !== t) return; // closed meanwhile, or another one is open
     if (saved) close(true); else note.set(settings.error());
   };
@@ -6067,7 +6085,7 @@ function useCommandEditor(settings: Settings) {
     const n = editing();
     if (!(await confirmLoss(L(`Delete “/${n}”?`, `删除「/${n}」？`), L("The message it sends is deleted with it.", "它要发的那段话会一起删除。")))) return;
     close(true);
-    await save({ commands: savedCommands(view()).filter((c) => c.name !== n) }, { text: L("Deleted", "已删除") });
+    await save((now) => ({ commands: savedCommands(now).filter((c) => c.name !== n) }), { text: L("Deleted", "已删除") });
   };
   return { name, text, editing, note, isNew, close, clean, ok, submit, remove };
 }
@@ -6516,9 +6534,10 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
   const adding = signal(false), entry = signal(""), entryNote = signal("");
   let alive = true, polling = false;
   cleanup(() => { alive = false; });
-  const load = async () => {
-    const r = await props.hub.api("GET", "/api/allow-ips").catch(() => null);
-    if (r?.ok && Array.isArray(r.data.entries)) view.set(r.data as unknown as AllowView);
+  const load = async (): Promise<boolean> => {
+    const r = await props.hub.api("GET", "/api/allow-ips").catch(() => null), ok = !!r?.ok && Array.isArray(r.data.entries);
+    if (ok) view.set(r!.data as unknown as AllowView);
+    return ok;
   };
   // after a save, look until the primary has set the secret (the Worker then reports the new list) or reports an error
   const watch = async () => {
@@ -6546,6 +6565,8 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
   };
   const save = async (force = false): Promise<void> => {
     busy.set(true); note.set("");
+    // saved whole, so what was changed here goes onto the list as it is now: unread it looks empty, and would shut the others out
+    if (!(await load())) { busy.set(false); return note.set(L("Couldn’t read the list. Nothing was changed.", "没能读取名单，什么都没改。")); }
     const r = await props.hub.api("PUT", "/api/allow-ips", { entries: list(), force }).catch(() => null);
     busy.set(false);
     if (r?.ok) { view.set(r.data as unknown as AllowView); clear(); void watch(); return; }
@@ -6640,7 +6661,7 @@ function McpRows(props: { settings: Settings }) {
     d.env.set(formatPairs(s?.env)); d.url.set(s?.url ?? ""); d.headers.set(formatPairs(s?.headers, ": ")); d.note.set("");
     d.editing.set(s?.name ?? "");
   };
-  const toggle = (name: string, on: boolean) => save({ mcp_servers: list().map((s) => (s.name === name ? { ...s, enabled: on } : s)) });
+  const toggle = (name: string, on: boolean) => save((now) => ({ mcp_servers: mcpServers(now.current?.mcp_servers).map((s) => (s.name === name ? { ...s, enabled: on } : s)) }));
   const missingKeys = (s: McpServer) => { const have = new Set((props.settings.secrets() ?? []).map((k) => k.name)); return mcpVars(s).filter((v) => !have.has(v)); };
   const st = props.settings;
   void st.loadOAuth();
@@ -6742,10 +6763,12 @@ function McpEditor(props: { settings: Settings }) {
     const s = draft();
     const bad = problem(s);
     if (bad) return d.note.set(bad);
-    const cur = list();
-    const i = cur.findIndex((o) => o.name === d.editing());
     const was = d.editing(), typed = JSON.stringify([d.name(), d.command(), d.env(), d.url(), d.headers()]);
-    const saved = await save({ mcp_servers: i < 0 ? [...cur, s] : cur.map((o, j) => (j === i ? s : o)) });
+    const saved = await save((now) => {
+      const cur = mcpServers(now.current?.mcp_servers), i = cur.findIndex((o) => o.name === was);
+      if (cur.some((o, j) => o.name === s.name && j !== i)) return L(`“${s.name}” already exists`, `已经有「${s.name}」了`);
+      return { mcp_servers: i < 0 ? [...cur, s] : cur.map((o, j) => (j === i ? { ...s, enabled: o.enabled } : o)) };
+    });
     if (d.editing() !== was || typed !== JSON.stringify([d.name(), d.command(), d.env(), d.url(), d.headers()])) return; // closed meanwhile, or another one is open
     if (saved) close(); else d.note.set(props.settings.error());
   };
@@ -6753,7 +6776,7 @@ function McpEditor(props: { settings: Settings }) {
     const n = d.editing();
     if (!(await confirmLoss(L(`Delete “${n}”?`, `删除「${n}」？`), L("Its settings are deleted, and the team can’t use its tools any more.", "它的设置会删除，团队不能再用它的工具。")))) return;
     close();
-    await save({ mcp_servers: list().filter((s) => s.name !== n) }, { text: L("Deleted", "已删除") });
+    await save((now) => ({ mcp_servers: mcpServers(now.current?.mcp_servers).filter((s) => s.name !== n) }), { text: L("Deleted", "已删除") });
   };
   const edit = (f: (v: string) => void) => (v: string) => { f(v); d.note.set(""); };
   return (
@@ -7287,12 +7310,13 @@ const DISCORD_PORTAL = "https://discord.com/developers/applications";
 function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const { view, save } = props.settings;
   const draft = props.settings.drafts.repo;
-  const currentRepos = () => {
-    const cur = (view()?.current as Record<string, unknown> | undefined)?.github as { repos?: string[] } | undefined;
-    const eff = view()?.effective?.github;
+  const reposOf = (v: SettingsView | null) => {
+    const cur = (v?.current as Record<string, unknown> | undefined)?.github as { repos?: string[] } | undefined;
+    const eff = v?.effective?.github;
     const list = Array.isArray(cur?.repos) ? cur!.repos : Array.isArray(eff?.repos) ? eff!.repos : [];
     return [...new Set(list.map((x) => String(x).trim().toLowerCase()).filter(Boolean))];
   };
+  const currentRepos = () => reposOf(view());
   const mergeMethod = (): "squash" | "merge" | "rebase" => {
     const cur = (view()?.current as Record<string, unknown> | undefined)?.github as { default_merge_method?: string } | undefined;
     const eff = view()?.effective?.github?.default_merge_method;
@@ -7300,11 +7324,12 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     return m === "merge" || m === "rebase" ? m : "squash";
   };
   /** Shows the list at once; a refused save puts the previous one back. */
-  const setRepos = async (next: string[], said?: { text: string; undo?: () => void }) => {
+  const setRepos = async (change: ListChange, said?: { text: string; undo?: () => void }) => {
     const before = currentRepos();
-    props.hub.setPrRepos(next);
-    const saved = await save({ github: { repos: next } }, said);
-    if (!saved) { props.hub.setPrRepos(before); void props.hub.loadPrs(); } // with the pull requests taken off with it
+    props.hub.setPrRepos(change(before));
+    const saved = await save((now) => ({ github: { repos: change(reposOf(now)) } }), said);
+    props.hub.setPrRepos(saved ? currentRepos() : before);
+    if (!saved) void props.hub.loadPrs(); // with the pull requests taken off with it
     return saved;
   };
   const addRepo = async () => {
@@ -7314,13 +7339,12 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     if (!m) return;
     const slug = m[1].toLowerCase();
     draft.set("");
-    const next = currentRepos().includes(slug) ? currentRepos() : [...currentRepos(), slug];
-    if (await setRepos(next)) void props.hub.refreshPrs(true, slug);
+    if (await setRepos((now) => (now.includes(slug) ? now : [...now, slug]))) void props.hub.refreshPrs(true, slug);
     else if (!untracked(draft)) draft.set(typed);
   };
-  const removeRepo = (slug: string) => takeOff(currentRepos, slug, async (next, said) => {
-    const saved = await setRepos(next, said);
-    if (saved && next.includes(slug)) void props.hub.refreshPrs(true, slug); // put back: with its pull requests
+  const removeRepo = (slug: string) => takeOff(currentRepos, slug, async (change, said) => {
+    const saved = await setRepos(change, said);
+    if (saved && currentRepos().includes(slug)) void props.hub.refreshPrs(true, slug); // put back: with its pull requests
     return saved;
   });
   const Wrap = props.Wrap;
@@ -7634,7 +7658,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
             "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成卡片交给你。",
           )}>
             <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))}
-              onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, (list, said) => save(patches.slack({ channels: list }), said))} />
+              onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, (change, said) => save((now) => patches.slack({ channels: change(now.effective.slack?.rules.channels ?? []) }), said))} />
           </W>
           <W title={L("Signature", "尾部标注")}>
             <SignatureEditor testID="slack-signature" saveID="slack-save" settings={st} draft={st.drafts.slackSignature} saved={() => v().rules.signature} shared={() => st.view()?.effective.signature?.text ?? ""}
