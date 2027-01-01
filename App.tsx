@@ -2509,6 +2509,27 @@ function FilterChip(props: { label: string; on: boolean; testID: string; onPress
   );
 }
 
+/** Filters side by side: they wrap where there is room, and on a phone (`line`) stay on one line that scrolls sideways, the one picked in sight. */
+function FilterLine(props: { line: boolean; at: () => string; children: (place: (id: string, x: number, width: number) => void) => JSX.Element }) {
+  let scroll: ScrollRef | undefined;
+  const places = new Map<string, { x: number; width: number }>();
+  const room = signal(0), length = signal(0);
+  effect(() => {
+    const id = props.at(), most = length() - room();
+    const p = places.get(id);
+    if (room() && p) scroll?.scrollTo({ x: Math.max(0, Math.min(most, p.x + p.width / 2 - room() / 2)), animated: !untracked(reduceMotion) });
+  });
+  const chips = () => props.children((id, x, width) => places.set(id, { x, width }));
+  return (
+    <If when={props.line} else={<View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>{chips()}</View>}>
+      {/* edge to edge, over the page's own inset */}
+      <Scroll testID="task-filters" ref={(r) => { scroll = r; }} horizontal scrollbar={false} fadingEdgeLength={LIST_FADE} onLayout={({ bounds }) => room.set(bounds.size.width)} style={{ flexGrow: 0, marginHorizontal: -16 }}>
+        <View onLayout={({ bounds }) => length.set(bounds.size.width)} style={{ flexDirection: "row", gap: 6, paddingHorizontal: 16 }}>{chips()}</View>
+      </Scroll>
+    </If>
+  );
+}
+
 /** What `TaskHistory` shows and how it was asked for: the same page again after a phone is turned (see `content`). */
 const createHistory = () => ({
   tasks: signal<TaskInfo[]>([]),
@@ -2546,6 +2567,11 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   }
   /** A running task's steps come with the status, not with the history. */
   const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
+  /** Its state now: one ended from its row says so without the list being read again. */
+  const now = (t: TaskInfo) => taskState(t.id) ?? t.state;
+  /** What is typed narrows the tasks already here, by what the server looks at too; Return asks it for every task. */
+  const typed = () => (query().trim() === searched() ? "" : query().trim());
+  const listed = computed(() => { const q = typed().toLowerCase(); return q ? tasks().filter((t) => `${t.id} ${t.title} ${t.agent ?? ""} ${displayName(t.agent ?? "")}`.toLowerCase().includes(q)) : tasks(); });
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
   const on = computed(() => props.on());
   let read = untracked(total) !== null;
@@ -2560,7 +2586,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   return (
     <Scroll testID="task-history" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
-        {/* searched on Return, not on every keystroke: each search reads every task on the server */}
+        {/* typing narrows what is here; the server is asked on Return only: each search reads every task on it */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <SearchField
           style={{ flex: 1 }}
@@ -2576,26 +2602,33 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         />
           <TaskOrder sort={sort()} onSort={(v) => { sort.set(v); void load(true); }} />
         </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={HISTORY_FILTER()}>{(f) => <FilterChip testID={`task-filter-${f()[0] || "all"}`} label={f()[0] ? f()[1] : L("All", "全部")} on={state() === f()[0]} onPress={() => { if (state() !== f()[0]) { state.set(f()[0]); void load(true); } }} />}</Each>
-        </View>
+        <FilterLine line={touch && !props.wide} at={state}>
+          {(place) => <Each of={HISTORY_FILTER()}>{(f) => <View onLayout={({ bounds }) => place(f()[0], bounds.origin.x, bounds.size.width)}><FilterChip testID={`task-filter-${f()[0] || "all"}`} label={f()[0] ? f()[1] : L("All", "全部")} on={state() === f()[0]} onPress={() => { if (state() !== f()[0]) { state.set(f()[0]); void load(true); } }} /></View>}</Each>}
+        </FilterLine>
         <If when={error()}><Text style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
-        <If when={state() && !searched() && total() !== null && !error()}>
+        <If when={typed() && total() !== null}>
+          <Text testID="task-search-here" style={{ fontSize: 13, lineHeight: 18, color: colors.faint }}>
+            {listed().length
+              ? L(`${listed().length} of the ${tasks().length} tasks shown here. ${touch ? "Search" : "Return"} looks through all of them.`, `已读到的 ${tasks().length} 个里有 ${listed().length} 个，${touch ? "点键盘上的“搜索”" : "按回车"}查全部`)
+              : L(`None of the ${tasks().length} tasks shown here. ${touch ? "Search" : "Return"} looks through all of them.`, `已读到的 ${tasks().length} 个里没有，${touch ? "点键盘上的“搜索”" : "按回车"}查全部`)}
+          </Text>
+        </If>
+        <If when={!typed() && state() && !searched() && total() !== null && !error()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text testID="task-filter-count" style={{ fontSize: 13, color: colors.faint }}>
               {total() === 0 ? L(`No ${historyFilterLabel(state()).toLowerCase()} tasks`, `没有${historyFilterLabel(state())}的任务`) : L(`${total()} ${historyFilterLabel(state()).toLowerCase()}`, `${total()} 个${historyFilterLabel(state())}`)}
             </Text>
           </View>
         </If>
-        <If when={searched() && total() !== null && !error()}>
+        <If when={!typed() && searched() && total() !== null && !error()}>
           <Text style={{ fontSize: 13, color: colors.faint }}>
             {total() === 0
               ? L(`No tasks match “${searched()}”`, `没有与“${searched()}”匹配的任务`)
               : L(`${total()} ${total() === 1 ? "task matches" : "tasks match"} “${searched()}”`, `${total()} 个任务与“${searched()}”匹配`)}
           </Text>
         </If>
-        <If when={!searched() && total() === 0 && !loading()}><Text style={{ fontSize: 14, color: colors.faint }}>{L("No tasks yet", "还没有任务")}</Text></If>
-        <Each of={groupByDay(tasks(), (t) => t.updated ?? "")} key={(g) => g.key}>
+        <If when={!typed() && !searched() && !state() && total() === 0 && !loading()}><Text style={{ fontSize: 14, color: colors.faint }}>{L("No tasks yet", "还没有任务")}</Text></If>
+        <Each of={groupByDay(listed(), (t) => t.updated ?? "")} key={(g) => g.key}>
           {(g) => (
         <View>
           <Text style={{ fontSize: 13, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
@@ -2628,7 +2661,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         </View>
           )}
         </Each>
-        <If when={total() !== null && tasks().length < total()!}>
+        <If when={!typed() && total() !== null && tasks().length < total()!}>
           <View style={{ alignSelf: "flex-start" }}>
             <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${total()! - tasks().length} left)`, `加载更多（还有 ${total()! - tasks().length} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
           </View>
@@ -2672,9 +2705,10 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
     <Scroll testID="chat-search" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(20) }}>
         {/* on Return, not on every keystroke: each step reads up to a thousand messages on the server */}
-        <SearchField testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
+        <SearchField autoFocus testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
           placeholder={L("Search what was said", "搜索说过的话")} clearLabel={L("Clear search", "清除搜索")} loading={loading()} hint={query().trim() !== searched()} />
         <If when={error()}><Text testID="chat-search-error" style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
+        <If when={!searched() && !error()}><Text testID="chat-search-about" style={{ fontSize: 13, color: colors.faint }}>{L("Finds what you and the team said, in the chat and about tasks.", "能搜你和团队在会话和任务里说过的话。")}</Text></If>
         <Each of={found()} key={(e) => e.id}>
           {(e) => {
             const shown = () => open().has(e().id), task = () => (/^T-[A-Z]?\d{4,}$/.test(e().ref ?? "") ? e().ref! : "");
