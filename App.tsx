@@ -312,10 +312,10 @@ type Boot = { config: Config | null; suggested: string; served: boolean; email: 
 
 async function loadConfig(): Promise<Boot> {
   const page = await pageInfo();
-  if (page.theme === "light" || page.theme === "dark") setColorScheme(page.theme);
+  if (page.theme === "light" || page.theme === "dark") showTheme(page.theme);
   else {
     const saved = await Storage.getItem(KEYS.theme);
-    if (saved === "light" || saved === "dark") { setColorScheme(saved); themePref.set(saved); }
+    if (saved === "light" || saved === "dark") { showTheme(saved); themePref.set(saved); }
   }
   const saved = await Storage.getItem(LANG_KEY);
   if (saved === "en" || saved === "zh") lang.set(saved);
@@ -827,9 +827,14 @@ function LangChoices() {
 /** The appearance the user chose: the system's (the default), or one of its own. */
 type ThemePref = "system" | "light" | "dark";
 const themePref = signal<ThemePref>("system");
+/** Shows it, in a browser's own bars too, which know the system's only (src/web/host.js); a phone's system bars follow by themselves. */
+function showTheme(pref: ThemePref) {
+  setColorScheme(pref);
+  void hostCall("theme", { theme: pref });
+}
 function setTheme(pref: ThemePref) {
   themePref.set(pref);
-  setColorScheme(pref);
+  showTheme(pref);
   if (pref === "system") Storage.removeItem(KEYS.theme);
   else Storage.setItem(KEYS.theme, pref);
 }
@@ -838,7 +843,7 @@ function toggleTheme() {
 }
 /** The three appearances, for the segmented controls (Auto first, as the system's own). */
 const THEME_PREFS: ThemePref[] = ["system", "light", "dark"];
-const themeTitle = (pref: ThemePref) => pref === "system" ? L("Auto", "自动") : pref === "light" ? L("Light", "浅色") : L("Dark", "深色");
+const themeTitle = (pref: ThemePref) => pref === "system" ? L("Auto", "跟随系统") : pref === "light" ? L("Light", "浅色") : L("Dark", "深色");
 /** The appearance as segments: Auto, Light, Dark. `glass`: on the account sheet. */
 function AppearanceSegments(props: { glass?: boolean; testID: string }) {
   return (
@@ -7632,7 +7637,7 @@ const routineValue = (r: { enabled: boolean; every: string }) => (r.enabled ? ev
 
 /** The pages the phone's settings index pushes: the wide page's tabs, plus 通用 (appearance and language). */
 type PhoneSection = SettingsTab | "general";
-const phoneSectionTitle = (s: PhoneSection) => s === "general" ? (platform.os === "ios" ? L("Appearance & language", "外观与语言") : L("Language", "语言")) : SETTINGS_TABS().find((t) => t[0] === s)?.[1] ?? s;
+const phoneSectionTitle = (s: PhoneSection) => s === "general" ? L("Appearance & language", "外观与语言") : SETTINGS_TABS().find((t) => t[0] === s)?.[1] ?? s;
 const phoneSectionIcon = (s: PhoneSection): IconName => s === "general" ? "globe" : SETTINGS_TABS().find((t) => t[0] === s)?.[2] ?? "settings";
 
 /**
@@ -7734,11 +7739,9 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
   return (
     <Grouped testID={`phone-settings-${props.section}`} settings={props.settings}>
       <If when={is("general")}>
-        <If when={platform.os === "ios"}>
-          <Section title={L("Appearance", "外观")}>
-            <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}><AppearanceSegments testID="settings-appearance" /></View>
-          </Section>
-        </If>
+        <Section title={L("Appearance", "外观")}>
+          <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}><AppearanceSegments testID="settings-appearance" /></View>
+        </Section>
         <Section title={L("Language", "语言")}>
           <LangChoices />
         </Section>

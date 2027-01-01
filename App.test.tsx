@@ -3138,8 +3138,7 @@ describe("phones", () => {
       // The index lists sections only; their rows live on the pages they push.
       expect(app.shows("id:phone-settings >> text:Sign out")).toBe(false);
       expect(app.shows("id:member-reporter")).toBe(false);
-      // iOS has the appearance as segments; Android has no such section.
-      expect(app.shows(`id:phone-settings >> text:${platform === "ios" ? "Appearance & language" : "Language"}`)).toBe(true);
+      expect(app.shows("id:phone-settings >> text:Appearance & language")).toBe(true);
       // Members: a page of members, each pushing its own page with its AIs in order and autonomy as radio rows.
       await app.press("id:settings-section-members");
       await app.waitFor("id:phone-settings-members");
