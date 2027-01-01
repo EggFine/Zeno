@@ -23,6 +23,10 @@ export function FormDialog(props: {
   mono?: boolean;
   width?: number;
   onClose: () => void;
+  /** Cancel was pressed, where that is not the same as closing (Escape, a press outside). */
+  onCancel?: () => void;
+  /** On iOS it opens at half height, over what it is about: a question with few fields. */
+  half?: boolean;
   /** The main action. Cancel stands before it; on iOS it is the one in the sheet's bar. */
   action: FormSheetAction & { /** The button's words where there is room for more than the sheet's one. */ long?: string; danger?: boolean };
   /** Why it was not saved: after the fields, or in the sheet under its bar, where the keyboard does not cover it. */
@@ -44,7 +48,7 @@ export function FormDialog(props: {
   const cancelID = props.cancelTestID ?? props.testID.replace(/-editor$/, "-cancel");
   const noteID = props.noteTestID ?? props.testID.replace(/-editor$/, "-note");
   if (usesFormSheet) return (
-    <FormSheet full testID={props.testID} open={props.open} title={props.title} action={props.action} onClose={props.onClose}
+    <FormSheet full={!props.half} testID={props.testID} open={props.open} title={props.title} action={props.action} onClose={props.onClose}
       closeLabel={L("Close", "关闭")} closeTestID={cancelID} note={props.note} noteTestID={noteID}>
       <If when={props.subtitle}>
         <Text testID={`${props.testID}-subtitle`} style={{ fontSize: textSize.note, lineHeight: 20, color: colors.muted, ...(props.mono ? { fontFamily: "monospace" } : {}) }}>{props.subtitle}</Text>
@@ -92,11 +96,13 @@ export function FormDialog(props: {
         <If when={props.scroll} else={body}>
           <Scroll fadingEdgeLength={14} style={{ flexShrink: 1, minHeight: 0 }}>{body}</Scroll>
         </If>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 24, paddingTop: 22, paddingBottom: 20 }}>
-          {props.aside}
-          <View style={{ flex: 1 }} />
-          <Button label={L("Cancel", "取消")} variant="ghost" onPress={props.onClose} testID={cancelID} />
+        {/* a narrow screen in English: what else the form does gets a line of its own */}
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 8, rowGap: 8, paddingHorizontal: 24, paddingTop: 22, paddingBottom: 20 }}>
+          <View style={{ flexShrink: 0 }}>{props.aside}</View>
+          <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 8, marginLeft: "auto" }}>
+          <Button label={L("Cancel", "取消")} variant="ghost" onPress={() => (props.onCancel ?? props.onClose)()} testID={cancelID} />
           <Button label={props.action.long ?? props.action.label} variant={props.action.danger ? "danger" : "primary"} loading={props.action.loading} disabled={props.action.disabled} onPress={props.action.onPress} testID={props.action.testID} />
+          </View>
         </View>
       </View>
     </Dialog>

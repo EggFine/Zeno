@@ -329,6 +329,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
   return (
     <FormDialog
       testID="pr-merge-confirm"
+      half
       held
       scroll
       width={560}
