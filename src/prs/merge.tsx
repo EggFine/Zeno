@@ -40,7 +40,7 @@ export const prStandingLabel = (s: PrStanding): string => ({
   pushed: L("New commits since review", "评审后有新提交"),
   changes: L("To be changed", "要修改"),
   decision: L("Needs your call", "等你拍板"),
-  testing: L("Approved, tests still running", "评审通过，测试还在跑"),
+  testing: L("Approved, tests still running", "已通过，测试在跑"),
   ready: L("Ready to merge", "可以合并"),
   review: L("Waiting for review", "等评审"),
 })[s];

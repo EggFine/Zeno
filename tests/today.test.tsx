@@ -248,6 +248,14 @@ test("words of one's own take the place of an answer that did not get through to
   expect(app.count("text:/Couldn’t send/")).toBe(0);
 });
 
+test("a letter left in the box goes to the card on the page once the one it was typed at is gone or passed by", async () => {
+  const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, posts });
+  await app.waitFor("id:ask-card-D-0002"); await app.type("id:composer", "B");
+  await app.press("id:focus-next"); await app.waitFor("id:ask-card-D-0001");
+  await app.press("id:send"); await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
+  expect(posts[0]).toMatchObject({ text: "B", reply_to: "D-0001" });
+});
+
 test("it opens on what this device showed last, and on quiet places where that is nothing: never on the welcome of an empty team", async () => {
   const slow = (body: unknown) => ({ body, delay: 1500 }), status = { tasks: {}, active: [active], decisions: [open2[1]], recent: [], hosts: [host] };
   const net = { [`GET ${URL}/api/feed`]: slow({ events: [second] }), [`GET ${URL}/api/status`]: slow(status) };

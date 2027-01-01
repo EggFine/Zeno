@@ -3454,7 +3454,7 @@ describe("commands", () => {
     // delete
     await app.waitFor("id:command-row-周报");
     await app.press("id:command-row-周报");
-    let answer = "Keep";
+    let answer = "Cancel";
     app.onDialog((d) => (d.title === "Delete “/周报”?" ? answer : null));
     await app.press("id:command-delete");
     await app.waitUntil(() => app.dialogs().length === 1);
@@ -3492,7 +3492,7 @@ describe("commands", () => {
     // deleting one asks first
     await app.press("text:github");
     await app.waitFor("id:mcp-delete");
-    let answer = "Keep";
+    let answer = "Cancel";
     app.onDialog((d) => (d.title === "Delete “github”?" ? answer : null));
     await app.press("id:mcp-delete");
     await app.waitUntil(() => app.dialogs().length === 1);
@@ -3532,7 +3532,7 @@ describe("commands", () => {
     await app.waitUntil(() => starts.length === 1);
     expect(starts[0]).toEqual({ name: "linear" });
     await app.waitFor("id:mcp-signout-linear");
-    let answer = "Keep";
+    let answer = "Cancel";
     app.onDialog((d) => (d.title === "Sign out of “linear”?" ? answer : null));
     await app.press("id:mcp-signout-linear");
     await app.waitUntil(() => app.dialogs().length === 1);
@@ -3570,7 +3570,7 @@ describe("commands", () => {
     expect(app.shows("text:ghp_live_value")).toBe(false);
     await app.press("id:secret-row-GITHUB_TOKEN"); // the whole row opens the editor
     expect(app.value("id:secret-value")).toBe("");
-    let answer = "Keep";
+    let answer = "Cancel";
     app.onDialog((d) => (d.title === "Delete “GITHUB_TOKEN”?" ? answer : null));
     await app.press("id:secret-delete");
     await app.waitUntil(() => app.dialogs().length === 1);

@@ -4746,7 +4746,7 @@ async function removeMember(settings: Settings, id: string) {
   const r = await showAlert({
     title: L(`Remove ${displayName(id)}?`, `移除「${displayName(id)}」？`),
     description: L("Its instructions and memory are deleted. Tasks it has go to the lead, and its routines need another member.", "它的工作说明和记忆会删除。它手上的任务交给负责人，由它执行的例行任务需要换人。"),
-    actions: [{ id: "remove", label: L("Remove", "移除"), role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }],
+    actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "remove", label: L("Remove", "移除"), role: "destructive" }],
   });
   if (r.action !== "remove") return;
   const text = await readFile(settings.hub, `agents/${id}/profile.md`);
@@ -5450,7 +5450,7 @@ function takeOff(list: () => string[], item: string, save: (next: string[], said
 }
 /** Asks before something that cannot be brought back goes; `lost` says what goes with it. */
 const confirmLoss = async (title: string, lost: string, label = L("Delete", "删除")): Promise<boolean> =>
-  (await showAlert({ title, description: lost, actions: [{ id: "delete", label, role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }] })).action === "delete";
+  (await showAlert({ title, description: lost, actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label, role: "destructive" }] })).action === "delete";
 /** Signing this device out, after asking. */
 async function confirmSignOut(signOut: () => void) {
   const r = await showAlert({
@@ -9072,6 +9072,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     clearTimeout(holds.get(o.id));
     holds.delete(o.id);
     outbox.update((list) => list.filter((x) => x.id !== o.id));
+    if (o.card) chosen.set(o.card.ref); // back on the page, wherever it stood in the queue
     if (!/^[DLP]-[A-Z]?\d{4} \S+$/.test(o.text) || o.ref || o.files.length) {
       draft.set(o.text);
       replyNote.set(null);
@@ -9107,7 +9108,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   effect(() => {
     if (!hub.links()) return;
     untracked(() => {
-      const again = unsent().filter((o) => cardOf(o) && !o.files.length && !o.byHand).map((o) => o.id);
+      const done = answeredIds(hub.events()), open = new Set(waiting(hub.status()).map((d) => d.id));
+      const again = unsent().filter((o) => {
+        const ref = cardOf(o);
+        if (!ref || o.files.length || o.byHand || ref === replyTo()) return false; // or the owner is writing another answer to it
+        return !!o.card || (open.has(ref) && !done.has(ref)); // a pressed one whose card was settled meanwhile is let go by `deliver`
+      }).map((o) => o.id);
       if (!again.length) return;
       outbox.update((l) => l.map((o) => (again.includes(o.id) ? { ...o, byHand: true } : o)));
       for (const id of again) void deliver(id);
@@ -9131,6 +9137,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** The card on screen as the message was begun: a bare "B" is for that one, also when another came up before it was sent. */
   let begunOn: string | null = null;
   effect(() => { begunOn = draft() ? begunOn ?? untracked(target) : null; });
+  effect(() => { chosen(); begunOn = untracked(draft) ? untracked(target) : null; }); // turned to another card: it is for that one
   /** An answer that did not get through is replaced by the next one to the same card, not sent as well. */
   const replaceUnsent = (ref: string | null) => { if (ref) outbox.update((l) => l.filter((o) => o.state !== "failed" || cardOf(o) !== ref)); };
 
@@ -9142,7 +9149,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (!v && !files.length) return;
     const who = !replyTo() && askSummary(ask()) ? ask() : undefined;
     // A bare choice ("1", "B", "1,3", "全部") answers the decision the keyboard is on, never becomes a new task.
-    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? begunOn ?? target() : null);
+    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? (queue().some((w) => w.ref === begunOn) ? begunOn : target()) : null);
     draft.set("");
     replyTo.set(null);
     attachments.set([]);
@@ -9280,14 +9287,17 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (untracked(answeredAll).has(ref)) return; // a second press before the card has locked
     clearNotification(ref);
     replaceUnsent(ref);
-    return send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c, open: waiting(untracked(hub.status)).some((d) => d.id === ref) });
+    const sent = send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c, open: waiting(untracked(hub.status)).some((d) => d.id === ref) });
+    chosen.set(null); // should it come back by itself, it is not one the owner turned to
+    return sent;
   };
   /** A card that has only just taken another's place on Today takes no answer yet: the press was meant for the one before it. */
-  let cardSince = 0, cardBefore: string | null = null;
+  let cardSince = 0, wasShown: { ref: string; id?: string } | null = null;
   effect(() => {
-    const ref = target();
-    if (ref && cardBefore && ref !== cardBefore && ref !== untracked(chosen)) cardSince = Date.now(); // one the owner turned to is meant
-    cardBefore = ref;
+    const ref = target(), id = queue().find((w) => w.ref === ref)?.event?.id;
+    const other = !!ref && !!wasShown && (ref !== wasShown.ref ? ref !== untracked(chosen) /* one the owner turned to is meant */ : !!id && !!wasShown.id && id !== wasShown.id);
+    if (other) cardSince = Date.now();
+    wasShown = ref ? { ref, id } : null;
   });
   const answerToday = (ref: string, c: string) => { if (Date.now() - cardSince >= CARD_SETTLE_MS) return answer(ref, c); };
   /** The answer that can still be taken back on Today, the newest first. */
