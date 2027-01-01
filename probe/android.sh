@@ -28,7 +28,10 @@ adb install -r out/Zeno.apk
 adb shell cmd locale set-app-locales $P --locales zh-CN
 adb shell monkey -p $P -c android.intent.category.LAUNCHER 1 > /dev/null; sleep 12
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null
-shot 00-login; tap try-demo; sleep 8; shot 01-today
+shot 00-login
+# the sign-in page opens the keyboard over the demo button: put it away first
+adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent 4; sleep 2; }; shot 00-login-2
+tap try-demo; sleep 8; shot 01-today
 dump; find_ page-today-open || { adb shell input keyevent 4; sleep 2; shot 01b; }
 check "start" today
 
