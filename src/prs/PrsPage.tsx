@@ -357,8 +357,9 @@ const LAST_FILTER_KEY = "zeno.prs.lastFilter";
 const VALID_FILTERS = new Set<PrFilter>(["ready", "merging", "conflicts", "changes", "pending"]);
 let rememberedRepo = "";
 let rememberedFilter: PrFilter = "ready";
-/** What was typed for each PR and not sent: kept as its page closes, or as the detail moves beside the list. */
-const drafts = signal<ReadonlyMap<string, string>>(new Map());
+/** What was typed for each PR and not sent, and whether it is an agreed step to carry out (`act`): kept as its page closes, or as
+ *  the detail moves beside the list. */
+const drafts = signal<ReadonlyMap<string, { text: string; act: boolean }>>(new Map());
 
 /** What a page on a phone shows in the navigation bar instead of in its own content. */
 export type PrsBar = {
@@ -442,8 +443,6 @@ export function PrsPage(props: {
     // the sizes are still those from before the keyboard moved
     if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
   });
-  /** The box holds an agreed step: sent, it is done rather than discussed. */
-  const acting = signal(false);
   const clockTick = signal(0);
   const activeChatTaskId = signal<string | null>(null);
   const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean; task?: TaskInfo }>({
@@ -569,7 +568,10 @@ export function PrsPage(props: {
     }
     return list[0] ?? null;
   });
-  const composerText = computed(() => drafts().get(current()?.id ?? "") ?? "");
+  const draft = computed(() => drafts().get(current()?.id ?? ""));
+  const composerText = computed(() => draft()?.text ?? "");
+  /** The box holds an agreed step: sent, it is done rather than discussed. */
+  const acting = computed(() => !!draft()?.act);
   const typedText = endsComposing(composerText, () => composer);
 
   // The room beside the list is gone (an iPad turned, a window narrowed): the PR picked there, if it is the one showing,
@@ -616,7 +618,6 @@ export function PrsPage(props: {
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
-      acting.set(false);
       activeChatTaskId.set(null);
       localChat.set([]);
       if (!untracked(merge.open)) merge.useDefaultMethod(pr);
@@ -657,9 +658,14 @@ export function PrsPage(props: {
     });
   });
 
-  const setDraft = (id: string, text: string) => {
-    drafts.update((d) => { const next = new Map(d); if (text) next.set(id, text); else next.delete(id); return next; });
-    if (!text.trim() && untracked(current)?.id === id) acting.set(false);
+  /** `act` left out, the draft stays what it was: an agreed step until the box is empty. */
+  const setDraft = (id: string, text: string, act?: boolean) => {
+    drafts.update((d) => {
+      const next = new Map(d);
+      if (text) next.set(id, { text, act: !!text.trim() && (act ?? d.get(id)?.act ?? false) });
+      else next.delete(id);
+      return next;
+    });
   };
 
   function openEditTitle(pr: PrItem) {
@@ -749,9 +755,8 @@ export function PrsPage(props: {
     chatToEnd();
     /** It could not be sent: its words come back to the box, above what was typed since. */
     const giveBack = () => {
-      const now = untracked(drafts).get(pr.id) ?? "";
-      setDraft(pr.id, now.trim() ? `${text}\n${now}` : text);
-      if (act && untracked(current)?.id === pr.id) acting.set(true);
+      const now = untracked(drafts).get(pr.id)?.text ?? "";
+      setDraft(pr.id, now.trim() ? `${text}\n${now}` : text, act || undefined);
     };
 
     try {
@@ -1953,7 +1958,7 @@ export function PrsPage(props: {
                               <If when={m().attachments?.length}>{b.files?.(m().attachments!, false)}</If>
                               <If when={proposal() === m().id}>
                                 <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
-                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!); acting.set(true); composer?.focus(); }} />
+                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!, true); composer?.focus(); }} />
                                 </View>
                               </If>
                             </View>

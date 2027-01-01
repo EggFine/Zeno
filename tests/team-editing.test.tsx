@@ -1,7 +1,9 @@
 /** The owner edits the team in the app: members, routines, rules and memory, how it works; and signs devices in with a link. */
-import { expect, open, test } from "nsh/test";
+import { expect, open as openApp, test } from "nsh/test";
 import { pairOf } from "../src/state/pair";
 
+/** The app once it has drawn: it reads its storage first. */
+const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; };
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };
 const PROFILE = "# Lead — default owner of any task\n\nDo it well.\n";
@@ -44,7 +46,6 @@ function server(log: Log, o: { conflict?: string; older?: boolean; events?: unkn
 const WIDE = { width: 1200, height: 900, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
 const settings = async (log: Log, tab: string, o = {}) => {
   const app = await open("../App.tsx", { storage: STORAGE, network: server(log, o), ...WIDE });
-  await app.waitFor("id:user-menu");
   await app.press("id:user-menu"); await app.press("id:settings"); await app.press(`id:settings-tab-${tab}`);
   return app;
 };
