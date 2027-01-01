@@ -31,7 +31,7 @@ function server(log: ReturnType<typeof newLog>, part: (n: number, tries: number)
 }
 const newLog = () => ({ parts: [] as string[], bytes: [] as string[], whole: 0, posts: [] as any[] });
 async function sending(log: ReturnType<typeof newLog>, part: (n: number, tries: number) => object, size = SIZE, message: (tries: number) => object | null = () => null) {
-  const app = await openChat("../App.tsx", { storage: STORAGE, network: server(log, part, message), ...PHONE });
+  const app = await openChat("../App.tsx", { storage: STORAGE, network: server(log, part, message), clock: {}, ...PHONE });
   await app.waitFor("id:composer");
   app.onPick(() => [{ name: "10490.jpg", type: "image/jpeg", data: photo(size) }]);
   await app.press("id:attach"); await app.press("id:attach-photos");
@@ -56,6 +56,16 @@ test("a part that is cut off is sent again by itself, and the message follows th
   expect([text(0, P), text(P, SIZE), text(P, P * 2), text(P * 2, SIZE)].map((t, i) => t === log.bytes[i])).toEqual([true, true, true, true]);
   expect(log.posts[0]).toMatchObject({ text: "Look at this", attachments: [PATH] });
   expect(log.whole).toBe(0);
+  app.dispose();
+});
+
+test("a connection that turns slow in the middle still gets the picture through", async () => {
+  const log = newLog();
+  // one part takes 25 seconds from then on, so what had four times that to go is cut off after a minute
+  const app = await sending(log, (n) => (n === 0 ? took() : log.bytes.at(-1)!.length > P ? { error: "timed out", delay: 61_000 } : { ...took(), delay: 25_000 }), P * 5);
+  await app.waitUntil(() => log.posts.length === 1, { timeout: 300_000 });
+  expect(log.bytes.map((b) => b.length / P)).toEqual([1, 2, 1, 1, 1, 1]);
+  expect(log.parts.map((p) => p[0])).toEqual(["0", "1", "1", "2", "3", "4"]);
   app.dispose();
 });
 

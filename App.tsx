@@ -733,20 +733,23 @@ function createHub(cfg: Config) {
     const lost = () => { throw new Error(L(`${a.name} didn’t get through: the connection is too slow or was cut`, `${a.name} 没传上去，网络太慢或断开了`)); };
     let { url, parts } = uploaded.get(a) ?? { url: "", parts: 0 };
     // In one request a picture has a minute to get through and is lost whole when the connection breaks, so on a poor one no retry ever helped.
-    // Each request takes more of them while they go fast, and one again after a failure.
+    // Each request takes more of them while they go fast, and one again when they no longer do.
     for (let many = 1; count > 1 && parts < count; ) {
       const at = parts * ATTACH_PART_BYTES, from = parts ? `id=${encodeURIComponent(url.slice(7))}` : `name=${encodeURIComponent(a.name)}&type=${encodeURIComponent(a.type)}`;
       let sent = 0, started = 0;
-      const r = await persist(() => {
+      const go = () => persist(() => {
         if (sent) many = 1;
         sent = Math.min(many, count - parts); started = Date.now();
         return post(`/part?n=${parts}&of=${count}&${from}`, a.file.slice(at, at + sent * ATTACH_PART_BYTES), "application/octet-stream");
-      }).catch(lost);
+      });
+      const r = await go().catch((e) => { if (sent === 1 || disposed) throw e; return go(); }).catch(lost); // several may have taken all the time there was: one may still get through
       if (r.status === 404) { uploaded.delete(a); url = ""; break; } // a server from before this takes it whole
       url = taken(r);
       parts += sent;
       uploaded.set(a, { url, parts });
-      if (Date.now() - started < 4000) many = Math.min(many * 2, 16);
+      const took = Date.now() - started;
+      if (took < 4000) many = Math.min(many * 2, 8);
+      else if (took > 15_000) many = 1;
     }
     if (url) return url;
     const fd = new FormData();
