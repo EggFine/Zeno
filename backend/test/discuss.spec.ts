@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { type Model, dataActs, reopenTask } from "../src/brain";
-import { type Talk, createDiscussions, discuss, discussContext, discussedPr, generalDiscussion, isGeneral, isPlain, openDiscussion, parseTalk, recordDiscussion, SECRET_FILES, taskFile } from "../src/discuss";
+import { type Talk, createDiscussions, discuss, discussContext, discussesWithClaude, discussPrompt, discussedPr, generalDiscussion, isGeneral, isPlain, openDiscussion, parseTalk, recordDiscussion, SECRET_FILES, taskFile } from "../src/discuss";
 import { P, list, readDoc, turnsByKey, writeDoc } from "../src/core";
 import { feed, handleOwnerMessage, setOwnerTask, taskView } from "../src/server";
 import { localStore } from "../src/brain";
@@ -325,4 +325,12 @@ describe("the daemon's turns", () => {
     for (const q of said(id).filter((e) => e.from === "owner")) expect(said(id).find((e) => e.re === q.id)!.text).toBe(`About ${q.text}`);
     expect(readDoc(taskFile(id)!).meta).toMatchObject({ pr: "acme/app#77", discussion: "yes" });
   });
+});
+
+test("where the owner left Claude off the assistant's list, those on it discuss, and are told that they cannot open files", () => {
+  expect(discussesWithClaude({ assistant: { clis: ["claude", "codex"] } } as any)).toBe(true);
+  expect(discussesWithClaude({ assistant: { clis: ["codex"] } } as any)).toBe(false);
+  expect(discussPrompt()).toContain("You can read files");
+  expect(discussPrompt({ noFiles: true })).not.toContain("You can read files");
+  expect(discussPrompt({ noFiles: true })).toContain("You cannot open files");
 });
