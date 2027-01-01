@@ -754,7 +754,7 @@ async function scanLocalPrLinks(): Promise<LocalPrLinks> {
         const forPr = tasks.get(k) ?? [];
         if (!forPr.some((x) => x.id === t.item.id)) tasks.set(k, [...forPr, t.item]);
         const docs = reports.get(k) ?? [];
-        for (const r of t.reports) if (!docs.some((x) => x.path === r.path)) docs.push(r);
+        for (const r of t.reports) if (!docs.some((x) => x.path === r.path && x.taskId === r.taskId)) docs.push(r);
         if (docs.length) reports.set(k, docs);
       }
     }

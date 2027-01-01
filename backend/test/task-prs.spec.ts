@@ -75,9 +75,9 @@ test("a digest is on none of the PRs it lists, and a branch of another team's ta
 });
 
 test("a PR carries the reports of the tasks it shows, not of every task that ever named it", async () => {
-  for (let i = 10; i < 40; i++) writeDoc(P("tasks", "done", `T-81${i}.md`), { id: `T-81${i}`, title: "round", prs: "eggfine/hypergo#19", finished: `2026-12-27T00:${i}:00Z` }, `see reports/T-81${i}/notes.md`);
+  for (let i = 10; i < 40; i++) writeDoc(P("tasks", "done", `T-81${i}.md`), { id: `T-81${i}`, title: "round", prs: "eggfine/hypergo#19", finished: `2026-12-27T00:${i}:00Z` }, `see reports/T-81${i}/notes.md${i % 20 === 15 ? " and reports/plan.md" : ""}`);
   await load(node(19, "alice", "fix"));
   const reports = (await refreshPrSnapshot({ owner: { github: "eggfine" }, github: { repos: ["eggfine/hypergo"] } }, { force: true })).items.find((x) => x.number === 19)!.privateReports ?? [];
-  expect(reports.map((r) => r.path)).toEqual(Array.from({ length: 10 }, (_, i) => `reports/T-81${30 + i}/notes.md`));
+  expect(reports.map((r) => r.path)).toEqual(Array.from({ length: 10 }, (_, i) => [`reports/T-81${30 + i}/notes.md`, ...(i === 5 ? ["reports/plan.md"] : [])]).flat()); // the plan, though an older task named it first
   expect(Object.keys(reports[0])).not.toContain("taskId");
 });
