@@ -8,7 +8,9 @@ export type Option = { letter: string; name: string; rest: string };
 const FIGURE = "(?:[#$¥￥€£第]|pr\\s?|v)?\\s?(?:\\d[\\d,:]*(?:\\.\\d+)?|[一二三四五六七八九十百千两半]+)\\s?(?:%|‰|°|℃|秒|分钟?|小时|天|日|周|星期|个?月|年|点|号|项|条|个|次|人|万?元|美元|[kmgt]b|ms|s|min(?:ute)?s?|h|hours?|days?|weeks?|months?|years?|items?|dollars?|users?)?";
 const DAY = "(?:周|星期|礼拜)[一二三四五六日天]|今天|明天|后天|上午|中午|下午|晚上|本周|下周|本月|下月|(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?|(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z]*";
 const ENDS = new RegExp(`(?:^|[^\\d.a-z])(?:${FIGURE}|${DAY}|[a-z])$`, "i"), ALONE = new RegExp(`^(?:${FIGURE}|[a-z])$`, "i"), DAYS = new RegExp(`^(?:${DAY})(?![a-z])`, "i");
-const isRange = (left: string, right: string) => (ENDS.test(left) && (ALONE.test(right) || DAYS.test(right))) || (/[$¥￥€£]\s?[\d.,]+$/.test(left) && /^[$¥￥€£]\s?\d/.test(right));
+/** A bare figure before a dash and one after it, whatever its unit: "Wait 3 - 5 working days". Not "#12", "v2" or "1.2.0". */
+const BARE = /(?:^|[^\d.#a-z第])\d[\d,]*(?:\.\d+)?$/i;
+const isRange = (left: string, right: string) => (BARE.test(left) && /^\d/.test(right)) || (ENDS.test(left) && (ALONE.test(right) || DAYS.test(right))) || (/[$¥￥€£]\s?[\d.,]+$/.test(left) && /^[$¥￥€£]\s?\d/.test(right));
 /** Inside a link, a piece of code, or an open bracket or quote a dash is no separator. */
 const SKIP = /https?:\/\/\S+|www\.\S+|`[^`]*`/gi, OPEN = /[（(「『“《[][^）)」』”》\]]*$/;
 const SPACED = /\s+(?:—+|–|-)\s+/;
@@ -63,24 +65,18 @@ const SENDS = [/发(?:送|出|给|到|帖|信|邮件|消息|评论)|代发|由\s
 /** "不发版", "没有删除", "no release", "without merging": not done. Only a few words may stand between, so "不改代码就发布" is done; so is "分别合并". */
 const NOT = /(?:(?<!不[能得可会])不|没有?|未|无需|无须|(?<![分特个级类区辨])别|勿|免)(?:会|再|要|用|必|能|去|马上|立刻|自动|同时|先|直接|另外|单独|对外)*\s*$|\b(?:no|not|never|without|nothing|cannot|(?:do|does|did|wo|ca|is|are)n['’]?t)\s+(?:(?:be|been|being|get|yet|to|a|an|any|the|new|automatically)\s+)*$/i;
 const FINAL = /收不回|不能撤回|无法撤回|不可撤回|撤不回|不能恢复|无法恢复|不可恢复|不可逆|永久|(?:cannot|can['’]?t|not) be (?:taken back|undone|reversed|restored)|irreversibl|permanent|for good/i;
-/** A name that is a clear no, not now, later or as it is. */
-const NO = /^(?:(?:这次|现在|目前|都|全部|先|暂时?|再|还|继续)*\s*(?:不|别(?![的人处])|暂缓|以后再|之后再|稍后|晚点|下次再|等(?![级于])|保留|留着|保持|维持|跳过|搁置)|以后$|(?:no|not|never|later|keep|skip|wait|leave|hold|do not|don['’]?t)\b)/i;
-/** Beside such a name, an act that is only spoken of: "等作者回复后再看", "after the next release", "costs nothing". */
-const ABOUT = /(?:等|待|直到|下次|下一个?|下个|上次|上一个?)[^，。；,;后就则再并]*$|\b(?:after|before|until|till|once|address(?:es|ed|ing)?|read(?:s|ing)?|awaits?|for)\s+(?:(?:the|a|an|any|its|your|their|all|next|last|first|new|open|review|author|reviewer)(?:['’]s)?\s+)*$/i;
-const PASSED = /^[^，。；,;]{0,8}?(?:之|以)?[后前](?=再|[，,。]|$)|^\s+nothing\b/i;
-const does = (acts: RegExp[], text: string, spoken = false) => acts.some((act) => [...text.matchAll(act)].some((m) => {
-  const left = text.slice(Math.max(0, m.index! - 60), m.index);
-  return !NOT.test(left) && !(spoken && (ABOUT.test(left) || PASSED.test(text.slice(m.index! + m[0].length, m.index! + m[0].length + 20))));
-}));
+/** A name that is a clear no, not now, later or as it is. Not "no objection" or "don't wait", which are a yes. */
+const NO = /^(?:(?:这次|现在|目前|都|全部|先|暂时?|再|还|继续)*\s*(?:不(?!反对|介意|(?:用|必|要|再)?等|错)|别(?![的人处等])|暂缓|以后再|之后再|稍后|晚点|下次再|等(?![级于])|保留|留着|保持|维持|跳过|搁置)|以后$|(?:no(?! (?:objections?|problem|need)\b)|not|never|later|keep|skip|wait|leave|hold|do not(?! wait)|don['’]?t(?! wait))\b)/i;
+const does = (acts: RegExp[], text: string) => acts.some((act) => [...text.matchAll(act)].some((m) => !NOT.test(text.slice(Math.max(0, m.index! - 60), m.index))));
 
-/** Second net: nothing in the rest that cannot be taken back, unless the name says it too or only turns it down. */
-const restTold = (name: string, rest: string, no: boolean) =>
-  !does(SENDS, rest, no) && ACTS.every((a) => !does([a], rest, no) || does([a], name)) && (!FINAL.test(rest) || does(ACTS, name));
+/** Second net: nothing in the rest that cannot be taken back, unless the name says it too. An act that is only spoken of ("after the next
+ *  release") counts as well: "等合并后再看" and "合并后再看" are too close to tell apart, and a card without buttons is only one tap longer. */
+const restTold = (name: string, rest: string) =>
+  !does(SENDS, rest) && ACTS.every((a) => !does([a], rest) || does([a], name)) && (!FINAL.test(rest) || does(ACTS, name));
 /** Whether a press on the name alone is an informed one: the name itself says an act ("合并并发版") or a clear no ("先不合并"), never
  *  only "同意" or "Go on", and the rest, which the notification does not show, adds nothing of weight. */
 export function tellsAll(name: string, rest: string): boolean {
-  const act = does(ACTS, name), no = !act && NO.test(name);
-  return (act || no) && !does(SENDS, name) && restTold(name, rest, no);
+  return (does(ACTS, name) || NO.test(name)) && !does(SENDS, name) && restTold(name, rest);
 }
 /** No card has longer options than this; the patterns above are not run on more. */
 const LONGEST = 2000;
@@ -95,7 +91,7 @@ export function optionButtons(options: readonly string[], menu = false): string[
     return every ? { letter: every[1]!.toLowerCase(), name: "", rest: "" } : splitOption(menu ? o.replace(/^(\s*\d+)\s+/, "$1. ") : o);
   });
   const names = all.map((o) => unmarked(o.name || o.rest));
-  const fit = all.every((o, i) => o.letter && (/^(all|none)$/.test(o.letter) || (names[i] && columns(names[i]!) <= BUTTON && (menu ? restTold : tellsAll)(names[i]!, o.name ? o.rest : "", false))));
+  const fit = all.every((o, i) => o.letter && (/^(all|none)$/.test(o.letter) || (names[i] && columns(names[i]!) <= BUTTON && (menu ? restTold : tellsAll)(names[i]!, o.name ? o.rest : ""))));
   const apart = (texts: string[]) => new Set(texts.map((t) => t.toLowerCase())).size === texts.length;
   return fit && apart(all.map((o) => o.letter)) && apart(names.filter(Boolean)) ? all.map((o, i) => (names[i] ? `${o.letter}: ${names[i]}` : o.letter)) : [];
 }

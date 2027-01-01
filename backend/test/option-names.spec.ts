@@ -35,6 +35,7 @@ test("a range, a shell's -- and a dash in a link are no separators", () => {
     expect(nameOf(`${name} — ${rest}`)).toEqual({ name: name!, rest: rest! }); // a figure at the end of a name is no range
   expect(nameOf("git checkout -- file — restores it")).toEqual({ name: "git checkout -- file", rest: "restores it" });
   expect(optionButtons(["A: Wait 3 - 5 days", "B: Now"])).toEqual([]); // no "A: Wait 3"
+  for (const words of ["等 3 - 5 个工作日", "Wait 3 - 5 working days", "保留 7 — 14 天日志", "Keep 3 - 5 recent backups", "等 1.5 - 2 个工作日"]) expect(nameOf(words)).toEqual({ name: "", rest: words }); // whatever the unit
 });
 
 test("no button leaves out what cannot be taken back or costs money", () => {
@@ -54,10 +55,12 @@ test("a name says an act or a clear no; a bare yes never gets a button", () => {
   for (const name of ["合并", "分别合并", "关闭 #12", "先不合并", "都先不合并", "暂不", "以后再说", "保留", "Not yet", "Later", "Keep it", "No release", "Skip it"]) expect([name, optionButtons([`A: ${name}`])]).toEqual([name, [`A: ${name}`]]);
 });
 
-test("a no may speak of an act, but not do one", () => {
-  for (const [name, rest] of [["先不合并", "等作者回复后再看"], ["先不合并", "下次发布后再说"], ["Not yet", "address the review comments first"], ["Later", "after the next release"], ["Keep it", "costs nothing"]]) expect([rest, tellsAll(name!, rest!)]).toEqual([rest!, true]);
-  for (const [name, rest] of [["先不合并", "并关闭这个 PR"], ["先不合并", "旧分支删除"], ["先不合并", "等作者回复后关闭"], ["先不合并", "分别回复两位作者"], ["Not yet", "and close the PR"], ["Later", "after the release close the PR"], ["Keep it", "$5 a month"]]) expect([rest, tellsAll(name!, rest!)]).toEqual([rest!, false]);
-  expect(tellsAll("合并", "等下次发布")).toBe(false); // only beside a no
+test("a clear no hides nothing either, and where an act is only spoken of there is no button to be safe", () => {
+  for (const [name, rest] of [["先不发版", "合并 #12 后再看"], ["先不合并", "关闭 PR 后再说"], ["先不合并", "删除旧分支后再看"], ["先等等", "等 CI 通过自动合并"], ["先等等", "等检查通过直接发布"], ["先不发版", "下次发布时删除旧接口"], ["先不合并", "回复作者后再看"],
+    ["先不合并", "并关闭这个 PR"], ["先不合并", "等作者回复后再看"], ["Not yet", "and close the PR"], ["Later", "after the next release"], ["Keep it", "$5 a month"]]) expect([rest, tellsAll(name!, rest!)]).toEqual([rest!, false]);
+  for (const [name, rest] of [["先不合并", "PR 留着，下周再看"], ["Not yet", "no release, nothing changes"], ["Later", "ask again on Monday"]]) expect([rest, tellsAll(name!, rest!)]).toEqual([rest!, true]);
+  // a no which means yes
+  for (const name of ["不反对", "不等了", "不用等", "别等了", "No objection", "No problem", "Don't wait"]) expect([name, optionButtons([`A: ${name}`, "B: 先不合并"])]).toEqual([name, []]);
 });
 
 test("a contrived option takes no time", () => {
