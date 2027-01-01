@@ -502,7 +502,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   const act = { at: Date.now(), step: undefined as string | undefined, steps: 0, model: startModel(cli, cmd, extraEnv.CODEX_HOME), plan: undefined as PlanItem[] | undefined };
   const inFlight = new Map<string, string>(); // tool_use id → tool name, until its result comes back
   let background = 0; // commands and sub-agents Claude left running in the background: each event carries the full list
-  let resultText: string | undefined, resultError = false, assistantText = "", turnErrors = "", seenTurnError = "";
+  let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
   // Claude's result is its last message alone: a result block is kept here while only ticks of the to-do list follow it
   let reported = "";
@@ -557,11 +557,11 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     } else if (e.type === "user") {
       for (const c of e.message?.content ?? []) if (c.type === "tool_result") inFlight.delete(c.tool_use_id);
     } else if (e.type === "result") {
+      if (e.is_error) reported = "";
       // a background task finishing starts another turn with its own result, so keep every turn's text: the real report
       // may be followed by "that notification changes nothing"
       const text = typeof e.result === "string" ? e.result : "";
       resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
-      resultError = !!e.is_error;
     }
     return line;
   };
@@ -643,7 +643,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     else dropSession(tid);
   }
   // without the block the last message leaves out, finished work counts as failed and runs again
-  const response = resultText !== undefined && reported && !resultError && !resultIn(resultText) ? reported : resultText ?? assistantText;
+  const response = resultText !== undefined && reported && !resultIn(resultText) ? reported : resultText ?? assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
