@@ -11,7 +11,7 @@ import { platform, Text, View } from "nsh";
 import { Radio, RadioGroup } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { alpha, colors, isDark } from "./theme";
-import { corner, duration, touch } from "./tokens";
+import { corner, eases, touch } from "./tokens";
 
 /** A row's side inset: on a touch screen the one of the phone's `SetRow`, so both kinds of row line up on a page. */
 const rowInset = touch ? 16 : 12;
@@ -98,8 +98,7 @@ export function SettingsRow(props: {
         paddingVertical: touch ? 10 : 8,
         opacity: props.disabled ? 0.45 : 1,
         cursor: "default",
-        transitionProperty: "background-color",
-        transitionDuration: duration.quick,
+        ...eases("background-color"),
         ...props.style,
       }}
     >
@@ -143,8 +142,7 @@ export function SettingsItem(props: { first?: boolean; testID?: string; style?: 
         paddingHorizontal: rowInset,
         paddingVertical: touch ? 10 : 8,
         cursor: "default",
-        transitionProperty: "background-color",
-        transitionDuration: duration.quick,
+        ...eases("background-color"),
         ...props.style,
       }}
     >
@@ -182,8 +180,7 @@ export function SettingsChoices(props: { label: string; choices: SettingsChoice[
               paddingHorizontal: rowInset,
               paddingVertical: 8,
               cursor: "default",
-              transitionProperty: "background-color",
-              transitionDuration: duration.quick,
+              ...eases("background-color"),
             }}
           >
             <If when={i() > 0}>

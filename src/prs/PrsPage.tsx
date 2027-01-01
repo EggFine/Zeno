@@ -56,6 +56,7 @@ import {
   controlMetrics,
   corner,
   duration,
+  eases,
   focusRing,
   footRoom,
   FormSheet,
@@ -935,8 +936,7 @@ export function PrsPage(props: {
           borderCurve: "continuous",
           opacity: pendingOp() ? 0.72 : 1,
           cursor: "default",
-          transitionProperty: "background-color, opacity",
-          transitionDuration: reduceMotion() ? 0 : duration.quick,
+          ...eases("background-color, opacity"),
           ...rowBg(),
         }}
       >
@@ -1751,8 +1751,7 @@ export function PrsPage(props: {
                 borderRadius: 999,
                 borderCurve: "circular",
                 cursor: "default",
-                transitionProperty: "background-color, opacity",
-                transitionDuration: 120,
+                ...eases("background-color, opacity"),
               }}
             >
               <If when={solving()}>
@@ -1768,8 +1767,7 @@ export function PrsPage(props: {
                 height: 13,
                 backgroundColor: solving() ? alpha(colors.text, 0.16) : isDark() ? "rgba(13,17,23,0.22)" : "rgba(255,255,255,0.28)",
                 opacity: splitHover() ? 0 : 1,
-                transitionProperty: "opacity",
-                transitionDuration: 120,
+                ...eases("opacity"),
               }}
             />
             <Menu
@@ -1798,8 +1796,7 @@ export function PrsPage(props: {
                     alignItems: "center",
                     justifyContent: "center",
                     cursor: "default",
-                    transitionProperty: "background-color, opacity",
-                    transitionDuration: 120,
+                    ...eases("background-color, opacity"),
                   }}
                 >
                   <Icon name="chevron-down" size={12} tint={solving() ? colors.text : colors.onAccent} />

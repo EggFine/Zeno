@@ -4,6 +4,7 @@ import { platform as __platform, windowSize as __windowSize } from "nsh";
 import { Segmented as GallerySegmented } from "./segmented";
 import { ui, tint } from "./palette";
 import { colors, finish, focusRing } from "./theme";
+import { eases } from "./tokens";
 export { ui, tint } from "./palette";
 
 /** A pressable under the pointer (`hoverStyle`): a whisper of the text
@@ -80,8 +81,7 @@ export function button(kind: ButtonKind = "secondary", o?: ButtonOptions) {
         borderRadius: desktop ? 7 : 10,
         alignItems: "center" as const,
         justifyContent: "center" as const,
-        transitionProperty: "background-color, border-color, box-shadow, opacity",
-        transitionDuration: 120,
+        ...eases("background-color, border-color, box-shadow, opacity"),
         ...(desktop ? { alignSelf: o?.align ?? ("flex-start" as const) } : o?.align ? { alignSelf: o.align } : {}),
         ...(__read<object | undefined>(o?.style) ?? {}),
       };

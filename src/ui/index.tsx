@@ -8,7 +8,6 @@ import { Button as BaseButton, Sheet as BaseSheet, Switch } from "nsh/base";
 import { safeArea } from "nsh";
 import { L } from "../state/i18n";
 import { Icon, type IconName } from "./icons";
-import { createPresence, type PopupSide } from "./popup";
 import { alpha, colors, finish, focusRing, hovered, isDark, mono, motion, radius, tints, toneColor, toneTint, type Tone } from "./theme";
 
 export * from "./theme";
@@ -21,15 +20,6 @@ export * from "./avatar";
 export * from "./menu";
 export * from "./list-row";
 export * from "./settings";
-
-/**
- * The thumb of a resize handle (`handleThumbClass`), as gpui-component
- * draws it: none at rest, so the hairlines stay quiet; a faint pill
- * grows in under the pointer, and a long solid one while pressed or
- * dragged.
- */
-export const handleThumb =
-  "h-11 w-[3px] rounded-full bg-muted-foreground opacity-0 scale-y-0 transition duration-150 ease-out group-hover:opacity-40 group-hover:scale-y-[0.45] group-active:opacity-90 group-active:scale-y-100";
 
 /**
  * Instructions for the device's input: `touch` on phones and tablets,
@@ -48,71 +38,6 @@ export function bindRefresh(refresh: () => void): string | null {
   if (!(platform.idiom === "desktop" || platform.idiom === "mac") || platform.os === "web") return null;
   keymap.bind("mod+r", refresh);
   return keymap.label("mod+r");
-}
-
-/**
- * A pressable that sinks a little under the finger and springs back (the
- * spring runs natively; only press in / out reach JS).
- */
-export function Press(props: {
-  onPress?: () => void;
-  onLongPress?: () => void;
-  disabled?: boolean;
-  /** How far it shrinks (default 0.97). */
-  scale?: number;
-  style?: ViewStyle;
-  role?: "button" | "tab" | "switch" | "link";
-  accessibilityLabel?: string;
-  accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
-  hitSlop?: number;
-  /** Under the pointer (default: a slight dim, whatever its children
-   * draw; when the look is on `style`, pass the look's own hover). */
-  hoverStyle?: ViewStyle;
-  children: JSX.Element;
-}) {
-  const s = createAnimatedValue(1);
-  return (
-    <View
-      onPress={props.onPress}
-      onLongPress={props.onLongPress}
-      disabled={props.disabled}
-      hoverStyle={props.disabled ? undefined : (props.hoverStyle ?? { opacity: 0.86 })}
-      onPressDown={() => s.spring(props.scale ?? 0.97, motion.press)}
-      onPressUp={() => s.spring(1, motion.press)}
-      role={props.role ?? "button"}
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={props.accessibilityState}
-      hitSlop={props.hitSlop}
-      style={[props.style ?? null, { transform: [{ scale: s }], opacity: props.disabled ? 0.4 : 1 }]}
-    >
-      {props.children}
-    </View>
-  );
-}
-
-/**
- * `Press`'s feedback for a `Tab` of `nsh/base`, which reports no press down
- * to spring with: it sinks a little while pressed and eases back, and takes
- * presses 4 pt around it without taking more room (a hit slop). Spread
- * `style` and `activeStyle` into the tab's.
- */
-export const tabPress = {
-  style: { margin: -4, padding: 4, transitionProperty: "transform", transitionDuration: 150, transitionTimingFunction: "ease-out" },
-  activeStyle: { transform: [{ scale: 0.97 }] },
-} satisfies { style: ViewStyle; activeStyle: ViewStyle };
-
-/**
- * Fades and lifts its content in once mounted; `index` staggers siblings
- * (40 ms apart). `flex` lets it wrap a page that fills its parent.
- */
-export function Appear(props: { index?: number; flex?: boolean; children: JSX.Element }) {
-  const t = createAnimatedValue(0);
-  t.timing(1, { ...motion.enter, delay: Math.min(8, props.index ?? 0) * 40 });
-  return (
-    <View style={{ flex: props.flex ? 1 : undefined, opacity: t, transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }] }}>
-      {props.children}
-    </View>
-  );
 }
 
 /**

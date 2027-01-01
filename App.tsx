@@ -24,7 +24,6 @@ import {
   keymap,
   lifecycle,
   locale,
-  LayoutAnimation,
   List,
   type ListRef,
   mount,
@@ -122,6 +121,12 @@ import {
   composerGlass,
   composerRow,
   corner,
+  curve,
+  duration,
+  eases,
+  glide,
+  relayout,
+  sink,
   controlFont,
   cardFill,
   fill,
@@ -1756,10 +1761,9 @@ function markSent(id: string | undefined) {
 
 /** Delivery feedback shares the timestamp’s visual weight, without a badge or bounce. */
 function SentCheck() {
-  const still = reduceMotion();
-  const fade = createAnimatedValue(still ? 1 : 0);
-  if (!still) fade.timing(1, { duration: 150, easing: "easeOut" });
-  const t = setTimeout(() => fade.timing(0, { duration: still ? 0 : 300, easing: "easeOut" }), SENT_CHECK_MS - 320);
+  const fade = createAnimatedValue(0);
+  glide(fade, 1);
+  const t = setTimeout(() => glide(fade, 0, duration.quick, "out"), SENT_CHECK_MS - duration.quick);
   cleanup(() => clearTimeout(t));
   return (
     <View
@@ -1786,23 +1790,20 @@ const SEND_STATUS_MS = 1600;
  * 发送失败 when it could not be delivered), then fades away. Glass like the back-to-bottom pill; it rises in, and the check pops in.
  */
 function SendStatusPill(props: { state: SendState }) {
-  const still = reduceMotion();
-  const show = createAnimatedValue(still ? 1 : 0);
-  const rise = createAnimatedValue(still ? 0 : 8);
-  if (!still) {
-    show.timing(1, { duration: 180, easing: "easeOut" });
-    rise.timing(0, { duration: 220, easing: "easeOut" });
-  }
+  const show = createAnimatedValue(0);
+  const rise = createAnimatedValue(8);
+  glide(show, 1);
+  glide(rise, 0, duration.move);
   const pop = createAnimatedValue(0);
   let fadeTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(fadeTimer));
   effect(() => {
     const st = props.state;
     untracked(() => {
-      if (st === "failed") show.timing(1, { duration: 0 }); // it may have begun to fade as 已发送
-      if (st === "sent") pop.timing(1, { duration: still ? 0 : 200, easing: "easeOut" });
+      if (st === "failed") show.set(1); // it may have begun to fade as 已发送
+      if (st === "sent") glide(pop, 1);
       clearTimeout(fadeTimer);
-      fadeTimer = setTimeout(() => show.timing(0, { duration: still ? 0 : 260, easing: "easeIn" }), SEND_STATUS_MS - 300);
+      fadeTimer = setTimeout(() => glide(show, 0, duration.quick, "out"), SEND_STATUS_MS - duration.quick);
     });
   });
   const tint = () => (props.state === "failed" ? colors.danger : colors.text);
@@ -1998,7 +1999,7 @@ function MsgActions(props: { text: string; show: () => boolean; onReply?: () => 
     }, () => {});
   };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, transitionProperty: "opacity", transitionDuration: 120 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
       <If when={props.onToggleRead}>
         <Button
           testID={`toggle-read-${props.id}`}
@@ -4310,8 +4311,7 @@ function Chip(props: { label: string; on: boolean; onPress: () => void; testID?:
         borderColor: colors.glassRim,
         backgroundColor: props.on ? colors.accentFill : "transparent",
         cursor: "default",
-        transitionProperty: "background-color, border-color",
-        transitionDuration: 120,
+        ...eases("background-color, border-color"),
       }}
     >
       <Text style={{ textAlign: "center", fontSize: 12.5, fontWeight: props.on ? "600" : "500", color: props.on ? colors.onAccent : colors.text }}>{props.label}</Text>
@@ -5028,7 +5028,7 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
           accessibilityLabel={`${props.label}${L(": ", "：")}${props.value}`}
           hoverStyle={{ backgroundColor: colors.glassHover }}
           activeStyle={{ backgroundColor: colors.glassPressed }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: 14, borderCurve: "circular", cursor: "default", transitionProperty: "background-color", transitionDuration: 120 }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: 14, borderCurve: "circular", cursor: "default", ...eases("background-color") }}
         >
           <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
           <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
@@ -8291,8 +8291,7 @@ function CommandList(props: {
                 borderCurve: "continuous",
                 backgroundColor: sel() ? colors.info : "transparent",
                 cursor: "default",
-                transitionProperty: "background-color",
-                transitionDuration: 100,
+                ...eases("background-color"),
               }}
             >
               <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.onAccent : colors.muted} />
@@ -8488,7 +8487,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const talkOpen = signal(true);
   const setTalkOpen = (open: boolean) => {
     if (open === untracked(talkOpen)) return;
-    if (!reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(200, "easeInEaseOut"));
+    relayout();
     talkOpen.set(open);
   };
   const sideTalk = signal<SideTalk | null>(null);
@@ -8678,7 +8677,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   dialogLayer(() => !!shownDoc(), () => reading.set(null));
   /** Every report the team attached to a message (main chat, channels and tasks), newest first, for the Reports page. */
   const allReports = computed(() => recentDocs(hub.events(), Date.now(), Infinity).map((d) => ({ src: mediaUrl(hub.cfg.url, hub.cfg.token, d.path), name: d.name, ts: d.ts })));
-  const toggleReaderWide = () => { if (!reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut")); readerWide.set(!untracked(readerWide)); };
+  const toggleReaderWide = () => { relayout(); readerWide.set(!untracked(readerWide)); };
   // Shift+Esc maximizes or restores the open reader dialog
   keymap.bind("shift+escape", () => { if (!touch && untracked(shownDoc)) toggleReaderWide(); }, { when: "always" });
   const readerPane = () => {
@@ -9568,13 +9567,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       const sent = arriving && untracked(out) !== undefined;
                       const entrance = arriving ? createMotion({
                         enter: sent
-                          ? { keyframes: { translateY: [10, 0], scale: [0.97, 1] }, duration: 160, easing: "easeOut" }
-                          : { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 180, easing: "easeOut" },
+                          ? { keyframes: { translateY: [8, 0], scale: [0.97, 1] }, duration: duration.settle, easing: curve.in }
+                          : { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: duration.settle, easing: curve.in },
                       }) : undefined;
                       return <View testID={sent ? "sent-entrance" : undefined} style={[entrance?.style ?? null, { transformOrigin: "right bottom" }]}><OwnerBubble hub={hub} event={row.event} out={out()} onRetry={() => void deliver(row.event.id)} onRecall={() => undo(row.event.id)} onRef={pick} /></View>;
                     }
                     const entrance = arriving ? createMotion({
-                      enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 180, easing: "easeOut" },
+                      enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: duration.settle, easing: curve.in },
                     }) : undefined;
                     return (
                       <View style={entrance?.style}>
@@ -9814,11 +9813,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     composer?.setSelection(at);
                   })}
                   onFocus={() => {
-                    if (compactComposer() && !reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut", "opacity"));
+                    if (compactComposer()) relayout(duration.settle);
                     focused.set(true);
                   }}
                   onBlur={() => {
-                    if (!draft() && !attachments().length && !replyTo() && !reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut", "opacity"));
+                    if (!draft() && !attachments().length && !replyTo()) relayout(duration.settle);
                     focused.set(false);
                   }}
                   // the text's height, plus the 2 + 2 of padding below, or the last line scrolls under the bottom edge
@@ -9877,8 +9876,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                         alignItems: "center",
                         justifyContent: "center",
                         backgroundColor: speech() === "off" ? undefined : tints.danger,
-                        transitionProperty: "background-color",
-                        transitionDuration: 120,
+                        ...eases("background-color"),
                       }}
                     >
                       <Icon name={speech() === "off" ? "mic" : "stop"} size={speech() === "off" ? (touch ? 22 : 19) : (touch ? 18 : 16)} tint={speech() === "off" ? colors.text : colors.danger} />
@@ -10422,8 +10420,7 @@ const fieldLook = (): InputStyle => ({
   borderColor: colors.fieldBorder,
   backgroundColor: colors.field,
   color: colors.text,
-  transitionProperty: "border-color, outline-color",
-  transitionDuration: 120,
+  ...eases("border-color, outline-color"),
 });
 const fieldHover = (): ViewStyle => ({ borderColor: alpha(colors.text, 0.24) });
 

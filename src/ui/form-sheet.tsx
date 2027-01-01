@@ -5,7 +5,7 @@ import { liquidGlassButton, sheetWash } from "./glass";
 import { Icon } from "./icons";
 import { Spinner } from "./index";
 import { alpha, colors, isDark } from "./theme";
-import { duration } from "./tokens";
+import { duration, eases } from "./tokens";
 
 /** iPhone and iPad: a form or a confirmation is a `FormSheet` there, and the app's own centered card elsewhere. */
 export const usesFormSheet = platform.os === "ios";
@@ -66,7 +66,7 @@ export function FormSheet(props: {
       grabber
       accessibilityLabel={props.title}
       onOpenChange={({ open }) => !open && props.onClose()}
-      style={{ flex: 1, ...sheetWash(detent() === "large"), transitionProperty: "background-color", transitionDuration: duration.settle }}
+      style={{ flex: 1, ...sheetWash(detent() === "large"), ...eases("background-color", duration.settle) }}
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingTop: 16, paddingBottom: 10 }}>
         {/* equal sides keep the title in the middle of the sheet */}

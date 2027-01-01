@@ -1,6 +1,6 @@
 import { cleanup, Overlay, platform, reduceMotion, safeArea, signal, Text, View } from "nsh";
 import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
-import { colors, Icon, IconButton, toastGlassSurface } from "../ui";
+import { colors, Icon, IconButton, motionClass, toastGlassSurface } from "../ui";
 
 /** A phone shows it as a banner under the status bar; a desktop or the web at the bottom right, as Nex's notices do. */
 const mobile = platform.os === "ios" || platform.os === "android";
@@ -72,9 +72,9 @@ export function SettingsToast(props: { state: ReturnType<typeof createSettingsTo
               swipeDirection={mobile ? "up" : "right"}
               swipeThreshold={mobile ? 24 : 50}
               onDismissRequest={props.state.dismiss}
-              class="transition-all duration-200 motion-reduce:transition-none"
-              startingClass={reduceMotion() ? "" : mobile ? "opacity-0 -translate-y-3" : "opacity-0 translate-y-2"}
-              endingClass={mobile ? "opacity-0 -translate-y-3" : "opacity-0"}
+              class={`transition-all ${motionClass.settle}`}
+              startingClass={reduceMotion() ? "" : mobile ? "opacity-0 -translate-y-2" : "opacity-0 translate-y-2"}
+              endingClass={`opacity-0 ${motionClass.leave}`}
               swipingClass="transition-none"
               style={{
                 ...toastGlassSurface(mobile ? 20 : 18),

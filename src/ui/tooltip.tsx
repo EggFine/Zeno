@@ -3,7 +3,7 @@ import { Text, View } from "nsh";
 import { Tooltip as BaseTooltip } from "nsh/base";
 import type { PopupSide } from "./popup";
 import { alpha, colors } from "./theme";
-import { corner, font, leading, space } from "./tokens";
+import { corner, duration, eases, font, leading, space } from "./tokens";
 
 /** The bubble: the popup surface (the theme's `popover`, one hairline, a soft shadow) at the badge's tighter radius. */
 const bubble = (): ViewStyle => ({
@@ -54,9 +54,7 @@ export function Tooltip(props: { label: string; shortcut?: string; placement?: P
       style={{
         ...bubble(),
         transformOrigin: origins[side()],
-        transitionProperty: "opacity, transform",
-        transitionDuration: 150,
-        transitionTimingFunction: "ease-out",
+        ...eases("opacity, transform", duration.settle),
       }}
       startingStyle={startLook(side())}
     >
