@@ -3812,6 +3812,7 @@ describe("commands", () => {
         ...server([], [], { n: 0 }),
         [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: [{ name: "CLAUDE_ACCOUNT_HUACNLEE_APPLY_TOKEN", updated: "2026-12-05T00:00:00Z" }] } }),
       } });
+      await app.waitFor("id:user-menu");
       await app.press("id:user-menu");
       await app.press("id:settings");
       await app.press("id:settings-tab-claude");
@@ -4063,6 +4064,7 @@ describe("commands", () => {
       };
       const start = async (id: string) => {
         const app = await open("./App.tsx", { storage: STORAGE, ...size, network });
+        await app.waitFor(layout === "wide" ? "id:user-menu" : "id:page-team-open");
         if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press(`id:settings-tab-${id}`); }
         else { await app.press("id:page-team-open"); await app.press(`id:settings-section-${id}`); }
         await app.waitFor(`id:${id}-status`);
