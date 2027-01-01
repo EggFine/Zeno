@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { P, L, loadConfig } from "../src/core";
 import { cardFor } from "../src/supervisor";
-import { buildPrompt } from "../src/runner";
+import { buildPrompt, fixedPrompt } from "../src/runner";
 import { systemPrompt } from "../src/brain";
 import { L as workerL, setLang } from "../cloud/src/i18n";
 
@@ -28,7 +28,8 @@ test("language = en gives English prompts and cards", () => {
   const prompt = buildPrompt({ id: "T-1", title: "x", agent: "lead" }, "b", loadConfig());
   expect(prompt).toContain("(English unless the owner writes otherwise)");
   expect(prompt).not.toContain("Simplified Chinese");
-  expect(prompt.slice(prompt.indexOf("Finish the work"))).not.toMatch(HAN); // the journal above it is data other tests wrote
+  const fixed = fixedPrompt(loadConfig()); // the journal is data other tests wrote
+  expect(fixed.slice(fixed.indexOf("Finish the work"))).not.toMatch(HAN);
   const sys = systemPrompt();
   expect(sys).toContain("(Sabin, CEO)");
   expect(sys).not.toContain("Jason");

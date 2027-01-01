@@ -24,7 +24,7 @@ const setup = `
   mock.module("./src/github", () => ({ ...github, githubStarved: async () => ({ starved: false }) }));
   let reply;
   const prompts = [], refused = [];
-  mock.module("./src/runner", () => ({ ...runner, runAgent: async (_cli, prompt, _cwd, _cfg, _log, gate) => {
+  mock.module("./src/runner", () => ({ ...runner, runAgent: async (_cli, { prompt }, _cwd, _cfg, _log, gate) => {
     prompts.push(prompt); refused.push(claudeDisallowed({}, gate).includes("Bash(cargo publish:*)"));
     return "\`\`\`json\\n" + JSON.stringify(reply) + "\\n\`\`\`";
   } }));

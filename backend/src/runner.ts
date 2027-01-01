@@ -18,7 +18,9 @@ import { approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
 import { claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
-import { accountEnv, claudeAuthArgs, onAccounts } from "./accounts";
+import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
+import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
+import { RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
 import { slackDir } from "./slack";
 import { discordDir } from "./discord";
@@ -109,27 +111,62 @@ The machine then runs other work and wakes you later with your notes; check the 
 # Briefing
 The owner reads a short Briefing of conclusions in order. Tasks the owner started and decision cards enter it automatically; do not set "attention" for them. Set "attention" only when the owner must know this result even though nobody asked: "risk" (something is about to break, be lost or cost money), "milestone" (a goal the owner set is reached) or "blocker" (work is stuck on something only the owner can clear). Each agent gets ${FLAGS_PER_DAY} flags per 24 hours, routine tasks may only flag a blocker, and a flag over the allowance arrives as a normal message. The owner can mark a flag "not important", which takes one flag off your next day: flagging ordinary progress wastes the owner's attention and lowers the owner's trust in every flag you raise.`;
 
-/** `skills`: names Codex would load from a `$name` in this text (see `unmentionSkills`); the task itself keeps its `$`.
- *  `rules`: the rules.md this run loads by itself (loadedRules); what is in it is not repeated here. */
-export function buildPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
-  skills = codexSkillNames(meta.workspace || ROOT), rules = ""): string {
-  const agent = meta.agent || "lead";
-  const host = meta.claimed_by || "?";
-  const shared = `You are **${agentName(agent)}**, a permanent member of ${cfg.owner?.name ?? "the owner"}'s AI agent fleet, running headless on host \`${host}\`.
-The fleet coordinates through the shared hub folder at ${ROOT} (tasks/, journal/, decisions/, agents/). Read it when you need context; you do not message other agents — you leave traces (commits in project repos, journal lines, follow-up tasks) that they pick up.
+const fleetOf = (cfg: Cfg) => `a permanent member of ${cfg.owner?.name ?? "the owner"}'s AI agent fleet, running headless`;
+
+/** policies/ and memory/ for a prompt. `rules` is the rules.md the run has: loaded by Claude itself, or with `inSystem`
+ *  put here whole, because what Claude loads goes behind the run's folder and is paid in full by every task. */
+export function rulesPart(rules = "", inSystem = false): string {
+  const where = rules && inSystem ? "above, each under its path in brackets" : undefined;
+  return `${where ? `${rules}\n\n` : ""}# Fleet-wide policy
+${readPolicies(rules, where)}
+
+# Owner profile & principles
+${readMemory(rules, where)}`;
+}
+
+/** The part of a prompt that is the same for every task, member, machine and minute, so the model provider can keep it
+ *  cached: nothing here may name the task, the member, the host, the folder or the time (prompt-cache.ts;
+ *  backend/test/prompt-cache.spec.ts holds it to that). */
+export function fixedPrompt(cfg: Cfg, rules = "", inSystem = false): string {
+  return `You are ${fleetOf(cfg)}. The task says which member you are, on which machine, and what to do.
+The fleet coordinates through the shared hub folder (tasks/, journal/, decisions/, agents/; the task gives its path). Read it when you need context; you do not message other agents — you leave traces (commits in project repos, journal lines, follow-up tasks) that they pick up.
 The hub folder is not a git repository: files you write there (reports/, memory) are synced to the cloud by the daemon after your run. Never git add/commit them, and never report a task as failed because the hub has no git metadata.
 
+${rulesPart(rules, inSystem)}
+
+# Fleet roster (for follow-up routing)
+${rosterLine()}
+
+# What leaves the hub
+What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
+
+${mergePrompt(cfg)}${channelPrompt()}
+
+# Result
+${RESULT_SPEC()}`;
+}
+
+/** Everything a run is told that is not in `fixedPrompt`, what changes least first.
+ *  `skills`: names Codex would load from a `$name` in this text (see `unmentionSkills`); the task itself keeps its `$`.
+ *  `again`: the run goes on in the conversation of its last one. */
+export function taskPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
+  skills = new Set<string>(), again = false): string {
+  const agent = meta.agent || "lead";
+  const shared = `You are **${agentName(agent)}**, ${fleetOf(cfg)} on host \`${meta.claimed_by || "?"}\`. The hub folder is ${ROOT}.
+${again ? `
+You have worked on this task before, in this conversation. This message is the task as it stands now, with what was said and what happened since, and takes the place of the earlier one. What you did above still stands: go on from there, look again only at what others may have changed meanwhile (CI, reviews, commits, answers), and don't redo the rest.
+` : ""}
 # Your profile
 ${readTail(P("agents", agent, "profile.md"))}
 
 # Your memory
 ${readTail(P("agents", agent, "memory.md"), 8000) || "(empty)"}
 
-# Fleet-wide policy
-${readPolicies(rules)}
-
-# Owner profile & principles
-${readMemory(rules)}
+# External signature (MANDATORY)
+Anything you post outside the hub — GitHub PR/issue/review comments, PR descriptions, Slack, Discord, email, OKR entries — must end with this exact line, after a blank line:
+${signature(agent, cfg, meta.model)}
+Git commits you create must carry the trailer:  Agent: ${agent}
+Outside the hub you are Zeno: never use your agent name (${agentName(agent)}) or any other agent's name in GitHub text, commits or messages.
 
 # Owner decision precedents (follow them; never re-ask a decided question)
 ${precedents(25) || "(none yet)"}
@@ -137,23 +174,11 @@ ${precedents(25) || "(none yet)"}
 # Recent fleet journal
 ${recentJournal() || "(empty)"}
 
-# Fleet roster (for follow-up routing)
-${rosterLine()}
-
-# External signature (MANDATORY)
-Anything you post outside the hub — GitHub PR/issue/review comments, PR descriptions, Slack, Discord, email, OKR entries — must end with this exact line, after a blank line:
-${signature(agent, cfg, meta.model)}
-Git commits you create must carry the trailer:  Agent: ${agent}
-Outside the hub you are Zeno: never use your agent name (${agentName(agent)}) or any other agent's name in GitHub text, commits or messages.
-What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
-
-${mergePrompt(cfg)}# Resource budget
+# Resource budget
 ${resourceNote}
 
 # Run deadline
 ${deadlinePrompt(limits)}
-
-${channelPrompt()}
 
 `;
   return `${unmentionSkills(shared, skills)}# Task ${meta.id}: ${meta.title}
@@ -164,7 +189,64 @@ ${body}
 
 ${approvalPrompt(meta.gate_override)}
 
-${RESULT_SPEC()}${atFollowupLimit(meta, cfg) ? FOLLOWUP_LIMIT_NOTE : ""}`;
+# When you are done
+End your final reply with EXACTLY one fenced \`\`\`json result block, as "# Result" in your instructions describes it: \`status\` and \`summary\` always, the other fields where they apply.${atFollowupLimit(meta, cfg) ? FOLLOWUP_LIMIT_NOTE : ""}`;
+}
+
+/** The whole prompt as one text, for Codex and for a Claude command that does not take the fixed part by itself. It comes
+ *  first here too: Codex's provider caches what two prompts have in common at their start.
+ *  `rules`: the rules.md this run loads by itself (loadedRules); what is in it is not repeated here. */
+export function buildPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
+  skills = codexSkillNames(meta.workspace || ROOT), rules = ""): string {
+  return `${unmentionSkills(fixedPrompt(cfg, rules), skills)}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits, skills)}`;
+}
+
+/** What `runAgent` starts. `fresh`: the same run without the conversation it goes on in, should the CLI no longer have it. */
+export type Launch = {
+  prompt: string; args?: string[]; settings?: Record<string, unknown>; fresh?: Launch;
+  /** The conversation to remember for the task's next run, and the numbers of this one once it ended. */
+  session?: Omit<Session, "context" | "at" | "keepMs">; usage?: Usage;
+};
+
+/** The same start under another conversation id: Claude refuses one that it has used. */
+function newConversation(l: Launch): Launch {
+  const at = l.args?.indexOf("--session-id") ?? -1;
+  if (!l.session || at < 0) return l;
+  const id = crypto.randomUUID();
+  return { ...l, args: l.args!.with(at + 1, id), session: { ...l.session, id } };
+}
+
+/** The flags that give Claude `fixed` as part of its system prompt and keep this task's folder out of it. Its own copy of
+ *  rules.md is left out: `fixed` carries it, and sub-agents, which used to read it there too, get it by themselves. */
+function fixedArgs(fixed: string, rules = ""): Pick<Launch, "args" | "settings"> {
+  return {
+    args: ["--append-system-prompt-file", textFile("fixed", fixed), "--exclude-dynamic-system-prompt-sections",
+      ...(rules ? ["--append-subagent-system-prompt-file", textFile("rules", rules)] : [])],
+    settings: rules ? { claudeMdExcludes: [RULES_FILE.replaceAll("\\", "/")] } : {},
+  };
+}
+
+/** rules.md as this Claude run would load it. Rewritten first: a hub file that changed since the last sync would not be
+ *  found in it, and be sent twice again. */
+function ownRules(env: Record<string, string>): string {
+  try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }
+  return loadedRules(env.CLAUDE_CONFIG_DIR ?? process.env.CLAUDE_CONFIG_DIR);
+}
+
+/** How a task's run starts, with as much of it as possible in the model provider's cache (see prompt-cache.ts).
+ *  `env` is the account's; a custom command may not read rules.md nor know these flags, so it gets everything in the prompt.
+ *  `closing`: the run only saves where the work stands, in a few steps, so it goes on in its conversation however long that is. */
+export async function startTask(cli: string, meta: Record<string, string>, body: string, cfg: Cfg, resourceNote: string, limits: RunLimits,
+  env: Record<string, string>, account: string, closing = false): Promise<Launch> {
+  const own = cli === "claude" && !Array.isArray(cfg.clis?.claude?.command), rules = own ? ownRules(env) : "";
+  if (!own || !await takesFixedPart()) return { prompt: buildPrompt(meta, body, cfg, resourceNote, limits, undefined, rules) };
+  const fixed = fixedPrompt(cfg, rules, true), flags = fixedArgs(fixed, rules);
+  const same = { agent: meta.agent || "lead", account, model: cfg.clis?.claude?.model || DEFAULT_CLAUDE_MODEL, effort: cfg.clis?.claude?.effort ?? "",
+    cwd: meta.workspace || ROOT, fixed: fingerprint(fixed) };
+  const id = crypto.randomUUID(), last = warmSession(meta.id, same, closing ? Infinity : RESUME_CONTEXT);
+  const fresh: Launch = { ...flags, prompt: taskPrompt(meta, body, cfg, resourceNote, limits), args: [...flags.args!, "--session-id", id], session: { ...same, id } };
+  if (!last) return fresh;
+  return { ...flags, prompt: taskPrompt(meta, body, cfg, resourceNote, limits, undefined, true), args: [...flags.args!, "--resume", last], session: { ...same, id: last }, fresh };
 }
 
 const FOLLOWUP_LIMIT_NOTE = `
@@ -202,8 +284,8 @@ export function sharedMcp(cfg: Cfg, env: Record<string, string | undefined> = pr
   return usableMcp(withOAuth(mcpServers((cfg as { mcp_servers?: unknown }).mcp_servers), env), env).use;
 }
 
-/** `mcpArgs`: the MCP flags of this run (see `mcpLaunch`); none when left out (status views, model lookups). */
-export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs: string[] = []): string[] {
+/** `mcpArgs`: the MCP flags of this run (see `mcpLaunch`), `settings`: more of Claude's settings; none when left out (status views, model lookups). */
+export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs: string[] = [], settings: Record<string, unknown> = {}): string[] {
   const c = cfg.clis?.[cli] ?? {};
   if (Array.isArray(c.command)) return c.command;
   if (cli === "claude") {
@@ -211,7 +293,7 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
     cmd.push("--model", c.model || DEFAULT_CLAUDE_MODEL);
     if (c.effort) cmd.push("--effort", c.effort);
     // the agent signature is the only attribution; drop Claude Code's own "Generated with" / co-author lines
-    cmd.push("--settings", JSON.stringify({ attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false }));
+    cmd.push("--settings", JSON.stringify({ attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false, ...settings }));
     const deny = claudeDisallowed(cfg, gateOverride);
     if (deny.length) cmd.push("--disallowedTools", ...deny);
     cmd.push(...mcpArgs);
@@ -355,25 +437,26 @@ export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, 
   if (cli === "codex") return codexMcpLaunch(list, env);
   const dir = join(HOME_DIR, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  // a file left by a daemon that died mid-run: older than any run can last
-  for (const f of readdirSync(dir)) try { const p = join(dir, f); if (Date.now() - statSync(p).mtimeMs > 86_400_000) rmSync(p, { force: true }); } catch {}
+  sweepRun(dir);
   const file = join(dir, `mcp-${crypto.randomUUID()}.json`);
   writeFileSync(file, claudeMcpConfig(list, env), { mode: 0o600 });
   return { args: ["--mcp-config", file], env: {}, file };
 }
 
 /** `retryEmpty` is internal: an empty completion gets exactly one rerun (see the end of the function). */
-export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cfg, logFile: string, gateOverride = false,
+export async function runAgent(cli: string, start: string | Launch, cwd: string, cfg: Cfg, logFile: string, gateOverride = false,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
+  const launch: Launch = typeof start === "string" ? { prompt: start } : start;
   const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
-  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(cli === "claude" ? claudeAuthArgs(extraEnv) : [])]);
+  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(launch.args ?? [])],
+    { ...launch.settings, ...(cli === "claude" ? claudeAuthSettings(extraEnv) : {}) });
   const timeoutMs = (cfg.clis?.timeout_minutes ?? 60) * 60_000;
   const dir = cwd.replace(/^~/, homedir());
   // before the spawn: a throw after it would leave the agent running with no timeout, stall watch or drained pipes
   mkdirSync(P("logs", "runs"), { recursive: true });
   // a measurement holds this host (backend/src/bench.ts): a new agent would run unpaused through it, so start after it
   while (leaseHeld()) await Bun.sleep(2000);
-  const input = promptStdin(prompt);
+  const input = promptStdin(launch.prompt);
   const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${basename(logFile, ".log")}-${Date.now()}`), {
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
@@ -398,6 +481,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   let background = 0; // commands and sub-agents Claude left running in the background: each event carries the full list
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
+  const usage = launch.usage = newUsage();
   const touch = () => {
     act.at = Date.now();
     if (tid) agentActivity.set(tid, { at: new Date(act.at).toISOString(), step: act.step, steps: act.steps, model: act.model, plan: act.plan });
@@ -406,6 +490,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   const onLine = (line: string) => {
     let e: any;
     try { e = JSON.parse(line); } catch { return line; }
+    addUsage(usage, e);
     if (cli === "claude") {
       const field = e.type === "result" && e.num_turns === 0 ? "result"
         : e.type === "system" && e.subtype === "informational" && e.level === "warning" ? "content" : undefined;
@@ -518,7 +603,14 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   clearTimeout(timer);
   clearInterval(watch);
   if (tid) agentActivity.delete(tid);
-  writeFileSync(logFile, `$ ${cmd.join(" ")}\n(exit ${code})\n\n${raw}\n\n[stderr]\n${err}`);
+  const tokens = usageLine(usage);
+  writeFileSync(logFile, `$ ${cmd.join(" ")}\n(exit ${code})${tokens ? `\n${tokens}` : ""}\n\n${raw}\n\n[stderr]\n${err}`);
+  // the task may go on in this conversation: not after a stall or an error, which it would only walk into again
+  const ended = !code || timedOut || !!(tid && stopped.has(tid));
+  if (launch.session && tid) {
+    if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
+    else dropSession(tid);
+  }
   const response = resultText ?? assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
@@ -537,10 +629,17 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // that moment, and the CLI exits non-zero having burnt no tokens and touched nothing, so replaying is free of side
   // effects. The second spawn re-resolves DNS and walks the CLI's own connect retries again.
   const nothingRan = !act.steps && !assistantText.trim();
+  if (launch.fresh && nothingRan && code && !usage.at && !(tid && stopped.has(tid))) { // the CLI no longer has the conversation
+    const first = readFileSync(logFile, "utf8");
+    const again = await runAgent(cli, launch.fresh, cwd, cfg, logFile, gateOverride, extraEnv, retryEmpty);
+    launch.usage = launch.fresh.usage;
+    writeFileSync(logFile, `${first}\n\n[started afresh: the earlier conversation could not be opened]\n${readFileSync(logFile, "utf8")}`);
+    return again;
+  }
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
   if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
-    const again = await runAgent(cli, prompt, cwd, cfg, logFile, gateOverride, extraEnv, false);
+    const again = await runAgent(cli, launch.fresh ? launch : newConversation(launch), cwd, cfg, logFile, gateOverride, extraEnv, false);
     const why = unreachable ? "an unreachable API" : "an empty response";
     writeFileSync(logFile, `${first}\n\n[retried after ${why}]\n${readFileSync(logFile, "utf8")}`); // keep both attempts
     return again;
@@ -661,8 +760,10 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
 /** One-shot structured call (used by the judge). It runs on the CLI's usable accounts in order, like a task: the bare
  * default login stayed on a cooldown that tasks failed over from (claude/default → claude/api), so every judge call
  * returned nothing and each card reached the owner as a judge "error" (D-J0079 onward, 2026-11-27). When every account
- * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling. */
-export async function ask(prompt: string, cfg: Cfg, logFile: string): Promise<any> {
+ * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling.
+ * `fixed` is the part that every call repeats, given the rules.md to put in it (see `rulesPart`); it is kept in the
+ * provider's cache where the CLI can do that (prompt-cache.ts), and stands in front of `prompt` otherwise. */
+export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (rules: string) => string): Promise<any> {
   const primary = cfg.judge?.cli === "codex" ? "codex" : "claude";
   const fallbacks = ["claude", "codex"].filter((c) => c !== primary && Bun.which(c));
   const clis = Bun.which(primary) || !fallbacks.length ? [primary, ...fallbacks] : fallbacks;
@@ -672,10 +773,13 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string): Promise<an
     result = await onAccounts(cfg, cli, async (a) => {
       const env = accountEnv(a);
       const model = cli === primary && cfg.judge?.model ? cfg.judge.model : DEFAULT_CLAUDE_MODEL;
+      const rules = fixed && cli === "claude" && await takesFixedPart() ? ownRules(env) : undefined;
+      const flags = rules === undefined ? undefined : fixedArgs(fixed!(rules), rules);
+      const settings = { ...flags?.settings, ...claudeAuthSettings(env) };
       const cmd = cli === "claude"
-        ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...claudeAuthArgs(env)]
+        ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
         : ["codex", "exec", "--skip-git-repo-check", "-"];
-      const input = promptStdin(prompt);
+      const input = promptStdin(flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
       const timer = setTimeout(() => proc.kill("SIGKILL"), (cfg.judge?.timeout_minutes ?? 10) * 60_000);
