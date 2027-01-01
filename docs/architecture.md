@@ -71,9 +71,9 @@ Three old server paths stay as stubs, because installed copies use them (`backen
 | `backend/src/presence.ts` | macOS: whether the owner used this Mac in the last ten minutes; the governor then starts fewer agents (`[resources] owner_parallel`, `owner_max_load`, `owner_hold`), and heartbeats carry it as `stats.ownerActive`. The field is absent where it cannot be told (Linux, Windows): that means unknown, not away |
 | `backend/src/priority.ts` | macOS: agents on all cores where `[host] unattended = true` in `config.local.toml`, else Background like the daemon |
 | `backend/src/notify.ts`, `backend/src/server.ts`, `backend/src/cloud.ts` | events, local API, Worker bridge and deploy |
-| `backend/src/medic.ts` | AI self-repair for install/update/daemon failures |
+| `backend/src/medic.ts` | AI self-repair for install/update/daemon failures; fixes stay on the machine unless `[medic] push` is on (Settings → Version) |
 | `backend/src/sessions.ts` | learning the owner from local Claude/Codex history (redacted, never uploaded raw) |
-| `backend/src/setup.ts` | init, join, install as a service, self-update with rollback |
+| `backend/src/setup.ts` | init, join, install as a service, self-update with rollback (`[update] auto`, Settings → Version) |
 | `backend/cloud/` | the Worker: `index.ts` (routes, auth, feed), `files.ts`, `smtp.ts`, `push.ts` |
 | `App.tsx`, `src/` | the NSH client; machines download the web package from the latest release (`backend/src/webclient.ts`), and `scripts/build-web.sh` builds it locally |
 | `backend/templates/` | default config, agents, policies and memory seeded into a new install |
@@ -88,6 +88,7 @@ Auth: the machine token (hosts) or an owner session (clients), from a one-time p
 |---|---|---|
 | `POST /api/auth/start`, `/verify`, `/logout` | public / session | email one-time code login |
 | `GET /api/feed`, `WS /api/stream`, `POST /api/messages` | session | chat timeline |
+| `GET /api/feed/search?q=&before=` | session | messages with every word of `q`, newest first: at most 1,000 rows looked at per request (`src/state/chat-search.ts`), and only when the owner presses Return or "Look further back" |
 | `GET /api/status`, `GET/PUT /api/settings` | session | dashboard, UI-adjustable settings |
 | `POST /api/media`, `GET /media/<id>` | both | screenshots and recordings |
 | `/api/push/*` | session | Web Push subscribe / test / answer from a notification |
@@ -100,5 +101,6 @@ Auth: the machine token (hosts) or an owner session (clients), from a one-time p
 
 - The lead agent owns every task and decides how much process it needs; other roles are spawned as parallel sub-agents.
 - Hard gates (`backend/src/gates.ts`) are enforced through Claude Code's `--disallowedTools`, not model judgment: merge, approve, release, publish, force-push, pushing to main, repo/secret admin, GitHub REST loops. Running one requires an owner decision, which unlocks the approvable gates (merge, approve, release, publish, push) for that task only; repo deletion, secrets, `rm -rf /` or `~` and `[gates] extra` stay blocked.
-- Anything posted outside Zeno carries the agent's signature.
+- Anything posted outside Zeno carries the agent's signature (`src/state/signature.ts`, shared with the app's preview): Zeno's own line in the team's language, or the owner's text (`[owner] signature`, Settings → How it works).
+- A machine that starts none of the queued work says why in its heartbeat (`stall`), and the app shows it (`src/state/queue.ts`). It costs no request of its own.
 - Failures are retried; tooling problems go to the medic; the owner is told only about failures of work they asked for, in one plain sentence.

@@ -7,12 +7,12 @@ import { L } from "./i18n";
 
 /** What the signed-in chat adds to the menu: its state and the commands its keys already run. */
 export type MenuChat = {
-  /** The sidebar shows (wide windows). */
-  sidebar: boolean;
+  /** The conversation is on screen. */
+  conversation: boolean;
   /** Decisions are waiting: the decision items can act. */
   pending: number;
   settings: () => void;
-  toggleSidebar: () => void;
+  toggleConversation: () => void;
   channel: () => void;
   tasks: () => void;
   memory: () => void;
@@ -78,8 +78,8 @@ export function appMenu(chat: MenuChat | null, app: MenuApp): MenuItem[] {
       label: L("View", "显示"),
       submenu: [
         {
-          label: chat?.sidebar === false ? L("Show Sidebar", "显示侧栏") : L("Hide Sidebar", "隐藏侧栏"),
-          shortcut: "mod+b", disabled: off, onSelect: () => chat?.toggleSidebar(),
+          label: chat?.conversation === false ? L("Show Conversation", "显示会话") : L("Hide Conversation", "隐藏会话"),
+          shortcut: "mod+b", disabled: off, onSelect: () => chat?.toggleConversation(),
         },
         sep,
         {

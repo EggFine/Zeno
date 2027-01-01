@@ -1,0 +1,42 @@
+// The line under what Zeno posts for its owner: GitHub comments, pull requests and mail, and its replies in Slack and Discord.
+// Both sides write it from here, so what Settings previews is what goes out. No UI, no I/O; `zh` is the team's language.
+
+/** Who signs, as the place it is posted to writes them: `zeno` a link where links work, `owner` a mention, "" when not known. */
+export type SignedBy = { zeno: string; owner: string; agent?: string; model?: string };
+
+/** What a text of the owner's own may hold, filled in for each message. */
+export const SIGNATURE_PARTS = ["{zeno}", "{owner}", "{agent}", "{model}"] as const;
+export const SIGNATURE_MAX = 200;
+
+const TEMPLATE = {
+  en: "Done by {zeno}, {owner}'s AI team ({model})",
+  zh: "由 {owner} 的 AI 团队 {zeno} 完成（{model}）",
+};
+/** Zeno's own line with its blanks, which an owner's change starts from. */
+export const signatureTemplate = (zh: boolean) => (zh ? TEMPLATE.zh : TEMPLATE.en);
+
+/** One line, however it was typed. Zeno's own, unchanged, is kept as "": it goes on following the team's language. */
+export function cleanSignature(v: unknown): string {
+  const text = String(v ?? "").replace(/[\s\u0000-\u001f\u007f]+/g, " ").trim().slice(0, SIGNATURE_MAX).trim();
+  return text === TEMPLATE.en || text === TEMPLATE.zh ? "" : text;
+}
+
+/** Zeno's own line, plain words for readers who never heard of Zeno: an AI did this, whose it is, and which model. The last two are
+ *  left out when they are not known. The member is not named: to a stranger "Lead" reads as a person's job. */
+function ownLine(by: SignedBy, zh: boolean): string {
+  if (zh) {
+    // a Latin name stands apart from the Chinese around it
+    const owner = /^[\x21-\x7e]/.test(by.owner) ? ` ${by.owner} ` : by.owner;
+    return `由${owner ? `${owner}的` : ""} AI 团队 ${by.zeno} 完成${by.model ? `（${by.model}）` : ""}`;
+  }
+  const team = by.owner ? `${by.owner}${/s$/i.test(by.owner) ? "'" : "'s"} AI team` : "an AI team";
+  return `Done by ${by.zeno}, ${team}${by.model ? ` (${by.model})` : ""}`;
+}
+
+/** The line for one message: the owner's `text` with its blanks filled, or Zeno's own where there is none. */
+export function signatureLine(text: string | undefined, by: SignedBy, zh: boolean): string {
+  const own = cleanSignature(text);
+  if (!own) return ownLine(by, zh);
+  const fill: Record<string, string> = { zeno: by.zeno, owner: by.owner || (zh ? "主人" : "its owner"), agent: by.agent || "Zeno", model: by.model || "AI" };
+  return own.replace(/\{(zeno|owner|agent|model)\}/g, (_, part: string) => fill[part]!);
+}

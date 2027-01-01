@@ -24,7 +24,7 @@ import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import type { HubEvent } from "../state/hub";
-import { glassSuccessInk, liquidGlassButton } from "../ui/glass";
+import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L, plainFields } from "../state/i18n";
@@ -93,6 +93,8 @@ export type PrsHubBridge = {
   onOpenDecision: (id: string) => void;
   onOpenGithubSettings?: () => void;
   onToast?: (msg: string, tone?: "success" | "danger") => void;
+  /** A member's name as the app shows it. */
+  nameOf?: (from: string) => string;
 };
 
 function cleanProse(raw: string): string {
@@ -153,8 +155,8 @@ function PrVerdictPill(props: { pr: PrItem }) {
   };
   const rcLabel = () =>
     isStaleRc(props.pr)
-      ? L(`Request Changes (${props.pr.staleRcDays}d)`, `Request Changes（${props.pr.staleRcDays} 天）`)
-      : "Request Changes";
+      ? L(`Changes requested (${props.pr.staleRcDays}d)`, `要修改（${props.pr.staleRcDays} 天）`)
+      : L("Changes requested", "要修改");
   const pill = (bg: string, fg: string, icon: Parameters<typeof Icon>[0]["name"] | null, label: string) => (
     <View
       style={{
@@ -176,9 +178,9 @@ function PrVerdictPill(props: { pr: PrItem }) {
   );
   return (
     <>
-      <If when={kind() === "draft"}>{pill(alpha(colors.text, 0.06), colors.muted, null, "Draft")}</If>
-      <If when={kind() === "approved"}>{pill(tints.up, colors.up, "check-circle", "Approved")}</If>
-      <If when={kind() === "rc"}>{pill(tints.danger, colors.danger, "x-circle", rcLabel())}</If>
+      <If when={kind() === "draft"}>{pill(alpha(colors.text, 0.06), colors.muted, null, L("Draft", "草稿"))}</If>
+      <If when={kind() === "approved"}>{pill(tints.up, colors.up, "check-circle", L("Approved", "评审通过"))}</If>
+      <If when={kind() === "rc"}>{pill(alpha(colors.text, 0.08), colors.text, "x-circle", rcLabel())}</If>
       <If when={kind() === "decision"}>{pill(tints.warn, colors.warn, "clock", L("Needs call", "待拍板"))}</If>
     </>
   );
@@ -191,7 +193,7 @@ function repoPrCount(items: PrItem[], repo: string): number {
   return n;
 }
 
-const AVATAR_TONES = ["#4f6d9a", "#5f7d6e", "#8c6d5a", "#6e6292", "#4c7b8b", "#8a5c72"];
+const AVATAR_TONES = ["#46484d", "#5b5d62", "#66686e", "#505258"];
 function avatarFallbackBg(login: string): string {
   let h = 0;
   for (let i = 0; i < login.length; i++) h = (h * 31 + login.charCodeAt(i)) >>> 0;
@@ -362,7 +364,7 @@ export type PrsBar = {
 };
 
 /**
- * The list with the selected PR beside it (`wide`), the list by itself, or one PR by itself (`alone`), as the page the
+ * The list with the selected PR under it (`wide`), the list by itself, or one PR by itself (`alone`), as the page the
  * list opens where there is no room for both. The app owns the selection: with the list by itself, it opens that page.
  */
 export function PrsPage(props: {
@@ -375,8 +377,13 @@ export function PrsPage(props: {
   onGone?: () => void;
   /** Given, and the list or the PR has the page to itself: its actions go to the page's navigation bar (null: none any more). */
   onBar?: (bar: PrsBar | null) => void;
+  /** There is a column beside the page for what is said about the PR; it is then not a tab of the page. */
+  beside?: () => boolean;
+  onTalk?: (talk: { body: () => JSX.Element; focus: () => void } | null) => void;
 }) {
   const b = props.bridge;
+  const talkAside = () => !!props.beside?.() && !!props.onTalk;
+  let composer: InputRef | undefined;
   const inBar = () => !props.wide && !!props.onBar;
   /** Shows `bar` in the page's navigation bar for as long as the caller is there. */
   const useBar = (bar: PrsBar) => effect(() => {
@@ -398,8 +405,9 @@ export function PrsPage(props: {
   const toggleDescription = () => {
     const open = !descExpanded();
     descExpanded.set(open);
-    // Closing from the end of a long text: back to the card, not to whatever moves up into its place.
-    if (!open) descCard?.reveal({ vertical: "nearest", animated: false });
+    // Closing from the end of a long text: back to the card, not to whatever moves up into its place. In a window too low
+    // for the whole card, to where it starts.
+    if (!open) descCard?.reveal({ vertical: detailAt.viewport < DESC_PREVIEW + 120 ? "start" : "nearest", animated: false });
   };
   const detailZoomed = signal(false);
   const zoomed = () => props.wide && detailZoomed();
@@ -706,7 +714,7 @@ export function PrsPage(props: {
     setDraft(pr.id, "");
     composerSending.set(true);
     feedback.set(null);
-    detailTab.set("chat");
+    if (!untracked(talkAside)) detailTab.set("chat");
 
     const openStates = new Set(["active", "inbox", "waiting", "parked", "paused", "blocked"]);
     const picked = untracked(activeChatTaskId);
@@ -834,7 +842,7 @@ export function PrsPage(props: {
       } else if (isStaleRc(pr)) {
         if (slot === 1) void runAction(pr, "followup_stale");
         else if (slot === 2) openOverride(pr);
-        else if (slot === 3) detailTab.set("chat");
+        else if (slot === 3) { if (talkAside()) composer?.focus(); else detailTab.set("chat"); }
       } else {
         if (slot === 1) { if (!untracked(() => prActionOn(pr, "fix_review"))) void runAction(pr, "review"); }
         else if (slot === 2) openOverride(pr);
@@ -869,7 +877,7 @@ export function PrsPage(props: {
       // Distinct scannable semantics: Approved = green, Open = blue, RC = red, Needs call = amber, Draft = grey.
       if (p.isDraft) return { fg: colors.faint, icon: "git-pr-draft", weight: 2.2 };
       if (p.reviewStatus === "approved") return { fg: colors.up, icon: "check-circle", weight: 2.5 };
-      if (p.reviewStatus === "changes_requested") return { fg: colors.danger, icon: "x-circle", weight: 2.5 };
+      if (p.reviewStatus === "changes_requested") return { fg: colors.text, icon: "x-circle", weight: 2.5 };
       if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 2.35 };
       return { fg: colors.info, icon: "git-pr", weight: 2.3 };
     };
@@ -975,7 +983,7 @@ export function PrsPage(props: {
                   <Icon name="shield-alert" size={12} weight={2} tint={colors.warn} />
                 </If>
                 <If when={isStaleRc(pr())}>
-                  <Icon name="clock" size={12} weight={2} tint={colors.danger} />
+                  <Icon name="clock" size={12} weight={2} tint={colors.warn} />
                 </If>
               </View>
             </If>
@@ -1115,34 +1123,125 @@ export function PrsPage(props: {
     right: () => <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>{listButtons()}</View>,
   });
 
+  /** What is listed: ready first; the last choice is kept. */
+  const filterBar = () => (
+    <Segmented<PrFilter>
+      fill
+      accessibilityLabel={L("Filter pull requests", "筛选 PR")}
+      value={filter()}
+      onChange={pickFilter}
+      options={[
+        { value: "ready", label: L("Ready", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
+        { value: "conflicts", label: L("Conflicts", "冲突"), count: counts().conflicts, testID: "prs-filter-conflicts" },
+        { value: "changes", label: L("To fix", "待修改"), count: counts().changes, testID: "prs-filter-changes" },
+        { value: "pending", label: L("Review", "待审"), count: counts().pending, testID: "prs-filter-pending" },
+      ]}
+    />
+  );
+  /** The repository, one at a time, with search and refresh. */
+  const repoRow = () => (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28 }}>
+      <View style={{ ...(props.wide ? { flexShrink: 1 } : { flex: 1 }), minWidth: 0, flexDirection: "row", alignItems: "center" }}>
+        <If when={reposList().length > 0}>
+          {repoMenu("start", () => (
+            <View
+              role="button"
+              testID="prs-repo-menu"
+              accessibilityLabel={L("Switch repository", "切换项目")}
+              hoverStyle={{ backgroundColor: colors.glassHover }}
+              activeStyle={{ backgroundColor: colors.glassPressed }}
+              focusVisibleStyle={focusRing()}
+              style={{
+                flexDirection: "row",
+                alignItems: "center",
+                gap: 5,
+                height: 26,
+                paddingLeft: 8,
+                paddingRight: 7,
+                borderRadius: 7,
+                borderCurve: "continuous",
+                backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05),
+                maxWidth: "100%",
+                cursor: "default",
+              }}
+            >
+              <Text
+                style={{
+                  fontSize: 12.5,
+                  fontWeight: "600",
+                  color: colors.text,
+                  numberOfLines: 1,
+                }}
+              >
+                {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择项目")}
+              </Text>
+              <Icon name="chevron-down" size={12} tint={colors.muted} />
+            </View>
+          ))}
+        </If>
+      </View>
+      {listButtons()}
+    </View>
+  );
+  /** What a pull request waits for, in a word. */
+  const standing = (pr: PrItem): { text: string; testID?: string; danger?: boolean } => {
+    const op = pendingKindOf(pr.id);
+    if (op === "merge") return { text: mergeLabel(pr), testID: `pr-row-merging-${pr.number}` };
+    if (op === "override") return { text: L("Updating…", "更新中…"), testID: `pr-row-overriding-${pr.number}` };
+    if (pr.merge?.state === "held") return { text: L("Not merged", "未合并"), testID: `pr-row-held-${pr.number}` };
+    if (!pr.merge && pr.activeTask?.state === "active") return { text: L("Being worked on", "正在处理") };
+    if (pr.mergeable === "CONFLICTING") return { text: L("Conflicts", "有冲突") };
+    if (pr.reviewStatus === "changes_requested" && pr.reviewStale) return { text: L("New commits", "有新提交"), testID: `pr-row-pushed-${pr.number}` };
+    if (pr.isDraft) return { text: L("Draft", "草稿") };
+    if (pr.reviewStatus === "approved") return { text: L("Ready to merge", "可以合并") };
+    if (pr.reviewStatus === "changes_requested") return { text: L("To be changed", "要修改") };
+    if (pr.reviewStatus === "needs_decision") return { text: L("Needs your call", "等你拍板") };
+    return { text: L("Waiting for review", "等评审") };
+  };
+  const prCard = (pr: () => PrItem) => {
+    const on = () => current()?.id === pr().id;
+    const quiet = () => (on() ? alpha(colors.onAccent, 0.72) : colors.muted);
+    const risky = () => pr().risks.perfRegression || pr().risks.apiChange;
+    return (
+      <View
+        role="button"
+        testID={`pr-row-${pr().repo.replace("/", "-")}-${pr().number}`}
+        accessibilityLabel={`${pr().repo}#${pr().number} ${cleanTitle(pr().title)}`}
+        accessibilityState={{ selected: on() }}
+        onPress={() => props.onSelect(pr().id)}
+        hoverStyle={on() ? undefined : { backgroundColor: colors.hover }}
+        focusVisibleStyle={focusRing(2, true)}
+        style={{ width: 214, gap: 5, paddingHorizontal: 16, paddingVertical: 14, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: on() ? colors.accentFill : colors.surface }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Text testID={standing(pr()).testID} style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: quiet(), numberOfLines: 1 }}>{standing(pr()).text}</Text>
+          <If when={risky()}><Icon name="alert-triangle" size={12} weight={2} tint={on() ? colors.onAccent : colors.danger} /></If>
+        </View>
+        <Text style={{ fontSize: 14.5, lineHeight: 20, fontWeight: "500", color: on() ? colors.onAccent : colors.text, numberOfLines: 2 }}>{cleanTitle(pr().title)}</Text>
+        <Text style={{ fontSize: 12.5, lineHeight: 17, color: quiet(), numberOfLines: 1 }}>{[`#${pr().number}`, pr().author, agoShort(pr().updatedAt)].join(L(", ", "，"))}</Text>
+      </View>
+    );
+  };
+
   const listColumn = () => (
     <View
       testID="prs-list-column"
       style={{
-        width: props.wide ? 336 : undefined,
-        flex: props.wide ? undefined : 1,
+        flex: props.wide && filtered().length ? undefined : 1,
         flexShrink: 0,
         minWidth: 0,
         backgroundColor: colors.background,
-        borderRightWidth: props.wide ? 0.5 : 0,
-        borderRightColor: colors.line,
       }}
     >
       {/* Compact filter + repo/search toolbar — zero redundant summary noise */}
-      <View style={{ paddingHorizontal: 12, paddingTop: 12, paddingBottom: 8, gap: 8 }}>
-        {/* Nex-style Liquid Glass capsule Segmented TabBar (Ready first, remembers last tab) */}
-        <Segmented<PrFilter>
-          fill
-          accessibilityLabel={L("Filter pull requests", "筛选 PR")}
-          value={filter()}
-          onChange={pickFilter}
-          options={[
-            { value: "ready", label: L("Ready", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
-            { value: "conflicts", label: L("Conflicts", "冲突"), count: counts().conflicts, testID: "prs-filter-conflicts" },
-            { value: "changes", label: L("To fix", "待修改"), count: counts().changes, testID: "prs-filter-changes" },
-            { value: "pending", label: L("Review", "待审"), count: counts().pending, testID: "prs-filter-pending" },
-          ]}
-        />
+      <View style={{ paddingHorizontal: props.wide ? 32 : 12, paddingTop: props.wide ? 2 : 12, paddingBottom: props.wide ? 12 : 8, gap: 8 }}>
+        {/* wide, the filter, the repository and its buttons share one row, and leave the height to the PR below */}
+        <If when={props.wide && !inBar()} else={filterBar()}>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 8 }}>
+            <View style={{ flexGrow: 1, flexShrink: 1, flexBasis: 380, minWidth: 0 }}>{filterBar()}</View>
+            {repoRow()}
+          </View>
+        </If>
 
         {/* Pressed and not merged yet: out of the way of what still needs a press, one tap away */}
         <If when={counts().merging > 0 || filter() === "merging"}>
@@ -1175,51 +1274,7 @@ export function PrsPage(props: {
           </View>
         </If>
 
-        {/* Single compact row: per-project Dropdown Menu (no cross-repo "All" view) + search & single-repo refresh */}
-        <If when={!inBar()}>
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: 28 }}>
-            <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center" }}>
-              <If when={reposList().length > 0}>
-                {repoMenu("start", () => (
-                  <View
-                    role="button"
-                    testID="prs-repo-menu"
-                    accessibilityLabel={L("Switch repository", "切换项目")}
-                    hoverStyle={{ backgroundColor: colors.glassHover }}
-                    activeStyle={{ backgroundColor: colors.glassPressed }}
-                    focusVisibleStyle={focusRing()}
-                    style={{
-                      flexDirection: "row",
-                      alignItems: "center",
-                      gap: 5,
-                      height: 26,
-                      paddingLeft: 8,
-                      paddingRight: 7,
-                      borderRadius: 7,
-                      borderCurve: "continuous",
-                      backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05),
-                      maxWidth: "100%",
-                      cursor: "default",
-                    }}
-                  >
-                    <Text
-                      style={{
-                        fontSize: 12.5,
-                        fontWeight: "600",
-                        color: colors.text,
-                        numberOfLines: 1,
-                      }}
-                    >
-                      {activeRepo() ? shortRepoName(activeRepo()) : L("Select repo", "选择项目")}
-                    </Text>
-                    <Icon name="chevron-down" size={12} tint={colors.muted} />
-                  </View>
-                ))}
-              </If>
-            </View>
-            {listButtons()}
-          </View>
-        </If>
+        <If when={!inBar() && !props.wide}>{repoRow()}</If>
 
         {/* On-demand search field (auto-focuses when opened) */}
         <If when={searchOpen() || !!query()}>
@@ -1244,6 +1299,7 @@ export function PrsPage(props: {
       </If>
 
       {/* Virtualized PR List */}
+      <If when={props.wide && filtered().length > 0} else={
       <List
         testID="prs-list"
         each={filtered()}
@@ -1279,6 +1335,13 @@ export function PrsPage(props: {
       >
         {(item) => prRow(item)}
       </List>
+      }>
+        <Scroll testID="prs-list" horizontal fadingEdgeLength={16} style={{ flexGrow: 0 }}>
+          <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8, paddingHorizontal: 32, paddingBottom: 14 }}>
+            <Each of={filtered()} key={(pr) => pr.id}>{(pr) => prCard(pr)}</Each>
+          </View>
+        </Scroll>
+      </If>
     </View>
   );
 
@@ -1384,8 +1447,8 @@ export function PrsPage(props: {
       return [...byId.values()].sort((a, c) => (a.ts || "").localeCompare(c.ts || ""));
     };
     const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
-      if (d.state === "APPROVED") return { label: "Approved", fg: colors.up, bg: tints.up };
-      if (d.state === "CHANGES_REQUESTED") return { label: "Request Changes", fg: colors.danger, bg: tints.danger };
+      if (d.state === "APPROVED") return { label: L("Approved", "评审通过"), fg: colors.up, bg: tints.up };
+      if (d.state === "CHANGES_REQUESTED") return { label: L("Changes requested", "要修改"), fg: colors.text, bg: alpha(colors.text, 0.08) };
       if (d.kind === "inline") return { label: d.path ? d.path.split("/").pop()! : L("Inline", "行内评论"), fg: colors.muted, bg: alpha(colors.text, 0.06) };
       if (d.author === pr().author) return { label: L("Author", "作者"), fg: colors.muted, bg: alpha(colors.text, 0.06) };
       return null;
@@ -1395,7 +1458,7 @@ export function PrsPage(props: {
     const hasPrivateContent = () =>
       !!pr().ledger || !!pr().ledgerPath || (pr().privateReports?.length ?? 0) > 0;
     // Opaque, the wash mixed into the page: the description's fade ends in exactly this color.
-    const cardColor = () => `color-mix(in srgb, ${isDark() ? "#ffffff 5%" : "#000000 3.2%"}, ${colors.background})`;
+    const cardColor = () => colors.surface;
     const cardElevation = (): ViewStyle => ({ backgroundColor: cardColor(), borderWidth: 0 });
     const descBody = computed(() => descriptionBody(pr().body));
     const cardTitle = (label: string) => (
@@ -1586,13 +1649,13 @@ export function PrsPage(props: {
                   gap: 6,
                   opacity: merging() || held() ? 0.65 : 1,
                   cursor: "default",
-                  ...liquidGlassButton("success", merging() || held()),
+                  ...liquidGlassButton("primary", merging() || held()),
                 }}
               >
                 <If when={merging()}>
-                  <Spinner size={12} tint={glassSuccessInk()} />
+                  <Spinner size={12} tint={colors.onAccent} />
                 </If>
-                <Text style={{ fontSize: 13, fontWeight: "600", color: glassSuccessInk(), numberOfLines: 1 }}>
+                <Text style={{ fontSize: 13, fontWeight: "600", color: colors.onAccent, numberOfLines: 1 }}>
                   {merging() ? mergeLabel(pr()) : L("Merge", "合并")}
                 </Text>
               </View>
@@ -1736,7 +1799,215 @@ export function PrsPage(props: {
     );
 
     const colMaxWidth = () => (zoomed() ? 1080 : 780);
-    const colPadX = () => (zoomed() ? 36 : props.wide ? 24 : 16);
+    const colPadX = () => (zoomed() ? 36 : props.wide || props.alone && talkAside() ? 32 : 16);
+    /** What decides whether it can go in: each thing, how it stands, and whether it failed. */
+    const facts = (): [string, string, boolean][] => {
+      const p = pr(), review = { approved: L("Approved", "通过"), changes_requested: L("Changes requested", "要修改"), needs_decision: L("Needs your call", "等你拍板") } as Record<string, string>;
+      const ci = { passed: L("All passed", "全部通过"), success: L("All passed", "全部通过"), failed: L("Failed", "没通过"), pending: L("Running", "正在跑") } as Record<string, string>;
+      return [
+        [L("Tests", "测试"), ci[p.ci.state] ?? L("None", "没有"), p.ci.state === "failed"],
+        [L("Review", "评审"), review[p.reviewStatus] ?? L("Waiting", "还没评审"), false],
+        [L("Changes", "改动"), `+${p.additions} −${p.deletions}${L(", ", "，")}${p.changedFiles} ${L("files", "个文件")}`, false],
+        [L("Conflicts", "冲突"), p.mergeable === "CONFLICTING" ? L("With the main branch", "和主分支有冲突") : p.mergeable === "MERGEABLE" ? L("None", "没有") : L("Checking", "检查中"), false],
+      ];
+    };
+    const chatPane = () => (
+            <View testID="pr-chat-pane" style={{ width: "100%", minWidth: 0, gap: 14 }}>
+              <If when={prTaskList().length > 0}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
+                  <Each of={prTaskList()} key={(t) => t.id}>
+                    {(t) => {
+                      const active = () => focusedTaskId() === t().id;
+                      return (
+                        <View
+                          role="button"
+                          testID={`pr-chat-task-${t().id}`}
+                          onPress={() => activeChatTaskId.set(t().id)}
+                          hoverStyle={{ opacity: 0.85 }}
+                          focusVisibleStyle={focusRing()}
+                          style={{
+                            flexDirection: "row",
+                            alignItems: "center",
+                            gap: 5,
+                            paddingHorizontal: 10,
+                            paddingVertical: 4,
+                            borderRadius: 999,
+                            backgroundColor: active() ? alpha(colors.text, isDark() ? 0.14 : 0.09) : alpha(colors.text, isDark() ? 0.05 : 0.035),
+                            cursor: "default",
+                          }}
+                        >
+                          <If when={t().state === "active"}>
+                            <Spinner size={10} tint={colors.info} />
+                          </If>
+                          <Text style={{ fontSize: 12, fontWeight: active() ? "600" : "500", fontFamily: mono, color: active() ? colors.text : colors.muted }}>
+                            {t().id}
+                          </Text>
+                        </View>
+                      );
+                    }}
+                  </Each>
+                  <If when={!!focusedTaskId()}>
+                    <View
+                      role="button"
+                      testID="pr-chat-open-task"
+                      onPress={() => b.onOpenTask(focusedTaskId())}
+                      hoverStyle={{ opacity: 0.8 }}
+                      focusVisibleStyle={focusRing()}
+                      style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 4, paddingHorizontal: 6, cursor: "default" }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: "500", color: colors.accent }}>
+                        {L("Open task", "完整任务页")}
+                      </Text>
+                      <Icon name="chevron" size={12} tint={colors.accent} />
+                    </View>
+                  </If>
+                </View>
+              </If>
+
+              <If when={taskHistory().loading && chatMessages().length === 0}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 }}>
+                  <Spinner size={13} tint={colors.faint} />
+                  <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading task conversation…", "正在加载任务会话…")}</Text>
+                </View>
+              </If>
+
+              <If when={!taskHistory().loading && chatMessages().length === 0}>
+                <View style={{ paddingVertical: 20, gap: 6 }}>
+                  <Text style={{ fontSize: 14, color: colors.muted, lineHeight: 22 }}>
+                    {focusedTaskId()
+                      ? L(`No messages in ${focusedTaskId()} yet. Send an instruction below to follow up with the Agent.`, `${focusedTaskId()} 暂无对话记录。直接在下方输入框发消息即可指示 Agent 跟进。`)
+                      : L(`No Agent conversation for ${shortRepoName(pr().repo)}#${pr().number} yet. Type below to dispatch an Agent directly on this PR.`, `还没有针对 ${shortRepoName(pr().repo)}#${pr().number} 的 Agent 会话。直接在下方输入框发送说明或打回原因，即可调度 Agent 跟进。`)}
+                  </Text>
+                </View>
+              </If>
+
+              <If when={chatMessages().length > 0}>
+                <View style={{ gap: 12 }}>
+                  <Each of={chatMessages()} key={(m) => m.id}>
+                    {(m) => {
+                      const isOwner = () => m().from === "owner";
+                      return (
+                        <If
+                          when={isOwner()}
+                          else={
+                            <View style={{ gap: 4, paddingVertical: 2 }}>
+                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                                <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{b.nameOf?.(m().from) ?? m().from}</Text>
+                                <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
+                              </View>
+                              <PrMarkdown text={m().text.trim()} compact />
+                            </View>
+                          }
+                        >
+                          <View style={{ alignItems: "flex-end", gap: 3 }}>
+                            <View
+                              style={{
+                                maxWidth: "85%",
+                                paddingHorizontal: 14,
+                                paddingVertical: 9,
+                                borderRadius: 16,
+                                borderCurve: "continuous",
+                                backgroundColor: colors.accentFill,
+                              }}
+                            >
+                              <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.onAccent, userSelect: "text" }}>
+                                {m().text.trim()}
+                              </Text>
+                            </View>
+                            <Text style={{ fontSize: 11, color: colors.faint, paddingRight: 4, fontVariant: ["tabular-nums"] }}>
+                              {agoPhrase(m().ts)}
+                            </Text>
+                          </View>
+                        </If>
+                      );
+                    }}
+                  </Each>
+                </View>
+              </If>
+
+              <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}>
+                  <Spinner size={12} tint={colors.info} />
+                  <Text style={{ flex: 1, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>
+                    {pr().activeTask!.step}
+                  </Text>
+                </View>
+              </If>
+            </View>
+    );
+    const composerBox = () => (
+        <View
+          onLayout={({ bounds }) => composerHeight.set(bounds.size.height)}
+          style={{
+            position: "absolute",
+            left: 0,
+            right: 0,
+            bottom: 0,
+            paddingHorizontal: talkAside() ? 16 : colPadX(),
+            // clear of the home indicator, as the channel's composer
+            paddingBottom: touch ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 16,
+            paddingTop: 6,
+            pointerEvents: "box-none",
+          }}
+        >
+          <View
+            testID="pr-composer"
+            style={{
+              maxWidth: colMaxWidth(),
+              width: "100%",
+              alignSelf: "center",
+              ...composerRow(composerFocused()),
+            }}
+          >
+            <BaseInput
+              testID="pr-composer-input"
+              ref={(r) => { composer = r ?? undefined; }}
+              autoComplete="off"
+              multiline
+              value={composerText()}
+              onFocus={() => composerFocused.set(true)}
+              onBlur={() => composerFocused.set(false)}
+              onChange={({ value }) => setDraft(pr().id, value)}
+              submitBehavior={touch ? "newline" : "submit"}
+              onSubmit={() => void sendComposer(pr())}
+              placeholder={
+                pr().activeTask
+                  ? L(`Follow up in ${pr().activeTask!.id}…`, `在 ${pr().activeTask!.id} 中继续说…`)
+                  : L(`Message Agent about #${pr().number}…`, `针对 #${pr().number} 指示 Agent…`)
+              }
+              class="placeholder:text-faint"
+              style={{ ...composerField(), maxHeight: 128 }}
+            />
+            <IconButton
+              testID="pr-composer-send"
+              variant="primary"
+              icon="arrow-up"
+              label={L("Send to Agent", "发送给 Agent")}
+              disabled={!composerText().trim() || composerSending()}
+              onPress={() => void sendComposer(pr())}
+            />
+          </View>
+        </View>
+    );
+    /** What is said about the PR, in the column beside the page: its end is what matters, so it opens there. */
+    let talk: ScrollRef | undefined;
+    effect(() => { chatMessages().length; if (untracked(talkAside)) setTimeout(() => talk?.scrollToEnd({ animated: false }), 40); });
+    effect(() => {
+      if (!talkAside()) return;
+      if (untracked(detailTab) === "chat") detailTab.set("overview");
+      untracked(() => props.onTalk!({
+        focus: () => composer?.focus(),
+        body: () => (
+          <View testID="pr-talk" style={{ flex: 1, minWidth: 0 }}>
+            <Scroll testID="pr-talk-scroll" ref={(r) => { talk = r ?? undefined; }} style={{ flex: 1 }}>
+              <View style={{ paddingHorizontal: 20, paddingTop: 12, paddingBottom: composerHeight() + 16 }}>{chatPane()}</View>
+            </Scroll>
+            {composerBox()}
+          </View>
+        ),
+      }));
+      cleanup(() => untracked(() => props.onTalk?.(null)));
+    });
     const prIndex = () => filtered().findIndex((x) => x.id === pr().id);
     const stepPr = (delta: number) => {
       const list = filtered();
@@ -1778,23 +2049,23 @@ export function PrsPage(props: {
       <>
         <If when={!usesFormSheet} else={
           <Segmented fill accessibilityLabel={L("Review", "评审")} value={overrideTarget()} onChange={(v) => overrideTarget.set(v)}
-            options={[{ value: "changes_requested", label: "Request Changes", testID: "pr-override-rc" }, { value: "approved", label: "Approved", testID: "pr-override-approved" }] as const} />
+            options={[{ value: "changes_requested", label: L("Changes requested", "要修改"), testID: "pr-override-rc" }, { value: "approved", label: "Approved", testID: "pr-override-approved" }] as const} />
         }>
           <View style={{ flexDirection: "row", gap: 8 }}>
             <Button
               grow
               pill
               glass
-              variant={overrideTarget() === "changes_requested" ? "danger" : "secondary"}
-              label="Request Changes"
+              variant={overrideTarget() === "changes_requested" ? "primary" : "secondary"}
+              label={L("Changes requested", "要修改")}
               onPress={() => overrideTarget.set("changes_requested")}
             />
             <Button
               grow
               pill
               glass
-              variant={overrideTarget() === "approved" ? "success" : "secondary"}
-              label="Approved"
+              variant={overrideTarget() === "approved" ? "primary" : "secondary"}
+              label={L("Approved", "评审通过")}
               onPress={() => overrideTarget.set("approved")}
             />
           </View>
@@ -1864,7 +2135,6 @@ export function PrsPage(props: {
           action={{
             testID: "pr-override-confirm",
             label: L("Apply", "确认"),
-            tone: overrideTarget() === "approved" ? "success" : undefined,
             disabled: held(),
             onPress: () => void submitOverride(pr()),
           }}
@@ -2016,7 +2286,7 @@ export function PrsPage(props: {
                 onChange={detailTab.set}
                 options={[
                   { value: "overview", label: L("Overview", "详情"), count: discussions().length || undefined, testID: "pr-tab-overview" },
-                  { value: "chat", label: L("Chat", "会话"), count: chatMessages().length || undefined, testID: "pr-tab-chat" },
+                  ...(talkAside() ? [] : [{ value: "chat" as const, label: L("Chat", "会话"), count: chatMessages().length || undefined, testID: "pr-tab-chat" }]),
                   { value: "details", label: L("Links", "关联"), count: detailLinkCount() || undefined, testID: "pr-tab-details" },
                 ]}
               />
@@ -2044,7 +2314,7 @@ export function PrsPage(props: {
               overflow: "hidden",
               paddingHorizontal: colPadX(),
               paddingTop: 16,
-              paddingBottom: composerHeight() + 26,
+              paddingBottom: talkAside() ? 32 : composerHeight() + 26,
               gap: 16,
             }}
           >
@@ -2112,24 +2382,28 @@ export function PrsPage(props: {
           {/* TAB 1 (GitHub-style Conversation): Internal Review on top, then the ~1-page collapsible PR Description and Reviews */}
           <If when={detailTab() === "overview"}>
             <View testID="pr-overview-pane" style={{ width: "100%", minWidth: 0, gap: 16 }}>
+              <View testID="pr-facts" style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 28, rowGap: 12, paddingHorizontal: 18, paddingVertical: 15, borderRadius: 18, borderCurve: "continuous", backgroundColor: colors.surface }}>
+                <Each of={facts()}>{(f) => (
+                  <View style={{ flexGrow: 1, flexBasis: props.wide ? 96 : "40%", minWidth: 0, gap: 1 }}>
+                    <Text style={{ fontSize: 13, lineHeight: 18, color: colors.muted }}>{f()[0]}</Text>
+                    <Text style={{ fontSize: 14.5, lineHeight: 20, fontWeight: "500", color: f()[2] ? colors.danger : colors.text }}>{f()[1]}</Text>
+                  </View>
+                )}</Each>
+              </View>
               {/* Private Internal Review Conclusion — calm tonal card, zero AI-style left accent bars; absent until there is one */}
               <If when={!!pr().ledger}>
                 <View
                   style={{
-                    borderRadius: 12,
+                    borderRadius: 18,
                     borderCurve: "continuous",
-                    paddingHorizontal: 14,
-                    paddingVertical: 12,
+                    paddingHorizontal: 18,
+                    paddingVertical: 15,
                     gap: 8,
-                    backgroundColor: pr().ledger?.verdict === "approve"
-                      ? tints.up
-                      : pr().ledger?.verdict === "changes_requested"
-                        ? tints.danger
-                        : isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)",
+                    backgroundColor: cardColor(),
                   }}
                 >
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                    {cardTitle(L("Internal review", "内部评审"))}
+                    {cardTitle(pr().ledger?.verdict === "approve" ? L("Internal review, approved", "内部评审，通过") : pr().ledger?.verdict === "changes_requested" ? L("Internal review, changes requested", "内部评审，要修改") : L("Internal review", "内部评审"))}
                     <If when={(pr().ledgerRounds?.length ?? 0) > 1}>
                       <View
                         role="button"
@@ -2346,130 +2620,7 @@ export function PrsPage(props: {
           </If>
 
           {/* TAB 3: Live Embedded Task Conversation (Chat directly with the Agent on this PR) */}
-          <If when={detailTab() === "chat"}>
-            <View testID="pr-chat-pane" style={{ width: "100%", minWidth: 0, gap: 14 }}>
-              <If when={prTaskList().length > 0}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, flexWrap: "wrap" }}>
-                  <Each of={prTaskList()} key={(t) => t.id}>
-                    {(t) => {
-                      const active = () => focusedTaskId() === t().id;
-                      return (
-                        <View
-                          role="button"
-                          testID={`pr-chat-task-${t().id}`}
-                          onPress={() => activeChatTaskId.set(t().id)}
-                          hoverStyle={{ opacity: 0.85 }}
-                          focusVisibleStyle={focusRing()}
-                          style={{
-                            flexDirection: "row",
-                            alignItems: "center",
-                            gap: 5,
-                            paddingHorizontal: 10,
-                            paddingVertical: 4,
-                            borderRadius: 999,
-                            backgroundColor: active() ? alpha(colors.text, isDark() ? 0.14 : 0.09) : alpha(colors.text, isDark() ? 0.05 : 0.035),
-                            cursor: "default",
-                          }}
-                        >
-                          <If when={t().state === "active"}>
-                            <Spinner size={10} tint={colors.info} />
-                          </If>
-                          <Text style={{ fontSize: 12, fontWeight: active() ? "600" : "500", fontFamily: mono, color: active() ? colors.text : colors.muted }}>
-                            {t().id}
-                          </Text>
-                        </View>
-                      );
-                    }}
-                  </Each>
-                  <If when={!!focusedTaskId()}>
-                    <View
-                      role="button"
-                      testID="pr-chat-open-task"
-                      onPress={() => b.onOpenTask(focusedTaskId())}
-                      hoverStyle={{ opacity: 0.8 }}
-                      focusVisibleStyle={focusRing()}
-                      style={{ marginLeft: "auto", flexDirection: "row", alignItems: "center", gap: 4, paddingVertical: 4, paddingHorizontal: 6, cursor: "default" }}
-                    >
-                      <Text style={{ fontSize: 12, fontWeight: "500", color: colors.accent }}>
-                        {L("Open task", "完整任务页")}
-                      </Text>
-                      <Icon name="chevron" size={12} tint={colors.accent} />
-                    </View>
-                  </If>
-                </View>
-              </If>
-
-              <If when={taskHistory().loading && chatMessages().length === 0}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 12 }}>
-                  <Spinner size={13} tint={colors.faint} />
-                  <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading task conversation…", "正在加载任务会话…")}</Text>
-                </View>
-              </If>
-
-              <If when={!taskHistory().loading && chatMessages().length === 0}>
-                <View style={{ paddingVertical: 20, gap: 6 }}>
-                  <Text style={{ fontSize: 14, color: colors.muted, lineHeight: 22 }}>
-                    {focusedTaskId()
-                      ? L(`No messages in ${focusedTaskId()} yet. Send an instruction below to follow up with the Agent.`, `${focusedTaskId()} 暂无对话记录。直接在下方输入框发消息即可指示 Agent 跟进。`)
-                      : L(`No Agent conversation for ${shortRepoName(pr().repo)}#${pr().number} yet. Type below to dispatch an Agent directly on this PR.`, `还没有针对 ${shortRepoName(pr().repo)}#${pr().number} 的 Agent 会话。直接在下方输入框发送说明或打回原因，即可调度 Agent 跟进。`)}
-                  </Text>
-                </View>
-              </If>
-
-              <If when={chatMessages().length > 0}>
-                <View style={{ gap: 12 }}>
-                  <Each of={chatMessages()} key={(m) => m.id}>
-                    {(m) => {
-                      const isOwner = () => m().from === "owner";
-                      return (
-                        <If
-                          when={isOwner()}
-                          else={
-                            <View style={{ gap: 4, paddingVertical: 2 }}>
-                              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                                <Text style={{ fontSize: 12.5, fontWeight: "600", color: colors.text }}>{m().from}</Text>
-                                <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
-                              </View>
-                              <PrMarkdown text={m().text.trim()} compact />
-                            </View>
-                          }
-                        >
-                          <View style={{ alignItems: "flex-end", gap: 3 }}>
-                            <View
-                              style={{
-                                maxWidth: "85%",
-                                paddingHorizontal: 14,
-                                paddingVertical: 9,
-                                borderRadius: 16,
-                                borderCurve: "continuous",
-                                backgroundColor: isDark() ? "rgba(255,255,255,0.10)" : "rgba(15,23,42,0.065)",
-                              }}
-                            >
-                              <Text style={{ fontSize: 13.5, lineHeight: 20, color: colors.text, userSelect: "text" }}>
-                                {m().text.trim()}
-                              </Text>
-                            </View>
-                            <Text style={{ fontSize: 11, color: colors.faint, paddingRight: 4, fontVariant: ["tabular-nums"] }}>
-                              {agoPhrase(m().ts)}
-                            </Text>
-                          </View>
-                        </If>
-                      );
-                    }}
-                  </Each>
-                </View>
-              </If>
-
-              <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}>
-                  <Spinner size={12} tint={colors.info} />
-                  <Text style={{ flex: 1, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>
-                    {pr().activeTask!.step}
-                  </Text>
-                </View>
-              </If>
-            </View>
-          </If>
+          <If when={detailTab() === "chat" && !talkAside()}>{chatPane()}</If>
 
           {/* TAB 4: Linked Tasks, Private Reports, CI Checks & Timeline */}
           <If when={detailTab() === "details"}>
@@ -2610,6 +2761,8 @@ export function PrsPage(props: {
           </View>
         </Scroll>
 
+        <If when={!talkAside()}>
+          <>
         {/* What scrolls under the composer fades into the page, so no cut line of text shows below the capsule */}
         <View
           testID="pr-composer-scrim"
@@ -2624,59 +2777,9 @@ export function PrsPage(props: {
             backgroundImage: `linear-gradient(to bottom, ${alpha(colors.background, 0)}, ${alpha(colors.background, 0.86)} 45%, ${colors.background} 80%)`,
           }}
         />
-
-        {/* Floating Zeno Adaptive Liquid Glass Composer (identical feel to Main Chat & TaskDetail) */}
-        <View
-          onLayout={({ bounds }) => composerHeight.set(bounds.size.height)}
-          style={{
-            position: "absolute",
-            left: 0,
-            right: 0,
-            bottom: 0,
-            paddingHorizontal: colPadX(),
-            // clear of the home indicator, as the channel's composer
-            paddingBottom: touch ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 16,
-            paddingTop: 6,
-            pointerEvents: "box-none",
-          }}
-        >
-          <View
-            testID="pr-composer"
-            style={{
-              maxWidth: colMaxWidth(),
-              width: "100%",
-              alignSelf: "center",
-              ...composerRow(composerFocused()),
-            }}
-          >
-            <BaseInput
-              testID="pr-composer-input"
-              autoComplete="off"
-              multiline
-              value={composerText()}
-              onFocus={() => composerFocused.set(true)}
-              onBlur={() => composerFocused.set(false)}
-              onChange={({ value }) => setDraft(pr().id, value)}
-              submitBehavior={touch ? "newline" : "submit"}
-              onSubmit={() => void sendComposer(pr())}
-              placeholder={
-                pr().activeTask
-                  ? L(`Follow up in ${pr().activeTask!.id}…`, `在 ${pr().activeTask!.id} 中继续说…`)
-                  : L(`Message Agent about #${pr().number}…`, `针对 #${pr().number} 指示 Agent…`)
-              }
-              class="placeholder:text-faint"
-              style={{ ...composerField(), maxHeight: 128 }}
-            />
-            <IconButton
-              testID="pr-composer-send"
-              variant="primary"
-              icon="arrow-up"
-              label={L("Send to Agent", "发送给 Agent")}
-              disabled={!composerText().trim() || composerSending()}
-              onPress={() => void sendComposer(pr())}
-            />
-          </View>
-        </View>
+          {composerBox()}
+          </>
+        </If>
 
         <If when={!usesFormSheet} else={sheets()}>
           {/* Clean Borderless Edit PR Title Dialog */}
@@ -2745,7 +2848,7 @@ export function PrsPage(props: {
                     testID="pr-override-confirm"
                     pill
                     glass
-                    variant={overrideTarget() === "approved" ? "success" : "primary"}
+                    variant="primary"
                     label={L("Apply", "确认改判")}
                     disabled={held()}
                     onPress={() => void submitOverride(pr())}
@@ -2772,9 +2875,9 @@ export function PrsPage(props: {
 
   // Wide: side-by-side list + decision detail (or zoomed full-width detail). Else the list, or one PR, by itself.
   return (
-    <View testID="prs-page" style={{ flex: 1, flexDirection: "row", minWidth: 0 }}>
+    <View testID="prs-page" style={{ flex: 1, minWidth: 0 }}>
       <If when={!props.alone && !zoomed()}>{listColumn()}</If>
-      <If when={props.wide || props.alone}>
+      <If when={(props.wide && (zoomed() || filtered().length > 0)) || props.alone}>
         <If when={!!current()} else={props.alone ? undefined : emptyDetail()}>
           <Each of={current() ? [current()!] : []} key={(p) => p.id}>
             {(p) => detailPane(p)}

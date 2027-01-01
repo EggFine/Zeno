@@ -4,8 +4,8 @@
  * Calibrated for crisp optical refraction (like X's iOS 26 clear Liquid Glass pills and Nex's macOS 26 specular panes):
  * - Floating pills & circular buttons on iOS 26+ / macOS 26+ use `clear interactive` with `backgroundColor: "transparent"`
  *   and a subtle `glassTintColor` (never an opaque wash over `"regular"`, which turns glass into milky grey plastic).
- * - Desktop content panes use directional top/bottom specular edge highlights (`paneGlassEdge`) and a two-line
- *   `sidebarBevel` divider instead of flat grey borders.
+ * - Desktop content panes use directional top/bottom specular edge highlights (`paneGlassEdge`) instead of flat grey
+ *   borders.
  * - Earlier macOS/iOS, Android, Windows 11 Acrylic and Linux degrade cleanly while staying 100% legible.
  */
 import type { ViewStyle } from "nsh";
@@ -60,13 +60,13 @@ export function clearGlassPill(opts: {
         glassEffect: interactive ? "regular interactive" : "regular",
         glassTintColor:
           tone === "accent"
-            ? dark ? "rgba(10, 132, 255, 0.72)" : "rgba(0, 122, 255, 0.78)"
+            ? dark ? "rgba(246, 246, 247, 0.80)" : "rgba(15, 16, 17, 0.80)"
             : dark ? "rgba(218, 54, 51, 0.72)" : "rgba(207, 34, 46, 0.78)",
       };
     }
     const glassTintColor =
       tone === "warn"
-        ? dark ? "rgba(210, 153, 34, 0.28)" : "rgba(154, 103, 0, 0.18)"
+        ? dark ? "rgba(246, 246, 247, 0.14)" : "rgba(15, 16, 17, 0.08)"
         : dark ? "rgba(8, 10, 14, 0.42)" : "rgba(255, 255, 255, 0.28)";
     return {
       borderRadius: r,
@@ -81,7 +81,7 @@ export function clearGlassPill(opts: {
 
   if (material === "opaque") {
     const bg =
-      tone === "accent" ? (dark ? "#0a84ff" : "#007aff") // its label is white, which the theme's own fill is close to in dark
+      tone === "accent" ? colors.accentFill
         : tone === "danger" ? colors.danger
           : colors.popover;
     return {
@@ -99,7 +99,7 @@ export function clearGlassPill(opts: {
   // Earlier macOS/iOS, Web, Android 12+, Windows inline bars: frosted optical fallback with crisp specular rim
   const fallbackBg =
     tone === "accent"
-      ? dark ? "rgba(10, 132, 255, 0.72)" : "rgba(0, 122, 255, 0.78)"
+      ? dark ? "rgba(246, 246, 247, 0.80)" : "rgba(15, 16, 17, 0.80)"
       : tone === "danger"
         ? alpha(colors.danger, dark ? 0.72 : 0.78)
         : dark ? "rgba(14, 17, 23, 0.72)" : "rgba(255, 255, 255, 0.78)";
@@ -153,8 +153,8 @@ export function clearComposerGlass(cornerRadius: number, active = false, materia
     borderWidth: 1,
     borderColor: active ? alpha(colors.accent, 0.45) : alpha(colors.text, dark ? 0.14 : 0.10),
     backgroundColor: active
-      ? (dark ? "rgba(20, 24, 32, 0.68)" : "rgba(255, 255, 255, 0.72)")
-      : (dark ? "rgba(18, 22, 29, 0.52)" : "rgba(255, 255, 255, 0.56)"),
+      ? (dark ? "rgba(25, 26, 28, 0.78)" : "rgba(255, 255, 255, 0.72)")
+      : (dark ? "rgba(25, 26, 28, 0.72)" : "rgba(255, 255, 255, 0.56)"),
     backdropFilter: "blur(24px) saturate(1.6)",
     boxShadow: dark
       ? "inset 0 1px 0 rgba(255,255,255,0.12), 0 6px 24px rgba(0,0,0,0.30)"
@@ -172,13 +172,13 @@ export function sheetWash(full: boolean): ViewStyle {
 }
 
 /**
- * The macOS window's base, behind the sidebar and around the floating pane: the color Liquid Glass gives the sidebar
+ * The macOS window's base, behind the pages' column and around the floating pane: the color Liquid Glass gives the window's
  * color, as a plain fill. A window-sized glass costs the window server a blur of the whole window on every frame.
  */
-export const macWindowBase = (): string => (isLiquidMac ? (isDark() ? "#1b1d24" : "#fafafc") : colors.sidebar);
+export const macWindowBase = (): string => (isLiquidMac ? (isDark() ? "#191a1c" : "#f5f5f6") : colors.sidebar);
 
 /** The floating pane's fill on macOS, picked the same way from the page color under clear Liquid Glass. */
-export const macPaneFill = (): string => (isLiquidMac && isDark() ? "#1d1f25" : colors.background);
+export const macPaneFill = (): string => (isLiquidMac && isDark() ? "#222326" : colors.background);
 
 /**
  * Nex-style specular edge for a floating desktop pane: brighter top/bottom specular light catch,
@@ -198,16 +198,6 @@ export function paneGlassEdge(): string {
         "0 0 0 0.5px rgba(0,0,0,0.10)",
         "0 1px 3px rgba(0,0,0,0.04)",
       ].join(", ");
-}
-
-/**
- * Nex's two-line bevel between adjacent chrome columns (sidebar | list | detail):
- * one faint specular catch-light paired with one crisp dark hairline.
- */
-export function sidebarBevel(): { inner: string; outer: string } {
-  return isDark()
-    ? { inner: "rgba(255,255,255,0.08)", outer: "rgba(0,0,0,0.50)" }
-    : { inner: "rgba(0,0,0,0.08)", outer: "rgba(255,255,255,0.88)" };
 }
 
 /**
@@ -298,9 +288,6 @@ export function toastGlassSurface(radius = 18): ViewStyle {
 /** What a button is for; it decides the color of its glass. */
 type GlassButton = "primary" | "success" | "secondary" | "outline" | "ghost" | "danger" | "tinted";
 
-/** The label of the green button (Merge): the color itself over a light tint of it, not white on a solid block. */
-export const glassSuccessInk = (): string => (isDark() ? "#5fe3a1" : "#0b7a45");
-
 /**
  * The composer's round send button: black glass, white in the dark appearance. The color is the glass's tint alone. It is
  * pure black (white) at 0.88: at 0.8 the white composer behind turns it dark gray. The material's rim still shows.
@@ -318,26 +305,27 @@ export function sendGlass(disabled = false, material = floatingMaterial): ViewSt
 
 /**
  * Interactive glass capsule button: native Liquid Glass on macOS and iOS 26+, a frosted capsule elsewhere. Its color is the
- * glass's own tint. Only `primary` has a fill as well: its label is the page's color, which a tint alone may not carry.
+ * glass's own tint. Only `primary` has a fill as well: its label is the page's color, which a tint alone may not carry. `success` is Merge in a
+ * message: a little darker than a plain button, yet never a block that shouts over the words.
  */
 export function liquidGlassButton(variant: GlassButton, disabled = false, material = floatingMaterial): ViewStyle {
   const dark = isDark();
   if (material === "liquid") {
     const tint =
       variant === "success"
-        ? dark ? "rgba(52, 211, 138, 0.26)" : "rgba(24, 168, 102, 0.20)"
+        ? dark ? "rgba(246, 246, 247, 0.22)" : "rgba(15, 16, 17, 0.14)"
         : variant === "primary"
-          ? dark ? "rgba(230, 237, 243, 0.88)" : "rgba(24, 26, 31, 0.88)"
+          ? dark ? "rgba(246, 246, 247, 0.88)" : "rgba(15, 16, 17, 0.88)"
           : variant === "danger"
             ? dark ? "rgba(218, 54, 51, 0.34)" : "rgba(207, 34, 46, 0.24)"
             : variant === "tinted"
-              ? dark ? "rgba(10, 132, 255, 0.26)" : "rgba(0, 122, 255, 0.16)"
+              ? dark ? "rgba(246, 246, 247, 0.16)" : "rgba(15, 16, 17, 0.10)"
               : dark ? "rgba(255, 255, 255, 0.08)" : "rgba(255, 255, 255, 0.56)";
     return {
       borderRadius: 999,
       borderCurve: "circular",
       borderWidth: 0,
-      backgroundColor: variant === "primary" ? (dark ? "rgba(230, 237, 243, 0.84)" : "rgba(24, 26, 31, 0.82)") : "transparent",
+      backgroundColor: variant === "primary" ? (dark ? "rgba(246, 246, 247, 0.84)" : "rgba(15, 16, 17, 0.82)") : "transparent",
       boxShadow: "none",
       glassEffect: disabled ? "regular" : "regular interactive",
       glassTintColor: tint,
@@ -345,7 +333,7 @@ export function liquidGlassButton(variant: GlassButton, disabled = false, materi
   }
   const bg =
     variant === "success"
-      ? dark ? "rgba(52, 211, 138, 0.20)" : "rgba(24, 168, 102, 0.16)"
+      ? dark ? "rgba(246, 246, 247, 0.18)" : "rgba(15, 16, 17, 0.10)"
       : variant === "primary"
         ? colors.accentFill
         : variant === "danger"

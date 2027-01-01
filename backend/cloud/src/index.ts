@@ -18,6 +18,7 @@
 // Every other /api/* and /media/* needs Bearer <HUB_TOKEN|session> (or ?token= for WebSocket / <img>).
 import { DurableObject } from "cloudflare:workers";
 import { b64dec, b64enc, handleFiles, handleOwnerWrite, handleReadFiles, initFilesSchema } from "./files";
+import { SEARCH_ROWS, searchStep } from "../../../src/state/chat-search";
 import { withMemberFile } from "../../../src/state/roles";
 import { FREE, LEAN, SHED, TARGET, latestOnly } from "./budget";
 import { type Ask, askOf } from "./models";
@@ -935,6 +936,12 @@ export class Hub extends DurableObject<Env> {
       const since = url.searchParams.get("since") ?? "";
       const rows = this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
       return json({ events: rows.map((r) => JSON.parse(r.json as string)) });
+    }
+
+    if (p === "/api/feed/search") { // the owner looks for something said: a bounded step back by key, read row by row until enough is found
+      const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER, q = (url.searchParams.get("q") ?? "").slice(0, 200);
+      const rows = this.sql.exec("SELECT seq, json FROM events WHERE seq < ? ORDER BY seq DESC LIMIT ?", before, SEARCH_ROWS);
+      return json(searchStep((function* () { for (const r of rows) yield { at: String(r.seq), event: JSON.parse(r.json as string) }; })(), q));
     }
 
     if (p === "/api/messages" && m === "POST") {

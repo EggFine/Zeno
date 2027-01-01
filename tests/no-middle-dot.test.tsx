@@ -8,7 +8,8 @@ for (const [lang, demo] of [["zh", "试用演示"], ["en", "Try the demo"]] as c
     let pages = 0;
     const look = () => { pages++; seen.push(...app.texts().filter((t) => t.includes("·"))); };
     await app.press(`text:${demo}`);
-    await app.waitFor("id:composer"); look();
+    await app.waitFor("id:today"); look();
+    if (app.count("id:page-chat-open")) { await app.press("id:page-chat-open"); await app.waitFor("id:timeline"); look(); }
     await app.scroll("id:timeline", -20000); await app.wait(100); look();
     await app.press("id:new-task-T-0114"); await app.waitFor("id:task-controls"); look();
     if (layout === "wide") {

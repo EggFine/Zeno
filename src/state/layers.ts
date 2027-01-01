@@ -2,7 +2,7 @@ import { cleanup, effect, platform, signal, untracked } from "nsh";
 import { AlertDialog } from "nsh/base";
 import { touch } from "../ui/tokens";
 
-/** The dialogs and system alerts on screen, newest last. Escape is the top one's: the page's own binding (a pending reply, the sidebar) stands back. */
+/** The dialogs and system alerts on screen, newest last. Escape is the top one's: the page's own binding (a pending reply) stands back. */
 type Layer = {
   /** Closes it where NSH does not (`appCloses`); a system alert has none. */
   close?: () => void;

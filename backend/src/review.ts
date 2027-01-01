@@ -12,7 +12,7 @@
 // `zeno pr carry <PR url>...` keeps a ✅ when nothing but the default branch was merged into the pull request since (`[review] carry`).
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { type Cfg, P, ROOT, hostName, now, readDoc, signature } from "./core";
+import { type Cfg, P, ROOT, hostName, isSigned, now, readDoc, signature } from "./core";
 import { parsePrRef } from "./merge";
 import { type HeadChange, headChange } from "./merge-queue";
 import { type GhRunner, apiSectionOf, changesNothing, compareCheckout, defaultGh, ledgerPath, parseReviewLedger, runBounded } from "./prs";
@@ -309,7 +309,8 @@ export async function prReviewCmd(cfg: Cfg, ref: string, formFile: string, o: { 
   // GitHub refuses a formal review on one's own pull request, and some authors decide on theirs: those get a comment
   const own = author === String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase();
   const formal = !own && (form.verdict === "approve" ? cfg.review?.approve === true : (form.verdict === "request_changes" && !facts.ownCall));
-  const full = /^🤖 \[Zeno\]\(/m.test(text) ? text : `${text}\n\n${signature(agent, hostName(cfg), cfg, process.env.ZENO_MODEL)}`;
+  const line = signature(agent, cfg, process.env.ZENO_MODEL);
+  const full = isSigned(text, line) ? text : `${text}\n\n${line}`;
   // pinned to the reviewed commit: a push during the review is not approved with it
   const posted = formal
     ? await gh(["api", `repos/${repo}/pulls/${number}/reviews`, "-f", `commit_id=${form.head}`, "-f", `event=${form.verdict === "approve" ? "APPROVE" : "REQUEST_CHANGES"}`, "-f", `body=${full}`, "--jq", ".html_url"])

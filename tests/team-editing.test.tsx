@@ -172,7 +172,7 @@ test("a primary from before this offers no edits it would drop", async () => {
 for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`${layout}: memory is edited in place; a change the team made meanwhile is shown, not lost`, async () => {
   const log = newLog(), app = await open("../App.tsx", { storage: STORAGE, network: server(log, { conflict: "# Principles\n\n- The team wrote this.\n" }), ...size });
   if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); await app.press("id:settings-rules"); }
-  else { await app.press("id:settings-top"); await app.press("text:Rules & memory"); }
+  else { await app.press("id:page-team-open"); await app.press("text:Rules & memory"); }
   await app.press("id:rule-memory/principles.md");
   await app.press("id:rule-edit");
   await app.clear("id:rule-text"); await app.type("id:rule-text", "- Mine.");
@@ -199,17 +199,17 @@ test("a pairing link signs in: pasted, typed as a code, or by opening the page w
   const log = newLog();
   const pasted = await open("../App.tsx", { storage: {}, network: server(log), ...PHONE });
   await pasted.paste("id:pair-link", { text: `${URL}/#pair=AB12-CD34` });
-  await pasted.waitFor("id:composer");
+  await pasted.waitFor("id:today");
   expect([pasted.storage()["hub.token"], pasted.storage()["hub.url"]]).toEqual(["sess", URL]);
   pasted.dispose();
   const typed = await open("../App.tsx", { storage: {}, network: server(log), ...PHONE });
   await typed.type("id:pair-link", "hub.test:8787"); await typed.type("id:pair-code", "zzzz-zzzz"); await typed.press("id:pair");
   await typed.waitFor("The pairing code is wrong");
   await typed.clear("id:pair-code"); await typed.type("id:pair-code", "ab12 cd34"); await typed.press("id:pair");
-  await typed.waitFor("id:composer");
+  await typed.waitFor("id:today");
   typed.dispose();
   const opened = await open("../App.tsx", { storage: {}, host: { handlers: { page: { origin: URL, pair: "AB12CD34" } } }, network: server(log), ...PHONE });
-  await opened.waitFor("id:composer");
+  await opened.waitFor("id:today");
   opened.dispose();
   expect(log.pairs.map((p) => p.code)).toEqual(["AB12CD34", "ZZZZZZZZ", "AB12CD34", "AB12CD34"]);
   expect([pairOf("https://z.dev/#pair=ab12cd34"), pairOf("https://z.dev"), pairOf("AB12CD34")]).toEqual([{ url: "https://z.dev", code: "AB12CD34" }, null, null]);

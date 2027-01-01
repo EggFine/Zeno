@@ -1,7 +1,7 @@
 import type { JSX } from "nsh";
 import { effect, keyboardFrame, platform, safeAreaInsets, Scroll, signal, Text, untracked, View, windowSize } from "nsh";
 import { Button as BaseButton, Dialog } from "nsh/base";
-import { glassSuccessInk, liquidGlassButton, sheetWash } from "./glass";
+import { liquidGlassButton, sheetWash } from "./glass";
 import { Icon } from "./icons";
 import { Spinner } from "./index";
 import { alpha, colors, isDark } from "./theme";
@@ -14,8 +14,6 @@ export const usesFormSheet = platform.os === "ios";
 export type FormSheetAction = {
   /** One short word ("Merge"): the sheet's title says the rest. */
   label: string;
-  /** Green, as the button that opened the sheet: a merge, an approval. Else the app's own primary fill. */
-  tone?: "success";
   disabled?: boolean;
   /** Under way: not pressable again. */
   loading?: boolean;
@@ -102,15 +100,14 @@ const SIDE = 88;
  */
 function SheetAction(props: { action: FormSheetAction }) {
   const idle = () => !!props.action.disabled || !!props.action.loading;
-  const green = () => props.action.tone === "success";
   // under way it keeps its color; with nothing to do yet it is grey, as the system's
   const off = () => !!props.action.disabled && !props.action.loading;
-  const ink = () => off() ? colors.faint : green() ? glassSuccessInk() : colors.onAccent;
+  const ink = () => off() ? colors.faint : colors.onAccent;
   return (
     <BaseButton testID={props.action.testID} accessibilityLabel={props.action.label} disabled={idle()} onPress={() => props.action.onPress()} class="active:opacity-80"
       style={{
         minWidth: 72, height: BAR, paddingHorizontal: 18, flexDirection: "row", alignItems: "center", justifyContent: "center",
-        ...(off() ? { borderRadius: 999, borderWidth: 0, backgroundColor: alpha(colors.text, isDark() ? 0.1 : 0.06) } : liquidGlassButton(green() ? "success" : "primary", idle())),
+        ...(off() ? { borderRadius: 999, borderWidth: 0, backgroundColor: alpha(colors.text, isDark() ? 0.1 : 0.06) } : liquidGlassButton("primary", idle())),
       }}>
       <If when={props.action.loading} else={<Text style={{ fontSize: 17, lineHeight: 22, fontWeight: "600", color: ink(), numberOfLines: 1 }}>{props.action.label}</Text>}>
         <Spinner size={18} tint={ink()} />

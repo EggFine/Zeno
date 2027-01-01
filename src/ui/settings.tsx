@@ -8,8 +8,7 @@
  */
 import type { JSX, ViewStyle } from "nsh";
 import { platform, Text, View } from "nsh";
-import { Button as BaseButton, Radio, RadioGroup } from "nsh/base";
-import { isLiquidMac } from "./glass";
+import { Radio, RadioGroup } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { alpha, colors, isDark } from "./theme";
 import { corner, duration, touch } from "./tokens";
@@ -51,7 +50,7 @@ export function SettingsGroup(props: { title: string; subtitle?: string; hint?: 
         style={{
           borderRadius: corner.group,
           borderCurve: "continuous",
-          backgroundColor: cardFill(),
+          backgroundColor: colors.surface,
           overflow: "hidden",
         }}
       >
@@ -119,126 +118,12 @@ export function SettingsRow(props: {
   );
 }
 
-/**
- * Nex's back/forward navigation capsule for the Settings title bar:
- * 34pt capsule with two 28pt circular hit targets and interactive Liquid Glass on macOS 26+.
- */
-export function SettingsNavPill(props: {
-  canBack: boolean;
-  canForward: boolean;
-  backLabel?: string;
-  forwardLabel?: string;
-  onBack: () => void;
-  onForward: () => void;
-}) {
-  const glass = () => isLiquidMac;
-  const half = (icon: IconName, label: string, disabled: boolean, onPress: () => void, testID: string) => (
-    <BaseButton
-      testID={testID}
-      accessibilityLabel={label}
-      disabled={disabled}
-      onPress={onPress}
-      hoverStyle={disabled ? undefined : { backgroundColor: colors.glassHover }}
-      activeStyle={disabled ? undefined : { backgroundColor: colors.glassPressed }}
-      style={{
-        width: 28,
-        height: 28,
-        borderRadius: 14,
-        borderCurve: "circular",
-        alignItems: "center",
-        justifyContent: "center",
-        cursor: "default",
-        transitionProperty: "background-color",
-        transitionDuration: duration.quick,
-      }}
-    >
-      <Icon name={icon} size={14} weight={2} tint={disabled ? alpha(colors.muted, 0.35) : colors.text} />
-    </BaseButton>
-  );
-  return (
-    <View
-      desktop={{ windowDrag: false }}
-      style={{
-        flexDirection: "row",
-        alignItems: "center",
-        height: 34,
-        padding: 2,
-        gap: 2,
-        borderRadius: 17,
-        borderCurve: "circular",
-        ...(glass()
-          ? {
-              glassEffect: "regular interactive" as const,
-              backdropFilter: "blur(24px) saturate(1.6)",
-              glassTintColor: isDark() ? "rgba(255,255,255,0.06)" : "rgba(255,255,255,0.28)",
-            }
-          : {
-              backgroundColor: colors.field,
-              borderWidth: 0.5,
-              borderColor: colors.glassRim,
-            }),
-      }}
-    >
-      {half("back", props.backLabel ?? "Back", !props.canBack, props.onBack, "settings-back")}
-      {half("chevron", props.forwardLabel ?? "Forward", !props.canForward, props.onForward, "settings-forward")}
-    </View>
-  );
-}
-
-/** Category icon palette with top-to-bottom Nex-style luminous gradients. */
-export const tileColors = {
-  red: "#ff453a",
-  orange: "#ff9f0a",
-  yellow: "#e5a50a",
-  green: "#30d158",
-  teal: "#30b0c7",
-  blue: "#0a84ff",
-  indigo: "#5e5ce6",
-  purple: "#bf5af2",
-  pink: "#ff375f",
-  brown: "#ac8e68",
-  gray: "#8e8e93",
-  clay: "#d97757",
-} as const;
-export type TileColor = keyof typeof tileColors;
-
-const tileGradients: Record<TileColor, [string, string]> = {
-  red: ["#ff6961", "#d93228"],
-  orange: ["#ffb340", "#e08200"],
-  yellow: ["#f5c438", "#c98b00"],
-  green: ["#45de6d", "#24ad48"],
-  teal: ["#4ec8de", "#1e93aa"],
-  blue: ["#389bff", "#0069d9"],
-  indigo: ["#7b79f5", "#4845cc"],
-  purple: ["#d178ff", "#9b3bd1"],
-  pink: ["#ff6182", "#d91f48"],
-  brown: ["#c2a57e", "#8e714c"],
-  gray: ["#a5a8b0", "#767980"],
-  clay: ["#e69072", "#bf5e3e"],
-};
-
-/** A section's icon: a 20pt rounded square with a subtle top-to-bottom Nex gradient and crisp white glyph. */
-export function SettingsTile(props: { icon: IconName; color: TileColor; size?: number }) {
+/** A section's icon on a quiet square. */
+export function SettingsTile(props: { icon: IconName; size?: number }) {
   const s = () => props.size ?? 20;
-  const grad = () => {
-    const [hi, lo] = tileGradients[props.color];
-    return `linear-gradient(180deg, ${hi}, ${lo})`;
-  };
   return (
-    <View
-      style={{
-        width: s(),
-        height: s(),
-        borderRadius: Math.round(s() * 0.25),
-        borderCurve: "continuous",
-        backgroundColor: tileColors[props.color],
-        backgroundImage: grad(),
-        boxShadow: "inset 0 0.5px 0 rgba(255,255,255,0.28)",
-        alignItems: "center",
-        justifyContent: "center",
-      }}
-    >
-      <Icon name={props.icon} size={Math.round(s() * 0.6)} tint="#ffffff" weight={2.1} />
+    <View style={{ width: s(), height: s(), borderRadius: Math.round(s() * 0.3), borderCurve: "continuous", backgroundColor: colors.raised, alignItems: "center", justifyContent: "center" }}>
+      <Icon name={props.icon} size={Math.round(s() * 0.6)} tint={colors.text} weight={1.9} />
     </View>
   );
 }

@@ -35,6 +35,8 @@ export interface Palette {
   field: string;
   /** An input's edge. */
   fieldBorder: string;
+  /** A filled row or card under the pointer. */
+  hover: string;
   border: string;
   /** Hairlines inside insets. */
   line: string;
@@ -109,6 +111,7 @@ export const colors: Palette = tokens<keyof Palette>({
   raised: "raised",
   field: "field",
   fieldBorder: "input",
+  hover: "hover",
   border: "border",
   line: "line",
   text: "foreground",

@@ -315,7 +315,6 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
       action={{
         testID: "pr-merge-confirm-btn",
         label: L("Merge", "合并"),
-        tone: "success",
         loading: merging(),
         disabled: !m.subject().trim() || !!under(),
         onPress: () => void m.run(pr()),
@@ -360,7 +359,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
               testID="pr-merge-confirm-btn"
               pill
               glass
-              variant={ready() ? "success" : "danger"}
+              variant={ready() ? "primary" : "danger"}
               label={
                 !ready()
                   ? (m.method() === "squash"

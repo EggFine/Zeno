@@ -11,7 +11,7 @@ import type { InputRef, JSX, ViewStyle } from "nsh";
 import { signal, Text, View } from "nsh";
 import { Input as BaseInput, NumberInput as BaseNumberInput, OtpInput, type OtpInputRef, Switch as BaseSwitch } from "nsh/base";
 import { Icon, type IconName } from "./icons";
-import { glassSuccessInk, hasLiquidGlass, liquidGlassButton, sendGlass } from "./glass";
+import { hasLiquidGlass, liquidGlassButton, sendGlass } from "./glass";
 import { alpha, colors, fieldFocus, focusRing, isDark, motion, tints } from "./theme";
 import { controlFont, controlMetrics, corner, duration, edge, fill, font, leading, press as give, size, space, touch } from "./tokens";
 import { follow, Spinner } from "./index";
@@ -69,7 +69,7 @@ export function Button(props: {
       case "primary":
         return colors.onAccent;
       case "success":
-        return props.glass ? glassSuccessInk() : colors.prApprovedFg;
+        return props.glass ? colors.text : colors.prApprovedFg;
       case "tinted":
         return colors.accent;
       case "danger":
@@ -83,8 +83,8 @@ export function Button(props: {
   };
   const look = (): ViewStyle => {
     if (props.glass && !props.checked) return liquidGlassButton(variant(), !!idle());
-    // the picked option: a clean borderless blue tonal wash + check mark
-    if (props.checked) return { backgroundColor: alpha(colors.info, isDark() ? 0.16 : 0.09), borderWidth: 0, borderColor: "transparent" };
+    // the picked option: a wash of the text color, with a check mark
+    if (props.checked) return { backgroundColor: alpha(colors.text, isDark() ? 0.16 : 0.1), borderWidth: 0, borderColor: "transparent" };
     switch (variant()) {
       case "primary":
         return { backgroundColor: colors.accentFill, borderWidth: 0, borderColor: "transparent" };
@@ -405,7 +405,7 @@ export function Count(props: { value: number | string; variant?: "accent" | "neu
     switch (props.variant) {
       case "neutral": return colors.muted;
       case "success":
-      case "warn": return "#ffffff";
+      case "warn": return colors.background;
       default: return colors.onAccent;
     }
   };
@@ -414,52 +414,42 @@ export function Count(props: { value: number | string; variant?: "accent" | "neu
       testID={props.testID}
       accessibilityLabel={props.accessibilityLabel}
       style={{
-        minWidth: 16,
-        height: 16,
-        paddingHorizontal: 4,
+        minWidth: 20,
+        height: 20,
+        paddingHorizontal: 6,
         alignItems: "center",
         justifyContent: "center",
-        borderRadius: 8,
+        borderRadius: 10,
         borderCurve: "continuous",
         backgroundColor: bg(),
       }}
     >
-      <Text style={{ fontSize: 10.5, lineHeight: 14, fontWeight: "600", color: fg(), fontVariant: ["tabular-nums"] }}>
+      <Text style={{ fontSize: 11.5, lineHeight: 16, fontWeight: "600", color: fg(), fontVariant: ["tabular-nums"] }}>
         {typeof props.value === "number" && props.value > 99 ? "99+" : String(props.value)}
       </Text>
     </View>
   );
 }
 
-/** A status: running blue, waiting yellow, online / done green, error red; queued and idle are grey. */
+/** A status, told by shape and not by color: waiting for the owner a ring, running or online a full dot, done a grey one,
+ *  queued a thin grey ring. Red is only for what failed. */
 export type IndicatorStatus = "online" | "running" | "queued" | "waiting" | "done" | "idle" | "error";
 
 /** The color of a status, for anything else that shows one (a task chip's dot). */
 export const statusColor = (status: IndicatorStatus): string =>
-  ({ online: colors.up, running: colors.info, queued: colors.muted, waiting: colors.pending, done: colors.up, idle: colors.faint, error: colors.danger })[status];
+  ({ online: colors.text, running: colors.text, queued: colors.faint, waiting: colors.text, done: alpha(colors.text, 0.3), idle: alpha(colors.text, 0.3), error: colors.danger })[status];
 
 /** A status dot. */
 export function Indicator(props: { status: IndicatorStatus }) {
-  return <View accessibilityLabel={props.status} style={{ width: 8, height: 8, borderRadius: 4, flexShrink: 0, backgroundColor: statusColor(props.status) }} />;
+  const ring = () => props.status === "waiting" || props.status === "queued";
+  return <View accessibilityLabel={props.status} style={{ width: 8, height: 8, borderRadius: 4, flexShrink: 0,
+    ...(ring() ? { borderWidth: props.status === "waiting" ? 2 : 1.5, borderColor: statusColor(props.status) } : { backgroundColor: statusColor(props.status) }) }} />;
 }
 
-/** A task's state as a 12px mark, so state reads by shape as well as color: queued a dashed ring, waiting a ring,
- *  running a ring with a dot, done / failed a filled disc with a check / cross, cancelled a faint ring with a cross. */
+/** A task's state as a mark in a list: the same dots, in a box that lines up with text. */
 export function TaskMark(props: { state?: string }) {
-  const s = () => props.state ?? "";
-  const tone = () => statusColor(({ active: "running", failed: "error", done: "done", cancelled: "idle", inbox: "queued" } as Record<string, IndicatorStatus>)[s()] ?? "waiting");
-  const ring = (extra: ViewStyle = {}): ViewStyle => ({ width: 12, height: 12, borderRadius: 6, flexShrink: 0, borderWidth: 1.5, borderColor: tone(), alignItems: "center", justifyContent: "center", ...extra });
-  return (
-    <View accessibilityLabel={s() || "idle"}>
-      {s() === "done" || s() === "failed"
-        ? <View style={ring({ borderWidth: 0, backgroundColor: tone() })}><Icon name={s() === "done" ? "check" : "close"} size={8} tint={colors.background} /></View>
-        : s() === "active"
-          ? <View style={ring()}><View style={{ width: 5, height: 5, borderRadius: 2.5, backgroundColor: tone() }} /></View>
-          : s() === "cancelled"
-            ? <View style={ring()}><Icon name="close" size={7} tint={tone()} /></View>
-            : <View style={ring(s() === "inbox" ? { borderStyle: "dashed" } : {})} />}
-    </View>
-  );
+  const status = (): IndicatorStatus => ({ active: "running", failed: "error", done: "done", cancelled: "idle", paused: "idle", inbox: "queued" } as Record<string, IndicatorStatus>)[props.state ?? ""] ?? "waiting";
+  return <View accessibilityLabel={props.state || "idle"} style={{ width: 12, height: 12, flexShrink: 0, alignItems: "center", justifyContent: "center" }}><Indicator status={status()} /></View>;
 }
 
 /** A key, or keys: `1`, `Enter`, `⌘K`. `inverted` sits on a filled (primary) surface. */

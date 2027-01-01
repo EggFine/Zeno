@@ -1,4 +1,5 @@
 // zeno: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
+import type { Stall } from "./queue";
 import { L, plainFields } from "./i18n";
 import { isWaiting } from "./badge";
 
@@ -34,6 +35,9 @@ export type HostInfo = {
   caps: string[];
   /** The fleet's primary: it runs the server, routines and the judge. */
   primary?: boolean;
+  /** Why it starts none of the queued work (queue.ts), and whether it takes work at all. */
+  stall?: Stall;
+  worker_disabled?: boolean;
   seen?: string;
   busy?: number;
   stats?: { loadRatio?: number; load1?: number; cores?: number; memFreePct?: number; diskFreeGB?: number; diskFreePct?: number; [k: string]: unknown };
@@ -387,7 +391,11 @@ export type SettingsView = {
     routines: Routine[];
     /** The language the team writes in, and how it works; absent on an older primary. */
     language?: "en" | "zh";
-    work?: { timeout_minutes: number; work_dirs: string[]; judge: boolean; idle: { enabled: boolean; after_minutes: number }; blocked: string[] };
+    /** The owner's own text under what Zeno posts ("" = Zeno's own line), and the owner as GitHub mentions them; absent on an older primary. */
+    signature?: { text: string; owner: string };
+    work?: { timeout_minutes: number; work_dirs: string[]; judge: boolean; idle: { enabled: boolean; after_minutes: number }; blocked: string[];
+      /** Whether machines update and repair themselves, and whether a repair of Zeno's own code is pushed to its repository; missing on an older primary. */
+      update?: { auto: boolean }; medic?: { enabled: boolean; push: boolean } };
     max_parallel: number | null;
     media_days?: number;
     /** Machines and their task priority (higher takes tasks first; 0 by default). */
@@ -491,6 +499,8 @@ export function settingsShown(v: SettingsView): SettingsView {
     judge?: { enabled?: boolean };
     idle?: { enabled?: boolean; after_minutes?: number };
     gates?: { extra?: string[] };
+    update?: { auto?: boolean };
+    medic?: { enabled?: boolean; push?: boolean };
     host?: { max_parallel?: number };
     media_days?: number;
     fleet?: { host_priority?: Record<string, number>; host_tags?: Record<string, string[]> };
@@ -516,7 +526,8 @@ export function settingsShown(v: SettingsView): SettingsView {
     routines: routinesShown(e.routines, current.routines),
     ...(e.language ? { language: current.owner?.language ?? e.language } : {}),
     ...(e.work ? { work: { timeout_minutes: current.clis?.timeout_minutes ?? e.work.timeout_minutes, work_dirs: current.resources?.work_dirs ?? e.work.work_dirs, judge: current.judge?.enabled ?? e.work.judge,
-      idle: { ...e.work.idle, ...current.idle }, blocked: current.gates?.extra ?? e.work.blocked } } : {}),
+      idle: { ...e.work.idle, ...current.idle }, blocked: current.gates?.extra ?? e.work.blocked,
+      ...(e.work.update ? { update: { ...e.work.update, ...current.update } } : {}), ...(e.work.medic ? { medic: { ...e.work.medic, ...current.medic } } : {}) } } : {}),
     max_parallel: current.host?.max_parallel ?? e.max_parallel,
     media_days: current.media_days ?? e.media_days,
     // the cloud answers a save with the saved `current` but the previous `effective` until the primary pushes again
@@ -554,8 +565,6 @@ export type SlackView = {
 export const slackCreateUrl = (manifest: unknown) => `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(manifest))}`;
 /** Channel IDs typed by the owner ("C0123ABCD, C0456" or links to them) → the IDs. */
 export const slackChannels = (text: string): string[] => [...new Set((text.toUpperCase().match(/\b[CGD](?=[A-Z0-9]*\d)[A-Z0-9]{6,14}\b/g) ?? []))];
-/** How Zeno's default signature reads in Slack (backend/src/slack.ts `signature`), for the settings preview. */
-export const slackSignature = (user?: string) => `🤖 Zeno (lead), Opus 5.6 acting for @${user || "you"}`;
 
 export type DiscordGuildRule = { id: string; name?: string; channels: string[] };
 export type DiscordRules = { enabled: boolean; guilds: DiscordGuildRule[]; daily_limit: number; signature: string; keywords?: string[]; cli?: string[] };
@@ -579,7 +588,6 @@ export function toggleDiscordChannel(guilds: DiscordGuildRule[], guild: { id: st
   g.channels = on ? [...new Set([...g.channels, channel])] : g.channels.filter((c) => c !== channel);
   return list.filter((x) => x.channels.length);
 }
-export const discordSignature = () => "🤖 Zeno, Opus 5.6 acting for the maintainers";
 
 export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),
@@ -590,6 +598,8 @@ export const patches = {
   autonomy: (agent: string, level: string) => ({ autonomy: { agents: { [agent]: level } } }),
   routine: (name: string, change: Partial<Routine> & { deleted?: boolean }) => ({ routines: { [name]: change } }),
   language: (language: "en" | "zh") => ({ owner: { language } }),
+  /** "" puts Zeno's own line back. */
+  signature: (signature: string) => ({ owner: { signature } }),
   maxParallel: (n: number) => ({ host: { max_parallel: n } }),
   mediaDays: (days: number) => ({ media_days: days }),
   hostPriority: (host: string, priority: number) => ({ fleet: { host_priority: { [host]: priority } } }),
@@ -756,7 +766,7 @@ export function requestLine(req: FleetRequest | null | undefined, s: Status | nu
   if (!req) return null;
   if (req.error) return now - req.since < UPDATE_SHOWN_MS ? { text: L(`Couldn't start the update: ${req.error}. Try again.`, `没能发起更新：${req.error}，请重试。`), tone: "bad", busy: false } : null;
   if (s?.update?.at && s.update.at !== req.prev) return null; // the hub has it: each machine's line takes over
-  if (now - req.since > UPDATE_SILENT_MS) return { text: L("The primary machine hasn't picked up the request yet: check that it is online, then try again.", "主控机还没接到更新请求：请确认它在线后重试。"), tone: "bad", busy: false };
+  if (now - req.since > UPDATE_SILENT_MS) return { text: L("The primary machine hasn't picked up the request yet: check that it is online, then try again.", "主机还没接到更新请求：请确认它在线后重试。"), tone: "bad", busy: false };
   return { text: L("Asking every machine to update…", "正在通知所有机器更新…"), tone: "busy", busy: true };
 }
 

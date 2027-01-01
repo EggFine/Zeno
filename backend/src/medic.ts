@@ -70,7 +70,8 @@ export async function signIn(cfg: Cfg, clis: string[]): Promise<{ cli: string; e
 
 /** Run the medic. `auto` = triggered by a failure (rate-limited to once per hour per problem kind). */
 export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; kind?: string } = {}) {
-  if (process.env.HUB_NO_MEDIC || cfg.medic?.enabled === false) return null;
+  // switched off, it does nothing by itself; `zeno fix` still works, as somebody asked for it
+  if (process.env.HUB_NO_MEDIC || (opts.auto && cfg.medic?.enabled === false)) return null;
   const state: Record<string, string> = existsSync(STATE) ? JSON.parse(readFileSync(STATE, "utf8")) : {};
   const kind = opts.kind ?? "manual";
   if (opts.auto && state[kind] && Date.now() - Date.parse(state[kind]) < 60 * 60_000) return null;
@@ -81,7 +82,7 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
   const clis = ["claude", "codex"].filter((c) => Bun.which(c));
   if (!clis.length) { console.error("medic: neither claude nor codex is installed"); return null; }
   const { cli, env, args } = await signIn(cfg, clis);
-  const prompt = PROMPT(problem, await context(), cfg.medic?.push !== false);
+  const prompt = PROMPT(problem, await context(), cfg.medic?.push === true);
   const cmd = cli === "claude"
     ? ["claude", "-p", "--output-format", "text", "--permission-mode", "bypassPermissions", "--disallowedTools", ...restrictedPushGates(["--force", "-f"]), "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)", ...args]
     : ["codex", "exec", "--json", "--skip-git-repo-check", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "-"];

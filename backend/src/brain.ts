@@ -214,9 +214,12 @@ export function dataActs(host: string, io = { pull: _pull, push: _commitPush }):
 
 // ---------------------------------------------------------------- the model (a warm `claude` process)
 
+/** A picture the owner sent, as the model takes it (base64). */
+export type Picture = { type: string; data: string };
+
 export interface Model {
   /** One conversation: send a user turn, get the assistant's text. close() when done. */
-  open(system: string): Promise<{ send(text: string): Promise<string>; close(): void }>;
+  open(system: string): Promise<{ send(text: string, pictures?: Picture[]): Promise<string>; close(): void }>;
 }
 
 /** One entry for a memory file: a single "- " line that says who asked and when. The chat model often writes that itself,
@@ -270,8 +273,9 @@ class ClaudeProcessModel implements Model {
       }
     };
     return {
-      send: async (text: string) => {
-        stdin.write(JSON.stringify({ type: "user", message: { role: "user", content: text } }) + "\n");
+      send: async (text: string, pictures: Picture[] = []) => {
+        const content = pictures.length ? [...pictures.map((p) => ({ type: "image", source: { type: "base64", media_type: p.type, data: p.data } })), { type: "text", text }] : text;
+        stdin.write(JSON.stringify({ type: "user", message: { role: "user", content } }) + "\n");
         stdin.flush();
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
@@ -313,8 +317,8 @@ export class ClaudeModel implements Model {
       const session = await this.process(a).open(prompt);
       return {
         close: () => session.close(),
-        send: async (text: string) => {
-          try { return await session.send(text); }
+        send: async (text: string, pictures?: Picture[]) => {
+          try { return await session.send(text, pictures); }
           catch (error) {
             const kind = classifyFor(a, String(error));
             if (kind) await reportFailure(a, kind, String(error), cfg);
@@ -334,14 +338,14 @@ export class ClaudeModel implements Model {
 export class FallbackModel implements Model {
   constructor(private models: Model[], private onFallback?: (from: number, err: unknown) => void, private canFallback: (err: unknown) => boolean = () => true) {}
   async open(system: string) {
-    const sent: string[] = [];
+    const sent: [string, Picture[]?][] = [];
     let i = 0;
     let conv: Awaited<ReturnType<Model["open"]>> | null = null;
-    const attempt = async (text: string): Promise<string> => {
+    const attempt = async (...turn: [string, Picture[]?]): Promise<string> => {
       for (;;) {
         try {
-          if (!conv) { conv = await this.models[i].open(system); for (const t of sent) await conv.send(t); }
-          return await conv.send(text);
+          if (!conv) { conv = await this.models[i].open(system); for (const t of sent) await conv.send(...t); }
+          return await conv.send(...turn);
         } catch (err) {
           try { conv?.close(); } catch {}
           conv = null;
@@ -351,7 +355,7 @@ export class FallbackModel implements Model {
       }
     };
     return {
-      send: async (text: string) => { const out = await attempt(text); sent.push(text); return out; },
+      send: async (...turn: [string, Picture[]?]) => { const out = await attempt(...turn); sent.push(turn); return out; },
       close: () => { try { conv?.close(); } catch {} },
     };
   }
@@ -412,6 +416,8 @@ results and answer again.`;
 
 export type BrainIn = {
   text: string;
+  /** The pictures it came with: the assistant looks at them before it decides who gets the work. */
+  pictures?: Picture[];
   /** The task the owner replied to / wrote on (T-…). */
   replyTo?: string;
   /** The decision the owner answered minutes ago (the message may change that answer). */
@@ -458,6 +464,7 @@ export function context(st: ToolStore, m: BrainIn): string {
     `The channel just before (oldest first):\n${(m.chat ?? []).join("\n") || "(empty)"}`,
     m.channel ? `The owner wrote this inside the channel #${m.channel.name} (\`${m.channel.slug}\`), goal: ${m.channel.goal || "(none)"}. Read it in that context; the conversation above is this channel's. Your reply and any task you create belong to this channel (it is added to the task's channels automatically).` : "",
     m.replyTo ? replyNote(st, m.replyTo) : "",
+    m.pictures?.length ? `You see the ${m.pictures.length === 1 ? "picture" : `${m.pictures.length} pictures`} the owner sent with this message. Use what is in them: answer a question about them yourself; for work, put what matters (the error text, the screen, the app) into the task's title and details, as the agent opens the files itself.` : "",
     `The owner's message:\n${m.text.slice(0, 4000)}`,
   ].filter(Boolean).join("\n\n");
 }
@@ -514,7 +521,7 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
       res.rounds++;
       const last = round === MAX_ROUNDS - 1;
       const tm = Date.now();
-      const out = await conv.send(input);
+      const out = await conv.send(input, round === 0 ? m.pictures : undefined);
       res.ms.model.push(Date.now() - tm);
       const turn = parseTurn(out);
       if (!turn) { input = `That was not one JSON object. Answer again with exactly {"calls": [...], "reply": "..."}.`; continue; }
@@ -590,13 +597,15 @@ export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?
     const r = await st.act({ tool: "amend_task", id: o.reply, text: o.text });
     if (r.ok) return { ok: true, id: o.reply, amended: true, why, note: L(`The chat assistant is unavailable right now, so I added this to ${o.reply}.`, `聊天助手暂时不可用，已把这句话追加到 ${o.reply}。`) };
   }
+  const noAccount = /No Claude account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
   const silent = /no answer/.test(why); // the model answered, but with neither a reply nor any work
   const details = `${silent ? "The chat assistant ended without a reply or a task" : `The chat assistant was unavailable (${why})`}, so nothing triaged this message. Read the channel before it: if it continues an existing task, answer there; otherwise handle it as a new request.`;
   const r = await st.act({ tool: "create_task", title: o.text.split("\n")[0].slice(0, 80), details });
   const id = typeof r.id === "string" ? r.id : undefined;
   if (!r.ok) return { ok: false, amended: false, why, note: L("The chat assistant is unavailable and this message could not be saved as a task; please send it again.", "聊天助手暂时不可用，这句话没能保存成任务，请再发一次。") };
-  if (silent) return { ok: true, id, amended: false, why, note: L(`The chat assistant did not act on this, so I handed it to the lead as ${id}.`, `聊天助手没有处理这句话，已交总负责人 ${id}。`) };
-  return { ok: true, id, amended: false, why, note: L(`The chat assistant is unavailable right now, so I handed this to the lead as ${id}.`, `聊天助手暂时不可用，已交总负责人 ${id}。`) };
+  if (silent) return { ok: true, id, amended: false, why, note: L(`The assistant did not act on this, so the lead has it now: ${id}.`, `助手没有处理这句话，已经交给负责人：${id}。`) };
+  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no Claude account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 Claude 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
+  return { ok: true, id, amended: false, why, note: L(`The assistant is unavailable right now, so the lead has this: ${id}.`, `助手暂时不可用，已经交给负责人：${id}。`) };
 }
 
 export function logBrain(m: BrainIn, out: BrainOut, receivedAt: number) {

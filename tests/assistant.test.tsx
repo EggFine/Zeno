@@ -1,5 +1,6 @@
 /** What the chat assistant says is a message like any other, and a task it made is a card that follows the task and opens it. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { openChat } from "./open-chat";
 import { isHubLine } from "../src/state/hub";
 
 const URL = "http://hub.test:8787";
@@ -22,7 +23,7 @@ const STORAGE = { "hub.url": URL, "hub.token": "tok" };
 
 for (const [layout, size] of [["wide", { width: 1200, height: 900, platform: "macos" }], ["phone", { width: 390, height: 844, platform: "ios" }]] as const) {
   test(`${layout}: an answer is a message with a sender; the hub's own line stays a line`, async () => {
-    const app = await open("../App.tsx", { storage: STORAGE, network: network(), ...size });
+    const app = await openChat("../App.tsx", { storage: STORAGE, network: network(), ...size });
     await app.waitFor("text:It waits for one review.");
     expect(app.count("id:msg-e2")).toBe(1);
     expect(app.count("id:msg-e3")).toBe(0);
@@ -31,7 +32,7 @@ for (const [layout, size] of [["wide", { width: 1200, height: 900, platform: "ma
   });
 
   test(`${layout}: a new task is a card with who has it and how it goes; pressing it opens the task`, async () => {
-    const app = await open("../App.tsx", { storage: STORAGE, network: network(), ...size });
+    const app = await openChat("../App.tsx", { storage: STORAGE, network: network(), ...size });
     await app.waitFor("id:new-task-T-0900");
     const detail = app.texts("id:new-task-detail-T-0900").join(" ");
     expect(detail).toContain("studio");

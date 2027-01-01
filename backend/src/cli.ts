@@ -38,14 +38,15 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrTaskTalk, startMergeQueue } from "./prs";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
-import { CODE, runConfig, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
+import type { Stall } from "../../src/state/queue";
+import { CODE, runConfig, setStalled, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
@@ -1351,17 +1352,18 @@ export async function tick(cfg: Cfg, background = false) {
   const queued = queuedNow;
   const coordinatorOnly = workerDisabled(cfg);
   let stall = ""; // why this tick started nothing, for the journal below
+  let why: Stall | undefined; // the same for the owner: the heartbeat carries it to the app
   for (;;) {
     if (draining || coordinatorOnly) break; // stopping or coordinator-only host: start nothing new
     const s = sample(cfg);
     const max = allowedParallel(s, cfg, running, settling(runStarted.values()));
-    if (running >= max) { stall = `${L("resources", "资源")}: ${running} running, ${max} allowed (mem free ${s.memFreePct}%, disk ${s.diskFreeGB}GB, load ${s.load1}/${s.cores}${s.ownerActive ? L(", owner at this Mac", "，老板正在用这台机器") : ""})`; break; }
-    if (!pickAccount(cfg, ["claude", "codex"].filter((c) => Bun.which(c)))) { stall = L("no usable AI account", "没有可用的 AI 账户"); break; }
-    if ((await githubStarved(cfg)).starved && list(P("tasks", "inbox"), /^T-.*\.md$/).every((p) => GH_HEAVY.has(readDoc(p).meta.agent))) { stall = L("GitHub quota too low for these agents", "GitHub 配额过低，跑不了这些 agent"); break; }
+    if (running >= max) { why = "resources"; stall = `${L("resources", "资源")}: ${running} running, ${max} allowed (mem free ${s.memFreePct}%, disk ${s.diskFreeGB}GB, load ${s.load1}/${s.cores}${s.ownerActive ? L(", owner at this Mac", "，老板正在用这台机器") : ""})`; break; }
+    if (!pickAccount(cfg, ["claude", "codex"].filter((c) => Bun.which(c)))) { why = "account"; stall = L("no usable AI account", "没有可用的 AI 账号"); break; }
+    if ((await githubStarved(cfg)).starved && list(P("tasks", "inbox"), /^T-.*\.md$/).every((p) => GH_HEAVY.has(readDoc(p).meta.agent))) { why = "github"; stall = L("GitHub quota too low for these agents", "GitHub 配额过低，跑不了这些 agent"); break; }
     const excl = running > 0 ? exclusiveRunning(host, runningIds) : null;
-    if (excl) { stall = L(`exclusive task ${excl} running`, `独占任务 ${excl} 运行中`); break; }
+    if (excl) { why = "exclusive"; stall = L(`exclusive task ${excl} running`, `独占任务 ${excl} 运行中`); break; }
     const lease = leaseHeld();
-    if (lease) { stall = L(`a benchmark is measuring (pid ${lease.pid})`, `基准测量进行中（pid ${lease.pid}）`); break; }
+    if (lease) { why = "bench"; stall = L(`a benchmark is measuring (pid ${lease.pid})`, `基准测量进行中（pid ${lease.pid}）`); break; }
     // the account check depends only on the task's CLIs and member policy: ask once per kind, not per queued task
     // (on macOS a parked subscription's check starts a `security` process)
     const startable = new Map<string, boolean>();
@@ -1376,20 +1378,21 @@ export async function tick(cfg: Cfg, background = false) {
     const untried = (m: Record<string, string>) => !tried.has(m.id);
     const t = pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running, (m) => !runningIds.has(m.id) && untried(m) && (wake?.mayStart(m) ?? true) && !heldForOwner(s, cfg, m) && canStart(m), benchBusy);
     if (!t && tried.size) break; // keep the "could not claim" stall below
-    if (!t && wake?.justWoke()) { stall = L("this machine has just woken from sleep; it starts queued tasks once it stays awake", "本机刚从睡眠中醒来，保持清醒后才启动排队的任务"); break; }
-    if (!t && s.ownerActive && pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running, (m) => heldForOwner(s, cfg, m))) { stall = L("the queued tasks wait until the owner has left this Mac for ten minutes", "排队的任务要等老板离开这台机器十分钟后再开始"); break; }
-    if (!t && running === 0 && pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running)) { stall = L("no usable AI account for the queued tasks' CLIs", "排队任务允许的 CLI 在本机都没有可用账户"); break; }
+    if (!t && wake?.justWoke()) { why = "woken"; stall = L("this machine has just woken from sleep; it starts queued tasks once it stays awake", "本机刚从睡眠中醒来，保持清醒后才启动排队的任务"); break; }
+    if (!t && s.ownerActive && pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running, (m) => heldForOwner(s, cfg, m))) { why = "owner"; stall = L("the queued tasks wait until the owner has left this Mac for ten minutes", "排队的任务要等老板离开这台机器十分钟后再开始"); break; }
+    if (!t && running === 0 && pickTask(cfg, pressureOf(s), canRunHeavy(s, cfg, running), running)) { why = "clis"; stall = L("no usable AI account for the queued tasks' CLIs", "排队任务允许的 CLI 在本机都没有可用账号"); break; }
     if (!t) { stall = running > 0 ? L("no queued task this host can run now (an exclusive task may be waiting for this host to drain)", "队列里没有本机现在能跑的任务（可能有独占任务在等本机空闲）") : L("no queued task this host can run now", "队列里没有本机现在能跑的任务"); break; }
     const active = await claim(t, host);
     if (!active) {
       // One task that cannot be claimed must not hold up the rest of the queue. When the Hub itself is failing every
       // claim fails, so stop after two to keep the request count of such a tick where it was.
       tried.add(basename(t, ".md"));
-      stall = L(`could not claim ${[...tried].join(", ")}`, `无法领取 ${[...tried].join("、")}`);
+      why = "claim"; stall = L(`could not claim ${[...tried].join(", ")}`, `无法领取 ${[...tried].join("、")}`);
       if (++failedClaims >= 2) break; // counted apart from tried: a file named apart from its id is picked again
       continue;
     }
     running++;
+    why = undefined;
     const tid = basename(active, ".md");
     runningIds.add(tid);
     const job = processTask(active, cfg, host)
@@ -1399,6 +1402,7 @@ export async function tick(cfg: Cfg, background = false) {
   }
   // A fleet that holds work and starts none must leave a trace: on 2026-11-24 four tasks waited 10 h while every tick
   // started nothing and the journal recorded only routine skips, so the blocking gate took a manual dig to identify.
+  setStalled(queued && !draining && running === 0 ? why : undefined);
   if (!jobs.length && !draining && (running === 0 || /\b0 allowed\b|\b0 个名额\b/.test(stall))) noteStall(host, stall, queued);
   if (!background) await Promise.all(jobs);
 }
@@ -1696,7 +1700,7 @@ async function daemon(cfg: Cfg) {
   if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel, ask, now: atOnce }) => {
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
-    const m = { text, replyTo: reply, answered, chat: recentChat(text, { channel }), sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
+    const m = { text, pictures: picturesIn(text), replyTo: reply, answered, chat: recentChat(text, { channel }), sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
     const where = { ...(thread ? { thread } : {}), ...(room ? { channel: room.slug } : {}) };
     chatNow = { text, chat: m.chat, reply, thread, channel: room?.slug, now: atOnce,
       card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
@@ -1713,7 +1717,11 @@ async function daemon(cfg: Cfg) {
     }
     let out: BrainOut;
     try {
-      out = await think(m, store, assistantModel().model, post);
+      // nothing has been done yet when a picture is refused (too many pixels, say): the words alone still get an answer
+      out = await think(m, store, assistantModel().model, post).catch((e) => {
+        if (!m.pictures.length || !/image|pixel|dimension|too large/i.test(String(e))) throw e;
+        return think({ ...m, pictures: [] }, store, assistantModel().model, post);
+      });
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
       // or no reply, nothing done and more than an acknowledgement ("ok", "好的"): silence would lose the request
       if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) throw new Error("no answer");
@@ -1783,7 +1791,7 @@ async function daemon(cfg: Cfg) {
       if (++failures >= 3) void medic(`zeno daemon: ${failures} consecutive tick failures on ${host}.\n${(e as Error)?.stack ?? e}`, c, { auto: true, kind: "daemon" });
     }
     // self-update when idle, or when this host has been busy for hours; never within an hour of the last restart, just after a wake from sleep, or during a measurement; a benchmark task postpones it
-    if (!draining && !updating && restartAllowed() && !wake?.justWoke() && !leaseHeld() && updateDue({ running, bench: running > 0 && !!benchRunning(host), last: running ? lastUpdateCheck() : lastUpdate,
+    if (!draining && !updating && restartAllowed() && !wake?.justWoke() && !leaseHeld() && c.update?.auto !== false && updateDue({ running, bench: running > 0 && !!benchRunning(host), last: running ? lastUpdateCheck() : lastUpdate,
       everyMs: (c.update?.check_minutes ?? 30) * 60_000, busyMs: (c.update?.busy_hours ?? 6) * 3600_000 })) {
       lastUpdate = Date.now();
       noteUpdateCheck();

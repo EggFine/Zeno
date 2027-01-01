@@ -4,7 +4,7 @@ The main chat remains the place to talk to Zeno. Channels are read-only views of
 
 Definitions live in `channels/<slug>.md`; tasks carry a comma-separated `channels` field. The chat brain and task planner classify new tasks using channel goals. Agents choose channels again when returning results. Follow-up tasks inherit only active channels. Existing membership remains available as history after archive.
 
-The sidebar shows unread **messages**, using the same per-event state as the main chat and task pages. Opening an item marks its messages read in every view on that device. Opening a channel alone does not mark unseen results read. The account menu shows the total unread count and offers **Mark all as read**. The old main-chat timestamp migrates into this state once. Read state is local to each device.
+The conversation's head shows unread **messages** and lists the channels to narrow it to, using the same per-event state as the main chat and task pages. Opening an item marks its messages read in every view on that device. Opening a channel alone does not mark unseen results read. The account menu shows the total unread count and offers **Mark all as read**. The old main-chat timestamp migrates into this state once. Read state is local to each device.
 
 Channel views show tasks, their decision cards, and existing Markdown reports referenced by those tasks, newest first. The owner can edit goals and archive or restore channels. Seven quiet days mark a channel idle. Routine multi-project results must use a separate line for each topic so the owner can find a project's result.
 

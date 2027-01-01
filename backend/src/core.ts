@@ -10,7 +10,9 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
 import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
+import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
+import { type SignedBy, signatureLine } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -492,6 +494,7 @@ export type HostBeat = { host: string; caps: string[]; seen: string; busy: numbe
   /** Tags this machine should have but leaves out of `caps` for now, each with the reason. */ paused?: Record<string, string>;
   /** When each paused tag was paused, in the server's time like `seen`; older heartbeats omit it. */ paused_since?: Record<string, string>;
   /** True when this host has disabled task execution; older heartbeats omit it. */ worker_disabled?: boolean;
+  /** Why it starts none of the work that is queued; omitted while it does. */ stall?: Stall;
   /** The zeno code this host runs: its commit and that commit's page. */ rev?: string; rev_url?: string;
   /** Its private IPv4 address on the local network; absent when none can be found. */ lan?: string;
   /** How this host is doing with the owner's latest "update every machine". */ update?: UpdateState;
@@ -575,6 +578,10 @@ let beatAccounts: ((cfg: Cfg) => unknown[]) | null = null;
 /** accounts.ts imports core, so it hands its reporter in instead of being imported here. */
 export const setBeatAccounts = (fn: (cfg: Cfg) => unknown[]) => { beatAccounts = fn; };
 
+/** Why this machine starts none of the work that is queued (src/state/queue.ts has the words for the owner); undefined when it does. */
+let stalled: Stall | undefined;
+export const setStalled = (why: Stall | undefined) => { stalled = why; };
+
 /** The heartbeat's `seen` is stamped in the server's time: other machines judge "online" by it, and a machine with a
  *  wrong clock otherwise drops off the fleet while it runs (T-12561). */
 export function heartbeat(cfg: Cfg, busy: number, stats?: unknown) {
@@ -583,7 +590,7 @@ export function heartbeat(cfg: Cfg, busy: number, stats?: unknown) {
   const host = hostName(cfg);
   const f = P("fleet", "hosts", `${host}.json`);
   mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stats, ...runningRev(), lan: lanAddress(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
+  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stall: stalled, stats, ...runningRev(), lan: lanAddress(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
 }
 
 /** Caps of every machine that has ever written a heartbeat, paused ones included. Offline hosts stay listed, so a routine
@@ -978,11 +985,24 @@ export function modelLabel(model?: string): string {
   return model?.trim() || "AI agent";
 }
 
+/** The owner as GitHub mentions them, "" while the login is the template's: no login, no mention at all. */
+export function ownerLogin(cfg: Cfg): string {
+  const gh = String(cfg.owner?.github ?? "").trim().replace(/^@/, "");
+  return gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "";
+}
+/** The line as `by` signs it, in the team's language. `own` is the text set for that place (Slack, Discord); without one the
+ *  owner's text for everywhere (`[owner] signature`, Settings → How it works) counts, and without that Zeno's own. */
+export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
+  const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
+  return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
+}
 /** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30). */
-export function signature(agent: string, host: string, cfg: Cfg, model?: string) {
-  const gh = (cfg.owner?.github ?? "").trim().replace(/^@/, "");
-  const who = gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "its owner"; // no login → no mention at all
-  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}), ${modelLabel(model)} acting for ${who}`;
+export const signature = (agent: string, cfg: Cfg, model?: string): string => signed(cfg, { zeno: ZENO_LINK, owner: ownerLogin(cfg), agent, model });
+const ZENO_LINK = "[Zeno](https://zeno.eggfine.com)";
+/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link. */
+export function isSigned(text: string, line: string): boolean {
+  const last = text.trimEnd().split("\n").at(-1)!.trim();
+  return last === line || last.includes(ZENO_LINK);
 }
 
 /** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */

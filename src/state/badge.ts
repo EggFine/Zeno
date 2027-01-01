@@ -11,7 +11,7 @@ export const isWaiting = (d: Card) => d.held || d.kind === "proposals";
  * A card answered without naming its id leaves the hub's open list at once but keeps its ask event, and answeredIds
  * cannot see it answered: the chat brain's answer_decision posts a notice ("收到 D-0004：…"), not an owner message.
  * Counting the feed's asks therefore kept the badge on "1" for a card closed days before, until its event aged out of
- * the feed (D-0004). The hub's open list — the sidebar's list — is the one that knows.
+ * the feed (D-0004). The hub's open list — the Today page's list — is the one that knows.
  * `asks` is the feed's pending count: all there is to go by before the dashboard arrives.
  */
 export function badgeCount(status: { decisions: Card[] } | null, answered: Set<string>, asks: number): number {

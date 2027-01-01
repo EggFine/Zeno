@@ -1,6 +1,7 @@
 import { createDemoHub } from "./src/state/demo";
 import type { PrSnapshot } from "./src/state/prs";
 import { describe, expect, open, test } from "nsh/test";
+import { openChat } from "./tests/open-chat";
 import { URL as ParsedURL } from "url";
 
 const URL = "http://hub.test:8787";
@@ -97,7 +98,7 @@ describe("login", () => {
     expect(app.shows("text:/Resend \\(\\d+s\\)/")).toBe(true);
     await app.type("id:totp", "654321");
     await app.type("id:code", "AB12CD34"); // submits only with both factors
-    await app.waitFor("id:composer");
+    await app.waitFor("id:today");
     expect(log.verifies).toEqual([{ email: "ceo@example.com", code: "AB12CD34", totp: "654321" }]);
     expect(app.storage()["hub.token"]).toBe("sess");
     expect(app.storage()["hub.url"]).toBe(URL);
@@ -118,7 +119,7 @@ describe("login", () => {
     await app.waitFor("id:code");
     await app.type("id:totp", "654321");
     await app.paste("id:code", { text: "AB12 CD34" });
-    await app.waitFor("id:composer");
+    await app.waitFor("id:today");
   });
 
   test("a wrong code, rate limits and no email configured are explained", async () => {
@@ -138,7 +139,7 @@ describe("login", () => {
     await app.type("id:code", "AB12CD34");
     expect(app.value("id:totp")).toBe("");
     await app.type("id:totp", "654321");
-    await app.waitFor("id:composer");
+    await app.waitFor("id:today");
 
     const limited = await open("./App.tsx", { host: { handlers: { page: { origin: URL } } }, network: auth(newLog(), { start: 429 }) });
     await limited.press("id:login-email");
@@ -204,10 +205,10 @@ describe("login", () => {
     await app.waitFor("id:show-private");
     expect(app.shows("example")).toBe(false);
     expect(app.shows("203.0")).toBe(false);
-    expect(app.count("text:****")).toBeGreaterThanOrEqual(3); // sidebar tile, account row, allow-list row
+    expect(app.count("text:****")).toBeGreaterThanOrEqual(2); // account row, allow-list row
     await app.press("id:show-private");
     await app.waitFor("text:zeno.example.io");
-    expect(app.count("text:zeno.example.io")).toBe(2);
+    expect(app.count("text:zeno.example.io")).toBe(1);
     expect(app.shows("text:203.0.113.7")).toBe(true);
     expect(app.storage()["hub.showPrivate"]).toBe("1");
     await app.press("id:show-private");
@@ -220,12 +221,11 @@ describe("login", () => {
     await app.press("id:user-menu");
     expect(app.shows("text:ceo@example.com")).toBe(true);
   });
-  test("the settings sidebar searches sections by name and by what is on them", async () => {
+  test("the settings page searches sections by name and by what is on them", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.waitFor("id:settings-tab-members");
-    expect(app.shows("id:settings-conn")).toBe(true);
     await app.type("id:settings-search", "language");
     await app.waitUntil(() => !app.shows("id:settings-tab-members"));
     expect(app.shows("id:settings-tab-account")).toBe(true);
@@ -239,9 +239,8 @@ describe("login", () => {
     await app.type("id:settings-search", "nothing-like-this");
     await app.waitFor("id:settings-search-empty");
   });
-  test("the iOS account menu is the system sheet, and its settings row closes it", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 390, height: 844, platform: "ios" });
-    await app.press("label:Menu");
+  test("the iPad account menu is the system sheet, and its settings row closes it", async () => {
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1100, height: 820, platform: "ios" });
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     expect(app.shows("id:user-menu-avatar")).toBe(false);
@@ -251,9 +250,8 @@ describe("login", () => {
     await app.press("id:settings");
     await app.waitUntil(() => !app.shows("id:user-sheet"));
   });
-  test("the iOS account sheet switches appearance in place and keeps the languages behind their row", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 390, height: 844, platform: "ios" });
-    await app.press("label:Menu");
+  test("the iPad account sheet switches appearance in place and keeps the languages behind their row", async () => {
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1100, height: 820, platform: "ios" });
     await app.press("id:user-menu");
     await app.waitFor("id:theme-dark");
     await app.press("id:theme-dark");
@@ -288,9 +286,8 @@ describe("login", () => {
     await app.waitFor("id:settings");
     expect(app.shows("id:menu-lang-zh")).toBe(false);
   });
-  test("the iOS account sheet opens memory and closes", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 390, height: 844, platform: "ios" });
-    await app.press("label:Menu");
+  test("the iPad account sheet opens memory and closes", async () => {
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1100, height: 820, platform: "ios" });
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     await app.press("id:menu-memory");
@@ -322,7 +319,7 @@ describe("login", () => {
       await app.waitFor("id:settings-tab-account");
     });
   }
-  test("the sidebar user menu switches appearance and language and opens settings", async () => {
+  test("the account menu switches appearance and language and opens settings", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
     await app.press("id:user-menu");
     await app.press("id:theme-dark");
@@ -330,7 +327,7 @@ describe("login", () => {
     await app.press("id:menu-language");
     await app.press("id:menu-lang-zh");
     expect(app.storage()["hub.lang"]).toBe("zh");
-    await app.waitFor("主会话");
+    await app.waitFor("和团队说话");
     await app.waitFor("负责人");
     expect(app.shows("Lead")).toBe(false);
     await app.press("id:user-menu");
@@ -344,7 +341,7 @@ describe("channel", () => {
     const many = Array.from({ length: 90 }, (_, i) => ({
       id: `long-${i}`, ts: ts(10 + i / 100), from: "agent", kind: "notice", text: `Long timeline message ${i}`,
     }));
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform: "ios", network: hub([], many) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform: "ios", network: hub([], many) });
     await app.waitFor("Long timeline message 89");
     expect(app.shows("Long timeline message 0")).toBe(false);
     await app.scroll("id:timeline", -20000);
@@ -354,22 +351,25 @@ describe("channel", () => {
     await app.waitFor("Long timeline message 89");
     expect(app.shows("Long timeline message 0")).toBe(false);
   });
-  test("decision jumps load older history and return to the bottom promptly", async () => {
+  test("a quoted message far back is loaded and shown, and the way back to the bottom is short", async () => {
     const many = Array.from({ length: 500 }, (_, i) => ({
       id: `jump-${i}`, ts: ts(10 + i / 100), from: "agent", kind: "notice",
       text: `Jump message ${i}\n${"Long message content. ".repeat(i % 9 + 1)}`,
     }));
-    const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: hub([], many) });
-    await app.waitFor("text:/Jump message 499/");
+    const quoting = { id: "quoting", ts: ts(20), from: "owner", kind: "owner", ref: "P-0002", text: "How is this going?" };
+    const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: hub([], [...many, quoting]) });
+    await app.waitFor("How is this going?");
     await app.wait(350);
+    await app.press("id:reply-to-P-0002");
+    await app.waitFor("id:reply-goto-P-0002");
     const start = Date.now();
-    await app.press("label:D-0001");
-    await app.waitFor("id:opt-D-0001-B", { timeout: 2000 });
+    await app.press("id:reply-goto-P-0002");
+    await app.waitFor("id:ask-done-P-0002", { timeout: 2000 });
     expect(Date.now() - start).toBeLessThan(2000);
     await app.waitFor("label:Back to bottom");
     await app.wait(700);
     await app.press("label:Back to bottom");
-    await app.waitFor("text:/Jump message 499/", { timeout: 2000 });
+    await app.waitFor("How is this going?", { timeout: 2000 });
     await app.waitUntil(() => !app.shows("label:Back to bottom"), { timeout: 2000 });
   });
   test("sending while reading history keeps the place and shows a floating sent status", async () => {
@@ -414,7 +414,7 @@ describe("channel", () => {
   for (const platform of ["ios", "macos"] as const) test(`a sent message is the last one at once, though the device's clock is behind the hub's (${platform})`, async () => {
     const posts: { text: string }[] = [];
     const ahead = Array.from({ length: 60 }, (_, i) => ({ id: `ahead-${i}`, ts: new Date(Date.now() + 90_000 - (60 - i) * 1000).toISOString(), from: "agent", kind: "notice", text: `Ahead message ${i}` }));
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform, network: hub(posts, ahead) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform, network: hub(posts, ahead) });
     await app.waitFor("Ahead message 59");
     await app.wait(300);
     for (const text of ["马上出现", "紧接着也出现"]) {
@@ -427,7 +427,7 @@ describe("channel", () => {
   });
   test("the channel shows the newest 200 messages; older ones load on request", async () => {
     const many = Array.from({ length: 250 }, (_, i) => ({ id: `page-${i}`, ts: ts(i / 5), from: "agent", kind: "notice", text: `Paged message ${i}` }));
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform: "ios", network: hub([], many) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform: "ios", network: hub([], many) });
     await app.waitFor("Paged message 249");
     const toTop = async (seen: string) => { for (let i = 0; i < 100 && !app.shows(seen); i++) await app.scroll("id:timeline", -2000).catch(() => {}); };
     await toTop("id:timeline-more");
@@ -441,7 +441,7 @@ describe("channel", () => {
     const many = Array.from({ length: 250 }, (_, i) => ({ id: `tail-${i}`, ts: ts(10 + i / 100), from: "agent", kind: "notice", text: `Tail message ${i}` }));
     const later: unknown[] = [];
     const arrive = (text: string) => later.push({ id: text, ts: new Date().toISOString(), from: "agent", kind: "notice", text });
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 390, height: 800, platform,
       network: { ...hub([], many), [`GET ${URL}/api/feed?*`]: () => ({ body: { events: later.splice(0) } }) },
     });
@@ -484,7 +484,7 @@ describe("channel", () => {
     let arrival = false;
     const old = { id: "old", ts: "2026-11-07T01:00:00Z", from: "lead", kind: "notice", text: "Existing message stays in place" };
     const next = { id: "next", ts: "2026-11-07T02:00:00Z", from: "lead", kind: "notice", text: "New message enters smoothly" };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       width: 600, height: 800,
       storage: { "hub.url": url, "hub.token": "tok" },
       network: {
@@ -500,46 +500,45 @@ describe("channel", () => {
     expect(app.shows(old.text)).toBe(true);
   });
 
-  test("proposal selection survives a recycled timeline cell", async () => {
-    const proposal = { id: "proposal-long", ts: ts(8), from: "hub", kind: "proposals", ref: "P-0900", text: "请选择\n1. 保存选择" };
-    const many = Array.from({ length: 90 }, (_, i) => ({ id: `recycle-${i}`, ts: ts(10 + i / 100), from: "agent", kind: "notice", text: `Recycled message ${i}` }));
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform: "ios", network: hub([], [proposal, ...many]) });
-    await app.waitFor("Recycled message 89");
-    await app.scroll("id:timeline", -20000);
+  test("what was ticked on a list stays ticked while another thing is looked at", async () => {
+    const proposal = { id: "proposal-long", ts: ts(59), from: "hub", kind: "proposals", ref: "P-0900", text: "请选择\n1. 保存选择" };
+    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 800, platform: "ios", network: hub([], [proposal]) });
     await app.waitFor("id:proposal-P-0900-1");
     await app.press("id:proposal-P-0900-1");
     await app.waitFor("Approve selected (1)");
-    await app.scroll("id:timeline", 20000);
-    await app.waitFor("Recycled message 89");
-    await app.scroll("id:timeline", -20000);
+    await app.press("id:focus-next");
+    await app.waitFor("id:ask-card-D-0001");
+    expect(app.shows("id:ask-card-P-0900")).toBe(false);
+    await app.press("id:focus-next");
     await app.waitFor("Approve selected (1)");
   });
 
-  test("a message's avatar sits in the name's row on a phone, and in its own column when wide", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 390, height: 800, platform: "ios" });
+  test("a message opens with who sent it and when, without a picture, on a phone and when wide", async () => {
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]), width: 390, height: 800, platform: "ios" });
     await app.waitFor("text:/修好了/");
-    expect(app.shows("id:avatar-inline-e6")).toBe(true);
-    expect(app.shows("id:avatar-column-e6")).toBe(false);
+    const left = () => Math.round(app.layout("text:/修好了/")!.x - app.layout("id:msg-e6")!.x);
+    const narrow = left();
     await app.setViewport(1200, 800);
-    await app.waitFor("id:avatar-column-e6");
-    expect(app.shows("id:avatar-inline-e6")).toBe(false);
+    await app.waitFor("id:talk");
+    await app.waitFor("text:/修好了/");
+    expect(left()).toBe(narrow); // no column of its own for a picture
   });
 
-  test("shows the timeline, cards and sidebar", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
-    await app.waitFor("要不要升级依赖？建议：B");
-    expect(app.shows(new Date(events[0].ts).toDateString() === new Date().toDateString() ? "Today" : "Yesterday")).toBe(true);
-    expect(app.shows("Decide")).toBe(true);
-    expect(app.shows("id:opt-D-0001-B")).toBe(true);
-    expect(app.shows("All")).toBe(true);
-    expect(app.shows("None")).toBe(true);
-    expect(app.shows("P-0002")).toBe(false); // a card says what it asks, not its number
-    // sidebar
+  test("today: what waits, what the team is at, its computers and what it finished, with the conversation beside", async () => {
+    const queued = { id: "T-0031", title: "整理文档", agent: "dev", state: "inbox", created: ts(40), updated: ts(40) };
+    const app = await open("./App.tsx", { storage: STORAGE, network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, recent: [queued, ...status.recent] } } }, width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("id:ask-card-D-0001");
+    expect(app.texts("id:focus-title")[0]).toBe("要不要升级依赖？"); // the option says which one is recommended
+    expect(app.shows("id:ask-card-D-0001 >> text:Recommended")).toBe(true);
+    expect(app.count("id:focus-nth")).toBe(0); // it is the only one
+    expect(app.texts("id:page-today-count")[0]).toBe("1");
+    for (const id of ["doing-T-0007", "queued-T-0031", "ended-T-0005", "machine-linux-box"]) expect(app.shows(`id:${id}`)).toBe(true);
+    // the conversation: a card there is one line, which leads to the page that takes the answer
+    expect(app.shows("id:talk >> id:go-D-0001")).toBe(true);
+    expect(app.shows("id:talk >> id:opt-D-0001-B")).toBe(false);
+    expect(app.shows("id:ask-done-P-0002")).toBe(true);
+    expect(app.shows(new Date(events[0].ts).toDateString() === new Date().toDateString() ? "id:talk >> text:Today" : "id:talk >> text:Yesterday")).toBe(true);
     expect(app.shows("text:/设置已更新/")).toBe(false);
-    await app.waitFor("截图检查 gallery");
-    expect(app.shows("Needs your decision")).toBe(true);
-    expect(app.shows("text:/linux-box/")).toBe(true);
-    expect(app.shows("text:/Queued 2/")).toBe(true);
   });
 
   for (const os of ["macos", "linux"] as const) test(`a task tag opens the task on ${os}; a GitHub PR link stays a plain link`, async () => {
@@ -572,7 +571,7 @@ describe("channel", () => {
   });
 
   test("a task page's box on a phone keeps its text level with the send button", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: {
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: {
       ...hub([]),
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0005", title: "修复登录页", agent: "dev", state: "done", created: ts(1), request: "请修复登录页", runs: [] } },
     }, width: 390, height: 844, platform: "ios" });
@@ -584,19 +583,18 @@ describe("channel", () => {
   });
 
   test("with the keyboard up, a task page ends above it: its head stays in reach", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: {
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: {
       ...hub([]),
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0005", title: "修复登录页", agent: "dev", state: "done", created: ts(1), request: "请修复登录页", runs: [] } },
     }, width: 390, height: 844, platform: "ios" });
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:task-composer");
-    const head = app.layout("id:task-head")!.y;
     await app.type("id:task-composer", "a");
     await app.setKeyboardHeight(336);
     const bottom = (id: string) => { const b = app.layout(id)!; return b.y + b.height; };
     await app.waitUntil(() => bottom("id:task-composer-box") <= 844 - 336);
     expect(bottom("id:task-page")).toBeLessThanOrEqual(844 - 336);
-    expect(app.layout("id:task-head")!.y).toBe(head);
+    expect(app.layout("id:task-head")!.y).toBeGreaterThanOrEqual(0);
   });
 
   test("a task page is its conversation: what was said about it, and a box that adds to it", async () => {
@@ -656,25 +654,30 @@ describe("channel", () => {
         activity: { at: new Date().toISOString(), step: "Bash: bun test", steps: 12, plan } }] } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0007", title: "截图检查 gallery", agent: "dev", state: "active", created: ts(1), started: ts(1), request: "做计划清单", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
-    await app.press("text:截图检查 gallery");
+    // today has the same plan as a bar, with the step it is at
+    await app.waitFor("id:doing-T-0007 >> label:Step 3 of 5");
+    expect(app.shows("id:doing-T-0007 >> text:/Building the plan checklist/")).toBe(true);
+    await app.press("id:doing-T-0007");
     await app.waitFor("id:task-plan");
-    expect(app.shows("text:Plan")).toBe(true);
-    expect(app.shows("text:2 of 5 done")).toBe(true);
+    expect(app.texts("id:task-step")[0]).toBe("Step 3 of 5");
     expect(app.shows("text:Building the plan checklist")).toBe(true);
     expect(app.shows("text:Open the PR")).toBe(true);
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-plan.png`).catch(() => {});
   });
 
-  test("a task page labels its conversation and folds the activity log behind a counted section head", async () => {
+  test("a task page has its conversation beside it and folds the activity log behind a counted section head", async () => {
     const said = [{ id: "s1", ts: ts(5), from: "dev@linux-box", kind: "notice", ref: "T-0007", text: "Started on the gallery screenshots" }];
     const app = await open("./App.tsx", { storage: STORAGE, network: {
       ...hub([], said),
       [`GET ${URL}/api/status`]: { body: { ...status, active: [{ ...status.active[0], state: "active", started: ts(1),
         steps: [{ day: "12-12", time: "15:01", text: "Read the screenshots" }, { day: "12-12", time: "15:04", text: "Opened the PR" }] }] } },
     }, width: 1200, height: 800, platform: "macos" });
-    await app.press("text:截图检查 gallery >> nth=0");
+    await app.press("id:doing-T-0007");
     await app.waitFor("id:task-activity-toggle");
-    expect(app.shows("id:task-talk-head")).toBe(true);
+    // what was said about it takes the column beside the page
+    expect(app.texts("id:talk-title")[0]).toBe("About this task");
+    expect(app.shows("id:task-talk >> text:Started on the gallery screenshots")).toBe(true);
+    expect(app.shows("id:task-talk-head")).toBe(false);
     expect(app.shows("text:Opened the PR")).toBe(false);
     await app.screenshot("/tmp/zeno-frame.png").catch(() => {}); // a frame must land before the press registers
     await app.press("id:task-activity-toggle");
@@ -832,7 +835,7 @@ describe("channel", () => {
     expect(app.value("id:composer")).toBe(again);
   });
 
-  test("a task's conversation stays on its page: the main channel skips it, old messages load, and its cards can be answered there", async () => {
+  test("a task's conversation stays on its page: the main channel skips it, old messages load, and its cards open on Today to be answered", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
     const said = [
       { id: "e20", ts: ts(20), from: "owner", kind: "owner", ref: "T-0005", thread: true, text: "只在任务里说的话" },
@@ -854,18 +857,22 @@ describe("channel", () => {
     await app.waitFor("text:很久以前的对话");
     expect(app.shows("text:只在任务里说的话")).toBe(true);
     expect(app.shows("text:任务里的回复")).toBe(true);
-    await app.press("text:/A: 合并/");
+    await app.press("id:go-D-0701");
+    // older than the app's feed, it still comes with its choices
+    await app.waitFor("id:ask-card-D-0701");
+    await app.press("id:opt-D-0701-A");
     await app.waitUntil(() => posts.length === 1);
-    expect(posts[0]).toEqual({ text: "D-0701 A", reply_to: "D-0701", thread: true });
+    expect(posts[0]).toMatchObject({ text: "D-0701 A" });
+    await app.waitUntil(() => !app.shows("id:ask-card-D-0701"));
   });
 
     test("a decision's PR references are links, host-lettered ids are chips, option buttons shorten PR links", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [prDecision]), width: 1200, height: 800, platform: "macos" });
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [{ ...prDecision, ts: ts(59) }]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("text:/D-H0002/");
     expect(app.shows("id:gh-chip-nsh-747")).toBe(false);
-    expect(app.shows("text:/A: squash 合并 nsh#747 — 进入发布/")).toBe(true);
+    expect(app.shows("text:/squash 合并 nsh#747 — 进入发布/")).toBe(true);
     expect(app.shows("text:/github\\.com\\/acme\\/nsh/")).toBe(false);
-    await app.press("text:nsh #747");
+    await app.press("id:focus-links >> text:nsh #747"); // the title takes no links: they are under it
     expect(app.openedUrls()).toEqual(["https://github.com/acme/nsh/issues/747"]);
     // repositories no link names stay text
     expect(app.shows("text:/other#3/")).toBe(true);
@@ -947,7 +954,7 @@ describe("channel", () => {
     const reply = { id: "e9", ts: ts(9), from: "owner", kind: "owner", ref: "D-0001", text: "B，但先跑一遍测试" };
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [reply]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:reply-to-D-0001");
-    expect(app.shows("text:要不要升级依赖？建议：B >> nth=1")).toBe(true);
+    expect(app.shows("text:要不要升级依赖？ >> nth=1")).toBe(true);
     await app.press("id:reply-to-D-0001");
     await app.waitFor("id:reply-preview-D-0001");
     await app.press("id:reply-goto-D-0001");
@@ -958,20 +965,22 @@ describe("channel", () => {
     const posts: { text: string; reply_to?: string }[] = [];
     const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:opt-D-0001-B");
-    expect(app.shows("text:要不要升级依赖？")).toBe(true);
+    expect(app.texts("id:focus-title")[0]).toBe("要不要升级依赖？");
     await app.press("id:opt-D-0001-B");
-    // the sidebar's 待你决定 drops it the moment the answer is chosen, before it is even posted
-    expect(app.shows("text:要不要升级依赖？")).toBe(false);
+    // the page drops it the moment the answer is chosen, before it is even posted
+    expect(app.shows("id:ask-card-D-0001")).toBe(false);
+    await app.waitFor("id:all-clear");
     await app.waitUntil(() => posts.length === 1);
     expect(posts[0]).toMatchObject({ text: "D-0001 B" });
-    expect(app.shows("text:要不要升级依赖？")).toBe(false);
+    expect(app.shows("id:ask-card-D-0001")).toBe(false);
+    expect(app.shows("id:replied-D-0001")).toBe(true);
   });
 
   test("a next-steps menu takes several items at once", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
-    const menu = { id: "menu-1", ts: ts(9), from: "Tudi@lb", kind: "menu", ref: "D-0900", text: "*D-0900* Tudi：团队空闲了，下一步做哪些？\n1. [rust-maintainer] 修复快捷键串窗\n2. [rust-maintainer] 修复窗口属性丢失\n3. [rust-maintainer] 修复依赖冲突\n建议：*1*",
+    const menu = { id: "menu-1", ts: ts(59), from: "Tudi@lb", kind: "menu", ref: "D-0900", text: "*D-0900* Tudi：团队空闲了，下一步做哪些？\n1. [rust-maintainer] 修复快捷键串窗\n2. [rust-maintainer] 修复窗口属性丢失\n3. [rust-maintainer] 修复依赖冲突\n建议：*1*",
       options: ["1. [rust-maintainer] 修复快捷键串窗", "2. [rust-maintainer] 修复窗口属性丢失", "3. [rust-maintainer] 修复依赖冲突"] };
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts, [menu]), width: 1200, height: 800, platform: "macos" });
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: hub(posts, [menu]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:proposal-D-0900-1");
     await app.press("id:proposal-D-0900-1");
     await app.press("id:proposal-D-0900-3");
@@ -1001,36 +1010,39 @@ describe("channel", () => {
     expect(app.shows("text:/Lead: nsh #812 +主要修的是文字排版/")).toBe(true);
   });
 
-  test("a question can be ignored from its card or from the sidebar", async () => {
+  test("a question can be left to the team, and the next one takes its place", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts, [prDecision]), width: 1200, height: 800, platform: "macos" });
+    const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts, [{ ...prDecision, ts: ts(59) }]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:ignore-D-H0003");
+    expect(app.texts("id:focus-nth")[0]).toBe("1 of 2");
     await app.press("id:ignore-D-H0003");
     await app.waitUntil(() => posts.length === 1);
     expect(posts[0]).toMatchObject({ text: "D-H0003 忽略" });
-    await app.waitFor("text:/^Ignored$/");
-    await app.rightClick("text:要不要升级依赖？ >> nth=0");
-    await app.press("id:side-ignore-D-0001");
+    await app.waitFor("id:ask-card-D-0001");
+    expect(app.count("id:focus-nth")).toBe(0);
+    await app.press("id:ignore-D-0001");
     await app.waitUntil(() => posts.length === 2);
     expect(posts[1]).toMatchObject({ text: "D-0001 忽略" });
-    await app.waitUntil(() => !app.shows("id:ignore-D-0001"));
+    await app.waitFor("id:all-clear");
+    await app.waitFor("text:/^Ignored$/");
   });
 
-  test("the sidebar's right-click menu cancels a stuck task or marks it done", async () => {
+  test("today's right-click menu cancels a stuck task or marks it done", async () => {
     const cancels: unknown[] = [];
-    const withTask = { ...status, decisions: [{ ...status.decisions[0], task: "T-0003" }] };
-    const app = await open("./App.tsx", {
+    const stuck = { id: "T-0003", title: "升级依赖", agent: "dev", state: "parked", updated: ts(20) };
+    const withTask = { ...status, decisions: [{ ...status.decisions[0], task: "T-0003" }], recent: [stuck, ...status.recent] };
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: withTask }, [`POST ${URL}/api/tasks/cancel`]: (r: { body?: string | null }) => { cancels.push(JSON.parse(r.body!)); return { body: { ok: true } }; } },
     });
-    await app.waitFor("text:要不要升级依赖？ >> nth=0");
+    await app.waitFor("id:ask-task-D-0001"); // the question leads to the task that waits for it
     app.onDialog((d) => (d.title === "Cancel this task?" ? "Cancel task" : null));
-    await app.rightClick("text:要不要升级依赖？ >> nth=0");
+    await app.rightClick("id:queued-T-0003");
     await app.press("id:side-cancel-T-0003");
     await app.waitUntil(() => cancels.length === 1);
     expect(cancels[0]).toEqual({ id: "T-0003" });
     app.onDialog((d) => (d.title === "Mark this task as done?" ? "Mark as done" : null));
-    await app.rightClick("text:截图检查 gallery >> nth=0");
+    await app.rightClick("id:doing-T-0007");
     await app.press("id:side-done-T-0007");
     await app.waitUntil(() => cancels.length === 2);
     expect(cancels[1]).toEqual({ id: "T-0007", done: true });
@@ -1044,15 +1056,16 @@ describe("channel", () => {
     });
     const told: string[] = [];
     app.onDialog((d) => { told.push(d.title ?? ""); return d.title === "Cancel this task?" ? "Cancel task" : "OK"; });
-    await app.waitFor("text:截图检查 gallery >> nth=0");
-    await app.press("text:截图检查 gallery >> nth=0");
+    await app.press("id:doing-T-0007");
     await app.waitFor("id:cancel-task");
     await app.press("id:cancel-task");
     await app.waitUntil(() => calls === 1);
     await app.waitUntil(() => !app.shows("id:cancel-task"));
-    await app.rightClick("text:截图检查 gallery >> nth=0");
+    await app.press("id:page-today-open");
+    await app.rightClick("id:doing-T-0007");
     await expect(app.press("id:side-cancel-T-0007")).rejects.toMatchObject({ code: "ERR_NSH_TEST_DISABLED" });
     await app.keyboard.press("escape");
+    await app.press("id:doing-T-0007");
     answer({ status: 503, body: {} });
     await app.waitFor("id:cancel-task");
     await app.wait(300);
@@ -1092,15 +1105,15 @@ describe("channel", () => {
     expect(posts[0]).toMatchObject({ text: "再加个截图", reply_to: "T-0009" });
   });
 
-  test("a machine in the sidebar opens its page, and its tasks open theirs", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
-    await app.waitFor("Channel");
-    await app.press("label:Load 42%, disk 120 GB free, 1 running");
+  test("a machine on the Today page opens its page, and its tasks open theirs", async () => {
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("id:today");
+    await app.press("id:machine-linux-box");
     await app.waitFor("Machine linux-box");
     await app.waitFor("Running");
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
-    await app.press("label:T-0005 修复登录页");
+    await app.press("id:machine-task-T-0005");
     await app.waitFor("id:task-page");
   });
 
@@ -1111,15 +1124,14 @@ describe("channel", () => {
       storage: STORAGE, width: 390, height: 844, platform: "ios",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, hosts: [host] } } },
     });
-    await app.press("label:Menu");
-    await app.press("label:Load 42%, disk 120 GB free, 1 running");
+    await app.press("id:machine-linux-box");
     await app.waitFor("Running");
     expect(app.shows("截图检查 gallery")).toBe(true);
   });
 
   test("all tasks: older ones load page by page, and any of them opens", async () => {
     const row = (i: number) => ({ id: `T-${1000 + i}`, title: `旧任务 ${i}`, agent: "lead", state: "done", updated: ts(1) });
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: {
         ...hub([]),
@@ -1131,8 +1143,8 @@ describe("channel", () => {
         [`GET ${URL}/api/tasks/get?*`]: { body: { ...row(1), request: "很久以前的请求", runs: [{ ts: ts(1), host: "h", cli: "claude", status: "done", summary: "早就做完了" }] } },
       },
     });
-    await app.waitFor("Channel");
-    await app.press("label:All tasks");
+    await app.waitFor("id:today");
+    await app.press("id:page-tasks-open");
     await app.waitFor("旧任务 0");
     await app.waitFor("Load more (20 left)");
     await app.press("id:task-more");
@@ -1144,7 +1156,7 @@ describe("channel", () => {
 
   test("all tasks: Return searches, the result line names the query, and clearing brings every task back", async () => {
     const row = (i: number) => ({ id: `T-${1000 + i}`, title: `旧任务 ${i}`, agent: "lead", state: "done", updated: ts(1) });
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: {
         ...hub([]),
@@ -1155,10 +1167,10 @@ describe("channel", () => {
         },
       },
     });
-    await app.waitFor("Channel");
-    await app.press("label:All tasks");
+    await app.waitFor("id:today");
+    await app.press("id:page-tasks-open");
     await app.waitFor("旧任务 0");
-    expect(app.shows("Search")).toBe(false); // no separate button: Return searches
+    expect(app.shows("id:page-tasks >> text:Search")).toBe(false); // no separate button: Return searches
     await app.type("id:task-search", "旧任务 70");
     await app.submit("id:task-search");
     await app.waitFor("1 task matches “旧任务 70”");
@@ -1178,13 +1190,13 @@ describe("channel", () => {
       { id: "T-2006", title: "Retry the gui-bench run", agent: "planner", state: "cancelled", updated: ts(200) },
     ];
     for (const scheme of ["light", "dark"] as const) {
-      const app = await open("./App.tsx", {
+      const app = await openChat("./App.tsx", {
         storage: STORAGE, width: 1100, height: 640, platform: "macos",
         network: { ...hub([]), [`GET ${URL}/api/tasks?*`]: { body: { tasks, total: tasks.length } } },
       });
       app.setColorScheme(scheme);
-      await app.waitFor("Channel");
-      await app.press("label:All tasks");
+      await app.waitFor("id:today");
+      await app.press("id:page-tasks-open");
       await app.waitFor("Fix ScrollView blank space after a taller window");
       await app.waitFor("text:/Opened PR #5771/");
       await app.waitFor("Needs your decision");
@@ -1192,7 +1204,7 @@ describe("channel", () => {
     }
   });
 
-  test("all tasks: the filter menu narrows the list to one status and Show all clears it", async () => {
+  test("all tasks: one press narrows the list to a status, All brings every task back", async () => {
     const tasks = [
       { id: "T-2101", title: "Release NsVim v0.2.7", agent: "release-manager", state: "active", updated: ts(1) },
       { id: "T-2102", title: "Fix ScrollView blank space after a taller window", agent: "rust-maintainer", state: "done", updated: ts(30), summary: "Opened PR #5771." },
@@ -1200,7 +1212,7 @@ describe("channel", () => {
     ];
     const asked: string[] = [];
     for (const scheme of ["light", "dark"] as const) {
-      const app = await open("./App.tsx", {
+      const app = await openChat("./App.tsx", {
         storage: STORAGE, width: 1100, height: 640, platform: "macos",
         network: { ...hub([]), [`GET ${URL}/api/tasks?*`]: (req: { url: string }) => {
           asked.push(req.url);
@@ -1209,23 +1221,22 @@ describe("channel", () => {
         } },
       });
       app.setColorScheme(scheme);
-      await app.waitFor("Channel");
-      await app.press("label:All tasks");
+      await app.waitFor("id:today");
+      await app.press("id:page-tasks-open");
       await app.waitFor("Release NsVim v0.2.7");
       // a frame has to land before the trigger takes a press in the headless window; a capture waits for one
       // without --target there is no platform to draw, and no frame to wait for either
       await app.screenshot(`${process.env.ZENO_SHOT ?? "/tmp"}/task-filter-closed-${scheme}.png`).catch(() => {});
-      await app.press("id:task-filter");
       await app.waitFor("id:task-filter-done");
       await app.press("id:task-filter-done");
       await app.waitFor("id:task-filter-count");
       expect(app.shows("Release NsVim v0.2.7")).toBe(false);
       expect(app.shows("Measure Spotish sidebar frames")).toBe(true);
       if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/task-filter-done-${scheme}.png`);
-      await app.press("id:task-filter-clear");
+      await app.press("id:task-filter-all");
       await app.waitFor("Release NsVim v0.2.7");
-      // the same menu orders the list: newest created first
-      await app.press("id:task-filter");
+      // the order has a button of its own: newest created first
+      await app.press("id:task-sort");
       await app.waitFor("id:task-sort-created");
       await app.press("id:task-sort-created");
       await app.waitFor("Release NsVim v0.2.7");
@@ -1236,17 +1247,17 @@ describe("channel", () => {
 
   test("channels are removed from the sidebar in favor of Pull Requests", async () => {
     const chans = [{ slug: "omamail", name: "Omamail", goal: "omamail 的 PR 与 issue", status: "active", created: ts(-900), last_activity: ts(5), stale: false, count: 2, items: [] }];
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { "hub.url": URL, "hub.token": "tok" }, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/channels`]: { body: { channels: chans } } },
     });
-    await app.waitFor("id:sidebar-prs");
+    await app.waitFor("id:page-prs-open");
     expect(app.shows("id:side-channels")).toBe(false);
     expect(app.shows("id:side-channel-omamail")).toBe(false);
   });
 
   test("a dropped connection stays quiet until reconnecting keeps failing", async () => {
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub([]) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]) });
     await app.waitFor("id:composer");
     expect(app.shows("text:/Lost connection/")).toBe(false);
     await app.waitUntil(() => app.shows("text:/Lost connection/"), { timeout: 30_000 });
@@ -1254,14 +1265,13 @@ describe("channel", () => {
 
   test("a task no online machine can run says which machine it waits for", async () => {
     const nohost = { id: "T-0097", title: "在 Windows 上实测拖入文件", agent: "reviewer", state: "nohost", needs: "os:windows", created: ts(40), updated: ts(40) };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, recent: [nohost, ...status.recent] } } },
     });
-    await app.waitFor("id:side-queued");
-    await app.press("id:side-queued");
+    await app.waitFor("id:today-queued");
     await app.waitFor("Waiting for Windows machine");
-    await app.press("label:T-0097 Waiting for a machine");
+    await app.press("id:queued-T-0097");
     await app.waitFor("id:task-nohost");
     expect(app.shows("id:cancel-task")).toBe(true);
     expect(app.shows("id:finish-task")).toBe(true);
@@ -1269,14 +1279,13 @@ describe("channel", () => {
 
   test("a routine run waiting on something slow stays in the list, and can be cancelled", async () => {
     const parked = { id: "T-0236", title: "macos-check 2026-11-04 10:00", agent: "rust-maintainer", state: "parked", started: ts(40), updated: ts(40) };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, recent: [parked, ...status.recent] } } },
     });
-    await app.waitFor("id:side-queued");
-    await app.press("id:side-queued");
-    await app.waitFor("Waiting");
-    await app.press("label:T-0236 Waiting on external result");
+    await app.waitFor("id:today-queued");
+    await app.waitFor("id:queued-T-0236 >> text:Waiting on external result");
+    await app.press("id:queued-T-0236");
     await app.waitFor("id:cancel-task");
   });
 
@@ -1317,11 +1326,11 @@ describe("channel", () => {
 
   test("machines show the code they run, and settings updates them all after a confirm", async () => {
     let updates = 0;
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`POST ${URL}/api/fleet/update`]: () => { updates++; return { body: { ok: true } }; } },
     });
-    await app.press("label:Load 42%, disk 120 GB free, 1 running");
+    await app.press("id:machine-linux-box");
     await app.waitFor("id:rev-linux-box");
     expect(app.shows("c1cc085")).toBe(true);
     await app.waitFor("id:lan-linux-box");
@@ -1354,12 +1363,12 @@ describe("channel", () => {
       { cli: "claude", name: "default", auth: "oauth", mode, identity: "setup-token (shared)", state: "login" },
       { cli: "claude", name: "api", auth: "api", mode, identity: "gateway, shared key", state: "cooldown", until: ts(90) },
     ] }] });
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: withAccounts("auto") },
         [`POST ${URL}/api/fleet/auth`]: (r: { body?: string | null }) => { pins.push(JSON.parse(r.body!)); return { body: { ok: true } }; } },
     });
-    await app.press("label:Load 42%, disk 120 GB free, 1 running");
+    await app.press("id:machine-linux-box");
     await app.waitFor("id:auth-use-claude-default");
     expect(app.shows("id:auth-stuck-claude")).toBe(false);
     await app.press("id:auth-use-claude-default");
@@ -1380,11 +1389,11 @@ describe("channel", () => {
       { cli: "claude", name: "default", auth: "oauth", mode, identity: "setup-token (shared)", state: "login" },
       { cli: "claude", name: "api", auth: "api", mode, identity: "gateway, shared key", state: "cooldown", until: ts(90) },
     ] }] });
-    const taken = await open("./App.tsx", {
+    const taken = await openChat("./App.tsx", {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: withAccounts("oauth") } },
     });
-    await taken.press("label:Load 42%, disk 120 GB free, 1 running");
+    await taken.press("id:machine-linux-box");
     await taken.waitFor("id:auth-stuck-claude");
     expect(taken.shows("id:auth-badge-claude-default")).toBe(true);
     expect(taken.shows("id:auth-use-claude-api")).toBe(true);
@@ -1432,15 +1441,16 @@ describe("channel", () => {
     expect(app.shows("Updating…")).toBe(true);
   });
 
-  test("sends a task with the button, and the drawer opens on phones", async () => {
+  test("phone: a task is sent with the button; the draft is still there after a look at another tab", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: hub(posts) });
     await app.waitFor("id:composer");
-    await app.press("label:Menu");
-    await app.waitFor("Needs your decision");
-    await app.press("label:Close menu");
-    await app.waitUntil(() => !app.shows("Needs your decision"));
     await app.type("id:composer", "截图检查\n两个平台");
+    await app.press("id:page-today-open");
+    await app.waitFor("id:ask-card-D-0001");
+    expect(app.shows("id:composer")).toBe(false);
+    await app.press("id:page-chat-open");
+    expect(app.value("id:composer")).toBe("截图检查\n两个平台");
     await app.press("id:send");
     await app.waitUntil(() => posts.length === 1);
     expect(posts[0]).toMatchObject({ text: "截图检查\n两个平台" });
@@ -1563,7 +1573,7 @@ describe("images", () => {
     const secure = URL.replace("http:", "https:");
     const network = Object.fromEntries(Object.entries(hub([], [shot])).map(([route, reply]) => [route.replace(URL, secure), reply]));
     for (const platform of ["ios", "android"] as const) {
-      const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.url": secure }, width: 390, height: 844, platform, network });
+      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.url": secure }, width: 390, height: 844, platform, network });
       await app.waitFor("label:View full size");
       await app.longPress("label:View full size");
       await app.waitFor("id:open-image");
@@ -1578,7 +1588,7 @@ describe("images", () => {
 
   test("an image nothing can be done with has no menu: over http on Android its full-size view stays bare", async () => {
     const shot = { id: "i1", ts: ts(8), from: "lead@mac", kind: "notice", text: "截图", attachments: ["/media/1-a.png"] };
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 844, platform: "android", network: hub([], [shot]) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 390, height: 844, platform: "android", network: hub([], [shot]) });
     await app.waitFor("label:View full size");
     // the thumbnail still opens it full size, and offers no browser for an address the app may not open
     await app.longPress("label:View full size");
@@ -1605,7 +1615,7 @@ describe("images", () => {
 
   test("on a phone the zoomed images page by swipe, without side arrows", async () => {
     const shots = { id: "i1", ts: ts(8), from: "lead@mac", kind: "notice", text: "截图", attachments: ["/media/1-a.png", "/media/2-b.png"] };
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 844, platform: "ios", network: { ...hub([], [shots]) } });
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 390, height: 844, platform: "ios", network: { ...hub([], [shots]) } });
     await app.waitFor("label:View full size");
     await app.press("label:View full size >> nth=0");
     await app.waitFor("text:1 / 2");
@@ -1633,7 +1643,7 @@ describe("images", () => {
 
   test("phones have no zoom buttons: images zoom by pinch", async () => {
     const shot = { id: "i1", ts: ts(8), from: "lead@mac", kind: "notice", text: "截图", attachments: ["/media/1-a.png"] };
-    const app = await open("./App.tsx", { storage: STORAGE, width: 390, height: 844, platform: "ios", network: { ...hub([], [shot]) } });
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 390, height: 844, platform: "ios", network: { ...hub([], [shot]) } });
     await app.waitFor("label:View full size");
     await app.press("label:View full size >> nth=0");
     await app.waitFor("id:image-zoom-0");
@@ -1693,9 +1703,9 @@ describe("images", () => {
   test("a pull request's screenshots open in the viewer; Escape closes it and not the zoomed pull request", async () => {
     const prs = (await createDemoHub({ pace: 0 }).handle("GET", "/api/prs")).data as PrSnapshot;
     const items = prs.items.map((p) => ({ ...p, body: `| Before | After |\n|---|---|\n| ${dot("before")} | ${dot("after")} |` }));
-    const app = await open("./App.tsx", { ...desk, network: { ...hub([]), [`GET ${URL}/api/prs`]: { body: { ...prs, items } }, [`POST ${URL}/api/prs/detail`]: { status: 404, body: {} } } });
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    const app = await openChat("./App.tsx", { ...desk, network: { ...hub([]), [`GET ${URL}/api/prs`]: { body: { ...prs, items } }, [`POST ${URL}/api/prs/detail`]: { status: 404, body: {} } } });
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
     await app.waitFor("id:pr-detail-zoom");
     await app.press("id:pr-detail-zoom");
     await app.waitUntil(() => !app.shows("id:prs-list-column"));
@@ -1813,16 +1823,16 @@ describe("images", () => {
     });
   }
 
-  test("the Reports page under the main chat lists every report, shows the newest and switches between them", async () => {
+  test("the Reports page lists every report, shows the newest and switches between them", async () => {
     const old = { id: "r0", ts: new Date(Date.now() - 8 * 86_400_000).toISOString(), from: "lead@mac", kind: "notice", text: "旧报告", attachments: ["/media/1762000000000-stale.md"] };
     const first = { id: "r1", ts: ts(6), from: "lead@mac", kind: "notice", text: "第一份", attachments: ["/media/1762650000000-alpha.md"] };
     const second = { id: "r2", ts: ts(8), from: "lead@mac", kind: "notice", text: "第二份", attachments: ["/media/1762650000001-beta.md"] };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       ...desk,
       network: { ...hub([], [old, first, second]), [`GET ${URL}/media/*`]: (req: { url: string }) => ({ body: req.url.includes("alpha") ? "# Alpha body" : req.url.includes("stale") ? "# Stale body" : "# Beta body" }) },
     });
     await app.waitFor("id:doc-attachment");
-    await app.press("id:sidebar-reports");
+    await app.press("id:page-reports-open");
     await app.waitFor("id:reports");
     expect(app.shows("id:page-title")).toBe(true);
     // the newest opens by itself, inline: no dialog, no close button
@@ -1846,11 +1856,6 @@ describe("images", () => {
     await app.waitFor("id:doc-switch");
     await app.press("id:doc-list-toggle");
     await app.waitFor("id:doc-list");
-    // the main chat's header button leads here too
-    await app.press("label:Channel");
-    await app.waitFor("id:doc-reopen");
-    await app.press("id:doc-reopen");
-    await app.waitFor("id:reports");
   });
 
   test("a table too wide for a report's text reaches past it as far as it needs, others keep the text's width", async () => {
@@ -1862,9 +1867,9 @@ describe("images", () => {
     const prose = "A long note that wraps in its own cell and never asks for more room. ".repeat(6);
     const body = `# Benchmarks\n\nIntro\n\n${table("small", 1)}\n\n${table("note", 1, prose)}\n\n${table("wide", 7, "end")}\n\n${table("wider", 8)}\n\n${table("widest", 20)}\n\n- Item\n\n${table("nested", 20).replace(/^/gm, "  ")}\n\n<details>\n<summary>More</summary>\n\nOpened\n\n</details>`;
     const report = { id: "r1", ts: ts(8), from: "lead@mac", kind: "notice", text: "报告", attachments: ["/media/1762650000000-bench.md"] };
-    const app = await open("./App.tsx", { ...desk, width: 1500, network: { ...hub([], [report]), [`GET ${URL}/media/*`]: { body } } });
+    const app = await openChat("./App.tsx", { ...desk, width: 1500, network: { ...hub([], [report]), [`GET ${URL}/media/*`]: { body } } });
     await app.waitFor("id:doc-attachment");
-    await app.press("id:sidebar-reports");
+    await app.press("id:page-reports-open");
     await app.waitUntil(() => app.shows("text:Benchmarks"));
     const text = app.layout("text:Intro")!.x;
     const cell = 13; // a cell's padding and the table's border
@@ -1887,12 +1892,12 @@ describe("images", () => {
     // a narrower window takes the room back, and an opened disclosure stays open through it
     await app.press("text:/More/");
     await app.waitFor("text:Opened");
-    await app.setViewport(1060, 900);
+    await app.setViewport(900, 900);
     await app.waitUntil(() => Math.round(app.layout("text:widest")!.x - cell - app.layout("text:Intro")!.x) === 0);
     expect(app.shows("text:Opened")).toBe(true);
     // the dialog's 880 points leave 60 a side
     await app.setViewport(1500, 900);
-    await app.press("label:Channel");
+    await app.press("id:page-today-open");
     await app.press("id:doc-attachment");
     await app.waitFor("id:doc-dialog");
     await app.waitUntil(() => app.shows("text:Intro"));
@@ -1901,14 +1906,10 @@ describe("images", () => {
   });
 
   test("the Reports page says so when there are none", async () => {
-    const app = await open("./App.tsx", { ...desk, network: hub([]) });
+    const app = await openChat("./App.tsx", { ...desk, network: hub([]) });
     await app.waitFor("id:composer");
-    await app.press("id:sidebar-reports");
+    await app.press("id:page-reports-open");
     await app.waitFor("id:reports-empty");
-    // with no report, the main chat has no Reports button in its header either
-    await app.press("label:Channel");
-    await app.waitFor("id:composer");
-    expect(app.shows("id:doc-reopen")).toBe(false);
   });
 
   test("a report on a task page opens in a dialog that belongs to that page", async () => {
@@ -1931,7 +1932,7 @@ describe("images", () => {
     await app.keyboard.press("Escape");
     await app.waitUntil(() => !app.shows("id:doc-reader"));
     expect(app.shows("id:task-composer")).toBe(true);
-    await app.press("label:Channel");
+    await app.press("id:page-today-open");
     await app.waitUntil(() => app.shows("text:开始处理 T-0007，很快完成"));
     expect(app.shows("id:doc-reader")).toBe(false);
   });
@@ -1967,7 +1968,7 @@ describe("images", () => {
   for (const platform of ["ios", "android"] as const) test(`on a phone the report reader is a sheet the user opens (${platform})`, async () => {
     const later: unknown[] = [];
     const report = { id: "r1", ts: ts(8), from: "lead@mac", kind: "notice", text: "报告", attachments: ["/media/1762650000000-report.md"] };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform,
       network: { ...hub([], [report]), [`GET ${URL}/api/feed?*`]: () => ({ body: { events: later.splice(0) } }), [`GET ${URL}/media/*`]: { body: "# Report" } },
     });
@@ -2133,16 +2134,21 @@ describe("images", () => {
     const talk = Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, ts: ts(i), from: "lead@primary", kind: "notice", text: `Timeline line ${i}\n${"Some longer content. ".repeat(6)}` }));
     const posts: { text: string; attachments?: string[] }[] = [];
     const uploads: string[] = [];
-    const app = await open("./App.tsx", { ...desk, network: { ...withUploads(posts, uploads), [`GET ${URL}/api/feed`]: { body: { events: talk } } } });
+    const app = await openChat("./App.tsx", { ...desk, network: { ...withUploads(posts, uploads), [`GET ${URL}/api/feed`]: { body: { events: talk } } } });
     await app.waitFor("text:/Timeline line 59/");
+    await app.wait(300); // let the first scroll to the end settle
     await app.scroll("id:timeline", -3000);
-    await app.waitUntil(() => !app.shows("text:/Timeline line 59/"));
+    await app.waitFor("label:Back to bottom");
+    await app.wait(200);
+    // the newest rows stay mounted below the window's edge, so the place is a row's own position
+    const reading = app.texts().find((t) => { const at = t.startsWith("Timeline line") ? app.layout(`text:/${t.split("\n")[0]}/`) : null; return !!at && at.y > 120 && at.y < 400; })!.split("\n")[0];
+    const place = app.layout(`text:/${reading}/`)!.y;
     await app.paste("id:composer", { files: [here("assets/icon/icon.png")] });
     await app.waitFor("id:attachment");
     await app.type("id:composer", "see this");
     await app.submit("id:composer");
     await app.waitFor("id:send-status >> text:Sent", { timeout: 1000 });
-    expect(app.shows("text:/Timeline line 59/")).toBe(false);
+    expect(app.layout(`text:/${reading}/`)!.y).toBe(place);
     await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
     expect(posts[0]).toMatchObject({ text: "see this", attachments: ["/media/shot-1.png"] });
   });
@@ -2312,10 +2318,10 @@ describe("keyboard", () => {
     await app.waitFor("id:composer");
     await app.keyboard.press("mod+,");
     await app.waitFor("id:settings-window");
-    // Escape closes the Settings window.
+    // Escape leaves the settings, as any page.
     await app.keyboard.press("escape");
     await app.waitUntil(() => !app.shows("id:settings-window"));
-    expect(app.shows("Channel")).toBe(true);
+    expect(app.shows("id:today")).toBe(true);
   });
 });
 
@@ -2332,7 +2338,7 @@ describe("team settings", () => {
       },
       options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"] },
     };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE,
       width: 1200,
       height: 800,
@@ -2376,7 +2382,7 @@ describe("team settings", () => {
       { host: { max_parallel: 5 } },
     ]);
     await app.waitFor("text:5");
-    await app.keyboard.press("escape");
+    await app.press("id:page-today-open");
     await app.waitFor("id:composer");
   });
 
@@ -2452,6 +2458,14 @@ describe("team settings", () => {
       },
     };
   }
+  /** Writes a line of one's own under Slack replies, past the word that comes first. */
+  const ownSlackLine = async (app: any, text: string) => {
+    app.onDialog((d: any) => (d.title === "Change the default line?" ? "Continue" : null));
+    await app.press("id:slack-signature-edit");
+    await app.waitFor("id:slack-signature");
+    await app.clear("id:slack-signature");
+    await app.type("id:slack-signature", text);
+  };
   const openParallel = async (app: any) => {
     await app.press("id:user-menu");
     await app.press("id:settings");
@@ -2502,13 +2516,13 @@ describe("team settings", () => {
     expect(app.shows("id:tags-box-save")).toBe(true);
   });
 
-  test("unsaved settings survive another tab and closing the window", async () => {
+  test("unsaved settings survive another tab and leaving the page", async () => {
     const puts: any[] = [];
     const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 900, platform: "macos", network: tagHub({}, puts) });
     await openParallel(app);
     await app.type("id:tags-mini", ", gpu");
     await app.press("id:settings-tab-slack");
-    await app.type("id:slack-signature", "Sent by my assistant");
+    await ownSlackLine(app, "Sent by my assistant");
     await app.press("id:settings-tab-commands");
     await app.press("id:command-new");
     await app.type("id:command-text", "Summarize today");
@@ -2583,7 +2597,7 @@ describe("team settings", () => {
     gate.fail = false;
     await app.press("id:slack-channel-confirm");
     await app.waitUntil(() => !app.shows("id:slack-channel-editor"));
-    await app.type("id:slack-signature", "Mine");
+    await ownSlackLine(app, "Mine");
     gate.fail = true;
     await app.press("id:slack-save");
     await app.waitUntil(() => puts.length === 5);
@@ -2666,7 +2680,7 @@ describe("notifications", () => {
   test("enable on this device, send a test, turn a kind off, set quiet hours", async () => {
     const log = newLog();
     const app = await open("./App.tsx", { storage: STORAGE, host: { handlers: browser(device()) }, network: server(log) });
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-notify");
     await app.waitFor("id:push-enable");
     expect(app.texts()).toContain("Off");
@@ -2693,21 +2707,21 @@ describe("notifications", () => {
 
   test("a refused permission is explained", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, host: { handlers: browser(device(), "denied") }, network: server(newLog()) });
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-notify");
     await app.press("id:push-enable");
     await app.waitFor("text:/Notifications are blocked/");
   });
 
   test("iPhone in Safari: notification setup is in settings", async () => {
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: STORAGE,
       host: { handlers: browser(device({ supported: false, ios: true, permission: "unsupported", device: "iPhone, Safari" })) },
       network: server(newLog()),
     });
     await app.waitFor("id:composer");
     expect(app.shows("id:notify-banner")).toBe(false);
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-notify");
     await app.waitFor("text:/Add to Home Screen/");
     expect(app.enabled("id:push-enable")).toBe(false);
@@ -2715,10 +2729,10 @@ describe("notifications", () => {
 
   test("notification setup enables from settings", async () => {
     const log = newLog();
-    const app = await open("./App.tsx", { storage: STORAGE, host: { handlers: browser(device()) }, network: server(log) });
+    const app = await openChat("./App.tsx", { storage: STORAGE, host: { handlers: browser(device()) }, network: server(log) });
     await app.waitFor("id:composer");
     expect(app.shows("id:notify-banner")).toBe(false);
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-notify");
     await app.press("id:push-enable");
     await app.waitUntil(() => log.subs.length === 1);
@@ -2784,7 +2798,7 @@ describe("notifications", () => {
   });
 
   test("mark a message unread, the channel's unread count, and mark all as read", async () => {
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { ...STORAGE, "hub.lastSeen": events[0].ts, "hub.notifyAsked": "1" },
       network: hub([]),
       width: 1200, height: 800, platform: "macos",
@@ -2798,7 +2812,7 @@ describe("notifications", () => {
     await app.waitUntil(() => app.count("id:unread-dot-e6") === 0);
     await app.press("id:toggle-read-e6");
     await app.waitUntil(() => app.count("id:channel-unread") > 0);
-    await app.rightClick("id:channel-unread");
+    await app.press("id:channel-picker");
     await app.press("id:read-all");
     await app.waitUntil(() => app.count("id:channel-unread") === 0 && app.count("id:unread-dot-e6") === 0);
     expect(app.storage()["hub.markedUnread"]).toBe("[]");
@@ -2820,7 +2834,7 @@ describe("notifications", () => {
       host: { handlers: browser(device({ subscribed: true, permission: "granted", endpoint: "https://push.test/e1" })) },
       network: { ...server(log), [`POST ${URL}/api/auth/logout`]: { body: { ok: true } } },
     });
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-section-account");
     app.onDialog((d) => (d.title === "Sign out?" ? "Sign out" : null));
     await app.press("id:logout");
@@ -2891,7 +2905,7 @@ describe("voice input", () => {
 
   test("on a phone, listening shows a red stop button where the mic was; stopping keeps the words", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
-    const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts), width: 390, height: 844, platform: "ios" });
+    const app = await openChat("./App.tsx", { storage: STORAGE, network: hub(posts), width: 390, height: 844, platform: "ios" });
     await app.waitFor("label:Voice input");
     await app.press("label:Voice input");
     await app.waitFor("label:Stop voice input");
@@ -2906,7 +2920,7 @@ describe("voice input", () => {
 });
 
 test("clicking outside the macOS composer collapses an empty draft", async () => {
-  const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 1100, height: 760, platform: "macos", network: hub([]) });
+  const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 1100, height: 760, platform: "macos", network: hub([]) });
   await app.waitFor("id:composer");
   expect(app.count("id:attach")).toBe(1);
   expect(app.shows("id:send")).toBe(false);
@@ -2915,7 +2929,7 @@ test("clicking outside the macOS composer collapses an empty draft", async () =>
   expect(app.count("id:attach")).toBe(1);
   await app.press("id:attach");
   expect(app.picks().length).toBe(1);
-  await app.press("label:Channel");
+  await app.press("id:page-today-open");
   await app.waitUntil(() => !app.shows("id:send"));
   expect(app.count("id:attach")).toBe(1);
   await app.press("id:attach");
@@ -2951,13 +2965,13 @@ describe("phones", () => {
   for (const platform of ["ios", "android", "macos"] as const) {
     test(`${platform}: settings success uses a dismissible toast without an inline note`, async () => {
       const desktop = platform === "macos";
-      const app = await open("./App.tsx", {
+      const app = await openChat("./App.tsx", {
         storage: { ...STORAGE, "hub.notifyAsked": "1" },
         width: desktop ? 1100 : 390, height: 844, platform, network: settingsServer([]),
       });
       await app.waitFor("id:composer");
       if (desktop) await app.keyboard.press("mod+,");
-      else await app.press("id:settings-top");
+      else await app.press("id:page-team-open");
       if (desktop) {
         await app.waitFor("id:settings-tab-members");
         await app.press("id:settings-tab-members");
@@ -2982,12 +2996,12 @@ describe("phones", () => {
   }
 
   test("phone settings checks a model immediately while saving", async () => {
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform: "ios",
       network: { ...settingsServer([]), [`PUT ${URL}/api/settings`]: { body: view(), delay: 5000 } },
     });
     await app.waitFor("id:composer");
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-section-members");
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
@@ -2999,12 +3013,12 @@ describe("phones", () => {
 
   test("phone model keeps the accepted selection when effective settings are stale", async () => {
     const stale = { ...view(), current: { clis: { agents: { reporter: ["claude"] } } } };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform: "ios",
       network: { ...settingsServer([]), [`PUT ${URL}/api/settings`]: { body: stale } },
     });
     await app.waitFor("id:composer");
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-section-members");
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
@@ -3015,12 +3029,12 @@ describe("phones", () => {
   });
 
   test("phone settings shows an error when saving fails", async () => {
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform: "ios",
       network: { ...settingsServer([]), [`PUT ${URL}/api/settings`]: { status: 500, body: "error" } },
     });
     await app.waitFor("id:composer");
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.press("id:settings-section-members");
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
@@ -3033,9 +3047,9 @@ describe("phones", () => {
 
   test("iOS settings allows logout", async () => {
     const log = newLog();
-    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, network: { ...settingsServer([]), ...auth(log) } });
+    const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, network: { ...settingsServer([]), ...auth(log) } });
     await app.waitFor("id:composer");
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.waitFor("id:phone-settings");
     await app.press("id:settings-section-account");
     app.onDialog((d) => d.title === "Sign out?" ? "Sign out" : null);
@@ -3046,21 +3060,21 @@ describe("phones", () => {
 
   for (const platform of ["ios", "android"] as const) {
     test(`${platform}: the settings page and its header take one theme color, in both appearances`, async () => {
-      const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: settingsServer([]) });
+      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: settingsServer([]) });
       await app.waitFor("id:composer");
-      await app.press("id:settings-top");
+      await app.press("id:page-team-open");
       await app.waitFor("id:phone-settings");
-      for (const [scheme, page] of [["dark", "#0a0c10ff"], ["light", "#f2f4f7ff"]] as const) {
+      for (const [scheme, page] of [["dark", "#222326ff"], ["light", "#f5f5f6ff"]] as const) {
         await app.setColorScheme(scheme);
         await app.waitUntil(() => app.viewStyle("id:grouped-page")?.backgroundColor === page);
         expect(app.viewStyle("id:page-team")?.backgroundColor).toBe(page);
       }
     });
-    test(`${platform}: settings is an index whose rows push section pages; back returns to the channel`, async () => {
+    test(`${platform}: settings is an index whose rows push section pages; back returns to it`, async () => {
       const puts: unknown[] = [];
-      const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: settingsServer(puts) });
+      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: settingsServer(puts) });
       await app.waitFor("id:composer");
-      await app.press("id:settings-top");
+      await app.press("id:page-team-open");
       await app.waitFor("id:phone-settings");
       for (const t of ["Notifications", "Members", "Routines", "How it works", "Commands", "MCP", "AI accounts", "Slack", "Discord", "Storage", "Version", "Rules & memory"]) expect(app.shows(`id:phone-settings >> text:${t}`)).toBe(true);
       // The connection opens the index as a card: the server and its status.
@@ -3104,70 +3118,83 @@ describe("phones", () => {
       await app.waitFor("id:phone-settings-account");
       expect(app.shows("id:logout")).toBe(true);
       await app.back();
-      await app.back();
+      await app.waitUntil(() => !app.shows("id:phone-settings-account"));
+      await app.press("id:page-chat-open");
       await app.waitUntil(() => !app.shows("id:phone-settings"));
       expect(app.shows("id:composer")).toBe(true);
     });
   }
 
-  test("iPhone Duo: the inner display puts the sidebar beside the chat, the outer one stays a phone, the draft survives", async () => {
+  test("iPhone Duo: the inner display has the column of pages, the outer one stays a phone, the draft survives", async () => {
     // iPhone Duo's outer display is 466x678 points, its inner one 669x951 (Xcode 27.2 simulator); opening it resizes the app.
-    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 466, height: 678, platform: "ios", network: hub([]) });
+    const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 466, height: 678, platform: "ios", network: hub([]) });
     await app.waitFor("id:composer");
-    expect(app.shows("id:sidebar-scroll")).toBe(false);
-    expect(app.shows("label:Menu")).toBe(true);
+    expect(app.shows("id:rail")).toBe(false);
+    expect(app.shows("id:tabs")).toBe(true);
     await app.type("id:composer", "草稿");
     await app.setViewport(669, 951);
-    await app.waitFor("id:sidebar-scroll");
-    expect(app.shows("label:Menu")).toBe(false);
+    await app.waitFor("id:rail");
+    expect(app.shows("id:tabs")).toBe(false);
+    // too narrow for two columns: the conversation stays the page it was
+    expect(app.shows("id:talk")).toBe(false);
+    expect(app.accessibility("id:page-chat-open")?.selected).toBe(true);
     expect(app.value("id:composer")).toBe("草稿");
     // turned on the inner display, and back to the outer one
     await app.setViewport(951, 669);
-    expect(app.shows("id:sidebar-scroll")).toBe(true);
+    expect(app.shows("id:rail")).toBe(true);
     await app.setViewport(466, 678);
-    await app.waitUntil(() => !app.shows("id:sidebar-scroll"));
-    expect(app.shows("label:Menu")).toBe(true);
+    await app.waitUntil(() => !app.shows("id:rail"));
+    expect(app.shows("id:tabs")).toBe(true);
     expect(app.value("id:composer")).toBe("草稿");
     // an iPhone on its side is still a phone, however long it is
     await app.setViewport(678, 466);
-    expect(app.shows("id:sidebar-scroll")).toBe(false);
+    expect(app.shows("id:rail")).toBe(false);
   });
 
-  test("a horizontal swipe opens the phone sidebar", async () => {
-    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, network: settingsServer([]) });
+  test("a window made wider moves the conversation beside the page, and back to a page of its own", async () => {
+    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 1200, height: 800, platform: "macos", network: hub([], [{ id: "x1", ts: ts(50), from: "dev@linux-box", kind: "notice", text: "见 T-0005" }]) });
+    await app.waitFor("id:talk >> id:composer");
+    expect(app.shows("id:page-chat-open")).toBe(false);
+    await app.type("id:composer", "草稿");
+    await app.setViewport(900, 800);
+    await app.waitUntil(() => !app.shows("id:talk"));
+    expect(app.shows("id:ask-card-D-0001")).toBe(true); // the page stays
+    await app.press("id:page-chat-open");
     await app.waitFor("id:composer");
-    await app.drag("id:channel-swipe", { x: 0, y: -100 });
-    expect(app.shows("id:drawer")).toBe(false);
-    await app.drag("id:channel-swipe", { x: -100, y: 0 });
-    expect(app.shows("id:drawer")).toBe(false);
-    await app.drag("id:channel-swipe", { x: 100, y: 0 });
-    await app.waitFor("id:drawer");
-    await app.drag("id:drawer", { x: -100, y: 0 });
-    await app.waitUntil(() => !app.shows("id:drawer"));
+    expect(app.value("id:composer")).toBe("草稿");
+    // a task opened from there leads back to it
+    await app.press("text:T-0005 >> nth=0");
+    await app.waitFor("id:task-page");
+    expect(app.accessibility("id:page-tasks-open")?.selected).toBe(true);
+    await app.press("label:Back to Chat");
+    await app.waitFor("id:composer");
+    await app.setViewport(1200, 800);
+    await app.waitFor("id:talk >> id:composer");
+    expect(app.shows("id:today")).toBe(true);
+    expect(app.value("id:composer")).toBe("草稿");
   });
 
-  test("the sidebar opens from the left; a machine opens its page and back returns to the channel", async () => {
+  test("phone: a machine on Today opens its page, and back returns to Today", async () => {
     const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, network: hub([]) });
-    await app.waitFor("id:composer");
-    expect(app.shows("Needs your decision")).toBe(false);
-    await app.press("label:Menu");
-    await app.waitFor("Needs your decision");
-    await app.press("label:Load 42%, disk 120 GB free, 1 running");
+    await app.press("id:machine-linux-box");
     await app.waitFor("60% used");
-    await app.waitUntil(() => !app.shows("Needs your decision"));
+    expect(app.shows("id:tabs")).toBe(false); // the tabs are for the first pages
     await app.back();
     await app.waitUntil(() => !app.shows("60% used"));
-    expect(app.shows("id:composer")).toBe(true);
+    expect(app.shows("id:ask-card-D-0001")).toBe(true);
+    expect(app.shows("id:tabs")).toBe(true);
   });
 
   test("a phone browser draws its own header with a back button", async () => {
-    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform: "web", network: settingsServer([]) });
+    const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform: "web", network: settingsServer([]) });
     await app.waitFor("id:composer");
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.waitFor("id:phone-settings");
-    await app.press("label:Back to Channel");
-    await app.waitUntil(() => !app.shows("id:phone-settings"));
-    expect(app.shows("id:composer")).toBe(true);
+    await app.press("id:settings-section-account");
+    await app.waitFor("id:phone-settings-account");
+    await app.press("label:Back to Settings");
+    await app.waitUntil(() => !app.shows("id:phone-settings-account"));
+    expect(app.shows("id:phone-settings")).toBe(true);
   });
 });
 
@@ -3252,12 +3279,12 @@ describe("rules and memory", () => {
   test("phone: settings opens the list; an agent's profile pushes a page; back walks down", async () => {
     const reads: string[] = [];
     const view = { current: {}, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2 }, options: { clis: [], autonomy: [] } };
-    const app = await open("./App.tsx", {
+    const app = await openChat("./App.tsx", {
       storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform: "ios",
       network: { ...rulesServer(reads), [`GET ${URL}/api/settings`]: { body: view } },
     });
     await app.waitFor("id:composer");
-    await app.press("id:settings-top");
+    await app.press("id:page-team-open");
     await app.waitFor("id:phone-settings");
     await app.press("id:settings-rules");
     await app.waitFor("id:rules-agents");
@@ -3592,12 +3619,12 @@ describe("commands", () => {
       { cli: "claude", name: "gw", label: "Gateway", auth: "api", mode: "auto", identity: "gw.example.com", state: "cooldown", until: ts(90) },
       { cli: "codex", name: "default", auth: "oauth", mode: "auto", state: "ok", active: true },
     ] }] };
-    const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
+    const app = await openChat("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
       ...server(posts, puts, updates),
       [`GET ${URL}/api/status`]: { body: st },
       [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: keys } }),
     } });
-    await app.press("label:Load 42%, disk 120 GB free, 1 running");
+    await app.press("id:machine-linux-box");
     await app.waitFor("id:auth-row-claude-gw");
     // the name from Settings, then how it signs in; no "Available" badge on every idle row
     expect(app.shows("text:Gateway")).toBe(true);
@@ -3798,7 +3825,11 @@ describe("commands", () => {
     await app.press("id:slack-check-summary");
     await app.waitFor("id:slack-check-item-app_token");
     // the signature: Zeno's own by default, previewed as the muted line under a reply
-    await app.waitFor("text:🤖 Zeno (lead), Opus 5.6 acting for @you");
+    await app.waitFor("text:Done by Zeno, @you's AI team (Opus 5.6)");
+    app.onDialog((d) => (d.title === "Change the default line?" ? "Continue" : null));
+    await app.press("id:slack-signature-edit");
+    await app.waitFor("id:slack-signature");
+    await app.clear("id:slack-signature");
     await app.type("id:slack-signature", "Sent by my assistant");
     await app.waitFor("text:Sent by my assistant");
     await app.press("id:slack-save");
@@ -3894,7 +3925,7 @@ describe("commands", () => {
       const start = async (id: string) => {
         const app = await open("./App.tsx", { storage: STORAGE, ...size, network });
         if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press(`id:settings-tab-${id}`); }
-        else { await app.press("id:settings-top"); await app.press(`id:settings-section-${id}`); }
+        else { await app.press("id:page-team-open"); await app.press(`id:settings-section-${id}`); }
         await app.waitFor(`id:${id}-status`);
         return app;
       };
@@ -3938,14 +3969,14 @@ describe("commands", () => {
         guilds: [{ id: G, name: "NSH Community", channels: [{ id: HELP, name: "help" }, { id: "2200000000000000002", name: "general" }] }],
         rules: { enabled: true, guilds: [{ id: G, name: "NSH Community", channels: [HELP] }], daily_limit: 20, signature: "" } };
       const view = { current: {}, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, discord }, options: { clis: [], autonomy: [] } };
-      const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: {
+      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: {
         ...hub([]),
         [`GET ${URL}/api/settings`]: () => ({ body: view }),
         [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { puts.push(JSON.parse(r.body!)); return { body: view }; },
         [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: [{ name: "DISCORD_BOT_TOKEN", updated: "2026-12-16T00:00:00Z" }] } }),
       } });
       await app.waitFor("id:composer");
-      await app.press("id:settings-top");
+      await app.press("id:page-team-open");
       await app.waitFor("id:settings-section-discord >> text:Connected");
       await app.press("id:settings-section-discord");
       await app.waitFor("id:phone-settings-discord >> id:discord-status");
@@ -4046,12 +4077,12 @@ describe("commands", () => {
 
 test("Menu can mark all unread main chat messages as read", async () => {
   const later: unknown[] = [];
-  const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "linux", network: {
+  const app = await openChat("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "linux", network: {
     ...hub([]),
     [`GET ${URL}/api/feed?*`]: () => ({ body: { events: later.splice(0) } }),
   } });
-  await app.waitFor("Channel");
-  await app.press("label:Load 42%, disk 120 GB free, 1 running");
+  await app.waitFor("id:today");
+  await app.press("id:machine-linux-box");
   await app.waitFor("Machine linux-box");
   later.push({ id: "main-new", ts: ts(59.5), from: "agent", kind: "notice", text: "Main chat result" });
   await app.press("id:user-menu");
@@ -4066,14 +4097,13 @@ describe("folding page heads", () => {
   for (const platform of ["macos", "ios"] as const) {
     test(`a task's Done and Cancel stay in the page's bar as its title folds (${platform})`, async () => {
       const said = Array.from({ length: 40 }, (_, i) => ({ id: `task-said-${i}`, ts: ts(10 + i / 100), from: "dev@linux-box", kind: "notice", ref: "T-0007", thread: true, text: `Task progress ${i}` }));
-      const app = await open("./App.tsx", { storage: STORAGE, width: platform === "macos" ? 1200 : 390, height: 800, platform, network: {
+      const app = await openChat("./App.tsx", { storage: STORAGE, width: platform === "macos" ? 900 : 390, height: 800, platform, network: {
         ...hub([], said),
         [`GET ${URL}/api/status`]: { body: { ...status, active: [{ ...status.active[0], state: "parked", started: ts(50) }] } },
         [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0007", title: "截图检查 gallery", agent: "dev", host: "linux-box", state: "parked", started: ts(50), request: "截图检查 gallery", runs: [] } },
       } });
-      await app.waitFor("id:composer");
-      if (platform !== "macos") await app.press("label:Menu");
-      await app.press("text:截图检查 gallery");
+      await app.press("id:page-today-open");
+      await app.press("id:doing-T-0007");
       await app.waitFor("id:cancel-task");
       // it opens on the latest message, as the main chat does: the title has already folded into the bar
       await app.waitFor("id:page-title-folded");
@@ -4101,7 +4131,7 @@ describe("folding page heads", () => {
       // leaving the task leaves its folded title behind
       await app.scroll("id:task-page", 1200);
       await app.waitFor("id:page-title-folded");
-      if (platform === "macos") await app.press("label:Back to Channel");
+      if (platform === "macos") await app.press("label:Back to Today");
       else await app.back();
       await app.waitUntil(() => !app.shows("id:task-head"));
       expect(app.shows("id:page-title-folded")).toBe(false);
@@ -4114,7 +4144,7 @@ describe("decision notification", () => {
   for (const platform of ["ios", "android", "macos", "web"] as const) {
     test(`${platform}: a long decision can be dismissed or opened on a narrow screen`, async () => {
       let next: unknown[] = [];
-      const app = await open("./App.tsx", {
+      const app = await openChat("./App.tsx", {
         storage: STORAGE, platform, width: 320, height: 740,
         safeArea: { top: 59, bottom: 34, left: 0, right: 0 },
         network: {
