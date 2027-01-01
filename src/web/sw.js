@@ -41,8 +41,8 @@ async function show(p) {
   const ask = ASKS.includes(p.kind);
   const options = Array.isArray(p.options) ? p.options : [];
   // Decisions get one-tap answers (the platforms show at most two actions), then "打开". The Worker sends whole names or nothing
-  // (src/state/options.ts); one too long for a button would be cut, so then there is only "打开".
-  const actions = ask && p.ref && options.every((o) => String(o).length <= 24) ? options.slice(0, 2).map((o) => ({ action: `answer:${o}`, title: label(o) })) : [];
+  // (src/state/options.ts), none of 20 characters. One from before that cut every option at 20: then there is only "打开".
+  const actions = ask && p.ref && options.every((o) => String(o).length < 20) ? options.slice(0, 2).map((o) => ({ action: `answer:${o}`, title: label(o) })) : [];
   actions.push({ action: "open", title: ZH ? "打开" : "Open" });
   const scope = self.registration.scope;
   if (typeof p.badge === "number" && self.navigator.setAppBadge) {

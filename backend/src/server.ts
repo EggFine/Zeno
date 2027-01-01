@@ -64,6 +64,8 @@ export type Event = {
   brief?: Brief;
   /** Why the card `ref` was withdrawn: nothing is left to answer. */
   withdrawn?: string;
+  /** A Slack or Discord reply card: the draft is on the card only, so a notification cannot answer it. */
+  read_first?: true;
   /** Said by the chat assistant to the owner: a message like any other, not one of the hub's own grey lines. */
   assistant?: true;
   /** The task the assistant just made from the owner's message: the app draws it as a card that opens the task. */

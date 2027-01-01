@@ -497,7 +497,7 @@ export class Hub extends DurableObject<Env> {
     if (!note) return null;
     const ref = typeof ev.ref === "string" ? ev.ref : undefined;
     // its buttons: whole names, or none
-    const opts = (kind === "decision" || kind === "menu") && Array.isArray(ev.options) ? optionButtons((ev.options as unknown[]).map(String)).slice(0, 3) : [];
+    const opts = (kind === "decision" || kind === "menu") && !ev.read_first && Array.isArray(ev.options) ? optionButtons((ev.options as unknown[]).map(String), kind === "menu").slice(0, 3) : [];
     const decisions = (this.get("status")?.decisions ?? []) as { held?: boolean }[];
     return {
       urgency: kind === "decision" || kind === "login" ? "high" : "normal",

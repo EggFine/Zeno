@@ -6,7 +6,7 @@ import { chosenOptions, pickedLabels } from "../src/decisions";
 import { fixedPrompt } from "../src/runner";
 import { L, loadConfig, P } from "../src/core";
 import { cardFor } from "../src/supervisor";
-import { BUTTON, columns, nameOf, optionButtons, splitOption, unmarked } from "../../src/state/options";
+import { BUTTON, columns, nameOf, optionButtons, splitOption, tellsAll, unmarked } from "../../src/state/options";
 
 mock.module("cloudflare:workers", () => ({ DurableObject: class {} }));
 mock.module("cloudflare:email", () => ({ EmailMessage: class {} }));
@@ -16,19 +16,50 @@ const { Hub } = await import(workerModule);
 
 test("an option is its letter, its name and the rest", () => {
   expect(splitOption("A: 合并，不发版 — 合并 #12 到 main — 分支留着")).toEqual({ letter: "A", name: "合并，不发版", rest: "合并 #12 到 main — 分支留着" });
-  expect(splitOption("B. Merge only — no release")).toEqual({ letter: "B", name: "Merge only", rest: "no release" });
+  expect(splitOption("B. Merge only - no release")).toEqual({ letter: "B", name: "Merge only", rest: "no release" });
   expect(splitOption("2：先等等——下周再看")).toEqual({ letter: "2", name: "先等等", rest: "下周再看" });
-  expect(splitOption("A: 发布 1.2.0 — 3 个修复")).toMatchObject({ name: "发布 1.2.0", rest: "3 个修复" });
 });
 
 test("an option without a name keeps every word, as it was", () => {
   const long = "把网站搬到新的服务器，同时换掉旧的证书和域名解析 — 大约两天";
-  for (const words of ["合并", "做第 1—5 项", "Merge the re-run fix", long, "— 全部", "合并 —"]) expect(nameOf(words)).toEqual({ name: "", rest: words });
+  for (const words of ["合并", "做第 1—5 项", "Merge the re-run fix", long, "— 全部", "合并 —", "发布 1.2.0 — 3 个修复"]) expect(nameOf(words)).toEqual({ name: "", rest: words });
   expect(splitOption("做第 1—5 项 — 各开一个 PR")).toEqual({ letter: "", name: "做第 1—5 项", rest: "各开一个 PR" });
   expect([unmarked("合并，不发版（推荐）"), unmarked("Merge (recommended)"), unmarked("（推荐）")]).toEqual(["合并，不发版", "Merge", "（推荐）"]);
 });
 
+test("a range, a shell's -- and a dash in a link are no separators", () => {
+  for (const words of ["Wait 3 - 5 days", "3 – 5 days", "1 — 5", "Pay $5—$10 a month", "Cut 5%—10% of it", "预算 ¥50—¥100", "等 5 分钟—1 小时", "等 5 分钟 — 1 小时", "周一—周五", "等周一 — 周五", "三 — 五天",
+    "run git checkout -- file", "看 https://x.test/a——b", "先等等（周一 — 换人之后）", "Mon – Fri"]) expect(nameOf(words)).toEqual({ name: "", rest: words });
+  expect(nameOf("Wait 3 - 5 days — then ask again")).toEqual({ name: "Wait 3 - 5 days", rest: "then ask again" });
+  expect(nameOf("git checkout -- file — restores it")).toEqual({ name: "git checkout -- file", rest: "restores it" });
+  expect(optionButtons(["A: Wait 3 - 5 days", "B: Now"])).toEqual([]); // no "A: Wait 3"
+});
+
+test("no button leaves out what cannot be taken back or costs money", () => {
+  for (const [name, rest] of [["合并", "合并 #12，并发布 1.2.0"], ["合并", "不改代码就发版"], ["合并", "合并后删除分支"], ["先等等", "把 #12 关闭"], ["升级", "每月 20 美元"], ["同意", "合并 #12"], ["清一遍", "做完收不回来"],
+    ["Yes", "merge, then publish"], ["Merge", "merge it and delete the branch"], ["Go on", "force-push the branch"], ["Upgrade", "$20 a month"], ["Later", "close #12"], ["Clean up", "it cannot be undone"]]) {
+    expect([name, tellsAll(name!, rest!)]).toEqual([name, false]);
+    expect(optionButtons([`A: ${name} — ${rest}`, "B: 不做"])).toEqual([]);
+  }
+  for (const [name, rest] of [["合并，不发版", "合并 #12；不发布，也不删除分支"], ["合并并发版", "合并后发布 1.2.0，收不回来"], ["合并，删分支", "合并 #12 并删除分支"], ["先不合并", "PR 留着，下周再看"], ["合并", "合并 #12，随时可以撤回"],
+    ["Merge only", "merge #12, no new release, without deleting the branch"], ["Merge, publish", "merge #12 and release 1.2.0; it cannot be taken back"]]) expect([name, tellsAll(name!, rest!)]).toEqual([name, true]);
+});
+
+test("a message to somebody is never sent from a notification: its words are on the card only", () => {
+  for (const o of ["由 Zeno 发送 — 好的，周五见", "同意 — 回复：好的，周五见", "Zeno sends it — Thanks, will do", "Agree — reply that it is fine"]) expect(optionButtons([`A: ${o}`, "C: 不回复"])).toEqual([]);
+  expect(payloadOf({ read_first: true, options: ["A: 同意 — 好的，周五见", "C: 不回复"] }).options).toEqual([]);
+  expect(payloadOf({ options: ["A: 同意 — 好的，周五见", "C: 不回复"] }).options).toEqual(["A: 同意", "C: 不回复"]);
+});
+
+test("a menu's numbers and its all and none are buttons as before, where the title fits whole", async () => {
+  const options = ["1 写测试", "2 修文档", "all", "none"], p = payloadOf({ kind: "menu", options });
+  expect(p.options).toEqual(["1: 写测试", "2: 修文档", "all"]);
+  expect(await shown(p)).toEqual({ buttons: ["1: 写测试", "2: 修文档", "打开"], sent: [{ ref: "D-0001", answer: "1" }] });
+  expect(optionButtons(["3 天后再说", "B: 现在"])).toEqual([]); // not a menu: no letter to answer with
+});
+
 test("a button is a whole name; if one does not fit or two read the same there are none", () => {
+  expect(optionButtons(["A: 合并", "A: 等"])).toEqual([]); // one letter, two answers
   expect(optionButtons(["A: 合并，不发版（推荐） — 合并 #12，分支留着", "B: 先不合并 — 等下周", "C: 关闭"])).toEqual(["A: 合并，不发版", "B: 先不合并", "C: 关闭"]);
   expect(optionButtons(["A: 合并 https://github.com/acme/app/pull/12 — 进入发布", "B: 等"])).toEqual([]);
   expect(optionButtons(["A: 合并 — 不发版", "B: 合并 — 并且发版"])).toEqual([]);
@@ -69,7 +100,9 @@ test("a card whose options have no short names is opened, not answered from a cu
   const p = payloadOf({ options });
   expect(p.options).toEqual([]);
   expect((await shown(p)).buttons).toEqual(["打开"]);
-  expect((await shown({ ...p, options })).buttons).toEqual(["打开"]); // whatever a Worker sends
+  const before = { ...p, options: options.map((o) => o.slice(0, 20)) }; // from a Worker before this one
+  expect((await shown(before)).buttons).toEqual(["打开"]);
+  expect((await shown({ ...p, options: ["A: 合并", "B: 等"] })).buttons).toEqual(["A: 合并", "B: 等", "打开"]);
 });
 
 test("the answer still stands for the whole option", () => {
