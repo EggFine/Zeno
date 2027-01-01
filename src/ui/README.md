@@ -16,6 +16,8 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 - One set of states everywhere: hover and press are the text color's `fill` steps (`tokens.ts`), keyboard focus on a button,
   switch or chip is `focusRing`, a text field's focus only strengthens its edge (`fieldFocus`, no ring), disabled is
   half strength with no hover or press.
+- A text field the app itself writes into (emptied on Send, a clear button, dictation) uses `endsComposing`
+  (`composing.ts`), or a word the keyboard still composes stays in it on Android.
 - API follows gpui-component: an enum `variant` and `size`, positive flags (`loading`, `selected`, `checked`,
   `tooltip`), never negative switches like `hideX` / `noX`.
 - Look follows ReUI / shadcn: flat fills, no decorative borders, no left-border accents. Icons are Lucide (`icons.tsx`).
