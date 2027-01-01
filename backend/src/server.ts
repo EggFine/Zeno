@@ -165,18 +165,33 @@ function* said(before = ""): Generator<{ at: string; event: Event }> {
   }
 }
 
-/** The channel's last few hours as plain lines, oldest first: what a new chat message ("不行", "这个细节记下来") refers to.
- * The message being handled (the owner's last event, `text`) is left out. */
-export function recentChat(text = "", opts: { limit?: number; hours?: number; channel?: string; task?: string } = {}): string[] {
-  const since = new Date(Date.now() - (opts.hours ?? 6) * 3600_000).toISOString();
-  let evs = feed(since, 2000).filter((e) => e.kind !== "login" && e.text?.trim() && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? "")).slice(-200);
-  const last = evs.at(-1);
-  if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
-  return evs.slice(-(opts.limit ?? 12)).map((e) => {
-    const who = e.from === "owner" ? "owner" : e.from;
-    const t = e.text.length > 700 ? `${e.text.slice(0, 700)}…` : e.text;
-    return `[${hm(e.ts)}] ${who}${e.ref ? ` (${e.ref})` : ""}: ${t.replace(/\n+/g, " ⏎ ")}`;
-  });
+/** The newest of `lines` (oldest first) that fit into `max` characters; at least the last one. */
+export function newestLines(lines: string[], max: number): string[] {
+  let from = lines.length, size = 0;
+  while (from > 0 && (from === lines.length || size + lines[from - 1]!.length <= max)) size += lines[--from]!.length;
+  return lines.slice(from);
+}
+
+/** What the owner and Zeno said to each other is remembered for a day, up to `chars` in all. */
+const TALK = { hours: 24, chars: 16_000, line: 4000 };
+/** The team's own messages in between: a few, and short but for the newest, which "this" mostly means. */
+const REPORTS = { hours: 6, count: 10, whole: 3, line: 700, short: 200 };
+
+/** The conversation before an owner message as plain lines, oldest first: what "no", "that one", "as I said" in it refer to.
+ *  The message itself is left out, and so are those the owner wrote after it (`id`: its event; each has a turn of its own). */
+export function recentChat(text = "", opts: { channel?: string; task?: string; id?: string } = {}): string[] {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString(), talk = (e: Event) => e.from === "owner" || !!e.assistant || !!e.re;
+  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && e.text?.trim() && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
+  const at = opts.id ? evs.findIndex((e) => e.id === opts.id) : -1, last = evs.at(-1);
+  if (at >= 0) evs = evs.filter((e, i) => i < at || e.from !== "owner");
+  else if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
+  const reports = evs.filter((e) => !talk(e) && e.ts > ago(REPORTS.hours)).slice(-REPORTS.count), short = new Set(reports.slice(0, -REPORTS.whole));
+  const line = (e: Event) => {
+    const most = talk(e) ? TALK.line : short.has(e) ? REPORTS.short : REPORTS.line, t = e.text.length > most ? `${e.text.slice(0, most)}…` : e.text;
+    return `[${hm(e.ts)}] ${e.from}${e.ref ? ` (${e.ref})` : ""}: ${t.replace(/\n+/g, " ⏎ ")}`;
+  };
+  const said = evs.filter(talk), kept = new Set([...said.slice(said.length - newestLines(said.map(line), TALK.chars).length), ...reports]);
+  return evs.filter((e) => kept.has(e)).map(line);
 }
 
 
@@ -729,7 +744,7 @@ export async function handleOwnerMessage(
   } else if (ownerTask && id?.startsWith("D-") && !words) {
     // words to a card that is already answered (a reply on an old card, or "D-0001 <sentence>"): not an answer, a new
     // message about that card's work. As an answer it was dropped ("already answered"), and the owner's request with it.
-    await ownerTask(answer, { reply: id, sentAt: att.sentAt, ...(att.channel ? { channel: att.channel } : {}) });
+    await ownerTask(answer, { reply: id, sentAt: att.sentAt, ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { id: att.key } : {}) });
   } else if (ownerTask) {
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;

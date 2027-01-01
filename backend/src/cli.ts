@@ -39,7 +39,7 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { addTaskPrs, isWrite, runTool } from "../cloud/src/tools";
@@ -1647,6 +1647,8 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     }
     return "";
   });
+  /** How much of the conversation a task made from a message carries along, in characters: what its words refer to is near its end. */
+  const TASK_CHAT = 8000;
   // A new task from the owner's chat (created by the chat brain, or by create_task over MCP). It carries the channel's
   // recent conversation and the task it continues, so terse follow-ups ("不行，…", "这个细节记下来") keep their meaning.
   // The message it comes from is handed along (`m`; null: over MCP), never kept aside: a page's message and an MCP write are handled beside it.
@@ -1657,7 +1659,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const asked = m ? `The owner (CEO) said in chat:\n\n> ${m.text.replace(/\n/g, "\n> ")}\n` : "The owner asked for this through Zeno's MCP connector.\n";
     const context = m && (m.chat.length || m.reply)
       ? (m.reply ? `\nThe owner wrote this as a reply to the team's message about ${m.reply}.\n` : "") +
-        `\n## The channel just before this message\nThe owner writes tersely: words like ${L(`"this", "no", "that detail", "always do this"`, `"this", "不行", "这个细节", "以后都这样"`)} refer to what was just said here.\n\n${m.chat.map((l) => `- ${l}`).join("\n")}\n`
+        `\n## The channel just before this message\nThe owner writes tersely: words like ${L(`"this", "no", "that detail", "always do this"`, `"this", "不行", "这个细节", "以后都这样"`)} refer to what was just said here.\n\n${newestLines(m.chat, TASK_CHAT).map((l) => `- ${l}`).join("\n")}\n`
       : "";
     const cont = prevFile && prev ? `\nThis continues ${prev} (${basename(dirname(prevFile))}): read tasks/${basename(dirname(prevFile))}/${basename(prevFile)} for what was done and how. If the owner is correcting that result, fix it; if they say to remember something (${L(`"note this", "always do this"`, `"记录下来", "以后都这样"`)}), write it as a durable rule/memory for the agent and kind of work it concerns, not just in this task.\n` : "";
     // said inside a channel: the task belongs to it and its results go back there
@@ -1708,8 +1710,8 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   /** A message as the tasks made from it need it: its words, what was said before it, and where what comes of it is shown. */
   const messageOf = (text: string, { reply, thread, channel, now: atOnce, id, chat }: Said): OwnerMessage => {
     const room = channel && channels().some((c) => c.slug === channel) ? channel : undefined;
-    const where = { ...(thread ? { thread, ...(id ? { re: id } : {}) } : {}), ...(room ? { channel: room } : {}) };
-    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main" }), reply, thread, channel: room, now: atOnce, id,
+    const where = { ...(thread ? { thread } : {}), ...(id ? { re: id } : {}), ...(room ? { channel: room } : {}) };
+    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main", id }), reply, thread, channel: room, now: atOnce, id,
       card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
   };
   /** One message through the chat brain. `said`: the message as it came (startServer's handler). */
@@ -1719,7 +1721,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
     const from = messageOf(text, said), store = storeFor(from);
     const m = { text, pictures: picturesIn(text), replyTo: reply, answered, chat: from.chat, sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
-    const where = { ...(thread ? { thread, ...(re ? { re } : {}) } : {}), ...(room ? { channel: room.slug } : {}) };
+    const where = { ...(thread ? { thread } : {}), ...(re ? { re } : {}), ...(room ? { channel: room.slug } : {}) }; // `re`: the app waits for what answers this very message
     const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
     const note = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r, ...(ref ? { ref } : {}), ...where });
     if (ask) { // they chose who does it, so it is work: it starts at once, with nothing for the assistant to decide
@@ -1740,11 +1742,11 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
       // or no reply, nothing done and more than an acknowledgement ("ok", "好的"): silence would lose the request
       if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) throw new Error("no answer");
-      if (thread) { // written on a task's page: what came of it is said there
-        // (a new task says so with its card, and a discussion brings its own answer)
-        const made = out.calls.find((c) => c.tool === "create_task" && c.ok)?.result as { id?: string } | undefined;
-        if (!out.reply && (!made?.id || made.id === reply) && !out.calls.some((c) => c.tool === "start_discussion" && c.ok)) post(out.calls.some((c) => isWrite(c.tool) && c.ok) ? L("On it.", "收到，这就处理。") : L("Noted.", "好的。"), reply);
-      }
+      // What came of it is said where it was written. A new task says so with its card, a discussion brings its own answer, and an
+      // answered card is confirmed by itself; in the main chat "ok" and "thanks" need no answer
+      const did = out.calls.filter((c) => isWrite(c.tool) && c.ok), made = did.find((c) => c.tool === "create_task")?.result as { id?: string } | undefined;
+      if (!out.reply && (!made?.id || (thread && made.id === reply)) && !did.some((c) => c.tool === "start_discussion") && (thread || did.some((c) => c.tool !== "answer_decision")))
+        post(did.some((c) => !/memory$|^remember$/.test(c.tool)) ? L("On it.", "收到，这就处理。") : L("Noted.", "好的。"), reply ?? did.map((c) => String(c.args?.id ?? "")).find((x) => /^T-/.test(x)));
     } catch (err) {
       // no model (CLI missing, logged out, quota, timeout): the message still becomes work, never lost, never guessed onto some
       // other task. The owner is told where it went; the reason goes to the journal and brain.jsonl (stderr is not visible)

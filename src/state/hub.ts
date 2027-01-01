@@ -290,7 +290,8 @@ export function dayRangeLabel(newest: string, oldest: string, now = new Date()):
   return newest === oldest || !oldest ? dayLabel(newest, now) : `${dayLabel(newest, now)} – ${dayLabel(oldest, now)}`;
 }
 
-/** The timeline's rows: the events with a separator before each new day. */
+/** The timeline's rows: the events with a separator before each new day. The hub's copy of a message this device sent keeps the row
+ *  its local one had: a new one, sized only after it is placed, moves what stands below it (the dots) and the list off its end. */
 export type Row = { key: string; day: string } | { key: string; event: HubEvent };
 export function rows(events: HubEvent[]): Row[] {
   const out: Row[] = [];
@@ -299,7 +300,7 @@ export function rows(events: HubEvent[]): Row[] {
     const d = dayKey(e.ts);
     if (d !== last) out.push({ key: `day:${d}`, day: d });
     last = d;
-    out.push({ key: e.id, event: e });
+    out.push({ key: e.client_id ?? e.id, event: e });
   }
   return out;
 }

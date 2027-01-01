@@ -811,12 +811,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       });
     }
     if (/^(hi|hello|hey|你好|嗨|在吗)/i.test(text)) {
-      return later(900, () => say({ from: "hub", kind: "notice", ...(owner.channel ? { channel: owner.channel } : {}), text: L("Hi! This is the Zeno demo. Ask the team for anything, for example \"check the website for broken links\", and watch it work.", "你好！这是 Zeno 演示。随便交代一件事，比如「检查一下网站有没有死链」，看看团队怎么干活。") }));
+      return later(900, () => say({ from: "hub", kind: "notice", re: owner.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L("Hi! This is the Zeno demo. Ask the team for anything, for example \"check the website for broken links\", and watch it work.", "你好！这是 Zeno 演示。随便交代一件事，比如「检查一下网站有没有死链」，看看团队怎么干活。") }));
     }
     const title = text.split("\n")[0].replace(/[。.!！?？]+$/, "").slice(0, 60);
     later(1000, () => {
       const t = Object.assign(newTask(title, text, owner.channel), owner.ask ? { agent: owner.ask.agent ?? "lead", host: owner.ask.host ?? "studio", ...(owner.ask.model ? { model: owner.ask.model } : {}), ...(owner.ask.effort ? { effort: owner.ask.effort } : {}) } : {});
-      say({ from: "hub", kind: "system", assistant: true, ref: t.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
+      say({ from: "hub", kind: "system", assistant: true, ref: t.id, re: owner.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
       pushStatus();
       later(3500, () => { if (t.state !== "active") return; t.activity = { at: iso(), step: "Bash: rg TODO", steps: 7 }; pushStatus(); });
       later(8000, () => {

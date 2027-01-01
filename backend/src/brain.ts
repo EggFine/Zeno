@@ -435,7 +435,7 @@ export type BrainIn = {
   replyTo?: string;
   /** The decision the owner answered minutes ago (the message may change that answer). */
   answered?: string;
-  /** The channel just before this message, oldest first ("owner: …", "lead: …"). */
+  /** The conversation before this message, oldest first ("owner: …", "lead: …"): recentChat (server.ts). */
   chat?: string[];
   /** When the owner sent it (feed ts), for latency. */
   sentAt?: string;
@@ -456,7 +456,7 @@ export function context(st: ToolStore, m: BrainIn): string {
   const open = listTasks(st, "open", "", 40);
   const done = listTasks(st, "done", "", 8);
   const dec = listDecisions(st, "open", 15);
-  const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-\d{4}\b/g)].map((x) => x[0]))];
+  const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-\d{4}\b/g)].map((x) => x[0]))].slice(-20);
   // relevant memory: lines of memory/*.md that share a word with the message (latin words ≥ 4 letters, CJK bigrams)
   const words = [...new Set([...(m.text.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) ?? []),
     ...[...m.text.matchAll(/[一-鿿]{2,}/g)].flatMap((x) => [...x[0]].slice(0, -1).map((c, i) => c + x[0][i + 1]))])].slice(0, 30);
@@ -474,7 +474,7 @@ export function context(st: ToolStore, m: BrainIn): string {
     m.answered ? `The owner answered ${m.answered} a few minutes ago; this message may change that answer.` : "",
     mem.length ? `Memory lines that may be relevant (read_memory for more):\n${mem.join("\n")}` : "",
     ids.length ? `Tasks mentioned in the channel: ${ids.join(", ")}` : "",
-    `The channel just before (oldest first):\n${(m.chat ?? []).join("\n") || "(empty)"}`,
+    `The conversation before this message (oldest first: what the owner and you said in the last day, and the team's newest messages). Short words like "this" or "no" mostly mean what stands last; what is further up may be settled by now:\n${(m.chat ?? []).join("\n") || "(empty)"}`,
     m.channel ? `The owner wrote this inside the channel #${m.channel.name} (\`${m.channel.slug}\`), goal: ${m.channel.goal || "(none)"}. Read it in that context; the conversation above is this channel's. Your reply and any task you create belong to this channel (it is added to the task's channels automatically).` : "",
     m.replyTo ? replyNote(st, m.replyTo) : "",
     m.pictures?.length ? `You see the ${m.pictures.length === 1 ? "picture" : `${m.pictures.length} pictures`} the owner sent with this message. Use what is in them: answer a question about them yourself; for work, put what matters (the error text, the screen, the app) into the task's title and details, as the agent opens the files itself.` : "",
@@ -593,10 +593,7 @@ export function duplicate(st: ToolStore, op: WriteOp): string | undefined {
     `Only if it is clearly separate work, call create_task again with new_work: true.`;
 }
 
-/** A bare acknowledgement the brain may leave without a reply or a task. Anything else that ends with neither is a
- *  lost request (T-12417), so the daemon hands it to the lead instead. */
-export const isAck = (text: string) =>
-  /^(ok|okay|k|thx|thanks|thank you|got it|cool|nice|好|好的|好滴|嗯|嗯嗯|哦|行|可以|收到|知道了|谢谢|多谢|辛苦了?|👍|🙏)?[\s!！。.~～,，]*$/i.test(text.trim());
+export { isAck } from "../../src/state/ack";
 
 /** Latency log (one JSON line per message): ~/.zeno/brain.jsonl, local to this machine. */
 /** The chat model cannot answer (CLI missing or logged out, quota, timeout), so nothing can tell what a message is about.

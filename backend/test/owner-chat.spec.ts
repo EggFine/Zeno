@@ -6,7 +6,7 @@ import type { Model } from "../src/brain";
 import { ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
-import { applyOp, setApplyOp } from "../src/server";
+import { appendEvent, applyOp, feed, setApplyOp } from "../src/server";
 
 beforeAll(() => { for (const d of ["journal", "tasks/inbox"]) mkdirSync(P(d), { recursive: true }); });
 afterEach(() => { for (const d of ["inbox", "active", "done"]) for (const f of list(P("tasks", d))) rmSync(f, { force: true }); });
@@ -66,4 +66,38 @@ test("making one changes nothing for the rest of the process until the daemon ha
     ownerChat({}, "pc", { model: brain(() => "") });
     expect(await applyOp({ tool: "list_tasks" })).toBe("the one before");
   } finally { setApplyOp(async () => null); }
+});
+
+/** What the main chat shows for the message `id`. */
+const answersTo = (id: string) => feed("", 5000).filter((e) => e.re === id).map((e) => e.task ? `card ${e.task.title}` : e.text);
+
+test("whatever comes of a message in the main chat names that message, so the app knows when its answer is there", async () => {
+  writeDoc(P("tasks", "active", "T-9803.md"), { id: "T-9803", title: "Import", agent: "dev", claimed_by: "other" }, "> Import the rows\n");
+  const turns: Record<string, string> = {
+    "How many are left?": '{"calls":[],"reply":"Three."}',
+    "Sort them by city": turn("create_task", { title: "Sort by city" }),
+    "Skip empty rows too": turn("amend_task", { id: "T-9803", text: "Skip empty rows too" }),
+    "Broken": "no json at all",
+    "ok": '{"calls":[],"reply":""}',
+  };
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => Object.entries(turns).find(([k]) => t.endsWith(`message:\n${k}`))?.[1] ?? "no json at all") });
+  for (const [i, text] of Object.keys(turns).entries()) await chat.onMessage(text, { id: `re-${i}` });
+  expect(answersTo("re-0")).toEqual(["Three."]);
+  expect(answersTo("re-1")).toEqual(["card Sort by city"]);
+  expect(answersTo("re-2")).toEqual([expect.stringMatching(/^(On it\.|收到，这就处理。)$/)]); // the work it changed says nothing by itself
+  expect(feed("", 5000).find((e) => e.re === "re-2")?.ref).toBe("T-9803");
+  expect(answersTo("re-3").length).toBe(2); // the task it became, and that no model read it
+  expect(answersTo("re-4")).toEqual([]); // the app does not wait for an answer to "ok"
+});
+
+test("a task takes the end of a long conversation along, the assistant all of it", async () => {
+  for (let i = 0; i < 12; i++) appendEvent({ from: "owner", kind: "owner", text: `point ${i}: ${"z".repeat(1000)}` });
+  let seen = "";
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => { seen ||= t; return turn("create_task", { title: "All points" }); }) });
+  const ev = appendEvent({ from: "owner", kind: "owner", text: "Do all of that" });
+  await chat.onMessage("Do all of that", { id: ev.id });
+  expect([seen.includes("point 0: "), seen.includes("point 11: "), seen.split("Do all of that").length]).toEqual([true, true, 2]);
+  const { body } = inbox()[0]!;
+  expect([body.includes("point 11: "), body.includes("point 0: ")]).toEqual([true, false]);
+  expect(body.length).toBeLessThan(10_000);
 });
