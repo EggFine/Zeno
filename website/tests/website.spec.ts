@@ -48,7 +48,7 @@ test('published installers are the repository installers', async ({ page }) => {
 });
 
 test('every page links to the source and names its license', async ({ page }) => {
-  for (const route of ['./', './zh-CN/', './privacy/']) {
+  for (const route of ['./', './zh-CN/', './privacy/', './donate/', './zh-CN/donate/']) {
     await page.goto(route);
     const footer = page.locator('footer');
     await expect(footer).toContainText('© 2026 EggFine');
@@ -145,7 +145,7 @@ for (const width of [320, 360, 768, 1440]) {
   test(`layout fits ${width}px and reduced motion retains content`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await page.emulateMedia({ reducedMotion: 'reduce' });
-    for (const route of ['./', './zh-CN/', './privacy/']) {
+    for (const route of ['./', './zh-CN/', './privacy/', './donate/', './zh-CN/donate/']) {
       await page.goto(route);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
       await expect(page.locator('h1')).toBeVisible();
@@ -164,6 +164,35 @@ test('the app is drawn as its Today page, in the language of the page', async ({
     await expect(app.locator('.app-group').first()).toHaveText(running);
     await expect(page.locator('.panels article')).toHaveCount(6);
     expect(await page.locator('main').innerText()).not.toContain('\u00b7'); // Zeno's copy has no middle dots
+  }
+});
+
+test('the donation page has both codes and the ID, in both languages', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  for (const [route, title, save, copy, first] of [['./donate/', 'Support Zeno', 'Save the code', 'Copy ID', 'USDT'], ['./zh-CN/donate/', '捐赠支持', '保存收款码', '复制币安 ID', '微信支付']] as const) {
+    await page.goto(route);
+    await expect(page.locator('h1')).toHaveText(title);
+    await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', `${site}/${route.slice(2)}`);
+    for (const picture of await page.locator('.way img').all()) expect(await picture.evaluate((img: HTMLImageElement) => img.decode().then(() => img.naturalHeight))).toBe(1024);
+    const saves = page.getByRole('link', { name: save });
+    await expect(saves).toHaveCount(2);
+    for (const link of await saves.all()) expect((await page.request.get((await link.getAttribute('href'))!)).ok()).toBe(true);
+    // what people can pay with where they are comes first
+    const names = await page.locator('.way').evaluateAll(ways => ways.toSorted((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left).map(way => way.querySelector('h2')!.textContent));
+    expect(names[0]).toBe(first);
+    await page.getByRole('button', { name: copy }).click();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(await page.locator('#binance-id').textContent());
+    await expect(page.getByRole('status')).toHaveText(/Copied|已复制/);
+    await expect(page.getByRole('button', { name: copy })).toBeVisible(); // its own words are back
+    expect(await page.locator('main').innerText()).not.toContain('\u00b7');
+  }
+  // the language link stays on the page, and every page leads here
+  await page.getByRole('link', { name: 'Switch to English' }).click();
+  await expect(page).toHaveURL(/\/donate\/$/);
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  for (const [route, name, href] of [['./', 'Donate', '/donate/'], ['./zh-CN/', '捐赠', '/zh-CN/donate/'], ['./privacy/', 'Donate', '/donate/']] as const) {
+    await page.goto(route);
+    await expect(page.locator('footer').getByRole('link', { name })).toHaveAttribute('href', href);
   }
 });
 

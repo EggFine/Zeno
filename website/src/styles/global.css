@@ -214,6 +214,23 @@ footer ul a { text-decoration: none; }
 footer a:hover { color: var(--ink); }
 .credit { text-align: end; font-size: .875rem; }
 
+/* Ways to donate: codes first where people can pay with them, the ID first elsewhere */
+.donate { padding-top: clamp(2rem, 6vw, 5rem); }
+.donate h1 { font-size: clamp(2.25rem, 1.4rem + 3vw, 3.5rem); line-height: 1.12; }
+.ways { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1.5rem; margin-top: 3rem; }
+.way { display: flex; flex-direction: column; align-items: center; gap: 1.25rem; padding: 1.75rem 1.5rem; border-radius: 1.75rem; background: var(--panel); text-align: center; }
+.way h2 { font-size: 1.375rem; letter-spacing: -.02em; }
+.way img { width: 100%; max-width: 16rem; height: auto; border-radius: 1rem; }
+.way .button { margin-top: auto; border: 0; background: var(--card); }
+.way .button:hover { background: var(--line); }
+.way-id { position: relative; }
+.id-first .way-id { order: -1; }
+.way-id > div { flex: 1; display: grid; align-content: center; justify-items: center; gap: .75rem; padding-block: 1rem; font-size: .9375rem; }
+.way-id > div > p { max-width: 17rem; }
+.account { color: var(--ink); font-size: clamp(1.75rem, 1.2rem + 1.6vw, 2.5rem); line-height: 1.2; font-weight: 600; letter-spacing: -.02em; user-select: all; }
+.copy-status { position: absolute; inset: auto 1rem .375rem; font-size: .8125rem; line-height: 1.2; color: var(--muted); }
+.donate-phone { max-width: 42rem; margin-top: 2rem; }
+
 .prose { max-width: 44rem; padding-top: clamp(2rem, 6vw, 5rem); }
 .prose h1 { font-size: clamp(2.25rem, 1.4rem + 3vw, 3.5rem); }
 .prose h2 { margin-top: 3rem; font-size: 1.375rem; letter-spacing: -.02em; }
@@ -265,6 +282,7 @@ footer a:hover { color: var(--ink); }
   .pr-tabs { font-size: .75rem; }
   .pr dl { grid-template-columns: 1fr 1fr; }
   .steps, .facts, .guest .facts, .panels, .less-text { grid-template-columns: 1fr; }
+  .ways { grid-template-columns: minmax(0, 1fr); margin-top: 2rem; }
   .steps, .facts, .panels { margin-top: 2.25rem; }
   .panel-ui { min-height: 0; padding-block: 1.75rem; }
 }

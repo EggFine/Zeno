@@ -164,6 +164,7 @@ const icons = [
   document.querySelector(`[data-desktop="${phone ? '' : target.id}"]`)?.remove();
 </script>
 <script>
+  import { copyButtons } from '../lib/copy-buttons';
   const status = document.getElementById('copy-status')!;
   const tabs = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="tab"]'));
   function select(tab: HTMLButtonElement) {
@@ -186,14 +187,5 @@ const icons = [
       tabs[next].focus();
     });
   });
-  document.querySelectorAll<HTMLButtonElement>('[data-copy]').forEach(button => {
-    const label = button.textContent;
-    button.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(document.getElementById(button.dataset.copy!)!.textContent ?? '');
-        status.textContent = button.textContent = button.dataset.copied!;
-        setTimeout(() => { button.textContent = label; }, 1800);
-      } catch { status.textContent = button.dataset.error!; }
-    });
-  });
+  copyButtons(status);
 </script>
