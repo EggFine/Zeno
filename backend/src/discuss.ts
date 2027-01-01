@@ -16,11 +16,11 @@ import { dirname, join, resolve } from "node:path";
 import { type Assistant, assistantFor, assistantOrder, claudeCommand, runs } from "./assistant";
 import { ClaudeModel, FallbackModel, type Model, isAck, localStamp } from "./brain";
 import { type Cfg, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, HOME_DIR, L, P, _commitPush, _pull, journal, list, loadConfig, locked, nextId, now, readDoc, turnsByKey, writeDoc } from "./core";
-import { type PrTalk, prForDiscussion } from "./prs";
+import { type PrTalk, configuredPrRepos, prForDiscussion } from "./prs";
 import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed, picturesIn, sayUnhandled } from "./server";
 import { discussionNote, GENERAL, splitDiscussions } from "../cloud/src/tools";
 import { localCheckout } from "./workspaces";
-import { type Named, type PublicCode, namedProjects, publicCode, publicNote } from "./public-code";
+import { type PublicCode, namedProjects, publicCode, publicNote } from "./public-code";
 import type { Ask } from "../cloud/src/models";
 
 export type Talk = { mode: "reply" | "work"; text: string; proposal?: string };
@@ -165,20 +165,24 @@ export function discussModel(cfg: Cfg, repo?: string, text = "", projects: strin
 }
 
 const strangers = publicCode();
-/** The public code a message names, except what it is about and is here already. Without it there is still an answer. */
-async function projectsFor(text: string, repo: string | undefined, cfg: Cfg, get: (named: Named[]) => Promise<PublicCode>): Promise<PublicCode> {
-  const cwd = discussCwd(repo, cfg);
-  const named = namedProjects(text, cwd).filter((p) => !cwd || p.name !== repo?.toLowerCase());
-  return get(named).catch((e) => { console.error(`public code: ${e}`); return { copies: [], missing: [] }; });
+type GetPublic = ReturnType<typeof publicCode>["get"];
+/** The public code the owner names, except what it is about and is here already. Without it there is still an answer. While a
+ *  task runs these words may be an order to it, which waits for nothing but a project named for certain. */
+async function projectsFor(own: string, tid: string, repo: string | undefined, cfg: Cfg, get: GetPublic): Promise<PublicCode> {
+  const cwd = discussCwd(repo, cfg), about = repo?.toLowerCase();
+  const named = namedProjects(own, cwd).filter((p) => !cwd || p.name !== about);
+  const known = [...configuredPrRepos(cfg), ...(about && /^[\w.-]+\/[\w.-]+$/.test(about) ? [about] : [])];
+  const found = await get(named, { known, busy: existsSync(P("tasks", "active", `${tid}.md`)) }).catch((e): PublicCode => { console.error(`public code: ${e}`); return { copies: [], missing: [] }; });
+  return { copies: found.copies, missing: found.missing.filter((m) => m.name !== about) }; // its pull request is on screen: it exists
 }
 
-/** One message → the answer, or "this is work". Throws when no model answers. `retold`: a model put the question, so no name in it
- *  is fetched. `projects`: for tests. */
-export async function discuss(tid: string, text: string, o: { model?: Model; pr?: string; repo?: string; answerOnly?: boolean; retold?: boolean; cfg?: Cfg; projects?: (named: Named[]) => Promise<PublicCode> } = {}): Promise<Talk> {
+/** One message → the answer, or "this is work". Throws when no model answers. `own`: what of it the owner typed themselves; only
+ *  that names public projects to fetch. `projects`: for tests. */
+export async function discuss(tid: string, text: string, o: { model?: Model; pr?: string; repo?: string; answerOnly?: boolean; own?: string; cfg?: Cfg; projects?: GetPublic } = {}): Promise<Talk> {
   const cfg = o.cfg ?? loadConfig(), file = taskFile(tid), repo = o.repo || (file ? readDoc(file).meta.repo : undefined);
   const t0 = Date.now();
-  const get = o.retold ? undefined : o.projects ?? (o.model || !discussesWithClaude(cfg) ? undefined : strangers.get); // only Claude opens files
-  const found = get ? await projectsFor(text, repo, cfg, get) : undefined;
+  const get = o.projects ?? (o.model || !discussesWithClaude(cfg) ? undefined : strangers.get); // only Claude opens files
+  const found = get && o.own ? await projectsFor(o.own, tid, repo, cfg, get) : undefined;
   const model = o.model ?? discussModel(cfg, repo, text, found?.copies.map((c) => c.dir));
   const noFiles = !o.model && !discussesWithClaude(cfg); // these get the owner's pictures with the words, Claude opens them itself
   const pictures = noFiles ? picturesIn(text) : [];
@@ -254,8 +258,9 @@ export function isPlain(tid: string, text: string, files = false): boolean {
 }
 
 /** An owner message with where it was said: `id` is its event, `act` an order already agreed in the discussion, `now` that a
- *  running task stops to hear it, `files` that it came with some, `chat` what was said before it when that is known already, `retold` that these are a model's words. */
-export type Said = { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[]; retold?: boolean };
+ *  running task stops to hear it, `files` that it came with some, `chat` what was said before it when that is known already, `own` what of it
+ *  the owner typed themselves. Without `own` the words may be anybody's, and no public project named in them is fetched. */
+export type Said = { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[]; own?: string };
 export type Discussions = ReturnType<typeof createDiscussions>;
 
 /** The daemon's discussions. What they hand on goes through the ways the daemon already has (`o`). */
@@ -286,17 +291,17 @@ export function createDiscussions(o: {
     await _pull();
     if (recordDiscussion(tid, x)) await commit(`discussion ${tid}`);
   }).catch((e) => console.error(`discussion ${tid} not recorded: ${e}`)); // it was answered: only its record is missing
-  const ask = async (tid: string, text: string, more: { answerOnly?: boolean; question?: string; repo?: string; retold?: boolean } = {}): Promise<Talk> => {
+  const ask = async (tid: string, text: string, more: { answerOnly?: boolean; question?: string; repo?: string; own?: string } = {}): Promise<Talk> => {
     const pr = discussedPr(tid, `${text}\n${more.question ?? ""}`);
-    return think(tid, text, { answerOnly: more.answerOnly, retold: more.retold, repo: more.repo || pr.split("#")[0] || undefined, pr: pr ? await prFacts(pr).catch(() => "") : undefined });
+    return think(tid, text, { answerOnly: more.answerOnly, own: more.own, repo: more.repo || pr.split("#")[0] || undefined, pr: pr ? await prFacts(pr).catch(() => "") : undefined });
   };
 
   /** As `ask`, but a run waits for the verdict no longer than `undecidedMs`; an answer after that is dropped, the message went on. */
-  const verdict = async (tid: string, text: string): Promise<Talk> => {
-    if (!existsSync(P("tasks", "active", `${tid}.md`))) return ask(tid, text);
+  const verdict = async (tid: string, text: string, own?: string): Promise<Talk> => {
+    if (!existsSync(P("tasks", "active", `${tid}.md`))) return ask(tid, text, { own });
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await Promise.race([ask(tid, text), new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("no verdict in time")), (o.undecidedMs ?? (() => timeoutMs(loadConfig())))()); })]);
+      return await Promise.race([ask(tid, text, { own }), new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("no verdict in time")), (o.undecidedMs ?? (() => timeoutMs(loadConfig())))()); })]);
     } finally { clearTimeout(timer); }
   };
 
@@ -338,7 +343,7 @@ export function createDiscussions(o: {
     const leave = () => { open.splice(open.indexOf(go), 1); if (!open.length) undecided.delete(tid); };
     const go = (): Promise<void> => { if (!sent) { leave(); sent = toChat(); skip(); } return sent; };
     undecided.set(tid, open); open.push(go);
-    const first = Promise.race([verdict(tid, text).catch(failed), gone]).then((talk) => {
+    const first = Promise.race([verdict(tid, text, said.own).catch(failed), gone]).then((talk) => {
       if (sent) return null; // a later message sent it on
       if (talk?.mode === "reply") { leave(); return talk; }
       sendOn(tid, go);
@@ -347,7 +352,7 @@ export function createDiscussions(o: {
     const answered = inTurn(tid, async () => {
       let talk = await first;
       if (talk?.mode !== "reply") return;
-      if (waits) talk = await ask(tid, text, { answerOnly: true }).catch(failed) ?? talk;
+      if (waits) talk = await ask(tid, text, { answerOnly: true, own: said.own }).catch(failed) ?? talk;
       say(talk.text, talk.proposal);
       await keep(tid, { question: text, answer: talk.text, proposal: talk.proposal });
     });
@@ -367,7 +372,7 @@ export function createDiscussions(o: {
       if (!said.thread) appendEvent({ ...base, kind: "system", thinking: true, text: L("Thinking…", "思考中…") });
       void track(inTurn(tid, async () => {
         try {
-          const talk = await ask(tid, text, { answerOnly: true, question: op.question, repo: op.repo, retold: said.retold });
+          const talk = await ask(tid, text, { answerOnly: true, question: op.question, repo: op.repo, own: said.own });
           appendEvent({ ...base, kind: "notice", text: talk.text, ...(talk.proposal ? { proposal: talk.proposal } : {}) });
           await keep(tid, { question: text, answer: talk.text, proposal: talk.proposal });
         } catch (err) { // never lost: it becomes work, as any message no model could take
@@ -391,7 +396,7 @@ export function createDiscussions(o: {
         return made;
       });
       const ev = appendEvent({ from: "owner", kind: "owner", ref: tid, thread: true, text: pr.note });
-      void track(onTask(pr.note, { reply: tid, thread: true, id: ev.id, sentAt: ev.ts })).catch((e) => sayUnhandled(e, { ref: tid, thread: true, re: ev.id }));
+      void track(onTask(pr.note, { reply: tid, thread: true, id: ev.id, sentAt: ev.ts, own: pr.note })).catch((e) => sayUnhandled(e, { ref: tid, thread: true, re: ev.id }));
       return tid;
     },
   };
