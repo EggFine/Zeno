@@ -30,6 +30,7 @@ import { validEvery } from "../../src/state/schedule";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
+import { isPick } from "../../src/state/answers";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
 import { ensureWebClient } from "./webclient";
@@ -720,7 +721,7 @@ export async function handleOwnerMessage(
   const replyTask = !id && reply_to && /^T-\d{4,}$/.test(reply_to) ? reply_to : undefined;
   const answer = (m ? m[2] : text).trim();
   // a proposals card takes item numbers, all or none; words ("just the docs one", "1 no 2 yes") go to the brain, which sees the items
-  const words = !!ownerTask && !!id?.startsWith("P-") && !/^(all|none)\b|^[\d\s,，]+$/i.test(answer);
+  const words = !!ownerTask && !!id?.startsWith("P-") && !isPick(answer);
   if (id && !words && !wordsToAnsweredCard(id, answer)) {
     enqueue({ id, answer, source: "chat" });
     if (id.startsWith("D-")) lastAnswer = { id, at: Date.now() };

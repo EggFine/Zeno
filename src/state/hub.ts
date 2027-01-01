@@ -191,15 +191,17 @@ export function recommended(e: HubEvent): string | null {
 
 export const choiceLabel = (c: string) => (c === "all" ? L("All", "全部") : c === "none" ? L("None", "都不要") : c);
 
-/** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. */
-export function answeredIds(events: HubEvent[]): Set<string> {
+/** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. Words to a
+ *  proposals card settle it only once the hub's own list (`open`) has it no more: they may have been a question about it. */
+export function answeredIds(events: HubEvent[], open: readonly { id: string }[] | undefined): Set<string> {
+  const settles = (ref: string, text: string) => !ref.startsWith("P-") || isPick(text.replace(LEADING_ID, "").replace(/^[\s:：,，-]+/, "")) || !open?.some((d) => d.id === ref);
   const done = new Set<string>();
   for (const e of events) {
     if (e.withdrawn && e.ref) done.add(e.ref);
     if (e.kind !== "owner") continue;
-    if (e.ref) done.add(e.ref);
+    if (e.ref && settles(e.ref, e.text)) done.add(e.ref);
     const m = e.text.match(LEADING_ID);
-    if (m) done.add(m[1]);
+    if (m && settles(m[1], e.text)) done.add(m[1]);
   }
   return done;
 }
@@ -207,6 +209,7 @@ export function answeredIds(events: HubEvent[]): Set<string> {
 /** The notice that withdrew a card, if it was. */
 export const withdrawalOf = (events: HubEvent[], ref: string): HubEvent | undefined => events.find((e) => e.withdrawn && e.ref === ref);
 
+import { isPick } from "./answers";
 export { answerOf } from "./answers";
 
 export const TAGS = (): Partial<Record<Kind, string>> => ({ decision: L("Decide", "需要决定"), menu: L("Next", "下一步"), proposals: L("Approve", "待批准"), login: L("Login", "登录") });
