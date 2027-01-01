@@ -57,6 +57,7 @@ import {
   corner,
   duration,
   focusRing,
+  footRoom,
   FormSheet,
   Icon,
   IconButton,
@@ -1331,7 +1332,7 @@ export function PrsPage(props: {
         keyExtractor={(pr) => pr.id}
         estimatedItemSize={74}
         fadingEdgeLength={16}
-        contentStyle={{ paddingTop: 2, paddingBottom: 24 }}
+        contentStyle={{ paddingTop: 2, paddingBottom: footRoom(24) }}
         style={{ flex: 1 }}
         empty={() => {
           const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();

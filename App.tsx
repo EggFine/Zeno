@@ -161,6 +161,7 @@ import {
   PageHeader,
   pageContent,
   font,
+  footRoom,
   leading,
   Segmented,
   usesFormSheet,
@@ -1670,7 +1671,7 @@ function ReportsPage(props: { docs: (DocRef & { ts: string })[]; wide: boolean; 
       }>
         <If when={props.wide} else={
           <Scroll testID="reports-list" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-            <View style={{ padding: 8, gap: 1 }}>
+            <View style={{ padding: 8, paddingBottom: footRoom(8), gap: 1 }}>
               {props.docs.map((r) => { const d = () => r; return (
                 <View role="button" testID="reports-item" accessibilityLabel={titleOf(d().src) ?? d().name} onPress={() => props.onOpen(d())}
                   hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
@@ -2664,7 +2665,7 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
   const toggle = (id: string) => open.update((o) => { const n = new Set(o); if (!n.delete(id)) n.add(id); return n; });
   return (
     <Scroll testID="chat-search" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(20) }}>
         {/* on Return, not on every keystroke: each step reads up to a thousand messages on the server */}
         <SearchField testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
           placeholder={L("Search what was said", "搜索说过的话")} clearLabel={L("Clear search", "清除搜索")} loading={loading()} hint={query().trim() !== searched()} />
@@ -3125,7 +3126,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     <If when={t()}>
       <View
         onLayout={({ bounds }) => composerHeight.set(bounds.size.height)}
-        style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : 12, pointerEvents: "box-none" }}
+        style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : touch && !props.wide ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 12, pointerEvents: "box-none" }}
       >
         <If when={note()}>
           <Text style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>
@@ -3320,8 +3321,8 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
     </View>
   );
   return (
-    <Scroll style={{ flex: 1 }}>
-      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 24 }}>
+    <Scroll testID="machine-page" style={{ flex: 1 }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24, paddingBottom: footRoom(24) }}>
         <If when={h()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
           <View style={{ gap: 8 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
@@ -3864,10 +3865,13 @@ function Rail(props: { at: () => PageKey | null; waits: () => number; /** The co
 }
 
 /** A phone's pages, at the foot of the screen. */
-function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void }) {
+function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void; onHeight?: (h: number) => void; /** The keyboard lies over all of it. */ covered?: () => boolean }) {
+  const covered = () => !!props.covered?.();
   const pages: PageKey[] = ["today", "chat", "tasks", "team"];
   return (
-    <View testID="tabs" role="tablist" style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
+    <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)}
+      accessibilityElementsHidden={covered()} importantForAccessibility={covered() ? "no-hide-descendants" : "auto"}
+      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
       <Each of={pages}>{(p) => <PageButton tab page={p()} on={props.at() === p()} count={(p() === "today" ? props.waits() : p() === "chat" ? props.unread() : 0) || undefined} onPress={() => props.onGo(p())} />}</Each>
     </View>
   );
@@ -7608,7 +7612,7 @@ function Grouped(props: { testID?: string; settings?: Settings; children: JSX.El
     <View testID="grouped-page" style={{ flex: 1, backgroundColor: groupedPage() }}>
       <If when={props.settings}><SaveNote settings={props.settings!} /></If>
       <Scroll testID={props.testID} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: Math.max(32, safeArea().bottom + 16) }}>{props.children}</View>
+        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
       </Scroll>
     </View>
   );
@@ -8103,7 +8107,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
   }
   return (
     <Scroll testID="rule-doc" style={{ flex: 1, backgroundColor: colors.background }} contentStyle={pageContent} keyboardShouldPersistTaps="handled">
-      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: Math.max(32, safeArea().bottom + 16) }}>
+      <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(32) }}>
         <PageHeader style={{ marginBottom: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <Text style={{ flex: 1, minWidth: 0, fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
@@ -9258,6 +9262,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       default: return "team";
     }
   };
+  /** The tab a phone's bar marks: also while a page opened from it comes or goes over it, whatever that page is. */
+  const tabShown = (): PageKey => { const { name } = nav.tab(); return name === "channel" ? "chat" : name as PageKey; };
+  const tabsHeight = signal(0);
   // The tray menu counts the decisions waiting and opens the one the keys act on, or the team settings.
   effect(() => props.onTray?.({ pending: waitingCount(), review: () => { const ref = untracked(target); if (ref) pick(ref); }, settings: openTeam }));
   cleanup(() => props.onTray?.(null));
@@ -10043,16 +10050,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             headerStyle={systemHeader ? { backgroundColor: pageColor(at()), color: colors.text, tintColor: colors.text } : undefined}
           >
             {page !== HOME ? content(page) : (
-              // the keyboard's room is under the pager, not in the tabs: a scroll view it covers makes room of its own, which the
-              // system would add to the conversation's
-              <View style={{ flex: 1, paddingBottom: nav.routes().length === 1 ? keyboardFrame().height : 0 }}>
+              // The bar belongs to this page: one opened from it slides over both, and back uncovers both. Outside the stack
+              // the bar went at once as a page came, and the page under it grew while it was still in sight.
+              <View style={{ flex: 1 }}>
                 <TabPager tabs={TABS} at={nav.tab} onAt={nav.swiped} still={nav.covered} ready={hub.loaded} background={pageColor}>{content}</TabPager>
+                {/* The keyboard slides over the bar too; this is the room it takes above it. It is under the pager, not in the
+                    tabs: a scroll view it covers makes room of its own, which the system would add to the conversation's. */}
+                <View style={{ height: nav.routes().length === 1 ? Math.max(0, keyboardFrame().height - tabsHeight()) : 0 }} />
+                <Tabs at={tabShown} waits={() => queue().length} unread={() => reads.main().length} onGo={go} onHeight={tabsHeight.set} covered={() => keyboardFrame().height > 0 && keyboardFrame().height >= tabsHeight()} />
               </View>
             )}
           </NavPage>;
         }}
       </NavStack>
-      <If when={!wide() && nav.routes().length === 1 && keyboardFrame().height === 0}>
+      {/* a narrow window on a desktop: its pages change at once, and the bar with them */}
+      <If when={!touch && !wide() && nav.routes().length === 1 && keyboardFrame().height === 0}>
         <Tabs at={page} waits={() => queue().length} unread={() => reads.main().length} onGo={go} />
       </If>
       </View>
