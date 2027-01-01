@@ -1,6 +1,6 @@
 import { cleanup, Overlay, platform, reduceMotion, safeArea, signal, Text, View } from "nsh";
 import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
-import { colors, Icon, IconButton, motionClass, toastGlassSurface } from "../ui";
+import { colors, duration, Icon, IconButton, motionClass, toastGlassSurface } from "../ui";
 
 /** A phone shows it as a banner under the status bar; a desktop or the web at the bottom right, as Nex's notices do. */
 const mobile = platform.os === "ios" || platform.os === "android";
@@ -59,7 +59,7 @@ export function SettingsToast(props: { state: ReturnType<typeof createSettingsTo
           alignItems: mobile ? "center" : "flex-end",
           maxWidth: mobile ? 380 : 360,
         }}
-        motion={reduceMotion() ? { duration: 0 } : undefined}
+        motion={{ duration: reduceMotion() ? 0 : duration.move }}
         onExpandedChange={({ expanded }) => props.state.expanded.set(expanded)}
         onCancel={props.state.dismiss}
       >

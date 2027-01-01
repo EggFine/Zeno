@@ -109,6 +109,8 @@ export const duration = { quick: 120, settle: 180, move: 240 } as const;
 /** The two curves: what comes or moves starts fast and lands slowly (`in`), what goes starts slowly (`out`). */
 export const curve: Record<"in" | "out", [number, number, number, number]> = { in: [0.33, 1, 0.68, 1], out: [0.4, 0, 1, 1] };
 const css = (way: keyof typeof curve) => `cubic-bezier(${curve[way].join(", ")})` as const;
+/** The same for a style's `transitionTimingFunction`. */
+export const easing = { in: css("in"), out: css("out") };
 
 /** The same as classes, for the parts that are styled by class: `transition-colors ${motionClass.quick}`. */
 export const motionClass = {
@@ -124,7 +126,7 @@ export const motionClass = {
  */
 export const eases = (properties: string, ms: number = duration.quick, way: keyof typeof curve = "in"): ViewStyle => {
   const moving = reduceMotion() ? properties.split(", ").filter((p) => p.endsWith("color")).join(", ") : properties;
-  return moving ? { transitionProperty: moving, transitionDuration: ms, transitionTimingFunction: css(way) } : { transitionProperty: "none" };
+  return moving ? { transitionProperty: moving, transitionDuration: ms, transitionTimingFunction: easing[way] } : { transitionProperty: "none" };
 };
 
 /** Runs `value` to `to`; with reduced motion it is there at once, which an `AnimatedValue` does not see to on any platform. */

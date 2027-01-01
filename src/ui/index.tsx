@@ -354,3 +354,4 @@ export * from "./controls";
 export * from "./form-sheet";
 export * from "./page";
 export * from "./skeleton";
+export * from "./motion";

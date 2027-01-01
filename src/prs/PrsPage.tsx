@@ -27,7 +27,7 @@ import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
-import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
+import { menuBox, menuEnter, menuLeave, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L, plainFields } from "../state/i18n";
 import {
   filterPrs,
@@ -57,6 +57,9 @@ import {
   corner,
   duration,
   eases,
+  firstRead,
+  Fold,
+  unfold,
   focusRing,
   footRoom,
   FormSheet,
@@ -67,6 +70,7 @@ import {
   mono,
   SearchField,
   Segmented,
+  sink,
   Spinner,
   Switch,
   ThinkingDots,
@@ -1076,7 +1080,7 @@ export function PrsPage(props: {
       offset={6}
       margin={8}
       popupStyle={menuBox()}
-      popupStartingStyle={menuEnter("bottom")}
+      popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
       trigger={trigger()}
     >
       <MenuPanel style={{ minWidth: 210 }}>
@@ -1552,7 +1556,7 @@ export function PrsPage(props: {
         offset={6}
         margin={8}
         popupStyle={menuBox()}
-        popupStartingStyle={menuEnter("bottom")}
+        popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
         trigger={trigger()}
       >
         <MenuPanel style={{ minWidth: 156 }}>
@@ -1776,7 +1780,7 @@ export function PrsPage(props: {
               offset={6}
               margin={8}
               popupStyle={menuBox()}
-              popupStartingStyle={menuEnter("bottom")}
+              popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
               trigger={
                 <View
                   role="button"

@@ -2,7 +2,7 @@
 import type { JSX, ViewStyle } from "nsh";
 import { signal, View } from "nsh";
 import { ContextMenu } from "nsh/base";
-import { MenuPanel, menuBox, menuEnter, seeThroughFill } from "./menu";
+import { MenuPanel, menuBox, menuEnter, menuLeave, seeThroughFill } from "./menu";
 import { alpha, colors } from "./theme";
 import { corner, duration, eases, fill, sink, size } from "./tokens";
 import { Tooltip } from "./tooltip";
@@ -45,7 +45,7 @@ export function ListRow(props: { onPress?: () => void; title?: string; menu?: JS
   );
   if (!props.menu) return row;
   return (
-    <ContextMenu margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} onOpenChange={({ open }) => menuOpen.set(open)} trigger={row}>
+    <ContextMenu margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave} onOpenChange={({ open }) => menuOpen.set(open)} trigger={row}>
       <MenuPanel>{props.menu}</MenuPanel>
     </ContextMenu>
   );

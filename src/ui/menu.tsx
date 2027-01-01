@@ -9,7 +9,7 @@ import { isLiquidMac, noBackdropBlur } from "./glass";
 import { Icon, type IconName } from "./icons";
 import type { PopupSide } from "./popup";
 import { alpha, colors, isDark } from "./theme";
-import { corner, curve, duration, eases, fill, font, leading, menuGlass, space, touch } from "./tokens";
+import { corner, duration, eases, easing, fill, font, leading, menuGlass, space, touch } from "./tokens";
 
 /** iOS menus float as Liquid Glass with the system's rounder corners; macOS uses frosted Liquid Glass. */
 const ios = platform.os === "ios";
@@ -77,6 +77,9 @@ export const menuEnter = (side: PopupSide = "bottom"): ViewStyle => {
   const slide = side === "top" || side === "bottom" ? { translateY: away } : { translateX: away };
   return { opacity: 0, transform: [{ scale: 0.96 }, slide] };
 };
+
+/** A popup on its way out (`popupEndingStyle`): it fades where it is, and presses go through it. NSH leaves it out with reduced motion. */
+export const menuLeave: ViewStyle = { opacity: 0, transitionProperty: "opacity", transitionDuration: duration.quick, transitionTimingFunction: easing.out };
 
 /** A menu's contents; the surface is the popup box's (`menuBox`). */
 export function MenuPanel(props: { style?: ViewStyle; children: JSX.Element }) {

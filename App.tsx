@@ -136,6 +136,11 @@ import {
   Indicator,
   TaskMark,
   Skeleton,
+  fading,
+  firstRead,
+  Fold,
+  StepPart,
+  Swap,
   type IndicatorStatus,
   Input as TextField,
   SearchField,
@@ -153,6 +158,7 @@ import {
   popupSurface,
   menuBox,
   menuEnter,
+  menuLeave,
   menuPopup,
   menuRowHover,
   ListRow,
@@ -1526,7 +1532,7 @@ function AttachButton(props: { files: ReturnType<typeof createAttachments>; test
   );
   if (!touch) return button(() => pick(props.files.pick));
   return (
-    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={button()}>
+    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} popupEndingStyle={menuLeave} trigger={button()}>
       <MenuPanel>
         <MenuRow testID={`${props.testID}-photos`} icon="photos" label={L("Photos", "照片")} onSelect={() => pick(props.files.pickPhotos)} />
         <MenuRow testID={`${props.testID}-files`} icon="document" label={L("Files", "文件")} onSelect={() => pick(props.files.pick)} />
@@ -1632,7 +1638,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
               offset={4}
               margin={8}
               popupStyle={touch ? menuPopup() : { ...menuBox(), maxWidth: 420, maxHeight: 420 }}
-              popupStartingStyle={touch ? undefined : menuEnter("bottom")}
+              popupStartingStyle={touch ? undefined : menuEnter("bottom")} popupEndingStyle={menuLeave}
               trigger={
                 <View role="button" testID="doc-switch" accessibilityLabel={L("Recent reports", "最近的报告")} hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
                   style={{ flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4, height: 28, paddingHorizontal: 6, borderRadius: radius.control, cursor: "pointer" }}>
@@ -2079,6 +2085,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
             align="end"
             offset={6}
             margin={8}
+            popupEndingStyle={menuLeave}
             trigger={
               <View
                 role="button"
@@ -2552,7 +2559,7 @@ const historyFilterLabel = (id: string) => HISTORY_FILTER().find((f) => f[0] ===
 /** The history's order, behind a button beside the search. */
 function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
   return (
-    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
       trigger={<View role="button" testID="task-sort" accessibilityLabel={L("Sort by", "排序")} tooltip={touch ? undefined : <Tooltip label={L("Sort by", "排序")} />} hoverStyle={hovered()}
         style={{ width: size.field, height: size.field, alignItems: "center", justifyContent: "center", borderRadius: corner.field, borderCurve: "continuous" }}><Icon name="sliders" size={17} tint={colors.muted} /></View>}>
       <MenuPanel style={{ minWidth: 180 }}>
@@ -3983,7 +3990,7 @@ function ChannelPicker(props: { channels: Channels; reads: MessageReads; at: () 
     <MenuRow testID={`channel-${slug ?? "main"}`} label={label} checked={props.at() === slug} detail={unread(slug) ? L(`${unread(slug)} unread`, `${unread(slug)} 条未读`) : undefined} onSelect={() => props.onPick(slug)} />
   );
   return (
-    <Menu align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={props.children}>
+    <Menu align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} popupEndingStyle={menuLeave} trigger={props.children}>
       <MenuPanel>
         {row(null, L("Everything", "全部"))}
         <Each of={list()} key={(c) => c.slug}>{(c) => row(c().slug, `# ${c().name}`)}</Each>
@@ -4144,7 +4151,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       margin={8}
       // On a desktop the popup box carries the glass and its shadow, which a surface inside it would have clipped.
       popupStyle={touch ? surface() : menuBox(surface())}
-      popupStartingStyle={touch ? undefined : menuEnter("top")}
+      popupStartingStyle={touch ? undefined : menuEnter("top")} popupEndingStyle={menuLeave}
       backdropClass="bg-scrim"
       trigger={
         <View
@@ -5020,7 +5027,7 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
       align="end"
       offset={6}
       margin={8}
-      popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+      popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
       trigger={
         <View
           role="button"
@@ -9314,6 +9321,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   }
   // A new decision while the app is open: a quiet toast and a short vibration.
   const toast = signal<{ ref: string; text: string } | null>(null);
+  const toastShown = fading(toast);
   let known: Set<string> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(toastTimer));
@@ -10236,16 +10244,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       <PrMergeDialog bridge={prBridge} merge={prMerge} />
 
       <SettingsToast state={settings.toast} />
-      <If when={toast()}>
+      <If when={toastShown.value()}>
         {(t) => (
           <Overlay style={{ top: touch ? safeArea().top + 8 : size.bar + 10, left: 0, right: 0, alignItems: "center", paddingHorizontal: 12, pointerEvents: "box-none" }}>
             <ToastStack placement="topCenter" onCancel={() => toast.set(null)}
-              motion={reduceMotion() ? { duration: 0 } : undefined}
+              motion={{ duration: reduceMotion() ? 0 : duration.move }}
               style={{ width: "100%", maxWidth: 520 }}>
               <Toast testID="decision-notification" transitionStatus="present" swipeDirection="up"
                 accessibilityLabel={L(`New decision ${t().ref}: ${t().text}`, `新决策 ${t().ref}：${t().text}`)}
                 onDismissRequest={() => toast.set(null)}
-                style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14) }}>
+                style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14), ...toastShown.look() }}>
                 <BaseButton testID="toast" accessibilityLabel={L(`View ${t().ref}`, `查看 ${t().ref}`)}
                   class="focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
                   onPress={() => {

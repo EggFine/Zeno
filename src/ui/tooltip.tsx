@@ -1,6 +1,7 @@
 import type { ViewStyle } from "nsh";
 import { Text, View } from "nsh";
 import { Tooltip as BaseTooltip } from "nsh/base";
+import { menuLeave } from "./menu";
 import type { PopupSide } from "./popup";
 import { alpha, colors } from "./theme";
 import { corner, duration, eases, font, leading, space } from "./tokens";
@@ -57,6 +58,7 @@ export function Tooltip(props: { label: string; shortcut?: string; placement?: P
         ...eases("opacity, transform", duration.settle),
       }}
       startingStyle={startLook(side())}
+      endingStyle={menuLeave}
     >
       <Text style={{ fontSize: font.badge, lineHeight: leading.badge, color: colors.popoverText }}>{props.label}</Text>
       <If when={props.shortcut}>
