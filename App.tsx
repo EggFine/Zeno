@@ -9305,10 +9305,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const page = (): PageKey => {
     const r = nav.routes(), at = (r[0]!.name === "today" || (wide() && r.length > 1) ? r[1] : r[0])?.name;
     switch (at) {
-      case undefined: case "host": return "today";
+      // opened from today or the conversation, a thing's own page is still theirs: back returns there
+      case undefined: case "host": case "task": case "pr": return r[0]!.name === "channel" ? "chat" : "today";
       case "channel": return "chat";
-      case "tasks": case "task": return "tasks";
-      case "prs": case "pr": return "prs";
+      case "tasks": return "tasks";
+      case "prs": return "prs";
       case "reports": return "reports";
       case "search": return "search";
       default: return "team";
@@ -9847,8 +9848,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "doc": return r.path.split("/").pop()!.replace(/\.md$/i, "");
     }
   };
-  /** The back button's label, the page below's short name. */
-  const backTitle = (r: Route | undefined) => (!r ? "" : r.name === "today" ? L("Today", "今天") : r.name === "channel" ? L("Chat", "会话") : r.name === "team" ? L("Settings", "设置") : r.name === "host" ? L("Machines", "机器") : r.name === "rules" ? L("Memory", "记忆") : r.name === "tasks" ? L("All tasks", "全部任务") : r.name === "reports" ? L("Reports", "报告") : titleOf(r));
+  /** The back button's label: the title of the page it returns to. */
+  const backTitle = (r: Route | undefined) => (r ? titleOf(r) : "");
   const below = (r: Route) => { const rs = nav.routes(); const i = rs.indexOf(r); return i > 0 ? rs[i - 1] : undefined; };
   /** A folded page's compact title in its bar: pressing it scrolls back to the head. Centered in two lines in a phone's system header. */
   const FoldedTitle = (p: { folded: Folded; stacked?: boolean }) => (
@@ -9932,7 +9933,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             style={{ height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
           >
             <Icon name="back" size={macHead() ? 16 : 18} tint={colors.accent} />
-            <Text style={{ fontSize: macHead() ? 14 : 15, fontWeight: "500", color: colors.accent }}>{backTitle(b())}</Text>
+            <Text style={{ maxWidth: 200, fontSize: macHead() ? 14 : 15, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text>
           </View>
         )}
       </If>

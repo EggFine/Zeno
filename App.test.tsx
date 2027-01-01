@@ -3220,7 +3220,7 @@ describe("phones", () => {
     // a task opened from there leads back to it
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:task-page");
-    expect(app.accessibility("id:page-tasks-open")?.selected).toBe(true);
+    expect(app.accessibility("id:page-chat-open")?.selected).toBe(true);
     await app.press("label:Back to Chat");
     await app.waitFor("id:composer");
     await app.setViewport(1200, 800);
