@@ -1,9 +1,10 @@
 import type { JSX, ScrollRef, ViewStyle } from "nsh";
 import { effect, platform, reduceMotion, Scroll, signal, Text, untracked, View } from "nsh";
 import { Tab, Tabs } from "nsh/base";
+import { L, lang } from "../state/i18n";
 import { selectedGlass } from "./glass";
 import { Spinner } from "./index";
-import { alpha, colors, isDark } from "./theme";
+import { alpha, colors, focusRing, isDark } from "./theme";
 import { corner, duration, eases, fill, textSize } from "./tokens";
 
 /** The groove the thumb runs in. `glass`: on a glass sheet, which draws its own edges. */
@@ -72,7 +73,7 @@ export function Segmented<T extends string>(props: {
           return (
             <Tab
               testID={option().testID}
-              accessibilityLabel={option().count ? `${option().label}, ${option().count}` : option().label}
+              accessibilityLabel={option().count ? `${option().label}${L(", ", "，")}${option().count}` : option().label}
               selected={active()}
               hitSlop={pointer ? 0 : { top: (44 - itemHeight) / 2, bottom: (44 - itemHeight) / 2, left: 0, right: 0 }}
               onPress={() => {
@@ -80,6 +81,7 @@ export function Segmented<T extends string>(props: {
               }}
               onLayout={scrolls ? ({ bounds }) => { places.set(option().value, { x: bounds.origin.x, width: bounds.size.width }); placed.update((n) => n + 1); } : undefined}
               hoverStyle={active() ? undefined : { backgroundColor: colors.glassHover }}
+              focusVisibleStyle={focusRing(0, true)}
               style={{
                 ...(spread ? { flexGrow: 1, flexShrink: 1, minWidth: 0, paddingHorizontal: 6 } : { paddingHorizontal: pointer ? 11 : 12 }),
                 height: itemHeight,
@@ -108,10 +110,13 @@ export function Segmented<T extends string>(props: {
 
   let scroll: ScrollRef | undefined;
   const room = signal(0), length = signal(0);
+  /** What was last brought into sight, and until when its places may still be coming in: later a row that changes stays where the owner left it. */
+  let shown = "", until = 0;
   effect(() => {
     placed();
-    const most = length() - room(), p = places.get(props.value);
-    if (room() && p) scroll?.scrollTo({ x: Math.max(0, Math.min(most, props.bleed! + p.x + p.width / 2 - room() / 2)), animated: !untracked(reduceMotion) });
+    const most = length() - room(), p = places.get(props.value), what = `${props.value} ${room()} ${lang()}`;
+    if (what !== shown) { shown = what; until = Date.now() + 300; }
+    if (room() && p && Date.now() < until) scroll?.scrollTo({ x: Math.max(0, Math.min(most, props.bleed! + p.x + p.width / 2 - room() / 2)), animated: !untracked(reduceMotion) });
   });
   return (
     <Scroll testID={props.testID} ref={(r) => { scroll = r; }} horizontal scrollbar={false} fadingEdgeLength={16} onLayout={({ bounds }) => room.set(bounds.size.width)} style={{ flexGrow: 0, marginHorizontal: -props.bleed! }}>
@@ -123,7 +128,7 @@ export function Segmented<T extends string>(props: {
 /** A label as wide as its bold self, bold or not, which an unseen bold one holds open: picking it moves nothing beside it. The tab says its name itself, or it would be heard twice. */
 function SteadyLabel(props: { text: string; on: boolean; size: number; color: string }) {
   return (
-    <View style={{ minWidth: 0, flexShrink: 1 }}>
+    <View style={{ flexShrink: 0 }}>
       <Text accessibilityElementsHidden style={{ numberOfLines: 1, fontSize: props.size, fontWeight: "600", opacity: 0 }}>{props.text}</Text>
       <View style={{ position: "absolute", left: 0, right: 0, top: 0, bottom: 0, alignItems: "center", justifyContent: "center" }}>
         <Text style={{ numberOfLines: 1, fontSize: props.size, fontWeight: props.on ? "600" : "500", color: props.color, ...eases("color") }}>{props.text}</Text>

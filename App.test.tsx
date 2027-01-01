@@ -1473,6 +1473,7 @@ describe("channel", () => {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`GET ${URL}/api/status`]: { body: { ...status, hosts, update: { at } } } },
     });
+    await app.waitFor("id:user-menu");
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-version");

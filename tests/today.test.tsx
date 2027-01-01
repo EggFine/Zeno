@@ -171,6 +171,7 @@ test("phone: an address that is not on the allow-list is named, to be copied", a
 test("a task's Done and Cancel are in reach at every width, once: in the page beside its talk, else in the bar", async () => {
   const said = Array.from({ length: 40 }, (_, i) => ({ id: `s${i}`, ts: ts(60 * 26 - i), from: "dev@studio", kind: "notice", ref: "T-0007", thread: true, text: `Said ${i}` }));
   const app = await start({ events: said });
+  await app.waitFor("id:doing-T-0007");
   await app.press("id:doing-T-0007"); await app.waitFor("id:task-talk");
   const both = () => [app.count("id:finish-task"), app.count("id:cancel-task")];
   expect(both()).toEqual([1, 1]);

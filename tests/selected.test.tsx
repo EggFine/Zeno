@@ -71,3 +71,33 @@ test("the tasks of a pull request are picked from like any few", async () => {
   expect(app.shows("id:pr-chat-open-task")).toBe(true);
   app.dispose();
 });
+
+test("a count stays clear of its label where there is little room", async () => {
+  const app = await open("./fixtures/segments.tsx", { width: 320, height: 500, platform: "android" });
+  await app.waitFor("id:count-ready");
+  for (const id of ["ready", "conflicts"]) {
+    const label = app.layout(`id:count-${id} >> text:${id === "ready" ? "Approved" : "Conflicts"} >> nth=1`)!, count = app.layout(`id:count-${id} >> text:12`)!;
+    expect([id, count.x - (label.x + label.width) >= 4]).toEqual([id, true]);
+    expect(app.accessibility(`id:count-${id}`)?.label).toContain(", 12");
+  }
+  app.dispose();
+});
+
+test("a row the owner scrolled stays there while its labels change, and comes back for what is picked", async () => {
+  const app = await open("./fixtures/segments.tsx", { width: 320, height: 500, platform: "android" });
+  await app.waitFor("id:T-0001"); await app.wait(600);
+  const x = () => app.layout("id:T-0001")!.x, start = x();
+  await app.drag("id:tasks", { x: -200, y: 0 }); await app.wait(800);
+  const scrolled = x();
+  expect(scrolled).toBeLessThan(start - 100);
+  await app.press("id:busy"); await app.wait(800); // its spinner goes: every tab after it moves
+  expect(x()).toBe(scrolled);
+  await app.press("id:T-0006"); await app.wait(800);
+  const picked = app.layout("id:T-0006")!;
+  expect(Math.abs(picked.x + picked.width / 2 - 160)).toBeLessThan(40);
+  await app.press("id:chinese"); await app.wait(800); // every label is longer now: the picked one is still in sight
+  const longer = app.layout("id:T-0006")!;
+  expect(longer.width).toBeGreaterThan(picked.width + 20);
+  expect(Math.abs(longer.x + longer.width / 2 - 160)).toBeLessThan(40);
+  app.dispose();
+});
