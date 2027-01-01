@@ -152,8 +152,8 @@ export function startCloudBridge(cfg: Cfg) {
       appendEvent(e, { mirror: false }); // keep the local record (learning reads it); the cloud already has it
       const handled = ownerSaid(e.text, e.ref, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true, act: e.act === true });
       // a discussion thinks for a while: the main chat, cards and merges behind it do not wait for it
-      if (!e.thread) await handled;
-      else return;
+      // nor for the chat, which takes its messages one by one: a cancel or an answer on a card counts while it thinks
+      return void handled;
     } else if (it.type === "op" && it.op) {
       await applyOp(it.op);
     } else if (it.type === "cancel" && typeof it.id === "string") {
