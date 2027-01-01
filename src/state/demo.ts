@@ -505,7 +505,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "cc66dd77e",
           verdict: "approve",
           round: 1,
-          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟无新增请求，符合 Cloudflare Free 额度约束。"),
+          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟没有多出请求，符合 Cloudflare Free 额度约束。"),
           matchesHead: true,
         },
         latestReview: { author: "acme-owner", state: "APPROVED", body: "Looks clean.", at: iso(62) },
