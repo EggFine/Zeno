@@ -582,7 +582,7 @@ export class Hub extends DurableObject<Env> {
   ownerOk(email: unknown) { const o = this.owners(); return !o.length || o.includes(normEmail(email)); }
   /** "machine" for HUB_TOKEN, the session for an owner session, null otherwise. A session whose email left the
    *  allow-list, or that went unused for SESSION_IDLE_MS, is deleted on sight. */
-  async who(req: Request, url: URL): Promise<"machine" | { session: string; scope: "owner" | "mcp" } | null> {
+  async who(req: Request, url: URL): Promise<"machine" | { session: string; scope: "owner" | "mcp"; email?: string } | null> {
     const t = this.credential(req, url);
     if (!t) return null;
     if (sameStr(t, this.env.HUB_TOKEN)) return "machine";
@@ -598,7 +598,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (now - (r.last_seen as number) > SEEN_EVERY) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
     const scope = r.scope === "mcp" || (r.scope == null && String(r.ua ?? "").startsWith("mcp:")) ? "mcp" : "owner";
-    return { session: id, scope };
+    return { session: id, scope, email: String(r.email) };
   }
 
   async auth(p: string, req: Request): Promise<Response> {
@@ -645,7 +645,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/auth/pair") {
       // hashed first: from reading the pairing to using it up nothing awaits, so requests at the same moment cannot share a try
       const code = normCode(body?.code), hash = await sha256(`pair:${code}`);
-      const c = this.get("pair") as { hash: string; expires: number; tries: number } | null;
+      const c = this.get("pair") as { hash: string; expires: number; tries: number; email?: string } | null;
       const gone = () => { this.sql.exec("DELETE FROM kv WHERE k = 'pair'"); this.mem.delete("pair"); };
       if (!c || c.expires < now) { if (c) gone(); return json({ error: L("This link has expired. Make a new one: run zeno pair on your computer, or add a device in Settings", "这个链接已失效。请重新生成：在电脑上运行 zeno pair，或在已登录设备的设置里添加设备") }, 401); }
       if (!CODE_RE.test(code) || !sameStr(hash, c.hash)) {
@@ -653,7 +653,7 @@ export class Hub extends DurableObject<Env> {
         return json({ error: L("The pairing code is wrong", "配对码不对") }, 401);
       }
       gone(); // once
-      const session = await this.newSession(this.owners()[0] ?? "owner", req.headers.get("user-agent") ?? "");
+      const session = await this.newSession(c.email ?? this.owners()[0] ?? "owner", req.headers.get("user-agent") ?? "");
       this.alert(L("New login", "新登录"), [L("Method: pairing link", "方式：配对链接"), ...this.origin(req),
         "", L("If this was not you: run zeno revoke-sessions on your host to sign out everything at once.", "如果不是你：在你的主机上运行 zeno revoke-sessions，立即退出所有设备。")]);
       return json({ session });
@@ -863,7 +863,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/host/pair" && m === "POST") { // `zeno pair`, or Settings on a device that is signed in; a new code replaces the last
       const code = newCode(), expires = Date.now() + CODE_TTL;
-      this.set("pair", { hash: await sha256(`pair:${code}`), expires, tries: 0 });
+      this.set("pair", { hash: await sha256(`pair:${code}`), expires, tries: 0, ...(who !== "machine" ? { email: who.email } : {}) }); // the new device is the same owner's
       return json({ code, url: pairLink(url.origin, code), expires });
     }
     if (p === "/api/host/login-code") { // `zeno login` on the owner's machine, when email isn't configured
@@ -973,7 +973,10 @@ export class Hub extends DurableObject<Env> {
       return json({ url: `/media/${id}` });
     }
 
-    if (p === "/api/status") return json(this.statusView());
+    if (p === "/api/status") { // whose session it is goes only to the one asking, never into the pushed $status frames
+      const account = who === "machine" ? this.owners()[0] : who.email;
+      return json({ ...this.statusView(), ...(account && validEmail(account) ? { account } : {}) }); // paired without HUB_OWNER_EMAIL: "owner"
+    }
     if (p === "/api/prs" && m === "GET") return json(this.get("prs") ?? { items: [], repos: [], updatedAt: "", ops: [] });
     if (p === "/api/prs/refresh" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);

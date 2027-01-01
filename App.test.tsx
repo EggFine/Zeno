@@ -177,7 +177,7 @@ describe("login", () => {
   test("退出登录 calls logout and forgets the session", async () => {
     const log = newLog();
     const app = await open("./App.tsx", {
-      storage: STORAGE, width: 1200, height: 800, platform: "macos",
+      storage: { ...STORAGE, [`hub.account:${URL}`]: "ceo@mail.test" }, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), ...auth(log), [`GET ${URL}/api/settings`]: { status: 500 } },
     });
     await app.press("id:user-menu");
@@ -187,40 +187,68 @@ describe("login", () => {
     await app.waitFor("Sign in to Zeno");
     expect(log.logouts).toBe(1);
     expect(app.storage()["hub.token"]).toBe(undefined);
+    expect(app.storage()[`hub.account:${URL}`]).toBe(undefined); // the next to sign in may be another owner
   });
-  test("the server address, email and IPs show as **** until the one privacy switch shows them", async () => {
+  test("the signed-in email shows, the address shows while pressed open, and the switch shows the IPs", async () => {
+    const base = "https://zeno.example.io";
     const app = await open("./App.tsx", {
-      storage: { ...STORAGE, "hub.url": "https://zeno.example.io", "hub.email": "ceo@example.com" }, width: 1200, height: 800, platform: "macos",
+      storage: { ...STORAGE, "hub.url": base, "hub.email": "ceo@mail.test" }, width: 1200, height: 800, platform: "macos",
       network: {
-        ...Object.fromEntries(Object.entries(hub([])).map(([k, v]) => [k.replace(URL, "https://zeno.example.io"), v])),
-        "GET https://zeno.example.io/api/settings": { status: 500 },
-        "GET https://zeno.example.io/api/allow-ips": { body: { entries: [{ value: "203.0.113.7", mine: true }], on: true, ip: "203.0.113.7", machines: [], pending: null } },
+        ...Object.fromEntries(Object.entries(hub([])).map(([k, v]) => [k.replace(URL, base), v])),
+        [`GET ${base}/api/settings`]: { status: 500 },
+        [`GET ${base}/api/allow-ips`]: { body: { entries: [{ value: "203.0.113.7", mine: true }], on: true, ip: "203.0.113.7", machines: [], pending: null } },
       },
     });
+    await app.waitFor("id:user-menu");
     await app.press("id:user-menu");
-    expect(app.shows("text:****")).toBe(false); // the account menu shows only the user name
-    expect(app.shows("example")).toBe(false);
+    await app.waitFor("text:ceo@mail.test"); // the account menu, under the user name
     await app.press("id:settings");
     await app.press("id:settings-tab-account");
-    await app.waitFor("id:account-url");
-    await app.waitFor("id:show-private");
-    expect(app.shows("example")).toBe(false);
-    expect(app.shows("203.0")).toBe(false);
-    expect(app.count("text:****")).toBeGreaterThanOrEqual(2); // account row, allow-list row
+    await app.waitFor("id:account-email");
+    expect(app.texts("id:account-email")).toEqual(["ceo@mail.test"]);
+    await app.waitFor("id:allow-row-203.0.113.7");
+    expect(app.shows("example.io")).toBe(false);
+    expect(app.shows("203.0.113.7")).toBe(false);
+    await app.press("id:account-address");
+    await app.waitFor("id:account-address >> text:zeno.example.io");
+    expect(app.shows("203.0.113.7")).toBe(false); // its own row only
+    await app.press("id:account-address");
+    await app.waitFor("id:account-address >> text:****");
     await app.press("id:show-private");
-    await app.waitFor("text:zeno.example.io");
-    expect(app.count("text:zeno.example.io")).toBe(1);
-    expect(app.shows("text:203.0.113.7")).toBe(true);
+    await app.waitFor("text:203.0.113.7");
+    expect(app.shows("example.io")).toBe(false); // the switch leaves the address alone
     expect(app.storage()["hub.showPrivate"]).toBe("1");
     await app.press("id:show-private");
     await app.waitUntil(() => !app.shows("text:203.0.113.7"));
-    expect(app.shows("example")).toBe(false);
+    expect(app.texts("id:account-email")).toEqual(["ceo@mail.test"]);
     expect(app.storage()["hub.showPrivate"]).toBe("0");
+    // opened once more, an address left showing is hidden again
+    await app.press("id:account-address");
+    await app.waitFor("text:zeno.example.io");
+    await app.press("id:settings-tab-version");
+    await app.press("id:settings-tab-account");
+    await app.waitFor("id:account-address >> text:****");
   });
-  test("showing private info is remembered on this device", async () => {
-    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.email": "ceo@example.com", "hub.showPrivate": "1" }, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
+  test("a device signed in by a pairing link learns its email from the server, and keeps it for the next start", async () => {
+    const network = { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`GET ${URL}/api/status`]: { body: { ...status, account: "ceo@mail.test" } } };
+    // what was typed here once, and the demo's, give way to what the server says
+    for (const typed of [undefined, "old@mail.test", "demo@zeno.example"]) {
+      const app = await open("./App.tsx", { storage: { ...STORAGE, ...(typed ? { "hub.email": typed } : {}) }, width: 1200, height: 800, platform: "macos", network });
+      await app.waitUntil(() => app.texts("id:user-account")[0] === "ceo");
+      expect(app.storage()[`hub.account:${URL}`]).toBe("ceo@mail.test");
+      expect(app.storage()["hub.email"]).toBe(typed); // the sign-in page starts as it did
+    }
+    const offline = await open("./App.tsx", { storage: { ...STORAGE, [`hub.account:${URL}`]: "ceo@mail.test" }, width: 1200, height: 800, platform: "macos", network: {} });
+    await offline.waitUntil(() => offline.texts("id:user-account")[0] === "ceo");
+  });
+  test("with no email to show, the account has a name instead of stars", async () => {
+    const app = await open("./App.tsx", { storage: { ...STORAGE, "hub.email": "demo@zeno.example" }, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
+    await app.waitFor("id:user-menu");
     await app.press("id:user-menu");
-    expect(app.shows("text:ceo@example.com")).toBe(true);
+    await app.press("id:settings");
+    await app.press("id:settings-tab-account");
+    await app.waitFor("id:account-email");
+    expect(app.texts("id:account-email")).toEqual(["My account"]);
   });
   test("the settings page searches sections by name and by what is on them", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 } } });
@@ -245,7 +273,7 @@ describe("login", () => {
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     expect(app.shows("id:user-menu-avatar")).toBe(false);
-    // The email stays out while private info is hidden, and there is nothing unread to mark.
+    // No email is known here, and there is nothing unread to mark.
     expect(app.shows("****")).toBe(false);
     expect(app.shows("id:mark-all-read")).toBe(false);
     await app.press("id:settings");
@@ -3100,13 +3128,13 @@ describe("phones", () => {
     });
     test(`${platform}: settings is an index whose rows push section pages; back returns to it`, async () => {
       const puts: unknown[] = [];
-      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1" }, width: 390, height: 844, platform, network: settingsServer(puts) });
+      const app = await openChat("./App.tsx", { storage: { ...STORAGE, "hub.notifyAsked": "1", "hub.email": "ceo@mail.test" }, width: 390, height: 844, platform, network: settingsServer(puts) });
       await app.waitFor("id:composer");
       await app.press("id:page-team-open");
       await app.waitFor("id:phone-settings");
       for (const t of ["Notifications", "Members", "Routines", "How it works", "Commands", "MCP", "AI accounts", "Slack", "Discord", "Storage", "Version", "Rules & memory"]) expect(app.shows(`id:phone-settings >> text:${t}`)).toBe(true);
-      // The connection opens the index as a card: the server and its status.
-      expect(app.shows("id:phone-settings >> id:settings-section-account >> text:****")).toBe(true);
+      // The account opens the index as a card: who is signed in and the connection's status.
+      expect(app.texts("id:settings-account")).toEqual(["ceo@mail.test"]);
       // The index lists sections only; their rows live on the pages they push.
       expect(app.shows("id:phone-settings >> text:Sign out")).toBe(false);
       expect(app.shows("id:member-reporter")).toBe(false);

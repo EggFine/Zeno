@@ -382,6 +382,9 @@ const OFFLINE_AFTER = 5;
 const PING_EVERY = 25_000;
 const STALE_AFTER = 60_000;
 
+/** Where the signed-in email of a server is kept between starts. */
+const accountKeyOf = (url: string) => `hub.account:${url}`;
+
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
   const status = signal<Status | null>(null);
@@ -389,6 +392,14 @@ function createHub(cfg: Config) {
   const conn = signal<Conn>("connecting");
   const blockedIp = signal("");
   const loaded = signal(false);
+  /** The signed-in email. The server tells it: a pairing link signs a device in without one being typed. The last one is
+   *  kept for the next start, and the one typed at an email sign-in stands in on a server too old to tell. */
+  const account = signal(isDemo(cfg.url) ? DEMO_EMAIL : "");
+  const accountKey = accountKeyOf(cfg.url);
+  if (!isDemo(cfg.url)) void (async () => {
+    const saved = (await Storage.getItem(accountKey)) || (await Storage.getItem(KEYS.email));
+    if (saved && saved !== DEMO_EMAIL && !untracked(account)) account.set(saved);
+  })();
   const headers = { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" };
   const prsCacheKey = `hub.prs.cache:${cfg.url}`;
   let disposed = false;
@@ -536,7 +547,11 @@ function createHub(cfg: Config) {
   async function loadStatus() {
     try {
       const r = await hubFetch(`${cfg.url}/api/status`, { headers });
-      if (r.ok) status.set((await r.json()) as Status);
+      if (!r.ok) return;
+      const next = (await r.json()) as Status;
+      if (disposed) return; // signed out meanwhile: the email stays forgotten
+      status.set(next);
+      if (next.account && next.account !== untracked(account)) { account.set(next.account); void Storage.setItem(accountKey, next.account); }
     } catch {
       /* the feed reports the connection */
     }
@@ -782,7 +797,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -3858,9 +3873,8 @@ function ChannelPicker(props: { channels: Channels; reads: MessageReads; at: () 
 }
 
 function UserMenu(props: { /** In the narrow column of pages: a picture over a word. */ column?: boolean; hub: Hub; onSettings: () => void; onRules: () => void; reads: MessageReads }) {
-  /** The signed-in account: its email, shown as the local part; the server address stays out of the UI. */
-  const email = signal("");
-  void Storage.getItem(KEYS.email).then((e) => email.set(isDemo(props.hub.cfg.url) ? DEMO_EMAIL : e ?? ""));
+  /** The signed-in account: its email, shown as the local part where there is little room. */
+  const email = props.hub.account;
   const account = () => email().split("@")[0] ?? "";
   // A pointer gets a compact popup at the trigger; a finger gets the sheet at the bottom with rows it can hit. A phone's
   // browser counts too; a tablet's keeps the popup, as `Menu` makes no sheet of a window that wide.
@@ -3959,7 +3973,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
               <View style={{ gap: 16 }}>
                 <View style={{ gap: 2, paddingHorizontal: 20, paddingTop: 4 }}>
                   <Heading text={account() || L("Account", "账号")} />
-                  <If when={revealed() && email()}>
+                  <If when={email()}>
                     <Text style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
                   </If>
                 </View>
@@ -4023,11 +4037,11 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
         </View>
       }
     >
-      <View style={touch ? undefined : { width: Math.max(180, triggerWidth() - 10) }}>
+      <View style={touch ? undefined : { width: Math.max(216, triggerWidth() - 10) /* room for most emails */ }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: touch ? 12 : 10, paddingHorizontal: m.padX, paddingTop: touch ? 12 : 6, paddingBottom: touch ? 24 : 7 }}>
         <View style={{ flex: 1, minWidth: 0, gap: touch ? 4 : 1 }}>
           <Text style={{ fontSize: m.name, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
-          <If when={revealed() && email()}>
+          <If when={email()}>
             <Text style={{ fontSize: m.mail, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
           </If>
         </View>
@@ -5421,7 +5435,7 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   version: "update upgrade machines code 更新 升级 代码",
   rules: "memory preferences decisions 记忆 偏好 决策",
   licenses: "legal copyright notices third party mit apache 法律 版权 声明 第三方",
-  account: "sign out logout server connection language ip allow privacy hide show email 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱",
+  account: "sign out logout server connection language ip allow privacy hide show email address url 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱 地址",
 };
 
 /** The settings sections whose name or contents match the search. */
@@ -5434,9 +5448,10 @@ const matchTabs = (q: string): Set<SettingsTab> => {
 };
 
 /**
- * The server address, the sign-in email, account emails and IP addresses show as `****` while private info is hidden, so a
- * screenshot or someone looking over the shoulder does not leak them. One switch on the Account page shows or hides all of
- * them; hidden is the default and the choice is kept on this device.
+ * IP addresses and the emails of AI accounts show as `****` while private info is hidden, so a screenshot or someone
+ * looking over the shoulder does not leak them. One switch on the Account page shows or hides all of them; hidden is the
+ * default and the choice is kept on this device. The owner's own email always shows, and the server address has a row of
+ * its own (`AddressRow`).
  */
 const PRIVATE_KEY = "hub.showPrivate";
 const revealed = signal(false);
@@ -5444,11 +5459,23 @@ const MASK = "****";
 const setRevealed = (on: boolean) => { revealed.set(on); void Storage.setItem(PRIVATE_KEY, on ? "1" : "0"); };
 /** `value` as it is while private info is shown, else `****`. */
 const priv = (value: string) => revealed() ? value : MASK;
-/** The server as a title: its host without the scheme, `****` while hidden (the public demo hub stays readable). */
-const hostText = (url: string) => revealed() || isDemo(url) ? url.replace(/^https?:\/\//, "") : MASK;
-/** The one switch that shows or hides every private value in the app. */
+const PRIVATE_LABEL = () => L("Show IPs and AI account emails", "显示 IP 和 AI 账号邮箱");
+const PRIVATE_HINT = () => L("While this is off, IPs and the emails of AI accounts show as ****, so screenshots and screen sharing stay safe. The address under your account shows only when you press it.", "关闭时，IP 和 AI 账号的邮箱显示为 ****，截图或共享屏幕时不会泄露。账号下面的地址要点一下才显示。");
+/** The one switch that shows or hides every IP and AI account email in the app. */
 function PrivateSwitch() {
-  return <Switch testID="show-private" label={L("Show addresses and emails", "显示地址和邮箱")} checked={revealed()} onChange={setRevealed} />;
+  return <Switch testID="show-private" label={PRIVATE_LABEL()} checked={revealed()} onChange={setRevealed} />;
+}
+/** Who is signed in, as a title. A server without an owner email has none to tell. */
+const accountTitleOf = (hub: Hub) => hub.account() || L("My account", "我的账号");
+/** The server's address on the Account page: `****` until pressed, and hidden again the next time the page opens. */
+function AddressRow(props: { url: string }) {
+  const show = signal(false);
+  const text = () => show() ? props.url.replace(/^https?:\/\//, "") : MASK;
+  return (
+    <SetRow label={L("Address", "地址")} detail={text()} onPress={() => show.update((x) => !x)} testID="account-address"
+      accessibilityLabel={show() ? L(`Address, ${text()}. Press to hide`, `地址，${text()}，点按隐藏`) : L("Address, hidden. Press to show", "地址，已隐藏，点按显示")}
+      trailing={<Icon name={show() ? "eye-off" : "eye"} size={touch ? 20 : 16} tint={colors.muted} />} />
+  );
 }
 
 /** What the connection to the server is doing, for the settings' account card. */
@@ -5510,7 +5537,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             <Each of={SETTINGS_GROUPS.flat().filter((k) => found().has(k))} key={(k) => k}>
               {(k) => item(k(), SETTINGS_TABS().find((t) => t[0] === k())![1], SETTINGS_ABOUT()[k()])}
             </Each>
-            <If when={found().has("account")}>{item("account", L("Account", "账号"), `${hostText(props.hub.cfg.url)}${L(", ", "，")}${connLabel(props.hub.conn())}`)}</If>
+            <If when={found().has("account")}>{item("account", L("Account", "账号"), `${props.hub.conn() === "live" ? "" : connLabel(props.hub.conn()) + L(", ", "，")}${accountTitleOf(props.hub)}`)}</If>
             <If when={found().size === 0}>
               <Text testID="settings-search-empty" style={{ paddingHorizontal: 14, fontSize: 13, color: colors.faint }}>{L("No settings match", "没有匹配的设置")}</Text>
             </If>
@@ -5669,13 +5696,14 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               <SettingsItem first style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", gap: 10 }}>
                 <View style={{ flex: props.wide ? 1 : undefined, flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />
-                  <Text testID="account-url" style={{ flex: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{hostText(props.hub.cfg.url)}</Text>
+                  <Text testID="account-email" style={{ flex: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
                 </View>
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <Button size="sm" pill label={demoLabel(props.hub.cfg)} variant="secondary" onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" />
                   <Button size="sm" pill label={L("Sign out", "退出登录")} variant="danger" onPress={props.onDisconnect} testID="logout" />
                 </View>
               </SettingsItem>
+              <AddressRow url={props.hub.cfg.url} />
             </Group>
             <Group title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
               <PairDevice hub={props.hub} />
@@ -5683,10 +5711,10 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             <Group title={L("IP allow-list", "IP 白名单")} hint={ALLOW_HINT()}>
               <AllowIpRows hub={props.hub} settings={props.settings} />
             </Group>
-            <Group title={L("Privacy", "隐私保护")} hint={L("Server addresses, emails and IPs show as **** while this is off, so screenshots and screen sharing stay safe.", "关闭时，服务器地址、邮箱和 IP 都显示为 ****，截图或共享屏幕时不会泄露。")}>
+            <Group title={L("Privacy", "隐私保护")} hint={PRIVATE_HINT()}>
               <SettingsRow
                 first
-                label={L("Show addresses and emails", "显示地址和邮箱")}
+                label={PRIVATE_LABEL()}
                 control={<PrivateSwitch />}
               />
             </Group>
@@ -6895,6 +6923,8 @@ function SetRow(props: {
   glass?: boolean;
   disabled?: boolean;
   onPress?: () => void;
+  /** What a screen reader says, when the label and value do not say it. */
+  accessibilityLabel?: string;
   testID?: string;
 }) {
   const press = () => (props.disabled ? undefined : props.onPress);
@@ -6902,7 +6932,7 @@ function SetRow(props: {
     <View
       role={props.onPress ? "button" : undefined}
       testID={props.testID}
-      accessibilityLabel={props.onPress ? [props.label, props.value].filter(Boolean).join("，") : undefined}
+      accessibilityLabel={props.onPress ? props.accessibilityLabel ?? [props.label, props.value].filter(Boolean).join("，") : undefined}
       accessibilityState={props.onPress ? { disabled: !!props.disabled } : undefined}
       onPress={press()}
       activeStyle={props.onPress && !props.disabled ? hovered() : undefined}
@@ -7606,18 +7636,19 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
   return (
     <Grouped testID="phone-settings" settings={props.settings}>
       <Section>
-        {/* The connection, as the system's Settings opens with the account: the server, how it is connected. */}
+        {/* As the system's Settings opens with the account: who is signed in, and how the server is connected. */}
         <View
           role="button"
           testID="settings-section-account"
-          accessibilityLabel={`${phoneSectionTitle("account")}，${hostText(props.hub.cfg.url)}，${connLabel(props.hub.conn())}`}
+          accessibilityLabel={`${phoneSectionTitle("account")}，${accountTitleOf(props.hub)}，${connLabel(props.hub.conn())}`}
           onPress={() => props.onOpen({ name: "settings", section: "account" })}
           class="active:bg-raised"
           style={{ flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 16, paddingRight: 14, paddingVertical: 12 }}
         >
           <Mark size={52} />
           <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-            <Text style={{ fontSize: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{hostText(props.hub.cfg.url)}</Text>
+            {/* A long email is set smaller rather than cut: 158 is what the row holds beside it, 0.6 a letter's width at most. */}
+            <Text testID="settings-account" style={{ fontSize: Math.max(12, Math.min(17, Math.floor((windowSize().width - 158) / (0.6 * accountTitleOf(props.hub).length)))), fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
               <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
@@ -7798,8 +7829,10 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           <SetRow
             first
             leading={<Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />}
-            label={hostText(props.hub.cfg.url)}
+            label={accountTitleOf(props.hub)}
+            testID="account-email"
           />
+          <AddressRow url={props.hub.cfg.url} />
           <SetRow label={demoLabel(props.hub.cfg)} onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" inset={0} />
         </Section>
         <Section title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
@@ -7808,8 +7841,8 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         <Section title={L("IP allow-list", "IP 白名单")} hint={ALLOW_HINT()}>
           <AllowIpRows hub={props.hub} settings={props.settings} />
         </Section>
-        <Section title={L("Privacy", "隐私")} hint={L("Server addresses, emails and IPs show as **** while this is off, so screenshots and screen sharing stay safe.", "关闭时，服务器地址、邮箱和 IP 都显示为 ****，截图或共享屏幕时不会泄露。")}>
-          <SetRow first label={L("Show addresses and emails", "显示地址和邮箱")} trailing={<PrivateSwitch />} />
+        <Section title={L("Privacy", "隐私")} hint={PRIVATE_HINT()}>
+          <SetRow first label={PRIVATE_LABEL()} trailing={<PrivateSwitch />} />
         </Section>
         <Section>
           <SetRow first label={L("Sign out", "退出登录")} tone="danger" onPress={() => void logout()} testID="logout" />
@@ -10613,6 +10646,8 @@ function App() {
   };
   async function forget(message: Say | null) {
     await Storage.removeItem(KEYS.token);
+    // whoever signs in next on this server may be another owner
+    for (const at of [untracked(config)?.url, await Storage.getItem(REAL.url)]) if (at) await Storage.removeItem(accountKeyOf(at));
     await Storage.removeItem(REAL.url);
     await Storage.removeItem(REAL.token);
     await Storage.removeItem(REAL.email);
