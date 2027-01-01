@@ -39,7 +39,7 @@ export function fading<T>(when: () => T | null | undefined | false, rise = 0) {
 }
 
 /**
- * One thing at a time in a frame that stays. As another takes its place, the old one fades out and then the new one in,
+ * One thing at a time in a frame that stays. As another takes its place, the old one fades out and the new one in,
  * which takes presses from the first moment; what is below the frame moves to its new place evenly.
  */
 export function Swap<T>(props: { value: T; id: (value: T) => string; /** `to` is `from` read further, not another thing: it is there at once. */ same?: (from: T, to: T) => boolean; testID?: string; style?: ViewStyle; /** `left`: it is the one on its way out. */ children: (value: Accessor<T>, left: Accessor<boolean>) => JSX.Element }) {
@@ -64,8 +64,8 @@ export function Swap<T>(props: { value: T; id: (value: T) => string; /** `to` is
       still.set(false);
       shown.set([now, old]);
       glide(old.seen, 0, duration.quick, "out");
-      comes = setTimeout(() => glide(now.seen, 1), duration.quick); // once the old one is gone: two texts over each other read as neither
-      there = setTimeout(() => { still.set(true); shown.set([now]); }, duration.quick + duration.settle); // after the last frame, not in the middle of it
+      comes = setTimeout(() => glide(now.seen, 1), duration.move - duration.settle); // as the old one pales: two texts over each other read as neither
+      there = setTimeout(() => { still.set(true); shown.set([now]); }, duration.move); // after the last frame, not in the middle of it
     });
   });
   return (
