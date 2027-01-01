@@ -33,6 +33,23 @@ tickCases({
     assert.ok(existsSync(dir + "/over"), "the tick waited until the check was ended");
     for (let i = 0; i < 100 && existsSync(file("waiting", "T-9701")); i++) { await Bun.sleep(100); await tick(cfg, true); }
     assert.ok(!existsSync(file("waiting", "T-9701")), "its answer was lost");`,
+  "a tick by hand ends at its limit, however many checks hang, and leaves none running": `
+    const dir = P("check").replace(/\\\\/g, "/");
+    mkdirSync(dir, { recursive: true });
+    for (let i = 10; i < 20; i++) {
+      const id = "T-97" + i, cmd = "touch " + dir + "/" + id + "; until test -f " + dir + "/go; do sleep 0.05; done; touch " + dir + "/over";
+      writeDoc(file("waiting", id), { id, title: "wait", wait_kind: "event", parked_at: core.now(), wait_check: cmd, wait_check_base: "1 " + cmd }, "x");
+    }
+    here = "primary";
+    const t0 = Date.now();
+    await tick(cfg, false, 1500);
+    assert.ok(Date.now() - t0 < 30_000, "it took " + (Date.now() - t0) + " ms");
+    const begun = list(dir, /^T-/).length;
+    await Bun.sleep(500);
+    assert.equal(list(dir, /^T-/).length, begun, "another check was started");
+    writeFileSync(dir + "/go", "");
+    await Bun.sleep(500);
+    if (process.platform !== "win32") assert.ok(!existsSync(dir + "/over"), "a check was left running");`, // see the last test
 });
 
 test("one check per task at a time, and its answer is taken once", async () => {

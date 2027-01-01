@@ -40,34 +40,57 @@ const SECRET = [
   /\bBearer\s+[\w.~+\/-]{16,}=*/g, /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s\/@]+@/gi,
   /((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\S+)/gi, /\b[0-9a-f]{32,}\b/gi,
 ];
-/** What a password, token or key is called, how it is linked to its value, and the value in any quotes. English names with
- *  a colon are in SECRET. */
-const NAMED = /(密码|密碼|口令|暗号|密钥|密鑰|秘钥|秘鑰|令牌|验证码|驗證碼|passwords?|passwd|secret|token|(?:api|access|private)[ _-]?key)(["'`”」*]*[ \t]*(?:[:=：]\s*|(?:现在|現在|已经|就|改|换|換|设|設)*(?:是|为|為|成)[ \t]*[:：]?[ \t]*|\bis[ \t]+)?)("[^"\n]+"|'[^'\n]+'|`[^`\n]+`|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』|[!-~]+)/gi;
-/** Said to be read out or typed, so digits alone are one too. Of the other names digits may as well be a count ("token 是 12000"). */
-const PASSWORD = /密码|密碼|口令|暗号|验证码|驗證碼|passw/i;
-/** Not the secret itself: where it is kept, an empty value, how it is encoded ("sha256", "aes-256-gcm"). */
-const NOT_SECRET = /^(?:https?:\/\/|[~.]{0,2}\/\w|\$|\[REDACTED|(?:null|none|nil|undefined|true|false|empty|string|required|optional|here|not)\b|(?:base|sha|md|aes|rsa|ed|hs|rs|es|utf|argon|pbkdf|v)-?\d+(?:id|[-_][\w-]+)?$)/i;
+// Secrets called by their name. English names with a colon are in SECRET already; one that is part of a longer word or file name
+// ("password-reset", "password.spec.ts", "tokens") is no name.
+const NAME = /密码|密碼|口令|暗号|暗號|[密秘私][钥鑰]|令牌|验证码|驗證碼|(?:password|passwd|secret|token|(?:api|access|private)[ _-]?key)(?![\w-]|\.\w)/gi;
+/** Said or typed by people, so a plain word or digits alone are one too. A token or key has letters and digits mixed:
+ *  "token 是 12000" is a count, "密钥：GitHub Actions 里的" a place. */
+const PASSWORD = /[码碼]|口令|暗[号號]|passw/i;
+/** What links a name to its value: a colon ("密码：", "密码（家里）：", "密码给你："), a word ("密码现在是", "password is"), or nothing. */
+const LINK = /^["'`”’」』*]*[ \t\u3000]*(?:(?<via>[（(][^（()）\n]{1,12}[）)]|\p{Script=Han}{1,6})?[ \t\u3000]*(?<colon>[:=：])\s*|(?:现在|現在|已经|一直|应该|應該|[还還都就改换換设設])*(?<is>[是为為成用])\s*|(?<en>is)\s+|(?<open>[（(]))?/iu;
+const VALUE = /^(?:"[^"\n]{1,200}"|'[^'\n]{1,200}'|`[^`\n]{1,200}`|“[^”\n]{1,200}”|‘[^’\n]{1,200}’|「[^」\n]{1,200}」|『[^』\n]{1,200}』|[!-~]{1,200}|\p{Script=Han}{4,12})/u;
+/** Not the secret itself: where it is kept, an empty value, how it is encoded ("sha256", "aes-256-gcm"), what replaces it. */
+const NOT_SECRET = /^(?:https?:\/\/|[~.]{0,2}\/\w|\$|\[REDACTED|(?:null|none|nil|undefined|true|false|empty|string|required|optional|here|not|[bs]crypt|passkey|oauth|sso|t?otp)\b|(?:base|sha|md|aes|rsa|ed|hs|rs|es|utf|argon|pbkdf|v)-?\d+(?:id|[-_][\w-]+)?$)/i;
+/** After digits: a count or a year, not a code. */
+const UNIT = /^\s*(?:[位个個年天次条條字秒人元块塊遍件种種倍页頁行万萬%％]|月(?![底初末内內])|日(?![前内內])|分钟|分鐘|小时|小時|bits?\b|bytes?\b)/i;
 
-/** Whether what follows the name of a secret is that secret, and not the rest of a sentence ("密码是什么", "token 是 GitHub 的"). */
-function isSecret(name: string, link: string, value: string, rest: string): boolean {
-  const quoted = /^["'`“‘「『].+["'`”’」』]$/.test(value), v = quoted ? value.slice(1, -1) : value.replace(/[.,;!?)\]]+$/, "");
+/** Whether letters and digits are mixed in one run of at least `n` characters: "Zx9kQw7L", and not "claude-opus-5" or "120.5k". */
+const mixed = (v: string, n: number) => v.split(/[-._/:,]/).some((run) => run.length >= n && /\d/.test(run) && /[a-z]/i.test(run));
+
+/** Whether `value`, found after the name of a secret, is that secret and not the rest of a sentence ("密码是什么"). */
+function isSecret(name: string, link: RegExpMatchArray, value: string, rest: string): boolean {
+  const { via, colon, is, en, open } = link.groups ?? {};
+  const quoted = /^["'`“‘「『]/.test(value) && value.length > 2;
+  let v = quoted ? value.slice(1, -1) : value;
+  if (!quoted) { let n = v.length; while (n && ".,;!?)]}".includes(v[n - 1])) n--; v = v.slice(0, n); }
   if (v.length < 4 || NOT_SECRET.test(v)) return false;
-  const colon = /[:=：]/.test(link), said = colon || /[是为為成]/.test(link);
-  if (colon || (said && quoted)) return true;
-  if (/^\d+$/.test(v)) return PASSWORD.test(name) && !/^\s*(?:[位个個年月日天次条條字秒]|分钟|小时|bit|byte)/i.test(rest) && !/^[-/年]\d/.test(rest);
-  // without a word between them, only a password is meant: "token gpt-5.6" is a count of them
-  if (/\d/.test(v) && /[a-z]/i.test(v)) return link.trim() ? v.length >= 6 : v.length >= 8 && !/^(?:secret|token|.*key)$/i.test(name);
-  return said && !/^[ \t]*[\p{L}\p{N}]/u.test(rest); // one plain word, and the sentence ends with it
+  // a Chinese phrase is a passphrase after 口令 alone: after the other names it says what the key is for or where it is made
+  if (/\p{Script=Han}/u.test(v)) return /口令|暗/.test(name) && !via && v.length <= 12 && !/[怎哪什没沒不]/.test(v)
+    && (quoted ? !!colon || (is === "是") : !!colon && /^\s*(?:$|[，。！；,.!;\n])/.test(rest));
+  if (!PASSWORD.test(name)) return mixed(v, colon || (quoted && is) ? 6 : 8);
+  const said = !!(colon || is);
+  if (/^\d+$/.test(v)) return (said && v.length >= 6) || !UNIT.test(rest);
+  if (colon && !via) return true;
+  if (/\d/.test(v) && /[a-z]/i.test(v)) return said ? v.length >= 6 : mixed(v, en || open ? 6 : 8);
+  return said && (quoted || !/^[ \t\u3000]*(?![了哦喔啊呀啦哈])[\p{L}\p{N}]/u.test(rest)); // a plain word, and the sentence ends with it
 }
 
-/** Drop the value of every secret that is called by its name, and keep the name. */
+/** Drop the value of every secret that is called by its name, and keep the name. Looks only so far after each name that a long
+ *  text full of names stays fast. */
 function redactNamed(s: string): string {
   let out = "", at = 0;
-  NAMED.lastIndex = 0;
-  for (let m; (m = NAMED.exec(s));) {
-    const [all, name, link, value] = m, end = m.index + all.length;
-    if (isSecret(name, link, value, s.slice(end, end + 20))) { out += `${s.slice(at, m.index)}${name}${link}[REDACTED]`; at = end; }
-    else NAMED.lastIndex = m.index + name.length; // the next name may be within what looked like the value
+  NAME.lastIndex = 0;
+  for (let m; (m = NAME.exec(s));) {
+    const from = m.index + m[0].length, near = s.slice(from, from + 260);
+    const link = near.match(LINK)!, value = near.slice(link[0].length).match(VALUE)?.[0];
+    if (!value) continue;
+    // a name in quotes is a word on a screen ("把「口令」改成「访问密码」"), unless a colon gives its value as in JSON
+    if (/["'`“‘「『]/.test(s[m.index - 1] ?? "") && /^["'`”’」』]/.test(near) && (!link.groups!.colon || link.groups!.via)) continue;
+    let end = from + link[0].length + value.length;
+    if (!isSecret(m[0], link, value, s.slice(end, end + 20))) continue;
+    if (value.length === 200) while (end < s.length && /[!-~]/.test(s[end])) end++; // longer than what was looked at: all of it goes
+    out += `${s.slice(at, from)}${link[0]}[REDACTED]`;
+    NAME.lastIndex = at = end;
   }
   return out + s.slice(at);
 }

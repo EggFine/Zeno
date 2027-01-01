@@ -1176,9 +1176,10 @@ export async function parkedWaitBase(cmd: string | undefined, timeoutMs = 20_000
 }
 /** So many checks run at once; the others wait for a place. */
 const CHECKS_AT_ONCE = 8;
-/** How long a tick of the daemon waits for the checks it starts. Most end within a second and still count in that tick; what
- * a slower one says is taken by a later tick, so one that hangs holds up nothing. */
-const CHECKS_HOLD_TICK_MS = 2000;
+/** How long a tick waits for the checks it starts. Most end within a second and still count in the daemon's tick; what a slower
+ * one says is taken by a later tick, so one that hangs holds up nothing. `zeno tick` by hand has no later tick, so it waits
+ * longer, for all of them together. */
+const checksHoldMs = (background: boolean) => background ? 2000 : 60_000;
 type CheckResult = { path: string; cmd: string; park: string; code: number | undefined; at: number };
 /** Tasks whose check runs or waits for a place: never two checks of one task at a time. */
 const checking = new Set<string>();
@@ -1364,15 +1365,18 @@ function cardAsks(id: string): string {
   return JSON.stringify([meta.question, meta.options, meta.recommendation, body]);
 }
 
-export async function tick(cfg: Cfg, background = false) {
+export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(background)) {
   const host = hostName(cfg);
   // first thing: a measurement whose process died (or overran) must not leave the other agents paused (backend/src/bench.ts)
   const resumed = recoverLease();
   if (resumed.length) journal(host, L(`▶ resumed ${resumed.length} process(es) a dead benchmark left paused`, `▶ 已恢复已退出的基准测量暂停的 ${resumed.length} 个进程`));
   const primary = isPrimary(cfg, host);
   // Every host runs the checks of waits it parked (local files, Xcode); the primary also runs the rest.
+  const limit = Promise.withResolvers<"late">(), timer = setTimeout(limit.resolve, holdMs, "late");
   const checks = startWaitChecks(Date.now(), host, primary).catch((e) => console.error(`wait checks: ${e}`));
-  await (background ? Promise.race([checks, Bun.sleep(CHECKS_HOLD_TICK_MS)]) : checks);
+  const late = await Promise.race([checks, limit.promise]) === "late";
+  clearTimeout(timer);
+  if (late && !background) { checkQueue.length = 0; endChecks(); } // nobody is left to take their answers
   await locked(async () => {
     const synced = await _pull();
     try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }

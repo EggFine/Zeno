@@ -62,29 +62,35 @@ test("ownerText: a pasted CLI login URL drops its challenge", () => {
 
 test("redact: a password, token or key called by its name in Chinese", () => {
   const P = body(10);
-  for (const s of [`密码是 ${P}`, `密码是${P}，别外传`, `口令：${P}`, `密钥为 ${P}`, `密鑰為 ${P}`, `令牌 = ${P}`, `密码改成 ${P} 了`, `密码现在是「${P}」`, `账号 \`me\`，密码 \`${P}\``, `"密码": "${P}"`, `**密码**：${P}`,
-    `新密码：\n${P}`, `token 是 ${P}`, `API key 为 ${P}`, `the password is ${P}`]) {
+  for (const s of [`密码是 ${P}`, `密码是${P}，别外传`, `口令：${P}`, `密钥为 ${P}`, `密鑰為 ${P}`, `私钥是 ${P}`, `令牌 = ${P}`, `密码改成 ${P} 了`, `密码现在是「${P}」`, `密码还是 ${P}`, `密码应该是 ${P}`, `密码用 ${P}`,
+    `密码给你：${P}`, `密码（家里）：${P}`, `密码（${P}）`, `密码是　${P}`, `密码是\n${P}`, `新密码：\n${P}`, `账号 \`me\`，密码 \`${P}\``, `"密码": "${P}"`, `**密码**：${P}`, `token 是 ${P}`, `API key 为 ${P}`, `the password is ${P}`, `密码是 ${P.repeat(60)} 完`]) {
     expect(redact(s)).not.toContain(P);
     expect(redact(s)).toContain("[REDACTED]");
   }
   expect(redact(`账号 me，密码是 ${P}，地址不变`)).toBe("账号 me，密码是 [REDACTED]，地址不变"); // the name and the rest stay
   expect(redact("验证码是 482913")).toBe("验证码是 [REDACTED]");
+  expect(redact("密码是 482913 月底前有效")).toBe("密码是 [REDACTED] 月底前有效");
   expect(redact("密码123456")).toBe("密码[REDACTED]");
   expect(redact("口令是「芝麻开门」")).toBe("口令是[REDACTED]");
+  expect(redact("口令：芝麻开门，别外传")).toBe("口令：[REDACTED]，别外传");
   expect(redact("密码是 letmein，别外传")).toBe("密码是 [REDACTED]，别外传");
+  expect(redact("密码改成 letmein 了")).toBe("密码改成 [REDACTED] 了");
   expect(redact("token 密码是 letmein")).toBe("token 密码是 [REDACTED]");
 });
 
 test("redact: a sentence about passwords and keys stays as it is", () => {
   for (const s of ["密码是什么？", "忘记密码怎么办", "密码错误了，再试一次", "密码是空的", "密码：怎么改？", "验证码：没收到", "验证码 6 位", "密钥 rotation 要自动", "密钥是 2048 位的", "密码是 sha256 加密的", "密码是 null",
-    "token 是 GitHub 的", "每天 token 是 200000", "token gpt-5.6-sol 用了多少", "密码 2026 年改过", "密码 2027-01-01 改过", "密钥在 ~/.ssh/id_ed25519", "密码是 https://example.com/a1b2c3d4 里那个", "the password is wrong"]) expect(redact(s)).toBe(s);
+    "token 是 GitHub 的", "token 是 OAuth", "每天 token 是 200000", "token 是 1,234,567", "token 是 120.5k", "token 是 95.5%", "token 是 claude-opus-5 用掉的", "token gpt-5.6-sol 用了多少", "密码 2026 年改过", "密码 2027-01-01 改过", "密码 10000 人用过", "验证码 2000 元",
+    "密钥在 ~/.ssh/id_ed25519", "密码是 https://example.com/a1b2c3d4 里那个", "the password is wrong", "密钥：GitHub Actions 里的", "令牌：Cloudflare 后台生成",
+    "把“口令”改成“访问密码”", "把「验证码」改成「动态密码」", "把 token 改成“令牌用量”", "密码改成“至少 12 位”", "password-reset-v2", "password.spec.ts:45", "PasswordInput2.tsx"]) expect(redact(s)).toBe(s);
 });
 
-test("redact: a long run after the name of a secret stays fast", () => {
-  for (const s of ["密码 ".repeat(200_000), "密码是 " + "a!".repeat(200_000), "密码" + "就".repeat(200_000), "密码\"".repeat(100_000)]) {
+test("redact: a long text full of names, or a long run after one, stays fast", () => {
+  const K = 100_000;
+  for (const s of ["密码是 " + "!".repeat(K) + "a", "token " + ")".repeat(K) + "a", "token,".repeat(K / 6), "密码“".repeat(K / 3), "密码 ".repeat(K), "密码" + "就".repeat(K), "密码\"".repeat(K / 3)]) {
     const t0 = performance.now();
     redact(s);
-    expect(performance.now() - t0).toBeLessThan(2000);
+    expect(performance.now() - t0).toBeLessThan(1000);
   }
 });
 
