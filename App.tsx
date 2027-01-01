@@ -2634,28 +2634,28 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
           <Text style={{ fontSize: 13, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
           <Each of={g().items} key={(t) => t.id}>
             {(t) => (
-              <View
-                role="button"
+              <ListRow
                 testID="task-row"
-                accessibilityLabel={`${t().id} ${t().title}`}
+                title={`${t().id} ${t().title}`}
                 onPress={() => props.onTask(t().id)}
-                hoverStyle={{ backgroundColor: colors.hover }}
-                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 18, paddingVertical: 12, marginBottom: 8, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.surface, cursor: "pointer" }}
+                menu={taskMenu(props.hub, t().id, t().state)}
+                menuOff={!canEnd(now(t()))}
+                style={{ alignItems: "flex-start", gap: 12, paddingHorizontal: 18, paddingVertical: 12, marginBottom: 8, borderRadius: 16, backgroundColor: colors.surface }}
               >
                 {/* the dot sits on the title's line, the way a list marker does */}
-                <View style={{ height: 21, justifyContent: "center" }}><TaskMark state={t().state} /></View>
+                <View style={{ height: 21, justifyContent: "center" }}><TaskMark state={now(t())} /></View>
                 <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                   <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
                     <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
                     <Text style={{ flexShrink: 0, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(t().updated ?? "")}</Text>
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                    <Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: STATE_OF()[t().state ?? ""]?.[1] ?? colors.muted }}>{STATE_OF()[t().state ?? ""]?.[0] ?? ""}</Text>
+                    <Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: STATE_OF()[now(t()) ?? ""]?.[1] ?? colors.muted }}>{STATE_OF()[now(t()) ?? ""]?.[0] ?? ""}</Text>
                     <If when={t().summary}><Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{t().summary}</Text></If>
                   </View>
                   <If when={plan(t().id).length}><View style={{ maxWidth: 280, paddingTop: 5, paddingBottom: 3 }}><StepBar thin plan={plan(t().id)} /></View></If>
                 </View>
-              </View>
+              </ListRow>
             )}
           </Each>
         </View>
@@ -2943,7 +2943,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   void props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`).then((r) => {
     if (r.ok) older.set(r.data as TaskInfo); else missing.set(true);
   });
-  const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(t()?.state ?? "");
+  const cancellable = () => canEnd(t()?.state);
   // it ended: talked to again, it can be ended again
   effect(() => { if (t() && !cancellable()) untracked(() => taskEnded(props.id)); });
   const cancel = () => endTask(props.hub, props.id, false, t()?.state === "active");
@@ -3627,9 +3627,12 @@ let decideLink: (ref: string, card?: HubEvent) => void = () => {};
 /** One thing that waits for the owner: the card the team sent, or only its question where that is older than the app's feed. */
 type Waiting = { ref: string; question: string; event?: HubEvent; task?: string };
 
-/** A task's right-click menu: pause it, go on, or end it, without opening it. */
-function taskMenu(hub: Hub, id: string): JSX.Element {
-  const s = hub.status(), state = [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === id)?.state ?? "";
+/** The states a task can be ended in: its page offers it then, and only then has its row in a list a menu. */
+const canEnd = (state?: string) => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(state ?? "");
+
+/** A task's right-click menu: pause it, go on, or end it, without opening it. `was`: its state as the list has it, for one past the status's newest few. */
+function taskMenu(hub: Hub, id: string, was = ""): JSX.Element {
+  const state = taskState(id) ?? was;
   const control = (action: "pause" | "resume") => void hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
     if (!r.ok) void showAlert({ title: action === "pause" ? L("Could not pause the task", "没能暂停任务") : L("The task could not go on", "任务没能继续"), description: r.status ? String(r.data.error ?? r.status) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
   });
@@ -8843,13 +8846,25 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const { [prBarKey(r)]: _, ...rest } = m;
     return bar ? { ...rest, [prBarKey(r)]: bar } : rest;
   }) : null;
+  /** A phone's bar has one button for them, and its menu says them in words: a check and a square alone read as a box to tick. */
+  const ActsMenu = (p: { acts: TaskActs }) => (
+    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+      trigger={<View role="button" testID="task-menu" accessibilityLabel={L("More", "更多")} hoverStyle={hovered()} style={{ width: size.control, height: size.control, borderRadius: corner.icon, alignItems: "center", justifyContent: "center" }}><Icon name="ellipsis" size={20} tint={colors.text} /></View>}>
+      <MenuPanel>
+        <MenuRow testID="finish-task" icon="check" label={L("Mark as done", "标记完成")} onSelect={() => p.acts.finish()} />
+        <MenuRow testID="cancel-task" icon="close" danger label={L("Cancel task", "取消任务")} onSelect={() => p.acts.cancel()} />
+      </MenuPanel>
+    </Menu>
+  );
   /** A task's Done and Cancel, as the bar's other small buttons. */
   const TaskActButtons = (p: { acts: TaskActs }) => (
     <If when={!p.acts.busy} else={<Text style={{ fontSize: 13, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: macHead() ? 4 : 6 }}>
-        <IconButton testID="finish-task" label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
-        <IconButton testID="cancel-task" label={L("Cancel task", "取消任务")} icon="stop" onPress={() => p.acts.cancel()} />
-      </View>
+      <If when={touch || !wide()} else={
+        <View style={{ flexDirection: "row", alignItems: "center", gap: macHead() ? 4 : 6 }}>
+          <IconButton testID="finish-task" label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
+          <IconButton testID="cancel-task" label={L("Cancel task", "取消任务")} icon="stop" onPress={() => p.acts.cancel()} />
+        </View>
+      }><ActsMenu acts={p.acts} /></If>
     </If>
   );
   const folded = (r: Route): Folded | null => {
@@ -10067,10 +10082,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             headerBackTitle={at().name === "prs" && platform.os === "ios" ? "PRs" : backTitle(at())}
             // iOS draws the bar's trailing buttons itself: today's search, a task's Done and Cancel
             ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
-              : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [
-                { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(at())?.finish() },
-                { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(at())?.cancel() },
-              ] }
+              : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [{ key: "task-menu", symbol: "ellipsis", label: L("More", "更多"), menu: [
+                { label: L("Mark as done", "标记完成"), symbol: "checkmark", onSelect: () => actsOf(at())?.finish() },
+                { label: L("Cancel task", "取消任务"), symbol: "xmark", destructive: true, onSelect: () => actsOf(at())?.cancel() },
+              ] }] }
               : prBarOf(at()) ? { headerRightItems: prBarOf(at())!.items() } : undefined}
             headerTitle={
               // phones: a folded page's compact title replaces the system title until its head is back in sight

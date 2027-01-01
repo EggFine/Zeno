@@ -9,9 +9,9 @@ import { Tooltip } from "./tooltip";
 
 /**
  * A row, `size.row` high, its fill reaching past the text on both sides; `style` makes a card of it. `menu` is its context menu: while that is open the row keeps a light fill (`fill.menuOpen`, fainter than selected),
- * so it is clear which row the menu is about.
+ * so it is clear which row the menu is about. `menuOff`: there is nothing to choose from it now.
  */
-export function ListRow(props: { onPress?: () => void; title?: string; menu?: JSX.Element; testID?: string; style?: ViewStyle; children: JSX.Element }) {
+export function ListRow(props: { onPress?: () => void; title?: string; menu?: JSX.Element; menuOff?: boolean; testID?: string; style?: ViewStyle; children: JSX.Element }) {
   const menuOpen = signal(false);
   const row = (
     <View
@@ -47,7 +47,7 @@ export function ListRow(props: { onPress?: () => void; title?: string; menu?: JS
   );
   if (!props.menu) return row;
   return (
-    <ContextMenu margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} onOpenChange={({ open }) => menuOpen.set(open)} trigger={row}>
+    <ContextMenu disabled={props.menuOff} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} onOpenChange={({ open }) => menuOpen.set(open)} trigger={row}>
       <MenuPanel>{props.menu}</MenuPanel>
     </ContextMenu>
   );
