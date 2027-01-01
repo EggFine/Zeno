@@ -3401,8 +3401,8 @@ function QuotaLines(props: { windows: QuotaWindow[]; testID: string }) {
       <Each of={props.windows} key={(w) => `${w.mins} ${w.model ?? ""}`}>
         {(w) => (
           <View style={{ gap: 5 }}>
-            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{quotaName(w(), lang() === "zh")}</Text>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 8, rowGap: 2 }}>
+              <Text style={{ flexGrow: 1, fontSize: textSize.small, color: colors.muted }}>{quotaName(w(), lang() === "zh")}</Text>
               <Text style={{ fontSize: textSize.small, color: w().used >= 90 ? colors.danger : colors.muted, fontVariant: ["tabular-nums"] }}>
                 {L(`${w().used}% used`, `已用 ${w().used}%`) + (w().resets ? L(`, resets ${dateTimeOf(w().resets!)}`, `，${dateTimeOf(w().resets!)} 重置`) : "")}
               </Text>
@@ -6196,7 +6196,7 @@ function AccountRows(props: { settings: Settings }) {
     }
     rows.push(...[...named.values()].sort((a, b) => a.pref.localeCompare(b.pref)));
     // without a shared token the computers use their own Claude sign-in; one nobody signed in to is no news beside other accounts
-    if (!has("CLAUDE_CODE_OAUTH_TOKEN") && st.hostAccounts().some((a) => a.cli === "claude" && a.name === "default" && a.auth === "oauth" && (a.state !== "login" || !rows.length)))
+    if (st.secrets() && !has("CLAUDE_CODE_OAUTH_TOKEN") && st.hostAccounts().some((a) => a.cli === "claude" && a.name === "default" && a.auth === "oauth" && (a.state !== "login" || !rows.length)))
       rows.unshift({ pref: "default", cli: "claude", kind: "login", fallback: "claude", keys: [] });
     rows.push({ pref: "codex.default", cli: "codex", kind: "login", fallback: "codex", keys: [] });
     // a primary that does not know Antigravity has no use for its row

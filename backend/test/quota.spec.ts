@@ -1,6 +1,6 @@
 // How much of each AI subscription is used (backend/src/quota.ts): what the CLIs answer, when they are asked, and what a reading must not do.
-import { afterEach, beforeEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accountsInfo, refreshQuotas, usable, allAccounts } from "../src/accounts";
 import { HOME_DIR, hostName } from "../src/core";
@@ -29,7 +29,7 @@ test("Codex's and Antigravity's answers", () => {
   expect(codexQuota({ rateLimits: { primary: { usedPercent: 130, windowDurationMins: 300 }, secondary: { usedPercent: 7, windowDurationMins: WEEK } } })).toEqual([{ mins: 300, used: 100 }, { mins: WEEK, used: 7 }]);
   for (const none of [null, {}, { rateLimits: { primary: { usedPercent: 4 } } }]) expect(codexQuota(none)).toEqual([]);
   expect(agyQuota({ command: { data: { groups: [{ name: "Gemini models", buckets: [{ window: "5h", remaining_fraction: 0.25, reset_time: "2027-01-01T20:00:00Z" }, { window: "daily", remaining_fraction: 1 }] }, { name: "Claude and GPT models", buckets: [{ window: "weekly", remaining_fraction: 1 }] }] } } }))
-    .toEqual([{ mins: 300, model: "Gemini", used: 75, resets: "2027-01-01T20:00:00.000Z" }, { mins: WEEK, model: "Claude and GPT", used: 0 }]);
+    .toEqual([{ mins: 300, model: "Gemini", used: 75, resets: "2027-01-01T20:00:00.000Z" }, { mins: WEEK, model: "Claude / GPT", used: 0 }]);
   expect(agyQuota({ status: "ERROR" })).toEqual([]);
 });
 
@@ -43,8 +43,10 @@ test("a CLI is asked and ended; one that is silent, ends early or cannot start g
   const pid = join(dir, "pid"), started = Date.now();
   expect(await converse(cli("silent", `require("node:fs").writeFileSync(${JSON.stringify(pid)}, String(process.pid)); setInterval(() => {}, 1000); process.on("SIGTERM", () => {});`), {}, [{ id: 2 }], second, 3000)).toBeNull();
   expect(Date.now() - started).toBeLessThan(30_000);
+  const id = Number(readFileSync(pid, "utf8"));
+  expect(id).toBeGreaterThan(0);
   await Bun.sleep(200);
-  expect(() => process.kill(Number(readFileSync(pid, "utf8")), 0)).toThrow(); // it does not stay behind
+  expect(() => process.kill(id, 0)).toThrow(); // it does not stay behind
 });
 
 test("asked every quarter of an hour, at once after a reset or another sign-in, and an hour after no answer", () => {
@@ -83,24 +85,25 @@ test("names, windows that have started over, and one account read by several com
 });
 
 // ------------------------------------------------------------------ this machine's accounts
-const posix = process.platform !== "win32"; // the fake CLI is a shell script
-const DIR = join(HOME_DIR, "accounts"), STATE = join(DIR, "state.json"), BIN = join(HOME_DIR, "bin"), HOME2 = join(HOME_DIR, "work");
-const LOGIN = join(HOME2, ".credentials.json"), saved = process.env.PATH;
+const DIR = join(HOME_DIR, "accounts"), STATE = join(DIR, "state.json"), HOME2 = join(HOME_DIR, "work"), LOGIN = join(HOME2, ".credentials.json");
 const cfg = (pref: Record<string, unknown> = {}) => ({ host: { name: "h" }, server: { token: "t" }, cloud: { url: "http://hub.test" }, clis: { preference: ["claude"] },
   accounts: [{ cli: "claude", name: "work", dir: HOME2 }], claude_accounts: pref }) as any;
 const info = (c = cfg()) => Object.fromEntries(accountsInfo(c).map((a) => [a.name, a]));
+// A release is tested on every machine before it updates: whatever CLIs and keys that one has, here there is Claude Code alone.
+const KEYS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "CLAUDE_CODE_OAUTH_TOKEN"], had = Object.fromEntries(KEYS.map((k) => [k, process.env[k]]));
+let which: { mockRestore(): void } | undefined;
 beforeEach(async () => {
-  for (const d of [DIR, BIN, HOME2]) mkdirSync(d, { recursive: true });
-  rmSync(STATE, { force: true }); rmSync(join(DIR, "quota.json"), { force: true });
-  writeFileSync(join(BIN, "claude"), "#!/bin/sh\nexit 1\n"); chmodSync(join(BIN, "claude"), 0o755);
+  which = spyOn(Bun, "which").mockImplementation((c) => (c === "claude" ? "/fake/claude" : null));
+  for (const k of KEYS) delete process.env[k];
+  for (const d of [DIR, HOME2]) mkdirSync(d, { recursive: true });
+  rmSync(STATE, { force: true }); rmSync(join(DIR, "quota.json"), { force: true, recursive: true });
   writeFileSync(LOGIN, "{}"); utimesSync(LOGIN, 1_700_000_000, 1_700_000_000);
-  process.env.PATH = BIN;
   _resetSecretCache();
   await sharedSecrets(cfg(), (async () => Response.json({ values: { CLAUDE_ACCOUNT_GW_API_KEY: "k1" } })) as any);
 });
-afterEach(() => { process.env.PATH = saved; _resetSecretCache(); });
+afterEach(() => { which?.mockRestore(); for (const k of KEYS) if (had[k] !== undefined) process.env[k] = had[k]; _resetSecretCache(); });
 
-test.if(posix)("only subscriptions in use are asked, one at a time, and their numbers go out with the accounts", async () => {
+test("only subscriptions in use are asked, one at a time, and their numbers go out with the accounts", async () => {
   const asked: string[] = [], w = [{ mins: WEEK, used: 50 }];
   // whoever runs the tests may have a sign-in of their own here, which is asked too
   const ask = async (_: string, env: Record<string, string>) => { if (env.CLAUDE_CONFIG_DIR) asked.push(env.CLAUDE_CONFIG_DIR); await Bun.sleep(5); return w; };
@@ -116,16 +119,31 @@ test.if(posix)("only subscriptions in use are asked, one at a time, and their nu
   expect(asked).toHaveLength(1);
 });
 
-test.if(posix)("a login the CLI renews while it answers does not put a parked account back to work, the owner's own does", async () => {
+test("a login the CLI renews while it answers does not put a parked account back to work, the owner's own does", async () => {
   const c = cfg(), work = () => allAccounts(c, "claude").find((a) => a.name === "work")!;
   const until = new Date(Date.now() + 8 * HOUR).toISOString(), park = (cred: number) => writeFileSync(STATE, JSON.stringify({ seq: 0, accounts: { "claude-work": { cooldown_until: until, cred } } }));
-  const renews = async () => { writeFileSync(LOGIN, `{"renewed":1}`); return [{ mins: WEEK, used: 100 }]; };
+  // the app and the tick look at the accounts while the CLI is still busy
+  const seen: boolean[] = [], renews = async (_: string, env: Record<string, string>) => {
+    if (env.CLAUDE_CONFIG_DIR !== HOME2) return [];
+    writeFileSync(LOGIN, `{"renewed":1}`); await Bun.sleep(5); seen.push(usable(work())); return [{ mins: WEEK, used: 100 }];
+  };
   park(statSync(LOGIN).mtimeMs);
   await refreshQuotas(c, renews);
-  expect([usable(work()), info(c).work!.state, info(c).work!.quota?.[0]?.used]).toEqual([false, "cooldown", 100]);
+  expect([seen, usable(work()), info(c).work!.state, info(c).work!.quota?.[0]?.used]).toEqual([[false], false, "cooldown", 100]);
   // signed in again before the question: that one counts
   rmSync(join(DIR, "quota.json"));
   park(statSync(LOGIN).mtimeMs - 5000);
   await refreshQuotas(c, renews);
   expect(usable(work())).toBe(true);
+});
+
+test("numbers that cannot be saved are kept for this run, and nothing is asked again at once", async () => {
+  mkdirSync(join(DIR, "quota.json")); // as on a full disk: no file can be written here
+  let n = 0;
+  const ask = async (_: string, env: Record<string, string>) => { if (env.CLAUDE_CONFIG_DIR) n++; return [{ mins: WEEK, used: 50 }]; };
+  await refreshQuotas(cfg(), ask); await refreshQuotas(cfg(), ask);
+  expect([n, info().work!.quota?.[0]?.used]).toEqual([1, 50]);
+  rmSync(join(DIR, "quota.json"), { recursive: true });
+  keepQuota("x", "x", []); // saved again
+  expect(existsSync(join(DIR, "quota.json"))).toBe(true);
 });

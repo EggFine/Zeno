@@ -321,7 +321,7 @@ export function usable(a: Account): boolean {
     save(all);
     return true;
   }
-  if ((s.needs_login || s.cooldown_until) && s.cred !== undefined && credStamp(a) > s.cred) {
+  if ((s.needs_login || s.cooldown_until) && s.cred !== undefined && credStamp(a) > s.cred && !renewing(a, s.cred)) {
     // the owner logged in again (maybe another account): try it right away instead of waiting out the old limit
     all.accounts[key(a)] = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined };
     save(all);
@@ -845,6 +845,10 @@ export type AccountInfo = { cli: string; name: string; label?: string; priority?
 const loginOf = (a: Account) => `${sharedKeyId(a)} ${accountIdentity(a) ?? ""}`;
 
 let asking = false;
+/** The account whose CLI is being asked, and when its login was written before that. The CLI may renew the login to answer: that
+ *  is not the owner signing in again, so a parked account stays parked, in the meantime (usable) as well as after it. */
+let asked: { key: string; stamp: number } | undefined;
+const renewing = (a: Account, cred: number) => asked?.key === key(a) && cred >= asked.stamp;
 /** Ask the CLIs how much of each subscription is used (quota.ts), one after the other, those that are due. */
 export async function refreshQuotas(cfg: Cfg, ask = askQuota): Promise<void> {
   if (asking) return;
@@ -854,13 +858,14 @@ export async function refreshQuotas(cfg: Cfg, ask = askQuota): Promise<void> {
       if (!enabled(a, cfg) || a.auth === "api" || usesGateway(a) || load().accounts[key(a)]?.needs_login || signedOut(a)) continue;
       const login = loginOf(a);
       if (!quotaDue(keptQuotas()[key(a)], login)) continue;
-      const before = credStamp(a);
-      keepQuota(key(a), login, await ask(cli, accountEnv(a)).catch(() => []));
-      // The CLI may have renewed its login file to answer. That is not the owner signing in again: a parked account stays parked.
-      const after = credStamp(a), s = load(), st = s.accounts[key(a)];
-      if (after > before && st?.cred !== undefined && st.cred >= before) { st.cred = after; save(s); }
+      asked = { key: key(a), stamp: credStamp(a) };
+      const windows = await ask(cli, accountEnv(a)).catch(() => []);
+      if (loginOf(a) !== login) continue; // signed in to another account meanwhile: whose numbers these are is unclear
+      keepQuota(key(a), login, windows);
+      const s = load(), st = s.accounts[key(a)], stamp = credStamp(a);
+      if (st?.cred !== undefined && stamp > st.cred && renewing(a, st.cred)) { st.cred = stamp; save(s); }
     }
-  } finally { asking = false; }
+  } finally { asking = false; asked = undefined; }
 }
 
 /** Structured account states for this machine (its heartbeat → the app's machine page): every account, which

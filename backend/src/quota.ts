@@ -46,7 +46,7 @@ export function agyQuota(raw: any): QuotaWindow[] {
   const groups = raw?.command?.data?.groups;
   return (Array.isArray(groups) ? groups : []).flatMap((g: any) => (Array.isArray(g?.buckets) ? g.buckets : []).flatMap((b: any) => {
     const mins = b?.window === "5h" ? 5 * 60 : b?.window === "weekly" ? WEEK : 0;
-    return mins && typeof b.remaining_fraction === "number" ? reading(mins, (1 - b.remaining_fraction) * 100, b.reset_time, String(g.name ?? "").replace(/ models$/i, "")) : [];
+    return mins && typeof b.remaining_fraction === "number" ? reading(mins, (1 - b.remaining_fraction) * 100, b.reset_time, String(g.name ?? "").replace(/ models$/i, "").replace(" and ", " / ")) : [];
   }));
 }
 
@@ -55,7 +55,7 @@ export function agyQuota(raw: any): QuotaWindow[] {
  *  conversation: all it prints is one answer. Null when none comes in time. */
 export async function converse(cmd: string[], env: Record<string, string>, lines: object[], pick: (m: any) => unknown, timeout = TIMEOUT): Promise<unknown> {
   mkdirSync(DIR, { recursive: true });
-  const proc = Bun.spawn(unshim(cmd), { cwd: DIR, env: { ...process.env, ...env }, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true });
+  const proc = Bun.spawn(unshim(cmd), { cwd: DIR, env: { ...process.env, ...env }, stdin: "pipe", stdout: "pipe", stderr: "ignore", windowsHide: true, detached: process.platform !== "win32" });
   const take = (line: string) => { try { return pick(JSON.parse(line)); } catch { return undefined; } };
   const answer = async () => {
     if (!lines.length) { proc.stdin.end(); return take(await new Response(proc.stdout).text()) ?? null; }
@@ -76,11 +76,11 @@ export async function converse(cmd: string[], env: Record<string, string>, lines
     return await Promise.race([answer().catch(() => null), new Promise<null>((done) => { timer = setTimeout(() => done(null), timeout); })]);
   } finally {
     clearTimeout(timer);
-    // the end of its input ends it, with a login it may be renewing written in full; one that stays is stopped
+    // the end of its input ends it, with a login it may be renewing written in full; one that stays is stopped, with what it started
     try { proc.stdin.end(); } catch {}
     if ((await Promise.race([proc.exited, Bun.sleep(2000).then(() => "stays" as const)])) === "stays") {
       if (process.platform === "win32") Bun.spawnSync(["taskkill", "/PID", String(proc.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true, timeout: 5000 });
-      else proc.kill(9);
+      else try { process.kill(-proc.pid, "SIGKILL"); } catch { proc.kill(9); }
     }
   }
 }
@@ -89,7 +89,10 @@ export async function converse(cmd: string[], env: Record<string, string>, lines
 export async function askQuota(cli: string, env: Record<string, string>): Promise<QuotaWindow[]> {
   if (cli === "claude") {
     const ask = (id: string, request: object) => ({ type: "control_request", request_id: id, request });
-    // nobody's hooks, plugins or MCP servers start for this, and it leaves no conversation behind
+    // Nobody's hooks, plugins or MCP servers start for this, and it leaves no conversation behind. Without its settings the CLI
+    // needs their `env` from us: a proxy is set there.
+    const { claudeSettingsPath, userSettingsEnv } = await import("./brain"); // which imports accounts.ts, which imports this
+    env = { ...userSettingsEnv(claudeSettingsPath({ ...process.env, ...env })), ...env };
     return claudeQuota(await converse(["claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence"], env,
       [ask("hello", { subtype: "initialize" }), ask("usage", { subtype: "get_usage", skip_behaviors: true })],
       (m) => (m.type === "control_response" && m.response?.request_id === "usage" ? m.response.response ?? null : undefined)));
@@ -104,7 +107,9 @@ export async function askQuota(cli: string, env: Record<string, string>): Promis
 // ------------------------------------------------------------------ what was read last
 /** `login` is whose account it was: another sign-in makes an older reading somebody else's. */
 type Kept = { login: string; asked: number; read?: number; windows?: QuotaWindow[] };
+let unsaved: Record<string, Kept> | undefined; // on a full disk: or every tick would ask again
 export function keptQuotas(): Record<string, Kept> {
+  if (unsaved) return unsaved;
   try { const all = JSON.parse(readFileSync(FILE, "utf8")); return all && typeof all === "object" && !Array.isArray(all) ? all : {}; } catch { return {}; }
 }
 /** The last reading, unless it is another sign-in's or hours old. */
@@ -122,6 +127,5 @@ export function quotaDue(k: Kept | undefined, login: string, now = Date.now()): 
 export function keepQuota(key: string, login: string, windows: QuotaWindow[], now = Date.now()) {
   const all = keptQuotas(), had = all[key]?.login === login ? all[key] : undefined;
   all[key] = windows.length ? { login, asked: now, read: now, windows } : { login, asked: now, read: had?.read, windows: had?.windows };
-  mkdirSync(DIR, { recursive: true });
-  writeFileSync(FILE, JSON.stringify(all, null, 2), { mode: 0o600 });
+  try { mkdirSync(DIR, { recursive: true }); writeFileSync(FILE, JSON.stringify(all, null, 2), { mode: 0o600 }); unsaved = undefined; } catch { unsaved = all; }
 }
