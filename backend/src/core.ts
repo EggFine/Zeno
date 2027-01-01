@@ -112,6 +112,19 @@ export function locked<T>(fn: () => Promise<T> | T): Promise<T> {
   return run;
 }
 
+/** Runs what shares a key one after the other, and everything else side by side. `busy`: something with that key is not over. */
+export function turnsByKey() {
+  const turns = new Map<string, Promise<unknown>>();
+  const inTurn = <T,>(key: string, fn: () => Promise<T>): Promise<T> => {
+    const run = (turns.get(key) ?? Promise.resolve()).then(fn, fn);
+    turns.set(key, run);
+    const over = () => { if (turns.get(key) === run) turns.delete(key); };
+    run.then(over, over);
+    return run;
+  };
+  return Object.assign(inTurn, { busy: (key: string) => turns.has(key) });
+}
+
 export const hasRemote = async () => (await sync.syncMode()) === "remote";
 
 export const pull = (opts?: Parameters<typeof sync.pull>[0]) => locked(() => _pull(opts));

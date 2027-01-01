@@ -18,7 +18,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
-import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, turnsByKey, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
 import { type Ask, CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
@@ -69,6 +69,14 @@ export type Event = {
   task?: { id: string; title: string; agent: string };
   /** The owner's message: who should do it and how (chosen beside the box), and, to a running task, whether it stops to hear it. */
   ask?: Ask; now?: boolean;
+  /** The owner's message this answers (its id). */
+  re?: string;
+  /** With an answer in a discussion: what the team could do about it, in the owner's words. Sent back with `act`, it is done. */
+  proposal?: string;
+  /** The owner's message is an order, already agreed: it starts work without being discussed again. */
+  act?: boolean;
+  /** An answer is being prepared; the event with the same `re` replaces it. */
+  thinking?: boolean;
 };
 
 export const MEDIA = join(DATA, "..", "media");
@@ -116,7 +124,7 @@ const enqueue = (r: Inbound) => { queue([...pendingInbound(), r]); answerCame?.(
 /** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through zeno's tools. `reply`: the task
  * whose message the owner replied to ("T-0125"), or whose page they wrote on; `answered`: the decision the owner answered
  * moments ago (the message may change that answer); `sentAt`: when the owner sent it (for latency). */
-type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean }) => Promise<void>;
+type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string }) => Promise<void>;
 let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
@@ -156,9 +164,9 @@ function* said(before = ""): Generator<{ at: string; event: Event }> {
 
 /** The channel's last few hours as plain lines, oldest first: what a new chat message ("不行", "这个细节记下来") refers to.
  * The message being handled (the owner's last event, `text`) is left out. */
-export function recentChat(text = "", opts: { limit?: number; hours?: number; channel?: string } = {}): string[] {
+export function recentChat(text = "", opts: { limit?: number; hours?: number; channel?: string; task?: string } = {}): string[] {
   const since = new Date(Date.now() - (opts.hours ?? 6) * 3600_000).toISOString();
-  let evs = feed(since, 2000).filter((e) => e.kind !== "login" && e.text?.trim() && (e.channel ?? "") === (opts.channel ?? "")).slice(-200);
+  let evs = feed(since, 2000).filter((e) => e.kind !== "login" && e.text?.trim() && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? "")).slice(-200);
   const last = evs.at(-1);
   if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
   return evs.slice(-(opts.limit ?? 12)).map((e) => {
@@ -238,7 +246,8 @@ const STEP_KINDS: [string[], string][] = [
 /** What the app shows for a task: its request, state, timeline and results. */
 export function taskView(path: string, state: string, log: string[]) {
   const { meta: m, body } = readDoc(path);
-  const { request, runs } = parseTaskBody(m.title, body);
+  const { request: words, runs } = parseTaskBody(m.title, body);
+  const request = m.discussion ? "" : words; // a discussion opens with a note to the team, not with something the owner said
   const steps = log.filter((l) => l.includes(` ${m.id} `) || l.endsWith(` ${m.id}`)).slice(-12)
     .map((l) => {
       const x = l.match(/^(\S+) (\d\d:\d\d) `([^`]+)` (.*)$/);
@@ -250,6 +259,7 @@ export function taskView(path: string, state: string, log: string[]) {
       return { day: x[1], time: x[2], host: x[3], kind, text };
     });
   if (state === "waiting" && m.paused) state = "paused"; // by the owner: nothing else wakes it
+  if (state === "done" && m.discussion) state = "discussion"; // talk only: nothing ran
   if (state === "waiting" && (m.wake_at || m.wait_kind)) state = "parked"; // waiting on something slow (CI, a release), not on sub-tasks
   // queued, but no online machine can run it (a task that needs Windows while none is up): it waits for one, not for a turn
   const needs = state === "inbox" && m.parked && m.requires ? String(m.requires) : undefined;
@@ -680,13 +690,17 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
   });
 }
 
+/** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
+const arriving = turnsByKey();
+
 export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
-  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean } = {},
+  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean } = {},
 ) {
-  if (att.paths?.length) {
-    const files = await saveAttachments(att.key ?? crypto.randomUUID(), att.paths, att.fetch);
-    text = withAttachments(text, files, att.paths.length - files.length);
+  const paths = att.paths ?? [], page = reply_to ?? "";
+  if (paths.length || arriving.busy(page)) {
+    const files = await arriving(page, async () => (paths.length ? saveAttachments(att.key ?? crypto.randomUUID(), paths, att.fetch) : []));
+    if (paths.length) text = withAttachments(text, files, paths.length - files.length);
   }
   const m = text.match(ID);
   const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
@@ -705,7 +719,8 @@ export async function handleOwnerMessage(
   } else if (ownerTask) {
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;
-    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}) });
+    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
+      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}) });
   }
 }
 
@@ -922,7 +937,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       }
       if (url.pathname === "/api/events" && req.method === "POST") return json(appendEvent(await req.json() as Event));
       if (url.pathname === "/api/messages" && req.method === "POST") {
-        const { text = "", reply_to, attachments, thread: inThread, client_id, channel: inChannel } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
+        const { text = "", reply_to, attachments, thread: inThread, client_id, channel: inChannel, act: inAct } = (await req.json()) as { act?: unknown; text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
         const channel = typeof inChannel === "string" && inChannel ? channels().find((c) => c.slug === inChannel)?.slug : undefined;
         if (inChannel !== undefined && inChannel !== "" && !channel) return json({ error: "channel not found" }, 400);
         if (client_id !== undefined && (typeof client_id !== "string" || !/^[\w:-]{1,100}$/.test(client_id)))
@@ -936,8 +951,10 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         if (files.some((p) => !existsSync(join(MEDIA, basename(p))))) return json({ error: "attachment not found" }, 400);
         if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
         const thread = inThread === true && /^T-/.test(reply_to ?? "");
-        const ev = appendEvent({ from: "owner", kind: "owner", text, ref: reply_to, ...(client_id ? { client_id: client_id as string } : {}), ...(files.length ? { attachments: files } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}) });
-        await handleOwnerMessage(text, reply_to, false, { paths: files, key: ev.id, thread, channel: ev.channel });
+        const ev = appendEvent({ from: "owner", kind: "owner", text, ref: reply_to, ...(client_id ? { client_id: client_id as string } : {}), ...(files.length ? { attachments: files } : {}), ...(thread ? { thread } : {}), ...(thread && inAct === true ? { act: true } : {}), ...(channel ? { channel } : {}) });
+        const handled = handleOwnerMessage(text, reply_to, false, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act });
+        // a discussion answers in its own time: the message itself is in at once
+        if (thread) void handled.catch((e) => console.error(`discussion: ${e}`)); else await handled;
         return json(ev);
       }
       return json({ error: "not found" }, 404);

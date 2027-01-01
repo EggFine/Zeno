@@ -3,6 +3,7 @@
 // reports/usage/<date>.md and posted to the main chat so everyone using this Zeno sees it.
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { P, list, readDoc } from "./core";
+import { discussionsOf } from "../cloud/src/tools";
 
 const FOLDERS = ["done", "failed", "blocked", "rejected", "waiting", "active", "inbox", "proposed"] as const;
 const FINISHED = new Set(["done", "failed", "blocked"]);
@@ -12,11 +13,11 @@ type Window = {
   created: number; finished: number; done: number; failed: number; blocked: number; hours: number;
   fromOwner: number; fromRoutines: number;
   agents: Record<string, number>; hosts: Record<string, number>; models: Record<string, number>; channels: Record<string, number>;
-  prs: Set<string>; decisions: number; byOwner: number; byJudge: number; quotaHits: number;
+  prs: Set<string>; talks: number; decisions: number; byOwner: number; byJudge: number; quotaHits: number;
 };
 
 const empty = (): Window => ({ created: 0, finished: 0, done: 0, failed: 0, blocked: 0, hours: 0, fromOwner: 0, fromRoutines: 0,
-  agents: {}, hosts: {}, models: {}, channels: {}, prs: new Set(), decisions: 0, byOwner: 0, byJudge: 0, quotaHits: 0 });
+  agents: {}, hosts: {}, models: {}, channels: {}, prs: new Set(), talks: 0, decisions: 0, byOwner: 0, byJudge: 0, quotaHits: 0 });
 const bump = (o: Record<string, number>, k: string | undefined) => { if (k) o[k] = (o[k] ?? 0) + 1; };
 
 /** Counts for [from, to). */
@@ -26,6 +27,8 @@ export function usageWindow(from: number, to: number): Window {
   for (const folder of FOLDERS)
     for (const p of list(P("tasks", folder), /^T-.*\.md$/)) {
       const { meta: m, body } = readDoc(p);
+      w.talks += discussionsOf(body).filter((d) => d.question && inside(d.ts)).length; // each is one session of a strong model
+      if (m.discussion) continue; // talk, not work
       if (inside(m.created)) {
         w.created++;
         if (/^owner/.test(m.source ?? "")) w.fromOwner++;
@@ -86,6 +89,7 @@ export function usageReport(end = Date.now()) {
     row("Finished: blocked", now.blocked, prev.blocked),
     row("Agent time", now.hours, prev.hours, " h"),
     row("Pull requests touched", now.prs.size, prev.prs.size),
+    row("Questions answered in place", now.talks, prev.talks),
     row("Decisions answered", now.decisions, prev.decisions),
     row("Answered by the owner", now.byOwner, prev.byOwner),
     row("Answered by the judge", now.byJudge, prev.byJudge),

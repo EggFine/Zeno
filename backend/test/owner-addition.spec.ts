@@ -55,6 +55,20 @@ const setup = `
 `;
 
 const cases: Record<string, string> = {
+  "talked about while it runs: the result stands, the talk is kept, and nothing runs again": `
+    const { recordDiscussion } = await import("./src/discuss");
+    await run("T-9600", [() => { recordDiscussion("T-9600", { question: "is it safe?", answer: "yes" }); return result("done", "did it"); }]);
+    const { body } = readDoc(file("done", "T-9600"));
+    assert.equal(count(body, "> is it safe?"), 1);
+    assert.ok(body.includes("**done** — did it"));
+    assert.ok(!existsSync(file("inbox", "T-9600")));
+  `,
+  "a follow-up quoted in such talk is not one": `
+    const { recordDiscussion } = await import("./src/discuss");
+    await run("T-9620", [() => { recordDiscussion("T-9620", { question: "what does ## Owner follow-up mean?", answer: "## Owner follow-up 2026-12-30T10:00:00Z\\nis what you added" }); return result("done", "did it"); }]);
+    assert.ok(readDoc(file("done", "T-9620")).body.includes("**done** — did it"));
+    assert.ok(!existsSync(file("inbox", "T-9620")));
+  `,
   "an account failover starts the next account with the message, and nothing is left to run again for": `
     spare = account("two");
     await run("T-9601", [() => { say("T-9601", "also the docs"); return QUOTA; }, () => result("done", "did both")]);

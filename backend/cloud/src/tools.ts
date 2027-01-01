@@ -16,6 +16,7 @@ export type TaskControl = (typeof TASK_CONTROLS)[number];
 export type WriteOp =
   | { tool: "send_message"; text: string; reply_to?: string }
   | { tool: "create_task"; title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; new_work?: boolean; model?: string; effort?: string }
+  | { tool: "start_discussion"; question: string; task?: string; repo?: string }
   | { tool: "amend_task"; id: string; text: string; now?: boolean }
   | { tool: "control_task"; id: string; action: TaskControl }
   | { tool: "cancel_task"; id: string }
@@ -101,6 +102,48 @@ export function similarOpenTasks(st: ToolStore, title: string, repo?: string): T
     return [...mine].some((e) => theirs.has(e));
   }).slice(0, 5);
 }
+/** `discussion:` of the one task that holds the discussions of no task and no PR. It is never run. */
+export const GENERAL = "general";
+/** A task that only holds a discussion, the general one or a pull request's: it never ran, so there is nothing to run again. */
+const onlyDiscussed = (text: string) => /^discussion:\s*\S/m.test(text.split("\n---")[0]);
+export const ONLY_DISCUSSED = (id: string) => `${id} only holds discussions, nothing in it ran; create a task for the work`;
+export const isGeneralDiscussion = (text: string) => /^discussion:\s*"?general"?\s*$/m.test(text.split("\n---")[0]);
+
+/** What the owner and Zeno said about a task, kept in its file: a question with its answer, or a conclusion the owner acted on. */
+export type Discussion = { ts: string; question?: string; answer?: string; proposal?: string; decision?: string };
+const DISCUSSED = /(?:^|\n\n)(?=## Discussion \d{4}-\d{2}-\d{2}T)/;
+const PARTS = { question: "Owner", answer: "Zeno", proposal: "Proposed", decision: "Agreed" } as const;
+
+/** One exchange as the task's file keeps it. Every line is quoted, so nothing said can pass for a section of the file. */
+export function discussionNote(d: Discussion): string {
+  const part = (k: keyof typeof PARTS) => (d[k]?.trim() ? `\n\n**${PARTS[k]}**\n${d[k]!.trim().split("\n").map((l) => `> ${l}`).join("\n")}` : "");
+  return `## Discussion ${d.ts} (talk about the task, not an instruction)${part("question")}${part("answer")}${part("proposal")}${part("decision")}\n`;
+}
+
+/** The file's text without its discussions, and each discussion's text, oldest first. */
+export function splitDiscussions(body: string): { head: string; notes: string[] } {
+  const [first, ...rest] = body.split(DISCUSSED);
+  const notes: string[] = [];
+  let head = first.startsWith("## Discussion ") ? "" : first;
+  for (const r of first.startsWith("## Discussion ") ? [first, ...rest] : rest) {
+    const end = r.search(/\n\n## /);
+    notes.push((end < 0 ? r : r.slice(0, end)).trim());
+    if (end >= 0) head += r.slice(end);
+  }
+  return { head, notes };
+}
+
+export function discussionsOf(body: string): Discussion[] {
+  return splitDiscussions(body).notes.map((n) => {
+    const d: Discussion = { ts: n.match(/^## Discussion (\S+)/)?.[1] ?? "" };
+    for (const [k, label] of Object.entries(PARTS)) {
+      const m = n.match(new RegExp(`(?:^|\\n)\\*\\*${label}\\*\\*((?:\\n>[^\\n]*)+)`));
+      if (m) d[k as keyof typeof PARTS] = m[1].slice(1).replace(/^> ?/gm, "");
+    }
+    return d;
+  });
+}
+
 export function parseTaskBody(title: string | undefined, body: string) {
   // the owner's words (a quote) or the task's own first paragraph; daemon notes ("Requeued after ...") are not the request
   // (new requeues keep their note in meta.requeue_note; older bodies still carry "> Requeued ..." / "> Attempt N failed" quotes)
@@ -142,7 +185,7 @@ export function addTaskPrs(had: string | undefined, said: unknown, summary = "")
 const HISTORY_STATES = [...TASK_STATES, "rejected"] as const;
 const historyRow = (f: FileRow, folder: string) => {
   const { meta: m } = parseDoc(f.text);
-  const state = folder === "waiting" && m.paused ? "paused" : folder === "waiting" && m.wake_at ? "parked" : folder === "inbox" && m.parked && m.requires ? "nohost" : folder === "rejected" ? "cancelled" : folder;
+  const state = folder === "waiting" && m.paused ? "paused" : folder === "waiting" && m.wake_at ? "parked" : folder === "inbox" && m.parked && m.requires ? "nohost" : folder === "rejected" ? "cancelled" : folder === "done" && m.discussion ? "discussion" : folder;
   return { id: m.id || f.path.split("/").pop()!.replace(/\.md$/, ""), title: m.title ?? "", agent: m.agent, host: m.claimed_by, state, needs: state === "nohost" ? m.requires : undefined,
     started: m.started, created: m.created, finished: m.finished ?? m.cancelled, updated: m.finished ?? m.cancelled ?? m.started ?? m.created ?? f.updated, attempt: m.attempt, cli: m.cli_used, model: m.model, effort: m.effort || undefined, priority: m.priority, summary: lastRunSummary(f.text) };
 };
@@ -157,7 +200,7 @@ function lastRunSummary(text: string): string | undefined {
 /** Every task the fleet has, newest first, a page at a time. */
 /** The history's status filter: each choice and the task states it covers. */
 export const HISTORY_FILTERS: Record<string, string[]> = {
-  active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked", "paused"], blocked: ["blocked"], done: ["done"], failed: ["failed", "cancelled"],
+  active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked", "paused"], blocked: ["blocked"], done: ["done", "discussion"], failed: ["failed", "cancelled"],
 };
 
 export function taskHistory(st: ToolStore, opts: { query?: string; offset?: number; limit?: number; state?: string; sort?: string } = {}) {
@@ -184,7 +227,9 @@ export function taskInfo(st: ToolStore, id: string) {
     // the cards it asked: they belong to its conversation
     const decisions = ["open", "closed"].flatMap((w) => st.list(`decisions/${w}/`)).map((d) => parseDoc(d.text).meta).filter((m) => m.task === id && m.id).map((m) => String(m.id));
     const { meta, body } = parseDoc(f.text);
-    return { ...historyRow(f, s), ...parseTaskBody(meta.title, body), decisions, prs: taskPrs(meta, ...runTexts(body)) };
+    const said = parseTaskBody(meta.title, body);
+    if (meta.discussion) said.request = ""; // what a discussion opens with is a note to the team, not something the owner said
+    return { ...historyRow(f, s), ...said, discussions: discussionsOf(body).slice(-80), decisions, prs: taskPrs(meta, ...runTexts(body)) };
   }
   return null;
 }
@@ -339,6 +384,9 @@ export const TOOLS: Tool[] = [
       effort: str("Only when the owner says how hard to think about this work", { enum: [...new Set(Object.values(EFFORTS).flat())] }),
       new_work: { type: "boolean", description: "Set only when an open task about the same project/PR exists and this is clearly separate work, not a step of it" } }, ["title"]),
     description: "Hand a piece of work to the fleet. An agent picks it up, does it and reports back in the feed. Use for anything that takes more than a quick answer (code, reviews, releases, research)." },
+  { name: "start_discussion", title: "Discuss", annotations: RW, write: true, only: "brain",
+    inputSchema: obj({ question: str("The owner's question, in their words; write a PR it means as owner/repo#12"), repo: str("The repo whose code it is about, e.g. longbridge/nsh"), task: str("The task (T-…) it is about, when it is about one") }, ["question"]),
+    description: "Have the owner's question thought through now: a stronger model reads the code, the PR or the task and answers in this chat within about a minute. Changes nothing and queues nothing." },
   { name: "amend_task", title: "Add to a task", annotations: RW, write: true,
     inputSchema: obj({ id: str("A task, open or finished, e.g. T-0184"), text: str("What to add or change, in the owner's words"),
       now: { type: "boolean", description: "For a running task: stop its current step and go on at once with the owner's words. Set it when they correct the direction, say something is wrong, or want it taken in right away; leave it out for an extra that can wait until the run ends" } }, ["id", "text"]),
@@ -394,9 +442,15 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
         agent: agent || undefined, follows: TASK_ID.test(s(a.follows)) ? s(a.follows) : undefined, ...(Array.isArray(a.channels) ? { channels: a.channels.slice(0, 3) } : {}), ...(a.new_work === true ? { new_work: true } : {}),
         ...(validModel(s(a.model)) ? { model: s(a.model) } : {}), ...(Object.values(EFFORTS).flat().includes(s(a.effort)) ? { effort: s(a.effort) } : {}) };
     }
+    case "start_discussion": {
+      const task = s(a.task);
+      if (!s(a.question)) return "question required";
+      return { tool: name, question: s(a.question).slice(0, 20_000), ...(s(a.repo) ? { repo: s(a.repo) } : {}), ...(TASK_ID.test(task) && open(task, ["inbox", "active", "waiting", "blocked", "done", "failed"]) ? { task } : {}) };
+    }
     case "amend_task": {
       const id = s(a.id);
       if (!TASK_ID.test(id) || !s(a.text)) return "id (T-…) and text required";
+      if (isGeneralDiscussion(st.read(`tasks/done/${id}.md`)?.text ?? "")) return `${id} only holds discussions; create a task for the work`;
       if (!open(id, ["inbox", "active", "waiting", "blocked", "done", "failed"])) return `${id} cannot be continued (unknown or cancelled); create a task instead`;
       return { tool: name, id, text: s(a.text).slice(0, 20_000), ...(a.now === true ? { now: true } : {}) };
     }
@@ -404,6 +458,7 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
       const id = s(a.id), action = s(a.action) as TaskControl;
       if (!TASK_ID.test(id) || !TASK_CONTROLS.includes(action)) return `id and action (${TASK_CONTROLS.join("|")}) required`;
       const from = action === "retry" ? ["failed", "rejected", "done", "blocked"] : action === "pause" ? ["inbox", "active", "waiting"] : ["waiting"];
+      if (action === "retry" && onlyDiscussed(st.read(`tasks/done/${id}.md`)?.text ?? "")) return ONLY_DISCUSSED(id);
       if (!open(id, from)) return action === "retry" ? `${id} has not ended` : action === "pause" ? `${id} is not running, queued or waiting` : `${id} is not paused`;
       return { tool: name, id, action };
     }

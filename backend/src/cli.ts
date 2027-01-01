@@ -42,11 +42,12 @@ import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, ClaudeModel, FallbackModel, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { addTaskPrs, isWrite, runTool } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
-import { setPrTaskTalk, startMergeQueue } from "./prs";
+import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
+import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
-import { CODE, runConfig, setStalled, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
+import { CODE, turnsByKey, runConfig, setStalled, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
@@ -467,7 +468,9 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     `⚠ ${meta.id} 的 ${left.length} 条 followups 未建（${capped ? "已到跟进深度上限" : "超过每次 8 条"}）：${titles("；")}`));
   const runNote = `\n\n## Run ${now()} · ${host} · ${cli}\n**${res.status}** — ${res.summary}\n${checkpointed ? `${CHECKPOINT_NOTE}\n` : ""}${reported ? "" : dropped}`;
   if (existsSync(path)) unlinkSync(path);
-  if ((added.includes(FOLLOW_UP) || CORRECTION.test(added)) && !(delegated && children.length)) {
+  const asks = FOLLOW_UP.test(added) || CORRECTION.test(added);
+  if (!asks) body += added; // only talked about while it ran: kept with the task, nothing to do again
+  if (asks && !(delegated && children.length)) {
     writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined }, body + runNote + added +
       "\nThe owner added the follow-up above while you were working: handle the whole request including it.\n");
     journal(host, `↻ ${meta.id} rerun with the owner's follow-up`);
@@ -477,7 +480,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
 
   const move = moveTarget(meta, res, host, knownWorkers());
   if (delegated && children.length) { // wait for children, then wake up to consolidate
-    writeDoc(P("tasks", "waiting", `${meta.id}.md`), { ...done, wait_reason: "task", children: children.join(",") }, body + runNote + added);
+    writeDoc(P("tasks", "waiting", `${meta.id}.md`), { ...done, wait_reason: "task", children: children.join(",") }, body + runNote + (asks ? added : ""));
     journal(host, `🧩 ${meta.id} delegated to ${children.join(", ")}`);
   } else if (move && "host" in move) { // the same task goes on elsewhere, so its approval goes with it; a followup would have none
     writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...done, status: undefined, claimed_by: undefined, gate_override: meta.gate_override, host: move.host, requires: move.requires, moves: String(Number(meta.moves ?? 0) + 1) },
@@ -611,7 +614,7 @@ export const sameFollowup = <T extends FollowupScope>(open: T[], requested: Foll
       return false;
     if (!matchScope) return true;
     // An open task can already have run notes or re-requests appended to its original body.
-    const originalBody = (child.body ?? "").split(/\n\n## (?:Run \d{4}-\d{2}-\d{2}T|Decision D-|Re-requested by T-|Owner follow-up)/, 1)[0]!.trimEnd();
+    const originalBody = (child.body ?? "").split(/\n\n## (?:Run \d{4}-\d{2}-\d{2}T|Decision D-|Re-requested by T-|Owner follow-up|Discussion \d{4}-)/, 1)[0]!.trimEnd();
     return child.title === title && child.repo === repo && originalBody === body;
   });
 };
@@ -646,7 +649,7 @@ export function titleOf(text: string): string {
   const names = [...files.matchAll(/^- .*[\\/]\d{13}-[0-9a-f]{8}-(.+)$/gm)].map((m) => m[1]);
   return (names.length ? L(`Look at ${names.join(", ")}`, `看看 ${names.join("、")}`) : L("Look at the attached files", "看看附件")).slice(0, 80);
 }
-const FOLLOW_UP = "## Owner follow-up";
+const FOLLOW_UP = /^## Owner follow-up/m; // brain.ts addFollowUp; words quoted in a discussion are not one
 const CORRECTION = /^## Owner correction to /m; // decisions.ts amendDecision
 
 /** Chat answers are dropped from the on-disk queue only after the loop: a restart mid-loop hands them to the next daemon
@@ -1578,26 +1581,19 @@ export const closeTask = (host: string, tid: string, done = false) => locked(asy
   return done ? "done" : "cancelled";
 });
 
-async function daemon(cfg: Cfg) {
-  const host = hostName(cfg);
-  const every = (cfg.host?.tick_seconds ?? 60) * 1000;
-  try { resetAgents(); } catch {} // the previous daemon's agents are gone; their pids may be anything now
-  console.log(`hub daemon on ${host} caps=${hostCaps(cfg).join(",")} tick=${every / 1000}s parallel≤${cfg.host?.max_parallel ?? "cores/3"}`);
-  onSettingsSaved((summary) => locked(async () => {
-    await _pull();
-    journal(host, `⚙️ owner changed settings: ${summary}`);
-    await _commitPush(`[${host}] settings: ${summary.slice(0, 60)}`);
-  }));
-  if (isPrimary(cfg, host)) startCloudBridge(cfg);
-  // a merge the owner has to look at again; what Zeno settles by itself shows on the PR only
-  if (isPrimary(cfg, host)) startMergeQueue({ onNotice: (text) => { appendEvent({ from: "hub", kind: "notice", text }); } });
-  // optional Slack watch (Settings → Slack): one Socket Mode connection, no AI until a message concerns the owner (backend/src/slack.ts)
-  if (isPrimary(cfg, host)) superviseSlack(host, (fn) => locked(async () => { await _pull(); if (fn() !== null) await _commitPush(`[${host}] slack batch`); }));
-  // optional Discord community watch (Settings → Discord): one Gateway connection, no AI until a watched channel speaks (backend/src/discord.ts)
-  if (isPrimary(cfg, host)) discord.superviseDiscord(host, (fn) => locked(async () => { await _pull(); if (fn() !== null) await _commitPush(`[${host}] discord batch`); }));
+/** The owner message something is done for, and how a task made from it is shown. */
+type OwnerMessage = { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; card?: (task: { id: string; title: string; agent: string }) => void };
+
+/** What the owner writes, from the app to the work that comes of it: the chat brain, the discussions on tasks, and the writes they
+ *  share with MCP. `o` is for tests: the models that answer, and what happens when something new is queued. */
+export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: typeof discuss; startSoon?: () => void } = {}) {
+  // planned and started now, not after the next tick or two
+  const startSoon = o.startSoon ?? (() => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {})));
   /** `answersCard`: written on the task itself, so it is the answer to the card it waits on; false adds nothing there. */
-  const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false) => locked(async () => {
+  const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false, agreed = false) => locked(async () => {
     await _pull();
+    if (isGeneral(tid)) return ""; // never run: work agreed there becomes a task of its own
+    if (agreed) recordDiscussion(tid, { decision: text });
     for (const dir of ["inbox", "active", "waiting", "blocked", "done", "failed"]) {
       const f = P("tasks", dir, `${tid}.md`);
       if (!existsSync(f)) continue;
@@ -1612,7 +1608,7 @@ async function daemon(cfg: Cfg) {
         reopenTask(f, text);
         journal(host, `💬 ${tid} reopened by owner: ${text.slice(0, 80)}`);
         await _commitPush(`[${host}] reopen ${tid}`);
-        queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {}));
+        startSoon();
         return String(meta.title ?? tid);
       }
       addFollowUp(f, text, dir === "waiting"); // a waiting one is acted on now, not when its wait ends
@@ -1635,10 +1631,9 @@ async function daemon(cfg: Cfg) {
   setCancelTask((tid, done) => closeTask(host, tid, done));
   // A new task from the owner's chat (created by the chat brain, or by create_task over MCP). It carries the channel's
   // recent conversation and the task it continues, so terse follow-ups ("不行，…", "这个细节记下来") keep their meaning.
-  let chatNow: { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; now?: boolean; card?: (task: { id: string; title: string; agent: string }) => void } | null = null; // the owner message the brain is handling
-  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[] } & Ask) => locked(async () => {
+  // The message it comes from is handed along (`m`; null: over MCP), never kept aside: a page's message and an MCP write are handled beside it.
+  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[] } & Ask, m: OwnerMessage | null) => locked(async () => {
     await _pull();
-    const m = chatNow;
     const prev = op.follows ?? (m?.reply && !["inbox", "active", "waiting"].some((d) => existsSync(P("tasks", d, `${m.reply}.md`))) ? m.reply : undefined);
     const prevFile = prev ? ["done", "failed", "rejected", "blocked", "inbox", "active", "waiting"].map((d) => P("tasks", d, `${prev}.md`)).find(existsSync) : undefined;
     const asked = m ? `The owner (CEO) said in chat:\n\n> ${m.text.replace(/\n/g, "\n> ")}\n` : "The owner asked for this through Zeno's MCP connector.\n";
@@ -1655,11 +1650,12 @@ async function daemon(cfg: Cfg) {
     journal(host, `💬 ${id} from owner ${m ? "chat" : "MCP"}${prevFile ? ` (follows ${prev})` : ""}: ${op.title.slice(0, 80)}`);
     await _commitPush(`[${host}] chat ${id}`);
     // plan it now and wake the loop, so an idle machine starts it within seconds instead of after the next tick or two
-    queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {}));
+    startSoon();
     return { ok: true, id, ...(prevFile ? { follows: prev } : {}) };
   });
-  const data = dataActs(host), startSoon = () => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {}));
-  const store = localStore({
+  const data = dataActs(host);
+  let talks: Discussions | null = null; // made below, once the chat brain it hands work to exists
+  const storeFor = (m: OwnerMessage | null) => localStore({
     status: hubStatus, feed: () => feed("", 2000), github: githubItem,
     acts: {
       ...data,
@@ -1668,11 +1664,11 @@ async function daemon(cfg: Cfg) {
       reassign_task: async (op) => { const r = await data.reassign_task!(op); startSoon(); return r; },
       // said on a task's page: it stays in that conversation, however the model read it
       create_task: async (op) => {
-        const m = chatNow;
         const title = m?.thread && m.reply ? await appendFollowUp(m.reply, m.text, true, !!m.now) : "";
-        return title ? { ok: true, id: m!.reply, title } : createOwnerTask(op);
+        return title ? { ok: true, id: m!.reply, title } : createOwnerTask(op, m);
       },
-      amend_task: async (op) => { const title = await appendFollowUp(op.id, op.text, true, op.now === true || (!!chatNow?.now && chatNow.reply === op.id)); return title ? { ok: true, id: op.id, title } : { ok: false, error: `${op.id} cannot be continued` }; },
+      amend_task: async (op) => { const title = await appendFollowUp(op.id, op.text, true, op.now === true || (!!m?.now && m.reply === op.id)); return title ? { ok: true, id: op.id, title } : { ok: false, error: `${op.id} cannot be continued` }; },
+      start_discussion: async (op) => ({ ok: true, id: await talks!.inChat(op, m ?? { text: op.question }) }),
       cancel_task: async (op) => { const r = await cancelTask(op.id); return { ok: r === "cancelled", id: op.id, result: r }; },
       answer_decision: async (op) => {
         const open = existsSync(P("decisions", "open", `${op.id}.md`));
@@ -1682,7 +1678,7 @@ async function daemon(cfg: Cfg) {
       send_message: async (op) => { await handleOwnerMessage(op.text, op.reply_to); return { ok: true }; },
     },
   });
-  setApplyOp((op) => runTool(store, op?.tool, op));
+  setApplyOp((op) => runTool(storeFor(null), op?.tool, op));
   // the chat model (Settings → Members → Chat assistant), then fallbacks (router.fallback: model names): a stuck or out-of-quota
   // model no longer turns the owner's message into a "chat assistant unavailable" note while another would have answered.
   // Looked up per message, so a choice made in the app applies to the next one.
@@ -1700,21 +1696,29 @@ async function daemon(cfg: Cfg) {
     }
     return assistant;
   };
-  if (isPrimary(cfg, host) && Bun.which(routerCli)) assistantModel().first.warm(systemPrompt());
-  if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel, ask, now: atOnce }) => {
+  const model = () => o.model ?? assistantModel().model;
+  if (!o.model && isPrimary(cfg, host) && Bun.which(routerCli)) assistantModel().first.warm(systemPrompt());
+  /** A message as the tasks made from it need it: its words, what was said before it, and where what comes of it is shown. */
+  const messageOf = (text: string, { reply, thread, channel, now: atOnce, id, chat }: Said): OwnerMessage => {
+    const room = channel && channels().some((c) => c.slug === channel) ? channel : undefined;
+    const where = { ...(thread ? { thread, ...(id ? { re: id } : {}) } : {}), ...(room ? { channel: room } : {}) };
+    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main" }), reply, thread, channel: room, now: atOnce, id,
+      card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
+  };
+  /** One message through the chat brain. `said`: the message as it came (startServer's handler). */
+  const chatTurn = async (text: string, said: Said) => {
+    const { reply, answered, sentAt, thread, channel, ask, id: re } = said;
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
-    const m = { text, pictures: picturesIn(text), replyTo: reply, answered, chat: recentChat(text, { channel }), sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
-    const where = { ...(thread ? { thread } : {}), ...(room ? { channel: room.slug } : {}) };
-    chatNow = { text, chat: m.chat, reply, thread, channel: room?.slug, now: atOnce,
-      card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
+    const from = messageOf(text, said), store = storeFor(from);
+    const m = { text, pictures: picturesIn(text), replyTo: reply, answered, chat: from.chat, sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
+    const where = { ...(thread ? { thread, ...(re ? { re } : {}) } : {}), ...(room ? { channel: room.slug } : {}) };
     const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
     const note = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r, ...(ref ? { ref } : {}), ...where });
     if (ask) { // they chose who does it, so it is work: it starts at once, with nothing for the assistant to decide
       const { agent, host: on, ...rest } = ask;
       const member = agent && existsSync(P("agents", agent, "profile.md")) ? agent : undefined, machine = on && knownWorkers().some((h) => h.host === on) ? on : undefined;
-      const made = await createOwnerTask({ title: titleOf(text), agent: member, host: machine, ...rest }).catch((e) => { console.error(`chat task: ${e}`); return null; });
-      chatNow = null;
+      const made = await createOwnerTask({ title: titleOf(text), agent: member, host: machine, ...rest }, from).catch((e) => { console.error(`chat task: ${e}`); return null; });
       if (!made) note(L("This message could not be saved as a task; please send it again.", "这句话没能存成任务，请再发一次。"));
       else if (on && !machine) note(L(`${on} is not a machine that runs tasks, so any machine may take ${made.id}.`, `${on} 现在不能跑任务，${made.id} 会由其他机器来做。`), made.id);
       return;
@@ -1722,13 +1726,18 @@ async function daemon(cfg: Cfg) {
     let out: BrainOut;
     try {
       // nothing has been done yet when a picture is refused (too many pixels, say): the words alone still get an answer
-      out = await think(m, store, assistantModel().model, post).catch((e) => {
+      out = await think(m, store, model(), post).catch((e) => {
         if (!m.pictures.length || !/image|pixel|dimension|too large/i.test(String(e))) throw e;
-        return think({ ...m, pictures: [] }, store, assistantModel().model, post);
+        return think({ ...m, pictures: [] }, store, model(), post);
       });
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
       // or no reply, nothing done and more than an acknowledgement ("ok", "好的"): silence would lose the request
       if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) throw new Error("no answer");
+      if (thread) { // written on a task's page: what came of it is said there
+        // (a new task says so with its card, and a discussion brings its own answer)
+        const made = out.calls.find((c) => c.tool === "create_task" && c.ok)?.result as { id?: string } | undefined;
+        if (!out.reply && (!made?.id || made.id === reply) && !out.calls.some((c) => c.tool === "start_discussion" && c.ok)) post(out.calls.some((c) => isWrite(c.tool) && c.ok) ? L("On it.", "收到，这就处理。") : L("Noted.", "好的。"), reply);
+      }
     } catch (err) {
       // no model (CLI missing, logged out, quota, timeout): the message still becomes work, never lost, never guessed onto some
       // other task. The owner is told where it went; the reason goes to the journal and brain.jsonl (stderr is not visible)
@@ -1741,9 +1750,46 @@ async function daemon(cfg: Cfg) {
         await _commitPush(`[${host}] chat assistant unavailable`);
       });
       out = { reply: routed.note, calls: [{ tool: "fallback", args: {}, ok: routed.ok, error: routed.why, result: { id: routed.id, amended: routed.amended } }], rounds: 0, ms: { model: [], total: Date.now() - got }, fallback: true };
-    } finally { chatNow = null; }
+    }
     logBrain(m, out, got);
+  };
+  // one owner message at a time through the chat brain, in the order they came
+  const inTurn = turnsByKey();
+  talks = createDiscussions({
+    host, track,
+    chat: (text, o) => inTurn("chat", () => chatTurn(text, o)),
+    followUp: (tid, text, now) => appendFollowUp(tid, text, true, now, true),
+    newTask: async (text, tid, channel) => (await createOwnerTask({ title: titleOf(text) }, { ...messageOf(text, { reply: tid, thread: true, channel }), card: undefined })).id, // its discussion says which task it became
+    // as the chat brain's own failure: in its turn, with the message itself, so it is kept whole and goes where it was written
+    unanswered: (text, why, said) => inTurn("chat", () => routeWithoutModel(storeFor(messageOf(text, said)), { text, reply: said.reply, why })),
+    think: o.discuss,
   });
+  return {
+    talks,
+    onMessage: (text: string, said: Said): Promise<void> => said.thread && said.reply ? talks!.onTask(text, { ...said, reply: said.reply }) : inTurn("chat", () => chatTurn(text, said)),
+  };
+}
+
+async function daemon(cfg: Cfg) {
+  const host = hostName(cfg);
+  const every = (cfg.host?.tick_seconds ?? 60) * 1000;
+  try { resetAgents(); } catch {} // the previous daemon's agents are gone; their pids may be anything now
+  console.log(`hub daemon on ${host} caps=${hostCaps(cfg).join(",")} tick=${every / 1000}s parallel≤${cfg.host?.max_parallel ?? "cores/3"}`);
+  onSettingsSaved((summary) => locked(async () => {
+    await _pull();
+    journal(host, `⚙️ owner changed settings: ${summary}`);
+    await _commitPush(`[${host}] settings: ${summary.slice(0, 60)}`);
+  }));
+  if (isPrimary(cfg, host)) startCloudBridge(cfg);
+  // a merge the owner has to look at again; what Zeno settles by itself shows on the PR only
+  if (isPrimary(cfg, host)) startMergeQueue({ onNotice: (text) => { appendEvent({ from: "hub", kind: "notice", text }); } });
+  // optional Slack watch (Settings → Slack): one Socket Mode connection, no AI until a message concerns the owner (backend/src/slack.ts)
+  if (isPrimary(cfg, host)) superviseSlack(host, (fn) => locked(async () => { await _pull(); if (fn() !== null) await _commitPush(`[${host}] slack batch`); }));
+  // optional Discord community watch (Settings → Discord): one Gateway connection, no AI until a watched channel speaks (backend/src/discord.ts)
+  if (isPrimary(cfg, host)) discord.superviseDiscord(host, (fn) => locked(async () => { await _pull(); if (fn() !== null) await _commitPush(`[${host}] discord batch`); }));
+  const chat = ownerChat(cfg, host);
+  setPrDiscuss(chat.talks.onPr);
+  if (isPrimary(cfg, host)) startServer(cfg, chat.onMessage);
   // an answer is handled as it comes in, not after the planner and the judge of the current tick are done
   if (isPrimary(cfg, host)) onAnswer(() => void track(handleReplies(loadConfig(), host).then(wakeDaemon).catch((e) => console.error("answer failed", e))));
   startScopes(); // before the recovery below: it ends agents a killed daemon left running
