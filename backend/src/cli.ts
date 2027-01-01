@@ -25,7 +25,7 @@ import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { init, install, selfUpdate, serviceState, startService, stopService } from "./setup";
+import { dropOldRequest, init, install, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
 import { computeMetrics, evolutionMetrics } from "./metrics";
@@ -894,7 +894,6 @@ let running = 0;
 let draining = false;
 /** A new version is being tested while tasks run: start no benchmark beside its test suite. */
 let updating = false;
-const RESTART_FLAG = () => P("..", "restart-requested");
 /** Follow-up work a finished task still owes (retry bookkeeping etc.): drain waits for it too. */
 const inflight = new Set<Promise<unknown>>();
 const track = <T,>(p: Promise<T>) => { inflight.add(p); void p.finally(() => inflight.delete(p)).catch(() => {}); return p; };
@@ -1515,8 +1514,8 @@ Reply with exactly one fenced json block: {"<task id>": {"requires": "", "cli": 
 async function foreground(cfg: Cfg) {
   if (process.stdin.isTTY) {
     const svc = await serviceState();
-    // Only a known pid tells another copy apart from this one: a Windows Scheduled Task has a console (so a TTY) and
-    // schtasks reports no pid, so the task would otherwise see itself as "already running" and exit 1 at every start.
+    // Only a known pid tells another copy apart from this one: a Windows Scheduled Task has a console (so a TTY), and would
+    // otherwise see itself as "already running" and exit 1 at every start.
     if (svc.running && svc.pid && svc.pid !== process.pid && svc.pid !== process.ppid) {
       process.exitCode = 1;
       return void console.log(`✗ zeno is already running as a service${svc.pid ? ` (pid ${svc.pid})` : ""}. Stop it first (zeno stop), or watch it with zeno status.`);
@@ -1767,6 +1766,10 @@ async function daemon(cfg: Cfg) {
   const awakeNote = "how" in awake ? `awake: ${awake.how}` : L(`⚠️ cannot keep this host awake: ${awake.error}`, `⚠️ 无法阻止本机睡眠：${awake.error}`);
   await locked(async () => { await _pull(); journal(host, `🟢 daemon started (${hostCaps(cfg).join(", ")}; ${awakeNote})`); await _commitPush(`[${host}] up`); });
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void drainAndExit("stop", host));
+  dropOldRequest(); // one left from before this start would end this daemon at once
+  // Windows has no SIGTERM: `zeno stop` asks through the flag file. Looked at beside the loop below, where a tick or an
+  // update can take many minutes, and `zeno stop` takes a daemon that does not answer for a hung one.
+  if (process.platform === "win32") setInterval(() => { if (takeStop()) void drainAndExit("stop", host); }, 2000);
   // a stray rejection (a voided notify/medic) used to kill the process → systemd restart → running work requeued
   process.on("unhandledRejection", (e) => console.error("unhandled rejection", e));
   process.on("uncaughtException", (e) => console.error("uncaught exception", e));
@@ -1783,7 +1786,8 @@ async function daemon(cfg: Cfg) {
     if (adoptCloudUrl(c.cloud?.url)) journal(host, `☁️ hub moved: now syncing with ${c.cloud.url}`);
     if (!updating && existsSync(RESTART_FLAG())) { // `hub restart` (throttled) / `hub restart --force`
       const force = readFileSync(RESTART_FLAG(), "utf8").includes("force");
-      if (restartAllowed(force)) { unlinkSync(RESTART_FLAG()); void drainAndExit("restart", host); }
+      if (takeStop()) void drainAndExit("stop", host);
+      else if (restartAllowed(force)) { unlinkSync(RESTART_FLAG()); void drainAndExit("restart", host); }
     }
     if (!draining && !updating) await ownerUpdate(c, host);
     await locked(() => guardMemory(host)); // damage sync reported since the last tick; the daily memory snapshot
@@ -2016,7 +2020,7 @@ async function main() {
     }
     case "restart": { // restart once running tasks finish (the service manager starts the new code)
       const force = rest.includes("--force");
-      writeFileSync(P("..", "restart-requested"), `${new Date().toISOString()}${force ? " force" : ""}`);
+      writeFileSync(RESTART_FLAG(), `${new Date().toISOString()}${force ? " force" : ""}`);
       return void console.log(force ? "zeno restarts as soon as its running tasks finish"
         : "zeno restarts once its running tasks finish (at most once per hour; --force to skip the limit)");
     }
