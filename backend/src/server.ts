@@ -351,11 +351,12 @@ const ROUTINE_INFO: Record<string, [en: string, zh: string, descEn: string, desc
   "macos-check": ["Build on macOS", "macOS 构建检查", "Builds and tests the core repositories on macOS", "在 macOS 上构建并测试 Core 仓库，报告平台相关的失败"],
 };
 /** A routine as the app lists and edits it. `prompt` only where there is one to edit (the usage report is code, learning is fixed).
- *  `agent` is "" where nobody in the team does it: the 1.0.0 phone app shows an error on the whole list when it is missing. */
+ *  Never without `agent` or `every`: the 1.0.0 apps show an error instead of the list. A task without a member goes to the lead
+ *  (core.ts newTask); learning and the usage report have none to pick, which "" says. */
 function routineView(r: any) {
   const info = ROUTINE_INFO[r.name], en = isEnglish();
   const desc = r.desc || (info ? info[en ? 2 : 3] : String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120));
-  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: r.every, agent: r.agent ?? "", enabled: r.enabled !== false,
+  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: String(r.every ?? ""), agent: r.agent || (r.kind ? "" : "lead"), enabled: r.enabled !== false,
     ...(r.kind ? { kind: r.kind } : {}), ...(r.custom ? { custom: true } : {}), ...(!r.kind && r.prompt ? { prompt: String(r.prompt) } : {}) };
 }
 /** The changes to routines the app may save (core.ts ROUTINE_FIELDS), and new ones (`custom`), each cleaned. "" gives a field back

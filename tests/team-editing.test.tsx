@@ -235,16 +235,17 @@ test("the code of an AI account's sign-in goes into its card, with no number to 
   app.dispose();
 });
 
-/** Learning and the usage report have no member: the server leaves `agent` out. */
-for (const [layout, size] of [["wide", WIDE], ["phone", PHONE], ["android", { ...PHONE, platform: "android" }]] as const) test(`${layout}: a routine nobody in the team does is listed and opened without an error`, async () => {
+/** Learning and the usage report have no member to pick: `agent` is "", and missing from servers up to 1.0.0. */
+for (const [layout, size] of [["wide", WIDE], ["phone", PHONE], ["android", { ...PHONE, platform: "android" }]] as const) for (const agent of [undefined, ""]) test(`${layout}: a routine with ${agent === "" ? "an empty" : "no"} agent is listed and opened without an error`, async () => {
   const net = server(newLog()), get = net[`GET ${URL}/api/settings`] as () => any;
-  const network = { ...net, [`GET ${URL}/api/settings`]: () => { const r = get(); delete r.body.effective.routines[1].agent; return r; } };
+  const network = { ...net, [`GET ${URL}/api/settings`]: () => { const r = get(), all = r.body.effective.routines; all[1].agent = agent; all.push({ ...all[0], name: "bare", title: "Bare", agent }); return JSON.parse(JSON.stringify(r)); } };
   const app = await open("../App.tsx", { storage: STORAGE, network, ...size });
   if (layout === "wide") {
     await app.waitFor("id:user-menu"); await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-routines");
     await app.waitFor("id:routine-add");
     expect([app.shows("id:routine-daily-report"), app.shows("id:routine-learn-ceo"), app.count("id:settings-note")]).toEqual([true, true, 0]);
-    await app.press("id:routine-edit-learn-ceo"); await app.waitFor("id:routine-editor");
+    await app.press("id:routine-edit-bare"); await app.waitFor("id:routine-editor");
+    expect(app.texts("id:routine-agent").join("")).toContain("Lead"); // who does it when nobody is named
   } else {
     await app.waitFor("id:page-team-open"); await app.press("id:page-team-open"); await app.press("id:settings-section-routines");
     await app.waitFor("id:routine-add");

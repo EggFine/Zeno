@@ -412,7 +412,7 @@ export type SettingsView = {
 };
 
 /** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own.
- *  `agent` is absent when Zeno itself does it. */
+ *  `agent` is empty where there is no member to pick (learning, the usage report); servers up to 1.0.0 leave it out. */
 export type Routine = { name: string; title?: string; desc?: string; every: string; agent?: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
 /** A ready-made member the team does not have yet. */
 export type MemberPreset = { id: string; name: string; about?: string; text: string };

@@ -41,10 +41,10 @@ test("members are called what they do, or what the owner calls them; old senders
   expect([memberSlug("Data analyst", []), memberSlug("数据分析", ["member-2"]), memberSlug("Lead", [])]).toEqual(["data-analyst", "member-3", "lead-2"]);
 });
 
-test("a routine nobody in the team does says so with an empty agent, which the 1.0.0 phone app needs", () => {
-  const agents = Object.fromEntries(settingsView().effective.routines.map((r: any) => [r.name, r.agent]));
-  expect([agents["usage-report"], agents["security-check"]]).toEqual(["", expect.any(String)]);
-  expect(Object.values(agents).filter((a) => typeof a !== "string")).toEqual([]);
+test("the app gets every routine with a member and a schedule, as text: the 1.0.0 apps fail on a missing one", () => {
+  put("config.toml", '[[routine]]\nname = "bare"\nprompt = "Look around."\n');
+  const of = (name: string) => { const r: any = settingsView().effective.routines.find((x: any) => x.name === name); return [r.agent, r.every]; };
+  expect([of("bare"), of("usage-report")]).toEqual([["lead", ""], ["", "weekly MON 09:00"]]); // the lead does what names nobody
 });
 
 test("routines that come with Zeno are off until the owner turns them on, and then need no approval", async () => {

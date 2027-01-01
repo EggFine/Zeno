@@ -4445,7 +4445,7 @@ async function confirmLearning(): Promise<boolean> {
   });
   return r.action === "on";
 }
-/** Who does a routine, by name; undefined when Zeno itself does it (learning, the usage report). */
+/** Who does a routine, by name; undefined where there is no member to pick (learning, the usage report). */
 const routineMember = (r: Routine) => (r.agent ? displayName(r.agent) : undefined);
 /** Turns a routine on or off; one that reads the owner's history says what it reads first. */
 async function switchRoutine(settings: Settings, r: Routine, on: boolean) {
@@ -4495,7 +4495,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
     void props.name;
     untracked(() => {
       const r = routine();
-      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent ?? "lead");
+      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent || "lead");
       when.set(r ? parseEvery(r.every) : { kind: "daily", at: "09:00" });
     });
   });
