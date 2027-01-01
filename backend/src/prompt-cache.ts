@@ -27,25 +27,37 @@ export function newEnough(version: string, since = SINCE): boolean {
   return i < 0 || v[i]! > since[i]!;
 }
 
-const versions = new Map<string, Promise<boolean>>(); // by file and its date: an update is a new answer
-/** Whether the installed `claude` takes the fixed part as part of its system prompt. */
-export async function takesFixedPart(): Promise<boolean> {
-  const bin = onPath("claude");
+const answers = new Map<string, Promise<boolean>>(); // by file and its date: an update is a new answer
+/** Whether the installed CLI says yes to a quick question; no while it gives no answer. */
+async function asked(cli: string, args: string[], yes: (out: string, code: number) => boolean): Promise<boolean> {
+  const bin = onPath(cli);
   if (!bin) return false;
   let key = bin;
   try { key = realpathSync(bin); key += `:${statSync(key).mtimeMs}`; } catch {}
-  let known = versions.get(key);
+  let known = answers.get(key);
   if (!known) {
     known = (async () => {
       // with the environment as it is now, like the run itself: without one, Bun looks on the PATH this process started with
-      const proc = Bun.spawn(unshim(["claude", "--version"]), { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env } });
-      const timer = setTimeout(() => proc.kill(), 15_000);
-      try { return newEnough(await new Response(proc.stdout).text()); } finally { clearTimeout(timer); }
+      const proc = Bun.spawn(unshim([cli, ...args]), { stdin: "ignore", stdout: "pipe", stderr: "ignore", env: { ...process.env } });
+      let late = false;
+      const timer = setTimeout(() => { late = true; proc.kill(); }, 15_000);
+      try {
+        const out = await new Response(proc.stdout).text(), code = await proc.exited;
+        if (late) throw new Error(`${cli} did not answer`); // a busy machine: ask again next time
+        return yes(out, code);
+      } finally { clearTimeout(timer); }
     })();
-    versions.set(key, known);
+    answers.set(key, known);
   }
-  return known.catch(() => { versions.delete(key); return false; });
+  return known.catch(() => { answers.delete(key); return false; });
 }
+/** Whether the installed `claude` takes the fixed part as part of its system prompt. */
+export const takesFixedPart = () => asked("claude", ["--version"], (out) => newEnough(out));
+
+const PLAN = ["-c", "tools.update_plan.enabled=true"];
+/** The flags that give Codex its plan tool, which is off unless asked for; none where the installed one does not know the
+ *  setting, because it refuses to start with a `-c` it does not know. */
+export const codexPlanArgs = async () => await asked("codex", ["features", "list", ...PLAN], (_, code) => code === 0) ? PLAN : [];
 
 /** Removes what runs left in run/ (a daemon that died, an older fixed part) once it is older than any run can last. */
 export function sweepRun(dir = RUN_DIR(), now = Date.now()): void {

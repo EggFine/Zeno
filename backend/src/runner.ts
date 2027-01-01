@@ -7,7 +7,7 @@ import { quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
 import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { codexMessage, codexTurnError } from "./codex-output";
+import { codexMessage, codexTodos, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -19,7 +19,7 @@ import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
 import { claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
-import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
+import { addUsage, codexPlanArgs, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
 import { slackDir } from "./slack";
@@ -137,6 +137,9 @@ ${rulesPart(rules, inSystem)}
 
 # Fleet roster (for follow-up routing)
 ${rosterLine()}
+
+# Progress
+The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run, also when you go on with a task: 3 to 8 items that cover the work up to the result, or 2 for a tiny task. Mark an item as in progress when you start it and as completed as soon as it is done, and change the list when the plan changes. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
 
 # What leaves the hub
 What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
@@ -378,8 +381,13 @@ export const stopped = new Set<string>();
 export type TaskStop = "steer" | "pause" | "move" | "cancel" | "finish";
 export function stopRun(id: string) { stopped.add(id); agentProcs.get(id)?.kill("SIGTERM"); }
 
-/** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
-/** A TodoWrite call's list as the run's plan; null when it carries none. Long items are cut so the heartbeat stays small. */
+/** The to-do list of a run, which the app shows as the task's progress bar (`planOf`), has to be asked for. Claude Code
+ *  leaves it out for every model after Opus 4.7, Sonnet 4.6 and Haiku 4.5; its second variable picks TodoWrite, which sends
+ *  the whole list in each call, over the Task tools, which change one item at a time. For Codex see `codexPlanArgs`. */
+const TODO_ENV = { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" };
+
+/** A to-do list (a TodoWrite call's input, `codexTodos`) as the run's plan; null when it carries none. Long items are cut
+ *  so the heartbeat stays small. */
 export function planOf(input: any): PlanItem[] | null {
   const todos = Array.isArray(input?.todos) ? input.todos : null;
   if (!todos?.length) return null;
@@ -391,6 +399,7 @@ export function planOf(input: any): PlanItem[] | null {
   });
 }
 
+/** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
 function toolStep(name: string, input: any): string {
   const i = input ?? {};
   const v = i.description || i.command || i.CommandLine || i.file_path || i.path || i.Path || i.TargetFile || i.pattern || i.Pattern || i.url || i.Url || i.query || i.Query || i.prompt || i.Prompt || "";
@@ -449,7 +458,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
   const launch: Launch = typeof start === "string" ? { prompt: start } : start;
   const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
-  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(launch.args ?? [])],
+  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(cli === "codex" ? await codexPlanArgs() : []), ...(launch.args ?? [])],
     { ...launch.settings, ...(cli === "claude" ? claudeAuthSettings(extraEnv) : {}) });
   const timeoutMs = (cfg.clis?.timeout_minutes ?? 60) * 60_000;
   const dir = cwd.replace(/^~/, homedir());
@@ -462,7 +471,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
     // ZENO_MODEL: the run's model, for signatures the agent's commands add (`zeno slack reply`)
-    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
+    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...(cli === "claude" ? TODO_ENV : {}), ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
   });
   input.done();
   if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
@@ -508,6 +517,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (codexJson) {
       const text = codexMessage(e);
       if (text !== undefined) assistantText += text + "\n\n";
+      act.plan = planOf(codexTodos(e)) ?? act.plan;
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);

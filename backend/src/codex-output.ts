@@ -3,6 +3,14 @@ export function codexMessage(event: any): string | undefined {
   if (event.type === "item.completed" && event.item?.type === "agent_message" && typeof event.item.text === "string") return event.item.text;
 }
 
+/** Codex's plan (its `update_plan` tool) in the form of a TodoWrite list. It comes whole each time and says only which
+ *  items are done, so the first one that is not counts as the one in progress. */
+export function codexTodos(event: any): { todos: { content: unknown; status: string }[] } | undefined {
+  if (event?.item?.type !== "todo_list" || !Array.isArray(event.item.items)) return;
+  const items: any[] = event.item.items, at = items.findIndex((t) => !t?.completed);
+  return { todos: items.map((t, i) => ({ content: t?.text, status: t?.completed ? "completed" : i === at ? "in_progress" : "pending" })) };
+}
+
 /** A turn that died before any assistant message. Codex prints this on stdout
  *  (`error`, then the same text again as `turn.failed`); stderr may only have
  *  an unrelated models-refresh timeout. Dropping it left classify with nothing

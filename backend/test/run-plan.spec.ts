@@ -1,0 +1,74 @@
+// The progress bar of a running task is its agent's own to-do list. Both CLIs leave that tool out unless asked, so without
+// what runAgent asks for no task ever had a bar (2027-01-01).
+import { afterEach, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { type Cfg, DATA, P, agentActivity } from "../src/core";
+import { runAgent } from "../src/runner";
+
+if (!DATA.startsWith(tmpdir())) throw new Error("refusing to touch real data");
+const cfg = { owner: { name: "Ada", language: "en" } } as Cfg, PATH = process.env.PATH;
+const dirs: string[] = [];
+afterEach(() => { process.env.PATH = PATH; agentActivity.clear(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+/** A CLI that notes how it was started, prints `events` and stays until the test has looked (`go`). `script` runs first. */
+function fakeCli(cli: string, events: unknown[], script = "") {
+  const dir = mkdtempSync(join(tmpdir(), "zeno-plan-")), started = join(dir, "started.json"), go = join(dir, "go");
+  dirs.push(dir);
+  writeFileSync(join(dir, "cli.js"), `const fs = require("node:fs"), args = process.argv.slice(2);
+${script}
+fs.readFileSync(0);
+fs.writeFileSync(${JSON.stringify(started)}, JSON.stringify({ args, todo: process.env.CLAUDE_CODE_ENABLE_TODO_TOOLS, tasks: process.env.CLAUDE_CODE_ENABLE_TASKS }));
+for (const e of ${JSON.stringify(events)}) console.log(JSON.stringify(e));
+const wait = setInterval(() => { if (fs.existsSync(${JSON.stringify(go)})) clearInterval(wait); }, 20);
+`);
+  writeFileSync(join(dir, `${cli}.cmd`), '@"node" "%~dp0\\cli.js" %*\r\n');
+  writeFileSync(join(dir, cli), `#!/bin/sh\nexec "${process.execPath}" "${join(dir, "cli.js")}" "$@"\n`);
+  chmodSync(join(dir, cli), 0o755);
+  process.env.PATH = `${dir}${delimiter}${PATH}`;
+  return { dir, go: () => writeFileSync(go, ""), started: () => JSON.parse(readFileSync(started, "utf8")) as { args: string[]; todo?: string; tasks?: string } };
+}
+
+/** The task's plan as the heartbeat publishes it while the agent works, and how the CLI was started. */
+async function planWhileRunning(cli: string, id: string, fake: ReturnType<typeof fakeCli>, steps: number) {
+  mkdirSync(P("logs", "runs"), { recursive: true });
+  const run = runAgent(cli, "hello", fake.dir, cfg, P("logs", "runs", `${id}-${Date.now()}-${cli}.log`), false, {}, false);
+  const until = Date.now() + 20_000;
+  while ((agentActivity.get(id)?.plan?.length ?? 0) !== steps && Date.now() < until) await Bun.sleep(20);
+  const plan = agentActivity.get(id)?.plan;
+  fake.go();
+  await run;
+  return { plan, started: fake.started() };
+}
+
+const write = (todos: [string, string][], parent?: string) => ({ type: "assistant", ...(parent ? { parent_tool_use_id: parent } : {}), message: { content: [
+  { type: "tool_use", id: `t${todos.length}${parent ?? ""}`, name: "TodoWrite", input: { todos: todos.map(([content, status]) => ({ content, status, activeForm: content })) } }] } });
+
+test("Claude is given the to-do list, and the task has it as its plan", async () => {
+  const fake = fakeCli("claude", [
+    write([["Read the report", "in_progress"], ["Fix it", "pending"], ["Open the PR", "pending"]]),
+    write([["Read the report", "completed"], ["Fix it", "in_progress"], ["Check it", "pending"], ["Open the PR", "pending"]]),
+    write([["A sub-agent's own step", "in_progress"]], "agent-1"),
+  ]);
+  const { plan, started } = await planWhileRunning("claude", "T-0091", fake, 4);
+  expect(plan).toEqual([{ text: "Read the report", state: "done" }, { text: "Fix it", state: "active" }, { text: "Check it", state: "todo" }, { text: "Open the PR", state: "todo" }]);
+  expect([started.todo, started.tasks]).toEqual(["1", "0"]); // TodoWrite, on every model
+  expect(agentActivity.has("T-0091")).toBe(false);
+}, 60_000);
+
+const codexPlan = { type: "item.updated", item: { id: "item_2", type: "todo_list", items: [{ text: "Read the report", completed: true }, { text: "Write the summary", completed: false }] } };
+
+test("Codex is given its plan tool, and the task has the plan", async () => {
+  const fake = fakeCli("codex", [codexPlan], `if (args[0] === "features") process.exit(0);`);
+  const { plan, started } = await planWhileRunning("codex", "T-0092", fake, 2);
+  expect(plan).toEqual([{ text: "Read the report", state: "done" }, { text: "Write the summary", state: "active" }]);
+  expect(started.args).toContain("tools.update_plan.enabled=true");
+  expect(started.todo).toBeUndefined();
+}, 60_000);
+
+test("a Codex that does not know the setting is started without it: it would refuse to run", async () => {
+  const fake = fakeCli("codex", [codexPlan], `if (args.includes("tools.update_plan.enabled=true")) { console.error("Error: unknown configuration field"); process.exit(1); }`);
+  const { started } = await planWhileRunning("codex", "T-0093", fake, 2);
+  expect(started.args).not.toContain("tools.update_plan.enabled=true");
+}, 60_000);
