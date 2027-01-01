@@ -10,7 +10,8 @@ const asset = (file: string) => `${base}/${file}`;
 const url = (file: string) => new URL(asset(file), Astro.site);
 const repo = 'https://github.com/EggFine/Zeno';
 const home = asset(language === 'en' ? '' : 'zh-CN/');
-const other = language === 'en' ? { href: asset('zh-CN/'), lang: 'zh-CN' } : { href: asset(''), lang: 'en' };
+const page = path.replace(/^zh-CN\//, ''); // the same page in both languages
+const other = language === 'en' ? { href: asset(`zh-CN/${page}`), lang: 'zh-CN' } : { href: asset(page), lang: 'en' };
 ---
 <!doctype html>
 <html lang={language}>
@@ -28,9 +29,9 @@ const other = language === 'en' ? { href: asset('zh-CN/'), lang: 'zh-CN' } : { h
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f1011" />
     <link rel="canonical" href={url(path)} />
     {translated && <>
-      <link rel="alternate" hreflang="en" href={url('')} />
-      <link rel="alternate" hreflang="zh-CN" href={url('zh-CN/')} />
-      <link rel="alternate" hreflang="x-default" href={url('')} />
+      <link rel="alternate" hreflang="en" href={url(page)} />
+      <link rel="alternate" hreflang="zh-CN" href={url(`zh-CN/${page}`)} />
+      <link rel="alternate" hreflang="x-default" href={url(page)} />
     </>}
     <link rel="icon" type="image/png" href={asset('icon.png')} />
     <link rel="apple-touch-icon" href={asset('icon.png')} />
@@ -49,6 +50,7 @@ const other = language === 'en' ? { href: asset('zh-CN/'), lang: 'zh-CN' } : { h
         <a class="nav-link nav-section" href={`${home}#how`}>{t.links.how}</a>
         <a class="nav-link nav-section" href={`${home}#install`}>{t.links.install}</a>
         <a class="nav-link nav-section" href={repo}>GitHub</a>
+        <a class="nav-link nav-section" href={`${home}donate/`}>{t.links.donate}</a>
         {translated && <a class="nav-link" id="language" href={other.href} lang={other.lang} hreflang={other.lang} aria-label={t.otherLabel}>{t.other}</a>}
         <button id="theme-toggle" type="button" aria-label={t.darkMode} title={t.darkMode} aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.6"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17Z" fill="currentColor"/></svg></button>
       </nav>
@@ -59,6 +61,7 @@ const other = language === 'en' ? { href: asset('zh-CN/'), lang: 'zh-CN' } : { h
       <ul>
         <li><a href={repo}>{t.footer.source}</a></li>
         <li><a href={`${repo}#readme`}>README</a></li>
+        <li><a href={`${home}donate/`}>{t.links.donate}</a></li>
         <li><a href={asset('privacy/')}>{t.footer.privacy}</a></li>
         <li><a href={`${repo}/blob/main/LICENSE`}>AGPL-3.0</a></li>
       </ul>

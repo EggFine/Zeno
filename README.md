@@ -22,7 +22,7 @@
 
 Zeno takes your to-do list to zero: agents on your own computers do the work, and come to you only for what is yours to decide
 
-**[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new)
+**[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new) &emsp; [Donate](https://zeno.eggfine.com/donate/)
 
 </div>
 

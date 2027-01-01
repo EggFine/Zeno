@@ -22,7 +22,7 @@
 
 一支住在你自己电脑里的 AI 团队：活它们干，只有该你拍板的事才来找你
 
-**[安装](#安装)** &emsp; [官网](https://zeno.eggfine.com) &emsp; [功能](#功能) &emsp; [客户端](#客户端) &emsp; [常见问题](#常见问题) &emsp; [反馈](https://github.com/EggFine/Zeno/issues/new)
+**[安装](#安装)** &emsp; [官网](https://zeno.eggfine.com) &emsp; [功能](#功能) &emsp; [客户端](#客户端) &emsp; [常见问题](#常见问题) &emsp; [反馈](https://github.com/EggFine/Zeno/issues/new) &emsp; [捐赠](https://zeno.eggfine.com/zh-CN/donate/)
 
 </div>
 

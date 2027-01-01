@@ -1,0 +1,38 @@
+---
+import { copy } from '../lib/copy';
+import Base from './Base.astro';
+interface Props { language: 'en' | 'zh-CN' }
+const { language } = Astro.props;
+const t = copy[language], d = t.donate;
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+// The author's own accounts, the same as on hypergo.eggfine.com/sponsor: change them in both places.
+const binanceId = '541486885';
+const codes = [
+  { id: 'wechat', name: d.wechat, file: 'donate-wechat.webp', width: 752, height: 1024 },
+  { id: 'alipay', name: d.alipay, file: 'donate-alipay.jpg', width: 682, height: 1024 },
+];
+---
+<Base language={language} title={`Zeno — ${d.title}`} description={d.description} path={language === 'en' ? 'donate/' : 'zh-CN/donate/'} translated>
+  <div class="shell donate">
+    <h1>{d.title}</h1>
+    <p class="intro">{d.lead}</p>
+    <div class:list={['ways', { 'id-first': language !== 'zh-CN' }]}>
+      {codes.map(({ id, name, file, width, height }, i) => <section class="way" aria-labelledby={id}>
+        <h2 id={id}>{name}</h2>
+        <img src={`${base}/${file}`} alt={language === 'en' ? `${name} ${d.code}` : `${name}${d.code}`} width={width} height={height} fetchpriority={i === 0 ? 'high' : undefined} />
+        <a class="button" href={`${base}/${file}`} download={file.replace('donate-', 'Zeno-')}>{d.save}</a>
+      </section>)}
+      <section class="way way-id" aria-labelledby="usdt">
+        <h2 id="usdt">USDT</h2>
+        <div><p>{d.binance}</p><p id="binance-id" class="account">{binanceId}</p><p>{d.binanceSteps}</p></div>
+        <button type="button" class="button" data-copy="binance-id" data-copied={t.copied} data-error={d.copyFailed}>{d.copyBinance}</button>
+        <p id="copy-status" class="copy-status" role="status"></p>
+      </section>
+    </div>
+    <p class="donate-phone">{d.phone}</p>
+  </div>
+</Base>
+<script>
+  import { copyButtons } from '../lib/copy-buttons';
+  copyButtons(document.getElementById('copy-status')!);
+</script>
