@@ -141,7 +141,7 @@ export function check(rules: Rules, name: string, args: string[], { read = () =>
   return words[0] === "push" ? { push: forced(words.slice(1)) ? "forced" : "push" } : {};
 }
 
-/** git's commands an agent uses all day. None of them pushes and git takes no alias of these names, so the gate lets them
+/** git's commands an agent uses all day. None of them pushes by itself and git takes no alias of these names, so the gate lets them
  *  straight through; any other word is looked up as an alias first. */
 export const GIT_PLAIN = "add am apply archive bisect blame branch bundle cat-file check-ignore checkout cherry cherry-pick clean clone commit config describe diff diff-tree fetch for-each-ref format-patch gc grep hash-object help init log ls-files ls-remote ls-tree merge merge-base mv notes pull range-diff read-tree rebase reflog remote reset restore rev-list rev-parse revert rm shortlog show show-ref sparse-checkout stash status submodule switch symbolic-ref tag update-index update-ref version worktree write-tree".split(" ");
 const BUILTIN = new RegExp(`^(${[...GIT_PLAIN, "push", "send-pack", "http-push", "subtree"].join("|")})$`);
