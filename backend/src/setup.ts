@@ -182,6 +182,16 @@ export function rejectionKind(depsExit: number, testOutput: string): { kind: "ti
  *  20 min for a suite CI runs in a few. */
 export const SUITE_DEADLINE_MS = 30 * 60_000;
 
+/** End a process that was started `detached` (not on Windows) together with everything it started. */
+export function killTree(p: Pick<Bun.Subprocess, "pid" | "exitCode" | "kill">) {
+  try {
+    // Windows has no process groups, and killing only the parent leaves its children running
+    if (process.platform !== "win32") process.kill(-p.pid, "SIGKILL");
+    else if (p.exitCode === null) Bun.spawnSync(["taskkill", "/PID", String(p.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true, timeout: 5000 });
+  } catch {}
+  try { p.kill("SIGKILL"); } catch {}
+}
+
 /** Run a command to completion, or kill its whole process tree once `ms` passes (caffeinate and bun test's own
  *  workers included, so nothing is left holding the code directory). `started` gets its pid. Time while `held` is true (a
  *  measurement paused it) does not count, and `paused` tells the caller that wall-clock tests in it may have failed for that. */
@@ -196,12 +206,7 @@ export async function runWithDeadline(cmd: string[], cwd: string, ms: number, st
     if (left > 0) return;
     clearInterval(timer);
     timedOut = true;
-    try {
-      // Windows has no process groups, and killing only the parent leaves its children running
-      if (process.platform !== "win32") process.kill(-p.pid, "SIGKILL");
-      else if (p.exitCode === null) Bun.spawnSync(["taskkill", "/PID", String(p.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true, timeout: 5000 });
-    } catch {}
-    try { p.kill("SIGKILL"); } catch {}
+    killTree(p);
     // A child the kill missed (Git Bash's are not in the Windows process tree) still holds the pipes: stop reading
     setTimeout(() => { for (const r of readers) void r.cancel().catch(() => {}); }, 1000);
   }, Math.min(1000, ms / 4));
