@@ -2495,7 +2495,14 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
   const on = computed(() => props.on());
   let read = untracked(total) !== null;
-  effect(() => { if (on()) { const again = read; read = true; untracked(() => void load(true, again)); } });
+  let carried = read; // over a turn of the phone: these are the tasks just shown, there is nothing to read
+  effect(() => {
+    if (!on()) return;
+    if (carried) { carried = false; return; }
+    const again = read;
+    read = true;
+    untracked(() => void load(true, again));
+  });
   return (
     <Scroll testID="task-history" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
@@ -8467,8 +8474,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const toEnd = (animated = false) => setTimeout(() => scroller?.scrollToEnd({ animated }), 40);
   // Switching between the main chat and a channel (or channel to channel) is entering too: start at the latest message.
   effect(() => { scope(); if (untracked(onChannel) && !jumping) { atEnd.set(true); unseen.set(0); toEnd(); } });
+  /** The tasks were on screen as the phone was turned: the page made anew for the other layout takes them over. */
+  let carryTasks = false;
   /** A phone turned: the reader stays at the message they were at, the writer in the message box. */
   function keepPlace() {
+    carryTasks = untracked(nav.routes).includes(TASKS);
+    setTimeout(() => { carryTasks = false; }, 300);
     if (!untracked(onChannel)) return;
     const row = untracked(atEnd) ? -1 : firstVisibleRow, writing = untracked(focused);
     setTimeout(() => {
@@ -9707,15 +9718,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   cleanup(() => { prHost = null; forgetPrRows(); });
   effect(() => tellPrOp(prBridge));
   const talkOfPr = (t: { body: () => JSX.Element; focus: () => void } | null) => sideTalk.set(t && { title: L("About this PR", "关于这个 PR"), detail: L("Ask why, or have it changed", "问它为什么，或者让它改"), ...t });
-  /** Whether a page is the tab shown, where it is one of a phone's tabs. */
-  const tabOn = (r: Route) => () => !touch || wide() || !TABS.includes(r) || nav.rested() === r;
-  // Turned, a large phone is wide: its tabs are pages of the stack then, made anew. The tasks searched for stay.
-  let history = { wide: untracked(wide), kept: createHistory() };
-  const historyOf = (r: Route) => {
-    const now = untracked(wide), turned = r === TASKS && now !== history.wide;
-    history = { wide: now, kept: turned ? history.kept : createHistory() };
-    return history.kept;
+  /** Whether a page is the tab shown, where it is one of a phone's tabs (as it is made: turned, the phone makes it anew). */
+  const tabOn = (r: Route) => {
+    const alone = !touch || untracked(wide) || !TABS.includes(r);
+    return () => alone || nav.rested() === r;
   };
+  // Turned, a large phone is wide: its tabs are pages of the stack then, made anew. The tasks searched for stay.
+  let history = createHistory();
+  const historyOf = () => (carryTasks ? history : (history = createHistory()));
   const content = (r: Route) => {
     switch (r.name) {
       case "today": return (
@@ -9725,7 +9735,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "channel": return channelPage();
       case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} beside={aside} onTalk={(t) => sideTalk.set(t)} onAccounts={() => openSettingsAt("claude")} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
       case "tasks": {
-        const kept = historyOf(r);
+        const kept = historyOf();
         return <TaskHistory kept={kept} hub={hub} wide={wide()} on={tabOn(r)} onTask={openTask} />;
       }
       case "search": return <ChatSearch hub={hub} wide={wide()} here={(id) => shown().some((e) => e.id === id)} onShow={showMessage} onTask={openTask} />;
