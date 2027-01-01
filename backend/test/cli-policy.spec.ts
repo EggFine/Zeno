@@ -1,9 +1,12 @@
 // The owner's per-member CLI policy (Settings → Members → clis.agents) must win over the planner's per-task suggestion.
 // It did not: the planner wrote its choice into the task's `cli` field, allowedClis() read that first, so a member
 // pinned to codex-only kept running Claude for every task the planner called "hard".
-import { expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { allowedClis, chooseCli, failoverAllowed, cliHintPatch, fleetClis } from "../src/core";
 
+// Where Antigravity is the only CLI it is the default; a release is tested on such a machine too before it updates.
+const which = Bun.which, noAgy = spyOn(Bun, "which").mockImplementation((c, o) => (c === "agy" ? null : which(c, o)));
+afterAll(() => { noAgy.mockRestore(); });
 const BOTH = ["claude", "codex"];
 const cfg = (agents?: Record<string, unknown>) => ({ clis: agents ? { agents } : {} }) as any;
 
@@ -94,4 +97,17 @@ test("failover stays inside the member's configured CLIs", () => {
   expect(failoverAllowed({ agent: "lead" }, cfg({ lead: ["claude", "codex"] }))("codex")).toBe(true);
   expect(failoverAllowed({ agent: "lead" }, cfg())("codex")).toBe(true);
   expect(failoverAllowed({ agent: "reviewer" }, cfg({ lead: ["claude"] }))("codex")).toBe(true);
+});
+
+test("the order for every member holds where a member has none of its own, and over the planner's hint", () => {
+  const all = (preference: unknown, agents?: Record<string, unknown>) => ({ clis: { preference, ...(agents ? { agents } : {}) } }) as any;
+  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "claude" }, all(["codex", "agy"]))).toEqual(["codex", "agy"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, all(["codex"], { lead: ["claude"] }))).toEqual(["claude"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, all(["codex"], { lead: [] }))).toEqual(["codex"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, all([]))).toEqual(["claude", "codex"]);
+  expect(["claude", "codex", "agy"].filter(failoverAllowed({ agent: "lead" }, all(["codex", "agy"])))).toEqual(["codex", "agy"]);
+});
+
+test("three on the list run in that order", () => {
+  expect(allowedClis({ agent: "lead", cli: "auto" }, cfg({ lead: ["agy", "codex", "claude"] }))).toEqual(["agy", "codex", "claude"]);
 });

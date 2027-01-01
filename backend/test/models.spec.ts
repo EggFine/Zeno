@@ -1,5 +1,5 @@
 // Which model a member runs on and how hard it thinks (Settings → Members), and a choice the owner makes for one task.
-import { expect, test } from "bun:test";
+import { afterAll, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { writeOp } from "../cloud/src/tools";
 import { runWithPatch, validModel } from "../cloud/src/models";
@@ -7,6 +7,9 @@ import { loadConfig, modelLabel, P, runConfig, runWith } from "../src/core";
 import { cliCommand } from "../src/runner";
 import { clisPatch, saveSettings, settingsView } from "../src/server";
 
+// Where Antigravity is the only CLI it is the default; a release is tested on such a machine too before it updates.
+const which = Bun.which, noAgy = spyOn(Bun, "which").mockImplementation((c, o) => (c === "agy" ? null : which(c, o)));
+afterAll(() => { noAgy.mockRestore(); });
 const cfg = { clis: { claude: { effort: "low" }, codex: { model: "gpt-x" }, members: { lead: { claude: { model: "sonnet", effort: "high" } } } } } as any;
 const flags = (cli: string, meta: Record<string, string>) => cliCommand(cli, runConfig(cfg, meta, cli)).join(" ");
 
@@ -43,7 +46,20 @@ test("a choice saved in the app is in force and shown, and can be taken back", a
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: "haiku", effort: "medium" });
     const view = settingsView();
     expect(view.effective.agents.find((a) => a.id === "lead")!.use.claude).toEqual({ model: "haiku", effort: "medium" });
-    expect(view.effective.assistant).toEqual({ model: "opus" });
+    expect(view.effective.assistant).toMatchObject({ model: "opus", use: { claude: { model: "opus" }, codex: {}, agy: {} } }); // an app from before the list reads and writes Claude's alone
+    expect(view.effective.agents.find((a) => a.id === "lead")).toMatchObject({ clis: ["claude", "codex"], follows: true });
+    expect([view.effective.clis, view.effective.clis_auto]).toEqual([["claude", "codex"], true]);
+    await saveSettings({ clis: { preference: ["codex", "agy"], agents: { lead: ["claude", "sh", "claude"] } }, assistant: { clis: ["codex"], codex: { effort: "high" } } });
+    const own = settingsView().effective;
+    expect([own.clis, own.clis_auto, own.agents.find((a) => a.id === "lead")?.clis, own.agents.find((a) => a.id === "lead")?.follows]).toEqual([["codex", "agy"], undefined, ["claude"], undefined]);
+    expect(own.assistant).toMatchObject({ clis: ["codex"], use: { claude: { model: "opus" }, codex: { effort: "high" } } });
+    await saveSettings({ clis: { agents: { lead: [] } } }); // back to the one for all
+    expect(settingsView().effective.agents.find((a) => a.id === "lead")).toMatchObject({ clis: ["codex", "agy"], follows: true });
+    expect((settingsView().current as any).clis.agents).toEqual({}); // an app from before that order lays what it finds here over the rest
+    await saveSettings({ assistant: { model: "sonnet" } }); // such an app changes the assistant's model, and finds its own choice again
+    expect([(settingsView().current as any).assistant.model, settingsView().effective.assistant.use.claude.model]).toEqual(["sonnet", "sonnet"]);
+    await saveSettings({ clis: { preference: [] } });
+    expect(settingsView().effective).toMatchObject({ clis: ["claude", "codex"], clis_auto: true, clis_usual: ["claude", "codex"] });
     expect(view.options.models).toMatchObject({ default: "Opus 5.6", assistant: "Sonnet 5.6" });
     await saveSettings({ clis: { members: { lead: { claude: { model: "" } } } } });
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: undefined, effort: "medium" });

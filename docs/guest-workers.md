@@ -47,5 +47,5 @@ the tasks assigned to it and send back results that are reviewed anyway.
 ## Safety on the guest machine
 The cloned repository is untrusted. The agent runs without the repo's project settings, hooks or MCP servers (Claude:
 `--setting-sources user --strict-mcp-config`, no Bash/WebFetch/WebSearch; Codex: `workspace-write` sandbox with network
-off), so a hostile repo can't execute commands or reach other machines. Only `https://` repos are cloned. Result text
+off; Antigravity is not offered, as it loads a repo's own hooks), so a hostile repo can't execute commands or reach other machines. Only `https://` repos are cloned. Result text
 and patches have terminal control characters stripped before they're stored or printed on the primary.

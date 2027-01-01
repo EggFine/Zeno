@@ -83,6 +83,6 @@ export function withMemberFile(view: any, path: string, content: string | null):
   if (!id || !agents) return view;
   const shown = content === null ? null : describeMember(id, content, view.effective.language !== "en");
   const next = agents.filter((a) => a.id !== id || shown).map((a) => (a.id === id ? { ...a, name: shown!.name, custom: shown!.custom, title: shown!.name, about: shown!.about } : a));
-  if (shown && !agents.some((a) => a.id === id)) next.push({ id, ...shown, title: shown.name, clis: ["claude", "codex"], autonomy: view.effective.autonomy ?? "onboarding", use: { claude: {}, codex: {} } });
+  if (shown && !agents.some((a) => a.id === id)) next.push({ id, ...shown, title: shown.name, clis: ["claude", "codex"], autonomy: view.effective.autonomy ?? "onboarding", use: { claude: {}, codex: {}, agy: {} } });
   return { ...view, effective: { ...view.effective, agents: next } };
 }

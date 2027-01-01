@@ -2,12 +2,15 @@
 // installed, so a Claude-only task with every Claude account cooling was claimed on a host whose Codex was usable,
 // found unrunnable and put back, every tick. On 2026-12-07 T-J0506 went inbox <-> active over 4,100 times in an
 // evening; those claims and requeues were ~95% of the Durable Object's rows written (T-13975).
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { accounts, taskAccount } from "../src/accounts";
 import { HOME_DIR, P, pickTask, writeDoc } from "../src/core";
 
+// Where Antigravity is the only CLI it is the default; a release is tested on such a machine too before it updates.
+const which = Bun.which, noAgy = spyOn(Bun, "which").mockImplementation((c, o) => (c === "agy" ? null : which(c, o)));
+afterAll(() => { noAgy.mockRestore(); });
 const STATE = join(HOME_DIR, "accounts", "state.json");
 const at = new Date(Date.now() - 3600_000).toISOString();
 const cfg = { clis: { agents: { "rust-maintainer": ["claude"] } } } as any;

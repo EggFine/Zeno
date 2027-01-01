@@ -137,6 +137,14 @@ export function claudeMcpConfig(list: McpServer[], env?: Record<string, string |
   return JSON.stringify({ mcpServers: servers });
 }
 
+/** Antigravity's `mcp_config.json`, with the variables filled in: for the private folder the runner adds to its workspace. */
+export function agyMcpConfig(list: McpServer[], env: Record<string, string | undefined>): string {
+  const map = (m: Record<string, string> | undefined) => Object.fromEntries(Object.entries(m ?? {}).map(([k, v]) => [k, fill(v, env)]));
+  return JSON.stringify({ mcpServers: Object.fromEntries(list.map((s) => [s.name, s.type === "http"
+    ? { serverUrl: fill(s.url!, env), headers: map(s.headers) }
+    : { command: fill(s.command!, env), args: (s.args ?? []).map((a) => fill(a, env)), env: map(s.env) }])) });
+}
+
 const toml = (v: string) => JSON.stringify(v); // a TOML basic string has JSON's escapes
 const tomlTable = (m: Record<string, string>) => `{${Object.entries(m).map(([k, v]) => `${toml(k)}=${toml(v)}`).join(",")}}`;
 const hasVar = (v: string) => /\$\{[A-Za-z_]\w*\}/.test(v);

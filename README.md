@@ -8,7 +8,7 @@
 <br>
 <br>
 
-<img src="https://img.shields.io/badge/Agents-Claude%20Code%20%2B%20Codex-5F6167?style=flat-square&labelColor=0F1011" alt="Agents: Claude Code and Codex">
+<img src="https://img.shields.io/badge/Agents-Claude%20Code%20%2B%20Codex%20%2B%20Antigravity-5F6167?style=flat-square&labelColor=0F1011" alt="Agents: Claude Code, Codex and Antigravity">
 <img src="https://img.shields.io/badge/Runs%20on-your%20own%20computers-5F6167?style=flat-square&labelColor=0F1011" alt="Runs on your own computers">
 <img src="https://img.shields.io/badge/Cloudflare-free%20plan-5F6167?style=flat-square&labelColor=0F1011" alt="Cloudflare free plan">
 <a href="LICENSE"><img src="https://img.shields.io/badge/License-AGPL--3.0-5F6167?style=flat-square&labelColor=0F1011" alt="AGPL-3.0"></a>
@@ -50,7 +50,7 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 
 **A team of your own**
 
-- **Claude Code and Codex**: signed in on your computers, or with an API key. Each member can have its own model and thinking level
+- **Claude Code, Codex and Antigravity**: signed in on your computers, or with an API key. Each member, and the assistant that answers your messages, can have its own model and thinking level
 - **Learns how you decide**: it asks a lot at first. Later it answers by itself what your past decisions already answer, unless you switch that off
 - **Nothing hidden**: members, rules and memory are text you can read and change in the app
 - **Routines**: a daily report, a dependency check, new issues sorted. All off until you turn them on
@@ -186,7 +186,7 @@ Zeno is free. What the agents use counts toward your own Claude or ChatGPT plan,
 
 Read and change files in your work folders, run commands, create branches and open pull requests. Merging, releasing, changing a repository's settings, force-pushing and pushing to main need your OK. Deleting a repository, touching its secrets or wiping your home folder is never allowed.
 
-With Claude Code these limits are enforced before a command runs. Codex has only its instructions to go by. Settings, How it works lists them all, and takes commands of your own to forbid.
+With Claude Code and Antigravity these limits are enforced before a command runs. Codex has only its instructions to go by. Settings, How it works lists them all, and takes commands of your own to forbid.
 
 </details>
 
@@ -285,4 +285,4 @@ Built with [Native Shell](https://github.com/longbridge/nsh), [Lucide](https://l
 
 [AGPL-3.0](LICENSE) (`AGPL-3.0-only`), © 2026 EggFine. If you change Zeno and let others use it over a network, you have to offer them your version's source.
 
-Noop's code, © 2026 Jason Lee, stays available under the [MIT License](LICENSE-MIT). Its notice and those of other parts are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Zeno is not affiliated with Anthropic, OpenAI or Cloudflare; Claude, ChatGPT, Codex and Cloudflare are their owners' trademarks.
+Noop's code, © 2026 Jason Lee, stays available under the [MIT License](LICENSE-MIT). Its notice and those of other parts are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md). Zeno is not affiliated with Anthropic, OpenAI, Google or Cloudflare; Claude, ChatGPT, Codex, Antigravity, Gemini and Cloudflare are their owners' trademarks.

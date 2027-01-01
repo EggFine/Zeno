@@ -1,5 +1,5 @@
 // Dumb, hard-coded gates for irreversible / outward-facing actions.
-// These are enforced mechanically (Claude Code --disallowedTools), not left to model judgment.
+// These are enforced mechanically (Claude Code --disallowedTools, Antigravity `permissions.deny`), not left to model judgment.
 // To run a gated action, an agent must go through `needs_decision`; after owner approval the
 // follow-up task is created with `gate_override: <decision id>` and the approvable gates (APPROVABLE_GATES) are
 // relaxed until the task ends, including runs after it parks on "waiting" (D-0075); a new needs_decision or a
@@ -86,4 +86,74 @@ function denied(cfg: Cfg, override: boolean, defaults = DEFAULT_GATES): string[]
 
 export function claudeDisallowed(cfg: Cfg, override = false): string[] {
   return denied(cfg, override);
+}
+
+const AGY_ACTION = /^(?:command|write_file|read_file|read_url|execute_url|download_url|mcp|unsandboxed)\(/;
+const escRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Translate a Claude Code shell deny rule into an Antigravity command rule. */
+export function toAgyDenyRule(rule: string, platform = process.platform): string | null {
+  if (AGY_ACTION.test(rule)) return rule;
+  const m = rule.match(/^Bash\((.+?)(?::\*)?\)$/);
+  if (!m) return null;
+  const pattern = m[1].trim();
+  if (!pattern) return null;
+  // Claude's wildcard can span any number of arguments. Agy regexes on POSIX match one token at a
+  // time, so only the fixed prefix before the wildcard can be translated without narrowing the deny.
+  const wildcard = pattern.indexOf("*");
+  const prefix = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
+  if (!prefix) return "command(*)";
+  const fixed = prefix.trimEnd();
+  const partialToken = prefix === fixed && (wildcard !== -1 || /[/~]$/.test(fixed)); // "~" is also "~/" and what is in it
+  // Agy's Windows matcher checks the full command line, including any arguments.
+  if (platform === "win32") {
+    const command = escRegex(fixed).replace(/\s+/g, "\\s+");
+    return `command(regex:${command}${partialToken ? ".*" : "(\\s+.*)?"})`;
+  }
+  return partialToken ? `command(regex:${escRegex(fixed)}.*)` : `command(${fixed})`;
+}
+
+/** defaultBranchPushGates and restrictedPushGates in Antigravity's rules: translated one by one they would all become
+ *  `command(git push)`, which also stops an agent from pushing its own branch. */
+function agyPushGates(platform: string): string[] {
+  const branch = `(refs/heads/)?(${PROTECTED_PUSH_BRANCHES.map(escRegex).join("|")})`;
+  // a `+` in front rewrites history on whatever branch it names; `:` and a wildcard on both sides take every branch
+  const destination = `(\\+.*|${branch}|.*:${branch}|:|.*\\*.*:.*\\*.*)`;
+  const flag = `(${RESTRICTED_PUSH_FLAGS.map((f) => f === "--force" ? `${f}.*` : f).join("|")}|--branches)`;
+
+  if (platform === "win32") {
+    // Quoted paths, remotes, and refspecs may contain spaces in the raw Windows command line.
+    const word = String.raw`("[^"]*"|'[^']*'|[^\s"']+)`;
+    const quoted = (pattern: string) => `(${pattern}|"${pattern}"|'${pattern}')`;
+    const start = `git(\\s+-[^\\s"']*("[^"]*"|'[^']*')?(\\s+${word})?)*\\s+push`; // git's own options, some with a value
+    const tail = `(\\s+${word})*`;
+    return [
+      `command(regex:${start}${tail}\\s+${quoted(flag)}${tail})`,
+      `command(regex:${start}\\s+${word}${tail}\\s+${quoted(destination)}${tail})`,
+    ];
+  }
+
+  // POSIX regex rules match a prefix one token at a time. Check each possible position;
+  // deny pushes whose argument count exceeds the generated rules.
+  const maxArgs = 12;
+  const maxOptions = 4;
+  const blockedArg = `(${flag}|${destination})`;
+  // git's own options stand before "push", some with a value of their own ("-C dir", "-c a=b", "--no-pager")
+  const starts = ["git push", ...Array.from({ length: maxOptions * 2 }, (_, i) => `git -.*${" .*".repeat(i)} push`)];
+  return [
+    ...starts.flatMap((start) => [
+      `command(regex:${start} ${flag})`,
+      ...Array.from({ length: maxArgs - 1 }, (_, i) =>
+        `command(regex:${start}${" .*".repeat(i + 1)} ${blockedArg})`),
+      `command(regex:${start}${" .*".repeat(maxArgs + 1)})`,
+    ]),
+    `command(regex:git${" -[Cc] .*".repeat(maxOptions)} -[Cc])`,
+  ];
+}
+
+/** Hard-gate deny list for the Antigravity CLI (`--settings` `permissions.deny`). */
+export function agyDenied(cfg: Cfg, override = false, platform = process.platform): string[] {
+  const defaults = override ? [] : [...OTHER_APPROVABLE_GATES, ...agyPushGates(platform), ...ALWAYS_GATES];
+  const rules = denied(cfg, override, defaults).map((rule) => toAgyDenyRule(rule, platform));
+  return [...new Set(rules.filter((r): r is string => !!r))];
 }

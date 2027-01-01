@@ -8,7 +8,7 @@
 <br>
 <br>
 
-<img src="https://img.shields.io/badge/%E5%B9%B2%E6%B4%BB%E7%9A%84-Claude%20Code%20%2B%20Codex-5F6167?style=flat-square&labelColor=0F1011" alt="干活的是 Claude Code 和 Codex">
+<img src="https://img.shields.io/badge/%E5%B9%B2%E6%B4%BB%E7%9A%84-Claude%20Code%20%2B%20Codex%20%2B%20Antigravity-5F6167?style=flat-square&labelColor=0F1011" alt="干活的是 Claude Code、Codex 和 Antigravity">
 <img src="https://img.shields.io/badge/%E8%BF%90%E8%A1%8C%E5%9C%A8-%E4%BD%A0%E8%87%AA%E5%B7%B1%E7%9A%84%E7%94%B5%E8%84%91-5F6167?style=flat-square&labelColor=0F1011" alt="运行在你自己的电脑">
 <img src="https://img.shields.io/badge/Cloudflare-%E5%85%8D%E8%B4%B9%E5%A5%97%E9%A4%90-5F6167?style=flat-square&labelColor=0F1011" alt="Cloudflare 免费套餐">
 <a href="../LICENSE"><img src="https://img.shields.io/badge/%E8%AE%B8%E5%8F%AF%E8%AF%81-AGPL--3.0-5F6167?style=flat-square&labelColor=0F1011" alt="AGPL-3.0"></a>
@@ -50,7 +50,7 @@
 
 **自己的团队**
 
-- **Claude Code 和 Codex**：用你电脑上登录好的，或者填 API key。每个成员都能单独选模型和思考深度
+- **Claude Code、Codex 和 Antigravity**：用你电脑上登录好的，或者填 API key。每个成员，还有回你消息的聊天助手，都能单独选模型和思考深度
 - **越来越懂你**：刚开始问得多，后来能从你以前的决定里看出答案的，它就自己定了。不喜欢可以关掉
 - **没有黑箱**：成员、规则和记忆都是文字，在应用里就能看、能改
 - **例行任务**：写日报、查依赖、整理新 issue。默认全关，要哪个开哪个
@@ -186,7 +186,7 @@ Zeno 免费。成员干活用的是你自己的 Claude、ChatGPT 套餐额度或
 
 读写代码文件夹里的文件、运行命令、建分支、提 PR。合并、发布、改仓库设置、强制推送、推送到 main，都要你同意。删除仓库、动仓库密钥、清空主目录，任何时候都不允许。
 
-用 Claude Code 时，这些限制会在命令执行前拦下来。Codex 没有这道拦截，只靠工作说明约束。「设置 > 工作方式」里有完整清单，也可以加上你另外禁止的命令。
+用 Claude Code 和 Antigravity 时，这些限制会在命令执行前拦下来。Codex 没有这道拦截，只靠工作说明约束。「设置 > 工作方式」里有完整清单，也可以加上你另外禁止的命令。
 
 </details>
 
@@ -285,4 +285,4 @@ Zeno 是 Jason Lee 的 [Noop](https://github.com/huacnlee/noop) 的分支。如�
 
 [AGPL-3.0](../LICENSE)（`AGPL-3.0-only`），© 2026 EggFine。如果你改了 Zeno 并通过网络给别人用，需要向他们提供你那一版的源码。
 
-Noop 的代码，© 2026 Jason Lee，继续以 [MIT 许可证](../LICENSE-MIT)提供。它和其他部分的声明都在 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。Zeno 与 Anthropic、OpenAI 和 Cloudflare 没有关联，Claude、ChatGPT、Codex 和 Cloudflare 是各自所有者的商标。
+Noop 的代码，© 2026 Jason Lee，继续以 [MIT 许可证](../LICENSE-MIT)提供。它和其他部分的声明都在 [THIRD-PARTY-NOTICES.md](../THIRD-PARTY-NOTICES.md)。Zeno 与 Anthropic、OpenAI、Google 和 Cloudflare 没有关联，Claude、ChatGPT、Codex、Antigravity、Gemini 和 Cloudflare 是各自所有者的商标。

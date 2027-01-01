@@ -1,5 +1,5 @@
 // Chat brain: the owner's main channel, ChatGPT-style. Every owner message that isn't a bare decision answer ("D-0012 A")
-// goes to a fast model (Claude Haiku via the local `claude` CLI, on the primary daemon) that runs a short agent loop over
+// goes to a fast model (Claude via the local `claude` CLI on the primary daemon, or another CLI: assistant.ts) that runs a short agent loop over
 // zeno's own tools (backend/cloud/src/tools.ts — the same tools the MCP server offers): it can answer directly, look things up,
 // create/amend/cancel/reprioritise/reassign tasks, answer decisions and write memory. No canned replies: when it has
 // nothing useful to say it posts nothing.
@@ -13,7 +13,7 @@ import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
-import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
+import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
 import { cliOf } from "../cloud/src/models";
 import { stopRun } from "./runner";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
@@ -231,7 +231,7 @@ export function memoryLine(text: string, day: string): string {
   return `- ${one}${tagged ? "" : ` _(owner, ${day}, via chat)_`}\n`;
 }
 
-const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, no repo context for the CLI to load
+export const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, no repo context for the CLI to load
 
 /** `claude -p` in stream-json mode, spawned ahead of time so a message only pays for the model call (~1.5 s), not the
  * CLI start (~2 s). One process per conversation (no history carries over); the next one is spawned as this one is used. */
@@ -315,11 +315,17 @@ export class ClaudeModel implements Model {
   warm(system: string) {
     void sharedSecrets(loadConfig()).catch(() => {}).then(() => { const a = this.candidates()[0]; if (a) this.process(a).warm(system); });
   }
-  async open(system: string) {
+  open(system: string) { return onAccount(() => this.candidates(), (a, prompt) => this.process(a).open(prompt), "Claude").open(system); }
+}
+
+/** A conversation on the accounts of one CLI that work, in order: one that hits a limit or has no login is parked, as a task's
+ *  would be, and the next one goes on. */
+export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, system: string) => ReturnType<Model["open"]>, name: string): Model {
+  return { open: async (system) => {
     const cfg = loadConfig();
     await sharedSecrets(cfg).catch(() => {});
-    const models: Model[] = this.candidates().map((a) => ({ open: async (prompt: string) => {
-      const session = await this.process(a).open(prompt);
+    const models: Model[] = list(cfg).filter(usable).map((a) => ({ open: async (prompt: string) => {
+      const session = await open(a, prompt);
       return {
         close: () => session.close(),
         send: async (text: string, pictures?: Picture[]) => {
@@ -332,9 +338,9 @@ export class ClaudeModel implements Model {
         },
       };
     } }));
-    if (!models.length) throw new Error("No Claude account available");
+    if (!models.length) throw new Error(`No ${name} account available`);
     return new FallbackModel(models, undefined, (err) => classify(String(err)) !== null || gatewayRefused(String(err))).open(system);
-  }
+  } };
 }
 
 /** Tries each model in turn: when one fails mid-conversation (timeout, quota, logged out, process died), the next one
@@ -604,14 +610,14 @@ export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?
     const r = await st.act({ tool: "amend_task", id: o.reply, text: o.text });
     if (r.ok) return { ok: true, id: o.reply, amended: true, why, note: L(`The chat assistant is unavailable right now, so I added this to ${o.reply}.`, `聊天助手暂时不可用，已把这句话追加到 ${o.reply}。`) };
   }
-  const noAccount = /No Claude account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
+  const noAccount = /No \w+ account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
   const silent = /no answer/.test(why); // the model answered, but with neither a reply nor any work
   const details = `${silent ? "The chat assistant ended without a reply or a task" : `The chat assistant was unavailable (${why})`}, so nothing triaged this message. Read the channel before it: if it continues an existing task, answer there; otherwise handle it as a new request.`;
   const r = await st.act({ tool: "create_task", title: o.text.split("\n")[0].slice(0, 80), details });
   const id = typeof r.id === "string" ? r.id : undefined;
   if (!r.ok) return { ok: false, amended: false, why, note: L("The chat assistant is unavailable and this message could not be saved as a task; please send it again.", "聊天助手暂时不可用，这句话没能保存成任务，请再发一次。") };
   if (silent) return { ok: true, id, amended: false, why, note: L(`The assistant did not act on this, so the lead has it now: ${id}.`, `助手没有处理这句话，已经交给负责人：${id}。`) };
-  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no Claude account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 Claude 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
+  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no AI account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 AI 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
   return { ok: true, id, amended: false, why, note: L(`The assistant is unavailable right now, so the lead has this: ${id}.`, `助手暂时不可用，已经交给负责人：${id}。`) };
 }
 

@@ -644,15 +644,16 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       current: {},
       effective: {
         agents: [
-          { id: "lead", name: L("Lead", "负责人"), title: L("Lead", "负责人"), about: L("Plans the work and writes", "规划工作、负责写作"), clis: ["claude"], autonomy: "assisted" as never },
+          { id: "lead", name: L("Lead", "负责人"), title: L("Lead", "负责人"), about: L("Plans the work and writes", "规划工作、负责写作"), clis: ["claude", "codex"], follows: true, autonomy: "assisted" as never },
           { id: "dev", name: L("Developer", "开发"), title: L("Developer", "开发"), about: L("Code, tests and pull requests", "代码、测试和 PR"), clis: ["codex", "claude"], autonomy: "assisted" as never },
         ],
         autonomy: "assisted" as never,
         language: L("en", "zh") as "en" | "zh",
         signature: { text: "", owner: L("@you", "@你") },
         work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [], update: { auto: true }, medic: { enabled: true, push: false } },
-        use: { claude: {}, codex: {} },
-        assistant: {},
+        clis: ["claude", "codex"],
+        use: { claude: {}, codex: {}, agy: {} },
+        assistant: { clis: ["claude", "codex"], use: { claude: {}, codex: {}, agy: {} } },
         routines: [
           { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true },
           { name: "triage", custom: true, title: L("Triage new issues", "整理新 issue"), desc: L("Labels new issues and asks for what is missing", "给新 issue 打标签，缺信息就追问"), prompt: L("Label the new issues, ask for missing details, and tell me about urgent ones.", "给新 issue 打标签，缺信息的追问，紧急的告诉我。"), every: "2h", agent: "lead", enabled: true },
@@ -671,7 +672,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         },
       },
       options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
-        models: { claude: ["fable", "opus", "sonnet", "haiku"], efforts: { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh", "max"] }, default: "Opus 5.6", assistant: "Sonnet 5.6" } },
+        models: { claude: ["fable", "opus", "sonnet", "haiku"], efforts: { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh", "max"], agy: ["low", "medium", "high", "xhigh", "max"] },
+          default: "Opus 5.6", assistant: "Sonnet 5.6" } },
     };
 
     // yesterday and today in the main chat

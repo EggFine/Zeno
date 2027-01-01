@@ -2390,9 +2390,8 @@ describe("team settings", () => {
     await app.press("id:settings");
     await app.press("id:settings-tab-members");
     await app.press("id:member-reporter");
-    await app.waitFor("id:cli-reporter");
-    await app.press("id:cli-reporter");
-    await app.press("id:cli-reporter-claude");
+    await app.waitFor("id:ai-reporter");
+    await app.press("id:ai-reporter-remove-codex");
     await app.waitUntil(() => puts.length === 1);
     await app.press("id:autonomy-reporter");
     await app.press("id:autonomy-reporter-assisted");
@@ -3007,19 +3006,16 @@ describe("phones", () => {
         await app.waitFor("id:settings-tab-members");
         await app.press("id:settings-tab-members");
         await app.press("id:member-reporter");
-        await app.waitFor("id:cli-reporter");
-        await app.press("id:cli-reporter");
       } else {
         await app.press("id:settings-section-members");
         await app.press("id:member-reporter");
       }
-      await app.press("id:cli-reporter-claude");
+      await app.press("id:ai-reporter-remove-codex");
       await app.waitFor("id:settings-toast");
       expect(app.shows("id:settings-toast >> text:Saved")).toBe(true);
       expect(app.shows("id:settings-note")).toBe(false);
       await app.waitUntil(() => !app.shows("id:settings-toast"));
-      if (desktop) await app.press("id:cli-reporter");
-      await app.press("id:cli-reporter-codex");
+      await app.press("id:ai-reporter-add-codex");
       await app.waitFor("id:settings-toast");
       if (desktop) await app.keyboard.press("Escape");
       await app.waitUntil(() => !app.shows("id:settings-toast"));
@@ -3037,8 +3033,9 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(true);
+    await app.press("id:ai-reporter-remove-codex");
+    expect(app.count("id:ai-reporter-place-codex")).toBe(0);
+    expect(app.texts("id:ai-reporter-place-claude")).toEqual(["1"]);
     expect(app.shows("id:settings-note")).toBe(false);
   });
 
@@ -3054,9 +3051,9 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
+    await app.press("id:ai-reporter-remove-codex");
     await app.wait(200);
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(true);
+    expect(app.count("id:ai-reporter-place-codex")).toBe(0);
   });
 
   test("phone settings shows an error when saving fails", async () => {
@@ -3070,10 +3067,10 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
+    await app.press("id:ai-reporter-remove-codex");
     await app.waitFor("id:settings-note");
     expect(app.shows("id:settings-note")).toBe(true);
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(false);
+    expect(app.texts("id:ai-reporter-place-codex")).toEqual(["1"]); // the order that is in force is back
   });
 
   test("iOS settings allows logout", async () => {
@@ -3115,12 +3112,12 @@ describe("phones", () => {
       expect(app.shows("id:member-reporter")).toBe(false);
       // iOS has the appearance as segments; Android has no such section.
       expect(app.shows(`id:phone-settings >> text:${platform === "ios" ? "Appearance & language" : "Language"}`)).toBe(true);
-      // Members: a page of members, each pushing its own page with models and autonomy as radio rows.
+      // Members: a page of members, each pushing its own page with its AIs in order and autonomy as radio rows.
       await app.press("id:settings-section-members");
       await app.waitFor("id:phone-settings-members");
       await app.press("id:member-reporter");
       await app.waitFor("id:phone-member");
-      await app.press("id:cli-reporter-claude");
+      await app.press("id:ai-reporter-remove-codex");
       await app.waitUntil(() => puts.length === 1);
       await app.press("id:autonomy-reporter-assisted");
       await app.waitUntil(() => puts.length === 2);
@@ -3671,6 +3668,35 @@ describe("commands", () => {
     expect(app.count("id:account-enabled-gw")).toBe(0);
   });
 
+  test("Antigravity has a row among the AI accounts once a machine or the primary knows it", async () => {
+    const settings = (efforts: Record<string, readonly string[]>, current = {}) => ({ body: { current, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2 }, options: { clis: [], autonomy: [], models: { claude: ["opus"], efforts, default: "Opus 5.6", assistant: "Sonnet 5.6" } } } });
+    const old = { claude: ["low"], codex: ["low"] }, signedIn = { ...status, hosts: [{ ...status.hosts[0], accounts: [{ cli: "agy", name: "default", auth: "oauth", mode: "auto", state: "ok", active: true }] }] };
+    for (const [efforts, st, shown] of [[old, status, false], [old, signedIn, true], [{ ...old, agy: ["low"] }, status, true]] as const) {
+      const puts: any[] = [];
+      const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
+        ...server([], [], { n: 0 }),
+        [`GET ${URL}/api/status`]: { body: st }, [`GET ${URL}/api/secrets`]: { body: { secrets: [] } },
+        [`GET ${URL}/api/settings`]: settings(efforts),
+        [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { puts.push(JSON.parse(r.body!)); return settings(efforts, puts.at(-1)); },
+      } });
+      await app.waitFor("id:user-menu"); await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-claude");
+      await app.waitFor("id:account-codex.default");
+      if (shown) await app.waitFor("id:account-agy.default");
+      expect(app.count("id:account-agy.default")).toBe(shown ? 1 : 0);
+      if (st === signedIn) expect(app.count("id:account-status-agy.default-active")).toBe(1);
+      if (shown) {
+        expect(app.shows("text:Antigravity, each machine's own sign-in, priority 0")).toBe(true);
+        await app.press("id:account-agy.default");
+        await app.waitFor("text:Antigravity signs in on each machine with agy login; nothing to paste here.");
+        await app.clear("id:account-priority"); await app.type("id:account-priority", "2");
+        await app.press("id:account-save");
+        await app.waitUntil(() => puts.length === 1);
+        expect(puts).toEqual([{ claude_accounts: { "agy.default": { label: "", priority: 2 } } }]);
+      }
+      app.dispose();
+    }
+  });
+
   test("an account's cooldown names the machines cooling and drops one already over", async () => {
     const posts: { text: string; reply_to?: string }[] = [], puts: any[] = [], updates = { n: 0 };
     const keys = [{ name: "CLAUDE_ACCOUNT_GW_API_KEY", updated: "2026-12-01T00:00:00Z" }, { name: "CLAUDE_ACCOUNT_OLD_API_KEY", updated: "2026-12-01T00:00:00Z" }];
@@ -3962,22 +3988,21 @@ describe("commands", () => {
       };
       for (const id of ["slack", "discord"]) {
         const app = await start(id);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
-        await app.press(`id:${id}-agent-menu`);
-        await app.waitFor(`id:${id}-agent-default >> text:Now Claude only, set in Members`);
-        await app.waitFor(`id:${id}-agent-codex >> text:Only Codex`);
-        await app.waitFor(`id:${id}-agent-codex,claude >> text:Codex first, then Claude on failure or when out of quota`);
-        await app.press(`id:${id}-agent-codex,claude`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Codex → Claude`);
-        // the closing menu still covers its button
-        await app.waitUntil(() => !app.shows(`id:${id}-agent-default`));
+        // an empty list follows the lead
+        await app.waitFor(`id:ai-${id}-none >> text:Same as Lead: Claude only`);
+        await app.press(`id:ai-${id}-add-codex`);
+        await app.waitUntil(() => puts.length === 1);
+        expect(puts.pop()).toEqual({ [id]: { cli: ["codex"] } });
+        expect(app.count(`id:ai-${id}-none`)).toBe(0);
+        await app.press(`id:ai-${id}-add-claude`);
+        await app.waitUntil(() => puts.length === 1);
         expect(puts.pop()).toEqual({ [id]: { cli: ["codex", "claude"] } });
+        expect(app.texts(`id:ai-${id}-place-claude`)).toEqual(["2"]);
         // the other one keeps its own
         expect(current[id === "slack" ? "discord" : "slack"].cli).toEqual(id === "slack" ? undefined : []);
-        await app.press(`id:${id}-agent-menu`);
-        await app.press(`id:${id}-agent-default`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
-        expect(puts.pop()).toEqual({ [id]: { cli: [] } });
+        // all of them off: back to the lead's
+        for (const cli of ["codex", "claude"]) { await app.press(`id:ai-${id}-remove-${cli}`); await app.waitUntil(() => puts.length === 1); expect(puts.pop()).toEqual({ [id]: { cli: cli === "codex" ? ["claude"] : [] } }); }
+        await app.waitFor(`id:ai-${id}-none >> text:Same as Lead: Claude only`);
       }
       // before the setting existed, a primary with `cli` in settings.json reported (and had saved) one name
       for (const old of [{}, { cli: "codex" }, { cli: "auto" }]) {
