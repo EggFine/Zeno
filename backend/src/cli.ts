@@ -1686,7 +1686,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
         return title ? { ok: true, id: m!.reply, title } : createOwnerTask(op, m);
       },
       amend_task: async (op) => { const title = await appendFollowUp(op.id, op.text, true, op.now === true || (!!m?.now && m.reply === op.id)); return title ? { ok: true, id: op.id, title } : { ok: false, error: `${op.id} cannot be continued` }; },
-      start_discussion: async (op) => ({ ok: true, id: await talks!.inChat(op, m ?? { text: op.question }) }),
+      start_discussion: async (op) => ({ ok: true, id: await talks!.inChat(op, m ?? { text: op.question, retold: true }) }),
       cancel_task: async (op) => { const r = await cancelTask(op.id); return { ok: r === "cancelled", id: op.id, result: r }; },
       answer_decision: async (op) => {
         const open = existsSync(P("decisions", "open", `${op.id}.md`));
