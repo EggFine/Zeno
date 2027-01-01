@@ -34,8 +34,6 @@ const panels = [
 ];
 const halves = Array.from({ length: 9 }, (_, i) => 100 / 2 ** i);
 const a = t.app, ui = t.ui;
-// True once a version is out: every download above and the installers take the app from the latest release.
-const released = false;
 // The app's own icons for its pages, from Lucide (THIRD-PARTY-NOTICES.md).
 const icons = [
   '<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
@@ -79,7 +77,6 @@ const icons = [
         <p>{requirements}{downloads?.map(({ label, href }) => <a href={href}>{label}</a>)} <a href={`${repo}#install`}>{t.guide}</a></p>
       </div>
     </div>)}
-    {!released && <p class="unreleased">{t.unreleased}</p>}
     <p id="copy-status" class="sr-only" role="status" aria-live="polite"></p>
   </section>
 

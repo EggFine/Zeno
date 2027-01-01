@@ -26,15 +26,21 @@ To make the keys of a fork of your own: `nsh keygen root`, `nsh keygen release`,
 `nsh.json` with the contents of `release.pub` as `publicKey` and of `root.pub` in `packages.roots`.
 [NSH: OTA updates](https://github.com/longbridge/nsh/blob/main/website/docs/ota-updates.md) explains the two levels.
 
+## Making a release
+
+1. Write the notes into a draft: `gh release create vX.Y.Z --draft --target main --title "Zeno X.Y.Z" --notes-file <file>`. The
+   update window of the apps shows them as they are at step 2.
+2. Push the tag `vX.Y.Z` once CI is green on `main`. The workflow packages and signs everything and uploads it to the draft.
+3. Publish it as a pre-release first (`gh release edit vX.Y.Z --draft=false --prerelease`): nothing installs or updates from it
+   yet, but its files can be tried, with `ZENO_CLIENT_BASE_URL=https://github.com/EggFine/Zeno/releases/download/vX.Y.Z`.
+4. `gh release edit vX.Y.Z --prerelease=false --latest` lets everyone have it.
+
+Machines do not wait for a release: they follow `main`, and take a commit only when the whole test suite passes on them.
+
 ## Trying the packaging
 
 `gh workflow run release.yml --ref <branch>` builds every package and publishes nothing; only a tag does. Without the Android
 secrets such a run signs the Android app with a debug key.
-
-## After the first release
-
-Two places say that the first release is not out yet, and have to change once it is: the note under "Install" in both READMEs,
-and `released` in `website/src/layouts/Home.astro`.
 
 ## App stores
 

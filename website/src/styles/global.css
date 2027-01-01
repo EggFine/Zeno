@@ -88,7 +88,6 @@ h1 span { display: inline-block; white-space: nowrap; }
 .copy-button:hover { background: color-mix(in srgb, var(--ink) 84%, var(--bg)); }
 .install-notes { display: grid; grid-template-columns: 1.6fr 1fr; gap: 1rem 3rem; margin-top: 1.25rem; font-size: .875rem; color: var(--muted); }
 .install-notes a { margin-inline-end: .75rem; white-space: nowrap; }
-.unreleased { margin-top: 1rem; padding-inline: 1.5rem; font-size: .9375rem; color: var(--ink); }
 
 /* The app's Today page, drawn: made-up work, in the page's own language and colors */
 .app { margin-top: clamp(4rem, 9vw, 7rem); }
@@ -265,7 +264,6 @@ footer a:hover { color: var(--ink); }
   .plan, .pr { padding: 1rem; }
   .pr-tabs { font-size: .75rem; }
   .pr dl { grid-template-columns: 1fr 1fr; }
-  .unreleased { padding-inline: .25rem; font-size: .875rem; }
   .steps, .facts, .guest .facts, .panels, .less-text { grid-template-columns: 1fr; }
   .steps, .facts, .panels { margin-top: 2.25rem; }
   .panel-ui { min-height: 0; padding-block: 1.75rem; }
