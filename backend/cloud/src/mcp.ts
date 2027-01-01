@@ -236,6 +236,11 @@ export class Mcp {
     for (const s of [...this.streams]) if (s.session === sid) s.close();
     for (const [k, f] of this.inflight) if (k.startsWith(`${sid} `)) f.ac.abort();
   }
+  /** Ends what every client has open (all logins were revoked): each needs a token again to come back. */
+  closeStreams() {
+    for (const s of [...this.streams]) s.close();
+    for (const f of this.inflight.values()) f.ac.abort();
+  }
 
   // -------- HTTP
   async fetch(req: Request, who: Who | null): Promise<Response> {

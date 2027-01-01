@@ -316,6 +316,19 @@ test("wait_for_events over a POST SSE response: progress with the client's token
   expect(plain.headers.get("content-type")).toContain("application/json");
 });
 
+test("closeStreams ends every open stream and every call that is still waiting", async () => {
+  const { mcp, sql } = hub();
+  const { sid } = await rpc(mcp, "initialize", { protocolVersion: "2025-06-18" });
+  const g = await mcp.fetch(new Request(`${B}/mcp`, { headers: { accept: "text/event-stream", "mcp-session-id": sid } }), "machine");
+  const call = await mcp.fetch(post("/mcp", { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "wait_for_events", arguments: { cursor: 999999, timeout_seconds: 30 }, _meta: { progressToken: 1 } } },
+    { "mcp-session-id": sid, "mcp-protocol-version": "2025-06-18" }), "machine");
+  expect([mcp.streams.size, mcp.inflight.size]).toEqual([2, 1]);
+  mcp.closeStreams();
+  await Promise.all([g.text(), call.text()]); // both bodies end
+  expect([mcp.streams.size, mcp.inflight.size]).toEqual([0, 0]);
+  expect(sql.exec("SELECT id FROM mcp_sessions").toArray()).toHaveLength(1); // the session stays: signed in again, the client goes on with it
+});
+
 test("notifications/cancelled aborts wait_for_events and no response is sent", async () => {
   const { mcp } = hub();
   const { sid } = await rpc(mcp, "initialize", { protocolVersion: "2025-11-25" });

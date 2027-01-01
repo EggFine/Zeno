@@ -887,6 +887,10 @@ export class Hub extends DurableObject<Env> {
       this.sql.exec("DELETE FROM oauth_refresh");
       this.sql.exec("DELETE FROM oauth_codes");
       this.sql.exec("DELETE FROM auth_codes");
+      this.sql.exec("DELETE FROM kv WHERE k = 'pair'"); this.mem.delete("pair"); // a pending pairing code as well
+      // open pages and MCP streams end with their login; on reconnecting they are asked to sign in
+      for (const ws of this.ctx.getWebSockets("owner")) try { ws.close(1008, "signed out"); } catch {}
+      this.mcp.closeStreams();
       this.alert(L("All logins revoked", "所有登录已撤销"), [L(`${n} login(s) (phones, browsers, MCP connectors) were signed out and need to log in again with an email code.`, `${n} 个登录（手机、浏览器、MCP 连接器）已被踢下线，需要重新用邮箱验证码登录。`), L(`By: ${req.headers.get("x-zeno-host") ?? "a host holding the machine key"}`, `操作方：${req.headers.get("x-zeno-host") ?? "持有机器密钥的主机"}`)]);
       return json({ ok: true, revoked: n });
     }
