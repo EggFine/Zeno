@@ -2,7 +2,9 @@ name: ci
 on: [push, pull_request]
 jobs:
   test:
-    strategy: { matrix: { os: [ubuntu-latest, macos-latest] } }
+    # Every system a machine can run on: a machine takes an update only after this same `bun test` passes on it, so a test
+    # that fails on one of them keeps all its machines on the old version.
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, macos-latest, windows-latest] } }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -10,7 +12,8 @@ jobs:
       - run: bun install --frozen-lockfile
       - run: bunx tsc --noEmit -p backend
       - run: bun test
-      - run: git config --global user.name ci && git config --global user.email ci@ci && ./backend/test/e2e.sh
+      - if: runner.os != 'Windows' # a bash script with fake agents that are shell scripts
+        run: git config --global user.name ci && git config --global user.email ci@ci && ./backend/test/e2e.sh
   # The client's `nsh test` on the NSH that `release.yml` packages with (repository variable NSH_VERSION), so
   # an nsh change that breaks the app shows up here instead of at release time. Same image as the release
   # Linux job, so the runtime it builds and caches links the same glibc. Pull requests from forks do not get
