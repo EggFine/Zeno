@@ -66,6 +66,16 @@ describe("a word still being composed", () => {
     await app.waitFor("text:searched 1");
   });
 
+  test("is gone from a field whose text is discarded", async () => {
+    const app = await open("./fixtures/composing.tsx", { width: 400, height: 260, platform: "ios" });
+    await app.type("id:name", "依赖");
+    await app.compose("id:name", "jian cha");
+    await app.press("id:name-discard");
+    expect(app.value("id:name")).toBe("");
+    await app.submit("id:name");
+    await app.waitFor("text:named 1");
+  });
+
   test("stays as long as only the owner writes", async () => {
     const app = await open("./fixtures/composing.tsx", { width: 400, height: 200, platform: "ios" });
     await app.type("id:search", "依赖");

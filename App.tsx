@@ -4297,7 +4297,11 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
   };
   return (
     <Each of={props.hosts} key={(h) => h.host}>
-      {(h, i) => (
+      {(h, i) => {
+        const shown = () => draft()[h().host] ?? tagsText(h().tags);
+        let input: InputRef | undefined;
+        const typed = endsComposing(shown, () => input);
+        return (
         <SettingsItem testID={`tags-row-${h().host}`} first={i() === 0} style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
             <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text, marginRight: 4 }}>{h().host}</Text>
@@ -4305,12 +4309,13 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
           </View>
           <View style={{ flexDirection: touch ? "column" : "row", gap: 8 }}>
             <Input
+              ref={(r) => (input = r)}
               autoComplete="off"
               autoCorrect={false}
               testID={`tags-${h().host}`}
               accessibilityLabel={L(`Tags of ${h().host}`, `${h().host} 的标签`)}
-              value={draft()[h().host] ?? tagsText(h().tags)}
-              onChange={({ value }) => setDraft(draft, h().host, value, tagsText(h().tags))}
+              value={shown()}
+              onChange={({ value }) => { typed(value); setDraft(draft, h().host, value, tagsText(h().tags)); }}
               submitBehavior="submit"
               onSubmit={() => void commit(h())}
               placeholder={L("e.g. android, bench, windows-vm", "例如：android, bench, windows-vm")}
@@ -4325,7 +4330,8 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
             </If>
           </View>
         </SettingsItem>
-      )}
+        );
+      }}
     </Each>
   );
 }
@@ -4528,11 +4534,13 @@ function ModelField(props: { settings: Settings; who: string; cli: string }) {
 
 /** A field of several lines in a form. */
 function LongField(props: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; testID: string; height: number; autoFocus?: boolean }) {
+  let input: InputRef | undefined;
+  const typed = endsComposing(() => props.value, () => input);
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={props.label} />
       <View style={{ ...fieldLook(), paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" }}>
-        <Input autoComplete="off" autoFocus={props.autoFocus} testID={props.testID} multiline value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} class="placeholder:text-faint"
+        <Input ref={(r) => (input = r)} autoComplete="off" autoFocus={props.autoFocus} testID={props.testID} multiline value={props.value} onChange={({ value }) => { typed(value); props.onChange(value); }} placeholder={props.placeholder} class="placeholder:text-faint"
           style={{ width: "100%", height: props.height, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontSize: controlFont, lineHeight: 21, color: colors.text }} />
       </View>
     </View>
@@ -10324,10 +10332,13 @@ function Field(props: {
   maxLength?: number;
   big?: boolean;
 }) {
+  let input: InputRef | undefined;
+  const typed = endsComposing(() => props.value, () => input);
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={props.label} />
       <Input
+        ref={(r) => (input = r)}
         testID={props.testID}
         value={props.value}
         masked={props.masked}
@@ -10341,7 +10352,7 @@ function Field(props: {
         class="placeholder:text-faint"
         submitBehavior="submit"
         onSubmit={() => props.onSubmit?.()}
-        onChange={({ value }) => props.onChange(value)}
+        onChange={({ value }) => { typed(value); props.onChange(value); }}
         hoverStyle={fieldHover()}
         focusStyle={fieldFocus()}
         style={{

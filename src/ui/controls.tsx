@@ -559,9 +559,11 @@ export function Input(props: {
   /** Layout only (`flex`, a width): the look is the field's. */
   style?: ViewStyle;
 }): JSX.Element {
+  let input: InputRef | undefined;
+  const typed = endsComposing(() => props.value, () => input);
   return (
     <BaseInput
-      ref={props.inputRef}
+      ref={(r) => { input = r; props.inputRef?.(r); }}
       testID={props.testID}
       value={props.value}
       placeholder={props.placeholder}
@@ -572,7 +574,7 @@ export function Input(props: {
       autoCorrect={props.autoCorrect ?? false}
       accessibilityLabel={props.accessibilityLabel ?? props.placeholder}
       class="placeholder:text-faint"
-      onChange={({ value }) => props.onChange(value)}
+      onChange={({ value }) => { typed(value); props.onChange(value); }}
       onSubmit={() => props.onSubmit?.()}
       hoverStyle={{ borderColor: alpha(colors.text, 0.28) }}
       focusStyle={fieldFocus()}
