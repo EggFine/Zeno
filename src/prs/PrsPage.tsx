@@ -27,7 +27,7 @@ import type { HubEvent } from "../state/hub";
 import { glassSuccessInk, liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
-import { L } from "../state/i18n";
+import { L, plainFields } from "../state/i18n";
 import {
   filterPrs,
   hasPrRisk,
@@ -96,7 +96,7 @@ export type PrsHubBridge = {
 };
 
 function cleanProse(raw: string): string {
-  return raw
+  return plainFields(raw)
     .replace(/^[\s✅❌⚠️💡🟢🔴🟡]+/u, "")
     .replace(/`([^`]+)`/g, "$1")
     .trim();
@@ -153,7 +153,7 @@ function PrVerdictPill(props: { pr: PrItem }) {
   };
   const rcLabel = () =>
     isStaleRc(props.pr)
-      ? L(`Request Changes · ${props.pr.staleRcDays}d`, `Request Changes · ${props.pr.staleRcDays}天`)
+      ? L(`Request Changes (${props.pr.staleRcDays}d)`, `Request Changes（${props.pr.staleRcDays} 天）`)
       : "Request Changes";
   const pill = (bg: string, fg: string, icon: Parameters<typeof Icon>[0]["name"] | null, label: string) => (
     <View
@@ -708,7 +708,7 @@ export function PrsPage(props: {
     feedback.set(null);
     detailTab.set("chat");
 
-    const openStates = new Set(["active", "inbox", "waiting", "parked", "blocked"]);
+    const openStates = new Set(["active", "inbox", "waiting", "parked", "paused", "blocked"]);
     const picked = untracked(activeChatTaskId);
     const pickedOpen = picked && (pr.activeTask?.id === picked || pr.linkedTasks?.some((t) => t.id === picked && openStates.has(t.state))) ? picked : "";
     const targetTaskId = pickedOpen || pr.activeTask?.id || "";
@@ -938,7 +938,7 @@ export function PrsPage(props: {
                 numberOfLines: 1,
               }}
             >
-              {`#${pr().number} · ${pr().author} · ${agoShort(pr().updatedAt)}`}
+              {[`#${pr().number}`, pr().author, agoShort(pr().updatedAt)].join(L(", ", "，"))}
             </Text>
             <If when={!!pendingOp() || !!pr().merge || pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr()) || pushedSince()}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 15, flexShrink: 0 }}>
@@ -1304,8 +1304,8 @@ export function PrsPage(props: {
       const c = ci();
       return c.state === "none" ? L("No CI checks reported", "暂无 CI 检查")
         : c.state === "passed" ? L(`CI passed (${c.passed}/${c.total})`, `CI 全部通过（${c.passed}/${c.total}）`)
-          : c.state === "failed" ? L(`CI · ${c.failed} failed, ${c.passed}/${c.total} passed`, `CI · ${c.failed} 项失败，${c.passed}/${c.total} 通过`)
-            : L(`CI running · ${c.passed}/${c.total} passed`, `CI 运行中 · ${c.passed}/${c.total} 已通过`);
+          : c.state === "failed" ? L(`CI: ${c.failed} failed, ${c.passed}/${c.total} passed`, `CI：${c.failed} 项失败，${c.passed}/${c.total} 通过`)
+            : L(`CI running, ${c.passed}/${c.total} passed`, `CI 运行中，${c.passed}/${c.total} 已通过`);
     };
     const ciTint = () => {
       const s = ci().state;
@@ -1313,7 +1313,7 @@ export function PrsPage(props: {
     };
     const verdictCaption = () => {
       const p = pr();
-      const round = p.ledger?.round ? L(` · Round ${p.ledger.round}`, ` · 第 ${p.ledger.round} 轮`) : "";
+      const round = p.ledger?.round ? L(`, round ${p.ledger.round}`, `，第 ${p.ledger.round} 轮`) : "";
       if (p.reviewSource === "owner") return L("Set by you", "由你改判");
       if (p.reviewSource === "ledger") return L(`Reviewed by Zeno${round}`, `Zeno 内部评审${round}`);
       if (p.reviewSource === "github") return L(`Reviewed on GitHub${round}`, `GitHub 评审${round}`);
@@ -1391,7 +1391,7 @@ export function PrsPage(props: {
       return null;
     };
     const diffSubtitle = () =>
-      `${pr().headRef} → ${pr().baseRef} · +${pr().additions} −${pr().deletions} · ${pr().changedFiles} ${L("files", "个文件")}`;
+      [`${pr().headRef} → ${pr().baseRef}`, `+${pr().additions} −${pr().deletions}`, `${pr().changedFiles} ${L("files", "个文件")}`].join(L(", ", "，"));
     const hasPrivateContent = () =>
       !!pr().ledger || !!pr().ledgerPath || (pr().privateReports?.length ?? 0) > 0;
     // Opaque, the wash mixed into the page: the description's fade ends in exactly this color.
@@ -1952,9 +1952,7 @@ export function PrsPage(props: {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, minHeight: props.wide ? controlMetrics(true).height : undefined, paddingRight: props.wide ? (zoomed() && filtered().length > 1 ? 124 : 64) : 0 }}>
               <GithubAvatar login={pr().author} avatarUrl={pr().authorAvatar} size={18} />
               <Text style={{ fontSize: 13, fontWeight: "500", color: colors.muted, flexShrink: 0 }}>{pr().author}</Text>
-              <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>·</Text>
               <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{inBar() ? pr().repo : `${pr().repo} #${pr().number}`}</Text>
-              <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>·</Text>
               <Text style={{ fontSize: 13, color: colors.faint, flexShrink: 0 }}>{agoPhrase(pr().updatedAt)}</Text>
               <If when={!props.wide && !inBar()}>
                 <View style={{ marginLeft: "auto", flexShrink: 0 }}>
@@ -2005,7 +2003,7 @@ export function PrsPage(props: {
                   tint={pr().merge?.state === "held" ? colors.warn : colors.up}
                 />
                 <Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: colors.muted }}>
-                  {`${pr().merge?.note ?? ""}${pr().merge?.taskId ? ` · ${pr().merge?.taskId}` : ""}`}
+                  {`${pr().merge?.note ?? ""}${pr().merge?.taskId ? ` (${pr().merge?.taskId})` : ""}`}
                 </Text>
               </View>
             </If>
@@ -2156,7 +2154,7 @@ export function PrsPage(props: {
                         {(r) => (
                           <View style={{ gap: 2 }}>
                             <Text style={{ fontSize: 11.5, fontWeight: "500", color: colors.faint }}>
-                              {`${r().date}${r().round ? ` · Round ${r().round}` : ""}`}
+                              {`${r().date}${r().round ? L(`, round ${r().round}`, `，第 ${r().round} 轮`) : ""}`}
                             </Text>
                             <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{cleanProse(r().summary)}</Text>
                           </View>
@@ -2328,7 +2326,7 @@ export function PrsPage(props: {
                                   </If>
                                 </View>
                                 <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>
-                                  {`${kindLabel()} · ${agoPhrase(d().at)}`}
+                                  {[kindLabel(), agoPhrase(d().at)].join(L(", ", "，"))}
                                 </Text>
                               </View>
                             </View>
@@ -2494,7 +2492,7 @@ export function PrsPage(props: {
                         icon="layers"
                         iconTint={t().state === "active" ? colors.info : colors.muted}
                         title={t().title}
-                        subtitle={t().summary ? cleanProse(t().summary!) : `${t().agent} · ${t().state}`}
+                        subtitle={t().summary ? cleanProse(t().summary!) : [t().agent, t().state].join(L(", ", "，"))}
                         trailing={t().id}
                         onPress={() => b.onOpenTask(t().id)}
                       />
@@ -2705,7 +2703,7 @@ export function PrsPage(props: {
               }}
             >
               <Text role="header" style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>
-                {L(`Edit title · #${pr().number}`, `修改标题 · #${pr().number}`)}
+                {L(`Edit the title of #${pr().number}`, `修改 #${pr().number} 的标题`)}
               </Text>
               {titleField()}
               <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
@@ -2735,7 +2733,7 @@ export function PrsPage(props: {
             <View style={{ width: "100%", maxWidth: 440, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.popover, borderWidth: 1, borderColor: colors.border, overflow: "hidden" }}>
               <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 10, height: 48, borderBottomWidth: 0.5, borderBottomColor: colors.line }}>
                 <Text role="header" style={{ flex: 1, fontSize: 15, fontWeight: "600", color: colors.text }}>
-                  {L(`Override review · #${pr().number}`, `改判评审状态 · #${pr().number}`)}
+                  {L(`Override the review of #${pr().number}`, `改判 #${pr().number} 的评审状态`)}
                 </Text>
                 <CloseButton label={L("Close", "关闭")} shortcut="Esc" onPress={() => overrideOpen.set(false)} />
               </View>

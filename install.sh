@@ -65,7 +65,7 @@ step "AI tools"; if [ ${#missing[@]} -eq 0 ]; then ok "claude, codex, gh"; else 
 echo
 
 export ZENO_HOME="$HOME_DIR"
-# interactive: email code (joining) or Cloudflare login (--primary); the questions read the terminal, not the piped script
+# interactive: pairing link (joining) or Cloudflare login (--primary); the questions read the terminal, not the piped script
 if [ -r /dev/tty ]; then "$APP/bin/zeno" init "$@" </dev/tty; else "$APP/bin/zeno" init "$@"; fi
 step "background service"; run "$APP/bin/zeno" install; ok
 echo

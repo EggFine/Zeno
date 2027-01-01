@@ -42,7 +42,7 @@ export async function securityReport(cfg: Cfg, host: string, primary: boolean): 
       const sessions = await rows("sessions");
       if (sessions) {
         const strangers = sessions.filter((s) => ownerList.length && !ownerList.includes(String(s.email).toLowerCase()));
-        const lines = sessions.map((s) => L(`${s.email} · ${s.scope ?? (String(s.ua).startsWith("mcp:") ? "mcp" : "owner")} · ${String(s.ua ?? "").slice(0, 40)} · last ${new Date(Number(s.last_seen)).toISOString().slice(0, 10)}`, `${s.email} · ${s.scope ?? (String(s.ua).startsWith("mcp:") ? "mcp" : "owner")} · ${String(s.ua ?? "").slice(0, 40)} · 最近 ${new Date(Number(s.last_seen)).toISOString().slice(0, 10)}`));
+        const lines = sessions.map((s) => L(`${s.email}, ${s.scope ?? (String(s.ua).startsWith("mcp:") ? "mcp" : "owner")}, ${String(s.ua ?? "").slice(0, 40)}, last ${new Date(Number(s.last_seen)).toISOString().slice(0, 10)}`, `${s.email}，${s.scope ?? (String(s.ua).startsWith("mcp:") ? "mcp" : "owner")}，${String(s.ua ?? "").slice(0, 40)}，最近 ${new Date(Number(s.last_seen)).toISOString().slice(0, 10)}`));
         add(strangers.length ? "bad" : sessions.length > 6 ? "warn" : "ok", "Worker",
           L(`${sessions.length} login session(s)${strangers.length ? `, ${strangers.length} not from an owner email` : ""}${sessions.length > 6 ? " (a lot; if you do not recognise them run zeno revoke-sessions)" : ""}${lines.length ? `:\n    ${lines.join("\n    ")}` : ""}`, `${sessions.length} 个登录会话${strangers.length ? `，其中 ${strangers.length} 个不是 owner 邮箱` : ""}${sessions.length > 6 ? "（偏多，不认识的就运行 zeno revoke-sessions）" : ""}${lines.length ? `：\n    ${lines.join("\n    ")}` : ""}`));
       }
@@ -100,7 +100,7 @@ const owners = (cfg: Cfg) => String(cfg.email?.to ?? "").split(",").map((e) => e
 export function formatReport(host: string, items: Finding[]): string {
   const icon = { ok: "✓", warn: "⚠", bad: "✗" };
   const bad = items.filter((i) => i.level === "bad").length, warn = items.filter((i) => i.level === "warn").length;
-  const head = L(`Zeno security check · ${host} · ${bad ? `${bad} high-risk` : "no high-risk"}${warn ? `, ${warn} warning(s)` : ""}`, `Zeno 安全检查 · ${host} · ${bad ? `${bad} 个高风险` : "无高风险"}${warn ? `，${warn} 个提醒` : ""}`);
+  const head = L(`Zeno security check on ${host}: ${bad ? `${bad} high-risk` : "no high-risk"}${warn ? `, ${warn} warning(s)` : ""}`, `Zeno 安全检查（${host}）：${bad ? `${bad} 个高风险` : "无高风险"}${warn ? `，${warn} 个提醒` : ""}`);
   return [head, ...(["Worker", "本机"] as const).flatMap((a) => {
     const xs = items.filter((i) => i.area === a);
     return xs.length ? [`\n[${a === "本机" ? L("This machine", a) : a}]`, ...xs.map((i) => `  ${icon[i.level]} ${i.text}`)] : [];

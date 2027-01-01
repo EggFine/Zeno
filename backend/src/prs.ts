@@ -246,7 +246,7 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   let unreviewedHead = false;
 
   for (const m of content.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) reportPaths.add(m[1]);
-  for (const m of content.matchAll(/(\/media\/[\w.-]+\.m(?:arkdown|d))\b/gi)) reportPaths.add(m[1]);
+  for (const m of content.matchAll(/(\/media\/[\p{L}\p{M}\p{N}_.-]+\.m(?:arkdown|d))\b/giu)) reportPaths.add(m[1]);
 
   for (const sec of rawSections) {
     const lines = sec.split("\n");
@@ -713,10 +713,10 @@ function scanLocalPrLinks(): LocalPrLinks {
       // Extract private internal reports referenced in the task body or run summary
       const reportRefs: PrPrivateReport[] = [];
       for (const m of body.matchAll(/\b(reports\/[\w./-]+\.m(?:arkdown|d))\b/gi)) {
-        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle: `${meta.id} · ${meta.agent ?? "agent"}` });
+        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "file", subtitle: `${meta.id}, ${meta.agent ?? "agent"}` });
       }
-      for (const m of body.matchAll(/(\/media\/[\w.-]+\.m(?:arkdown|d))\b/gi)) {
-        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle: `${meta.id} · ${meta.agent ?? "agent"}` });
+      for (const m of body.matchAll(/(\/media\/[\p{L}\p{M}\p{N}_.-]+\.m(?:arkdown|d))\b/giu)) {
+        reportRefs.push({ path: m[1], name: basename(m[1]), kind: "media", subtitle: `${meta.id}, ${meta.agent ?? "agent"}` });
       }
       for (const k of keys) {
         const listForPr = tasks.get(k) ?? [];
@@ -1874,9 +1874,7 @@ function findExistingPrTask(prId: string, action: PrActionKind, exact = false): 
 function pickAgentForAction(action: PrActionKind, repo: string): string {
   const has = (name: string) => existsSync(P("agents", name));
   if ((action === "review" || action === "write_review") && has("reviewer")) return "reviewer";
-  if ((action === "resolve_conflict" || action === "resolve_conflict_and_merge" || action === "fix_ci" || action === "followup_stale" || action === "fix_review") &&
-    /nsh|gpui|nex|omamail|cargo|quickjs/i.test(repo) && has("rust-maintainer")) return "rust-maintainer";
-  return has("lead") ? "lead" : "lead";
+  return "lead";
 }
 
 export type DispatchPrActionInput = {
@@ -1931,7 +1929,8 @@ type DispatchResult = { ok: true; taskId: string; reused?: boolean; message: str
  *  answer to a question the owner has not seen. The daemon's own way also wakes the machine that has the task. */
 let talkToTask = async (id: string, text: string): Promise<boolean> => {
   const state = ["inbox", "active", "waiting"].find((s) => existsSync(P("tasks", s, `${id}.md`)));
-  if (state) (await import("./brain")).addFollowUp(P("tasks", state, `${id}.md`), text, state === "waiting");
+  const file = P("tasks", state ?? "", `${id}.md`);
+  if (state) (await import("./brain")).addFollowUp(file, text, state === "waiting" && !readDoc(file).meta.paused);
   return !!state;
 };
 export function setPrTaskTalk(fn: typeof talkToTask) { talkToTask = fn; }

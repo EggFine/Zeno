@@ -3,11 +3,13 @@
 // gallery's), its shared UI layer (nsh-gallery-ui: palette, icons, tooltips, scroll bars), its
 // sidebar + toolbar layout; sized up for reading a chat all day (16 pt text, 40 pt controls).
 import { composerBeam } from "./src/ui/composer-beam";
-import { L, lang, LANG_KEY, LANGS } from "./src/state/i18n";
+import { L, lang, LANG_KEY, LANGS, plainFields } from "./src/state/i18n";
 import { followLang } from "./src/state/interface-locale";
 
 /** A sender's name in the current language (agents localized, others without the @host). */
-const displayName = (from: string): string => agentDisplayName(from, lang() === "zh");
+/** Names the owner gave members, and those of members of their own (set while connected). */
+const givenNames = signal<Record<string, string>>({});
+const displayName = (from: string): string => agentDisplayName(from, lang() === "zh", givenNames());
 import {
   cleanup,
   createAnimatedValue,
@@ -63,10 +65,14 @@ type MenuButtonProps = { testID?: string; accessibilityLabel?: string; title?: s
 const MenuButton = (nshBase as { MenuButton?: (props: MenuButtonProps) => JSX.Element }).MenuButton;
 import { createSettingsToast, SettingsToast } from "./src/settings/settings-toast";
 import { agentDisplayName, avatarOf } from "./src/state/avatars";
+import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
+import { formatEvery, parseEvery, type Schedule, validClock, WEEKDAYS } from "./src/state/schedule";
 import { badgeCount } from "./src/state/badge";
-import { attachmentName, docTitle, isDoc, isImage, recentDocs } from "./src/state/files";
+import { attachmentName, docTitle, isDoc, isImage, recentDocs, shortName } from "./src/state/files";
 import logoDark from "./assets/logo/logo-dark.png";
 import logoLight from "./assets/logo/logo-light.png";
+import markDark from "./assets/logo/mark-dark.png";
+import markLight from "./assets/logo/mark-light.png";
 import { parseHubMarkdown, wideTables } from "./src/state/markdown";
 import { dialogLayer, layers, showAlert } from "./src/state/layers";
 import { VIDEO } from "./src/state/markdown-media";
@@ -180,6 +186,14 @@ import {
   initials,
   isAsk,
   isHub,
+  isHubLine,
+  ASSISTANT,
+  EVERYONE,
+  claudeModelOf,
+  effortLabel,
+  modelName,
+  runSummary,
+  runWithOf,
   isVideo,
   isAudio,
   loadOf,
@@ -193,6 +207,8 @@ import {
   ATTACH_MAX_BYTES,
   textDocName,
   ATTACH_MAX_COUNT,
+  type Ask,
+  fileSize,
   insertText,
   pasteAsFile,
   filePath,
@@ -225,6 +241,7 @@ import {
   MEDIA_DAYS,
   mediaDaysOf,
   type SettingsView,
+  type Routine,
   NOTIFY_KINDS,
   type NotifyKind,
   type NotifyPrefs,
@@ -258,6 +275,7 @@ import {
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
 import { type McpServer, mcpServers, mcpProblem, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
+import { pairOf } from "./src/state/pair";
 import { DEMO_CODE, DEMO_EMAIL, DEMO_TOKEN, DEMO_TOTP, DEMO_URL, hubFetch, isDemo, openSocket, type Socket } from "./src/state/demo";
 // Email sign-in code length (backend/cloud/src/index.ts CODE_LEN): letters and digits, case-insensitive.
 const CODE_LEN = 8;
@@ -272,7 +290,7 @@ const MONO = "monospace";
 
 // ---------------------------------------------------------------- settings & connection
 
-type Page = { origin?: string; theme?: string | null; ref?: string | null };
+type Page = { origin?: string; theme?: string | null; ref?: string | null; pair?: string };
 
 /** A function of the page's host (host.js on the web: push, badge, ...); null where there is none or it failed. */
 async function hostCall<T>(name: string, args?: Record<string, unknown>): Promise<T | null> {
@@ -294,7 +312,7 @@ async function pageInfo(): Promise<Page> {
   }
 }
 
-type Boot = { config: Config | null; suggested: string; served: boolean; email: string; ref: string | null };
+type Boot = { config: Config | null; suggested: string; served: boolean; email: string; ref: string | null; pair?: string };
 
 async function loadConfig(): Promise<Boot> {
   const page = await pageInfo();
@@ -311,7 +329,7 @@ async function loadConfig(): Promise<Boot> {
   if (!url && page.origin) url = page.origin;
   const suggested = url || page.origin || "";
   const email = (await Storage.getItem(KEYS.email)) ?? "";
-  return { config: url && token ? { url: normalizeUrl(url), token } : null, suggested, served: !!page.origin, email, ref: page.ref ?? null };
+  return { config: url && token ? { url: normalizeUrl(url), token } : null, suggested, served: !!page.origin, email, ref: page.ref ?? null, ...(page.pair ? { pair: page.pair } : {}) };
 }
 
 /** Where the real session waits while the owner looks around the demo, so one tap brings it back. */
@@ -662,23 +680,23 @@ function createHub(cfg: Config) {
     };
   }
 
-  /** Uploads one image the owner attaches; resolves with its media path ("/media/…"). */
+  /** Uploads one file the owner attaches; resolves with its media path ("/media/…"). */
   async function upload(a: Attachment): Promise<string> {
     const fd = new FormData();
     fd.append("file", a.file, a.name);
     const r = await hubFetch(`${cfg.url}/api/uploads`, { method: "POST", headers: { Authorization: headers.Authorization }, body: fd });
     if (r.status === 401) conn.set("unauthorized");
-    if (!r.ok) throw new Error(L(`Image upload failed (${r.status})`, `图片上传失败（${r.status}）`));
+    if (!r.ok) throw new Error(L(`Couldn’t upload ${a.name} (${r.status})`, `${a.name} 上传失败（${r.status}）`));
     return ((await r.json()) as { url: string }).url;
   }
 
-  async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string) {
+  async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}) {
     const attachments: string[] = [];
     for (const f of files) attachments.push(await upload(f));
     const r = await hubFetch(`${cfg.url}/api/messages`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text, ...(clientId ? { client_id: clientId } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}) }),
+      body: JSON.stringify({ text, ...(clientId ? { client_id: clientId } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}), ...how }),
     });
     if (r.status === 401) conn.set("unauthorized");
     if (!r.ok) throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
@@ -765,10 +783,13 @@ function createHub(cfg: Config) {
 }
 type Hub = ReturnType<typeof createHub>;
 
+/** Tells the team which language the owner picked (set while connected): the app and what the team writes go together. */
+let teamLanguage: ((id: "en" | "zh") => void) | null = null;
 function pickLang(id: string) {
   if (id !== "en" && id !== "zh") return;
   lang.set(id);
   Storage.setItem(LANG_KEY, id);
+  teamLanguage?.(id);
 }
 
 /** English or Chinese; the app speaks English until the owner picks. */
@@ -853,14 +874,10 @@ const READER_WIDTH = 760;
 /** Links use a quiet, underlined accent shared by the app's themes. */
 const linkColor = () => token("link");
 
-/** The app's mark: a dark square with a live dot (the hub). */
+/** The app's mark at a size of its own; the sidebar's logo is drawn for its small one. */
 function Mark(props: { size?: number }) {
   const s = props.size ?? 24;
-  return (
-    <View style={{ width: s, height: s, borderRadius: s * 0.28, backgroundColor: colors.text, alignItems: "center", justifyContent: "center" }}>
-      <View style={{ width: s * 0.38, height: s * 0.38, borderRadius: s, backgroundColor: colors.surface }} />
-    </View>
-  );
+  return <Image src={isDark() ? markDark : markLight} accessibilityLabel="" style={{ width: s, height: s }} />;
 }
 
 /** Opens a task's page from a T-0000 in any text (set by the channel). */
@@ -1336,12 +1353,14 @@ function clearDocCache() {
   docTitles.clear();
   reading.set(null);
 }
+/** Review ledgers part the fields of a heading with "·", which the backend reads back; on screen they are commas. */
+const noDots = (src: string, text: string) => (/reviews(\/|%2F)/i.test(src) ? plainFields(text) : text);
 function loadDoc(src: string, body: Signal<DocBody>) {
   body.set({ text: null, error: "" });
   void hubFetch(src)
     .then(async (r) => {
       if (!r.ok) return body.set({ text: null, error: r.status === 404 ? L("This file has expired.", "这个文件已过期。") : L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) });
-      const text = stripFrontMatter(await r.text());
+      const text = noDots(src, stripFrontMatter(await r.text()));
       noteTitle(src, text);
       body.set({ text, error: "" });
     })
@@ -1394,11 +1413,46 @@ function retryDoc(src: string, body: Signal<DocBody>) {
 
 /** A Markdown report attached to a message: a file card that opens the report in the chat's reader pane. */
 /** A long paste waiting in the composer: a Markdown file tile the size of an image thumbnail. */
-function PastedDoc(props: { name: string; size: number }) {
+/** A file waiting to be sent that is not an image: its name and size, the end of a long name kept (the extension tells the kind). */
+function FileChip(props: { file: Attachment; height: number }) {
   return (
-    <View testID="pasted-doc" accessibilityLabel={props.name} style={{ width: props.size, height: props.size, borderRadius: radius.inset, borderCurve: "continuous", borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface, alignItems: "center", justifyContent: "center", gap: 3 }}>
+    <View testID="pasted-doc" accessibilityLabel={props.file.name} style={{ width: 206, height: props.height, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, borderRadius: radius.inset, borderCurve: "continuous", borderWidth: 1, borderColor: colors.line, backgroundColor: colors.inset }}>
       <Icon name="document" size={18} tint={colors.muted} />
+      <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+        <Text style={{ fontSize: 12.5, lineHeight: 17, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{shortName(props.file.name)}</Text>
+        <Text style={{ fontSize: 11.5, lineHeight: 15, color: colors.faint, numberOfLines: 1 }}>{fileSize(props.file.size)}</Text>
+      </View>
     </View>
+  );
+}
+
+/** The + beside a message box. On a computer it opens the file dialog, which takes images too; a phone keeps photos and files
+ *  in two pickers, so it asks which. */
+function AttachButton(props: { files: ReturnType<typeof createAttachments>; testID: string; size: number; style?: ViewStyle; onDone?: () => void }) {
+  const open = signal(false);
+  const label = () => L("Add files", "添加文件");
+  const pick = (how: () => Promise<void>) => void how().then(() => props.onDone?.());
+  const button = (press?: () => void) => (
+    <View
+      testID={props.testID}
+      role="button"
+      accessibilityLabel={label()}
+      tooltip={touch ? undefined : <Tooltip label={L("Add files (or paste or drop them)", "添加文件（也可粘贴或拖入）")} />}
+      onPress={press}
+      hoverStyle={hovered()}
+      style={{ width: props.size, height: props.size, borderRadius: props.size / 2, alignItems: "center", justifyContent: "center", ...props.style }}
+    >
+      <Icon name="plus" size={touch ? 22 : 18} tint={colors.text} />
+    </View>
+  );
+  if (!touch) return button(() => pick(props.files.pick));
+  return (
+    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={button()}>
+      <MenuPanel>
+        <MenuRow testID={`${props.testID}-photos`} icon="photos" label={L("Photos", "照片")} onSelect={() => pick(props.files.pickPhotos)} />
+        <MenuRow testID={`${props.testID}-files`} icon="document" label={L("Files", "文件")} onSelect={() => pick(props.files.pick)} />
+      </MenuPanel>
+    </Menu>
   );
 }
 
@@ -1423,7 +1477,7 @@ function DocAttachment(props: { src: string; name: string; testID?: string }) {
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
         <Text style={{ fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{stem()}</Text>
         <Text style={{ fontSize: 12, lineHeight: 16, color: active() ? colors.info : colors.faint }}>
-          {active() ? L("Markdown · Reading", "Markdown · 正在阅读") : L("Markdown · Report", "Markdown · 报告")}
+          {active() ? L("Markdown, reading", "Markdown，正在阅读") : L("Markdown report", "Markdown 报告")}
         </Text>
       </View>
       <Icon name="chevron" size={14} tint={active() ? colors.info : colors.faint} />
@@ -1705,7 +1759,7 @@ function SendStatusPill(props: { state: SendState }) {
 }
 
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
-type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string };
+type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask };
 
 /** Each agent's own color and mark, the same everywhere it appears (stable by its id). */
 const MARKS = ["★", "◆", "▲", "●", "✦", "☾", "✿", "♪"];
@@ -1797,11 +1851,11 @@ function proposalsOf(text: string): Proposal[] {
     if (src) {
       rest = rest.slice(0, src.index);
       const [kind, ref] = src[1].split(":");
-      note = kind === "routine" ? L("Routines", "例行任务") : kind === "followup" && ref ? L(`Follow-up to ${ref}`, `接着 ${ref}`) : "";
+      note = kind === "routine" ? L("Routines", "例行任务") : kind === "followup" && ref ? L("Follow-up", "后续任务") : "";
     }
     const who = rest.match(/\s*[(（]([\w-]+)[)）]\s*$/);
     if (!agent && who) { agent = who[1]; rest = rest.slice(0, who.index); }
-    rest = rest.replace(/\s*·\s*\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s*$/, "").trim();
+    rest = rest.replace(/\s*·?\s*\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2}\s*$/, "").trim();
     out.push({ n: m[1], title: rest, agent, note });
   }
   return out;
@@ -1847,7 +1901,7 @@ function ProposalList(props: { event: HubEvent; selection: Map<string, Signal<Se
                 </View>
                 <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                   <Text style={{ numberOfLines: 2, fontSize: font.sm, lineHeight: leading.sm, color: colors.text, cursor: props.done ? "default" : "pointer" }}>{it().title}</Text>
-                  <Text style={{ fontSize: size.tiny, color: colors.faint, cursor: props.done ? "default" : "pointer" }}>{[it().agent && displayName(it().agent), it().note].filter(Boolean).join(" · ")}</Text>
+                  <Text style={{ fontSize: size.tiny, color: colors.faint, cursor: props.done ? "default" : "pointer" }}>{[it().agent && displayName(it().agent), it().note].filter(Boolean).join(L(", ", "，"))}</Text>
                 </View>
               </View>
             );
@@ -1988,8 +2042,8 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
                 style={{ cursor: "pointer", opacity: peek() ? 1 : 0.85, flexDirection: "row", alignItems: "center", gap: 6, maxWidth: 360, minWidth: 0, overflow: "hidden", paddingHorizontal: 4 }}
               >
                 <Icon name="reply" size={13} tint={colors.faint} />
-                <Text style={{ ...chipText, flexShrink: 0, fontFamily: MONO, fontSize: 12, color: colors.muted }}>{ref}</Text>
-                <If when={asked()}>
+                {/* what it answers, in words; its number only when the words are no longer loaded */}
+                <If when={asked()} else={<Text style={{ ...chipText, flexShrink: 0, fontFamily: MONO, fontSize: 12, color: colors.muted }}>{ref}</Text>}>
                   <Text style={{ ...chipText, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontSize: 13, color: colors.faint }}>{asked()}</Text>
                 </If>
               </View>
@@ -2002,7 +2056,6 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
                   <Avatar from={original()!.from} small />
                   <Text style={{ flexShrink: 1, fontSize: size.small, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{displayName(original()!.from)}</Text>
                 </If>
-                <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.muted }}>{ref}</Text>
                 <If when={original()}>
                   <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(original()!.ts)}</Text>
                 </If>
@@ -2089,7 +2142,7 @@ function Message(props: {
   const prIds = computed(() => (ask || isHub(e.from) ? [] : linkedRefs(e.text, about)));
   const body = (
     <View selectable style={{ gap: 10 }}>
-      <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={e.kind === "system" && isHub(e.from)} context={about()} />
+      <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={isHubLine(e)} context={about()} />
       <If when={e.attachments?.length}>
         <MediaRow hub={props.hub} paths={e.attachments ?? []} gap={10} />
       </If>
@@ -2102,7 +2155,8 @@ function Message(props: {
   const rec = recommended(e);
   // a phone has no width to spare: the avatar sits in the name's row, and the message takes the whole column
   const wide = isWide;
-  if (isHub(e.from) && !ask && e.kind === "system" && !e.attachments?.length)
+  if (e.task) return <NewTaskCard hub={props.hub} task={e.task} ts={e.ts} />;
+  if (isHubLine(e) && !ask && !e.attachments?.length)
     // top-aligned on one shared line height: baseline alignment drifts once the text carries an inline chip
     return (
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 4, paddingLeft: wide() ? 50 : 0 }}>
@@ -2144,7 +2198,6 @@ function Message(props: {
           >
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 16, paddingTop: 12 }}>
               <Badge label={tag ?? L("Needs you", "需要你")} variant={done() ? "neutral" : "warn"} />
-              <Text style={{ fontFamily: MONO, fontSize: 13, color: colors.muted }}>{e.ref}</Text>
               <View style={{ flex: 1 }} />
               <If when={withdrawn()}>
                 <Text testID={`withdrawn-${e.ref}`} style={{ fontSize: 13, color: colors.muted }}>{L("Withdrawn", "已撤回")}</Text>
@@ -2183,6 +2236,7 @@ function Message(props: {
               <If when={withdrawn()}>
                 {(w) => <View testID={`withdrawn-reason-${e.ref}`} selectable><Rich text={w().withdrawn!} quiet /></View>}
               </If>
+              <If when={!done() && e.kind === "login" && /<code>|<授权码>/.test(e.text)}><LoginCode id={e.ref!} onSubmit={(code) => props.onAnswer(e.ref!, code)} /></If>
               <If when={!done()}>
                 <Button testID={`other-${e.ref}`} label={L("Other instructions…", "其他指示…")} variant="ghost" onPress={() => props.onReply(e.ref!)} />
               </If>
@@ -2210,13 +2264,48 @@ function Message(props: {
   );
 }
 
+/** Where the code an AI account's sign-in page gave goes: no id to type, unlike a reply in Slack. */
+function LoginCode(props: { id: string; onSubmit: (code: string) => void }) {
+  const code = signal("");
+  const send = () => { const c = code().trim(); if (c) props.onSubmit(c); };
+  return (
+    <View style={{ width: "100%", maxWidth: 460, flexDirection: "row", alignItems: "flex-end", gap: 8 }}>
+      <View style={{ flex: 1, minWidth: 0 }}><Field label={L("Code from the sign-in page", "登录页给出的授权码")} value={code()} onChange={code.set} onSubmit={send} testID={`login-code-${props.id}`} placeholder={L("Paste it here", "粘贴到这里")} /></View>
+      <Button testID={`login-send-${props.id}`} label={L("Submit", "提交")} variant="primary" disabled={!code().trim()} onPress={send} />
+    </View>
+  );
+}
+
 /** A task the dashboard carries, by id. */
 function taskOf(hub: Hub, id: string): { title: string; state?: string } | null {
   const s = hub.status();
   return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === id) ?? null;
 }
 
-/** "chat icon  Task title · Needs your decision": which task a main-chat message is about, inline and light, not a card. */
+/** The task the assistant made from the owner's message: what it is, who has it and how it goes, pressed to open it. It follows
+ *  the task's state, so the same card answers "did it start?" later on. */
+function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent: string }; ts: string }) {
+  const live = computed(() => { const s = props.hub.status(); return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === props.task.id) ?? null; });
+  const state = () => live()?.state ?? "inbox";
+  const detail = () => [displayName(live()?.agent ?? props.task.agent), live()?.host, STATE_OF()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(L(", ", "，"));
+  const title = () => live()?.title ?? props.task.title;
+  return (
+    <View style={{ flexDirection: "row", paddingVertical: 6, paddingLeft: isWide() ? 50 : 0 }}>
+      <View role="button" testID={`new-task-${props.task.id}`} accessibilityLabel={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)}
+        onPress={() => taskLink(props.task.id)} hoverStyle={{ opacity: 0.85 }}
+        style={{ flexShrink: 1, minWidth: 0, maxWidth: 520, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.card, borderCurve: "continuous", backgroundColor: windowMaterial ? cardFill() : colors.surface, cursor: "pointer" }}>
+        <Indicator status={TONE[state()] ?? "idle"} />
+        <View style={{ flexShrink: 1, minWidth: 0, gap: 2 }}>
+          <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{title()}</Text>
+          <Text testID={`new-task-detail-${props.task.id}`} style={{ fontSize: 12.5, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{detail()}</Text>
+        </View>
+        <Icon name="chevron" size={14} tint={colors.faint} />
+      </View>
+    </View>
+  );
+}
+
+/** "chat icon  Task title  Needs your decision": which task a main-chat message is about, inline and light, not a card. */
 function TaskRefLine(props: { id: string; title: string; state?: string }) {
   const st = () => STATE_OF()[props.state ?? ""];
   return (
@@ -2225,19 +2314,19 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
       <Icon name="chat" size={13} tint={colors.faint} />
       <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
       <If when={st()}>
-        <Text style={{ flexShrink: 0, fontSize: 12.5, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{`· ${st()![0]}`}</Text>
+        <Text style={{ flexShrink: 0, fontSize: 12.5, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{st()![0]}</Text>
       </If>
     </View>
   );
 }
 
 /** A task's state as a status dot: running blue, waiting yellow, done green, failed red, the rest grey. */
-const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting" };
+const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting", paused: "idle" };
 
 /** A task's state: its label, color (its dot's, `TONE`) and mark. */
 const STATE_OF = (): Record<string, [string, string, string]> => ({
   active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), statusColor("queued"), "○"], waiting: [L("Waiting on subtasks", "等子任务"), statusColor("waiting"), "○"], nohost: [L("Waiting for a machine", "等机器"), statusColor("waiting"), "○"], parked: [L("Waiting on external result", "等外部结果"), statusColor("waiting"), "○"],
-  blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), statusColor("done"), "✓"], cancelled: [L("Cancelled", "已取消"), statusColor("idle"), "✕"],
+  paused: [L("Paused", "已暂停"), statusColor("queued"), "○"], blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), statusColor("done"), "✓"], cancelled: [L("Cancelled", "已取消"), statusColor("idle"), "✕"],
 });
 
 /** A progress step's icon and color. */
@@ -2563,7 +2652,6 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
                   </View>
                   <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
                     <Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: STATE_OF()[t().state ?? ""]?.[1] ?? colors.muted }}>{STATE_OF()[t().state ?? ""]?.[0] ?? ""}</Text>
-                    <Text style={{ flexShrink: 0, fontFamily: MONO, fontSize: 12, color: colors.faint }}>{t().id}</Text>
                     <If when={t().summary}><Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{t().summary}</Text></If>
                   </View>
                 </View>
@@ -2583,7 +2671,7 @@ function TaskHistory(props: { hub: Hub; wide: boolean; onTask: (id: string) => v
   );
 }
 
-/** Images attached to a message being written (pasted, dropped, picked); one set per composer. */
+/** Files attached to a message being written (pasted, dropped, picked); one set per composer. */
 function createAttachments() {
   const list = signal<Attachment[]>([]);
   const note = signal<string | null>(null);
@@ -2594,9 +2682,10 @@ function createAttachments() {
     if (doc && !imageType(file.type, name)) return attachDoc(file, doc);
     // the photo picker only returns images, but phones often give them no type or extension; the server reads the bytes
     const type = imageType(file.type, name) ?? (fromPicker ? "image/jpeg" : null);
-    const problem = attachProblem(type, file.size, list().length);
+    const problem = attachProblem(name || L("The image", "图片"), file.size, list().length);
     if (problem) return note.set(problem);
     note.set(null);
+    if (!type) return void list.update((a) => [...a, { id: `a${++seq}`, name, type: file.type || "application/octet-stream", size: file.size, file, preview: `${URL.createObjectURL(file)}#${encodeURIComponent(name)}` }]);
     const typed = file.type === type ? file : new Blob([file], { type: type! });
     const preview = URL.createObjectURL(typed);
     list.update((a) => [...a, { id: `a${++seq}`, name: name || `image-${seq}.png`, type: type!, size: file.size, file: typed, preview }]);
@@ -2607,17 +2696,16 @@ function createAttachments() {
     list.update((l) => l.filter((x) => x.id !== id));
     note.set(null);
   }
-  /** Local files (`file:` URLs from a drop or a file manager's copy): read the images among them. */
+  /** Local files (`file:` URLs from a drop or a file manager's copy). */
   async function attachUris(uris: string[]) {
     for (const u of uris) {
       const path = filePath(u);
-      const name = path.split(/[\\/]/).pop() ?? "image";
-      if (!imageType(undefined, name) && !textDocName(undefined, name)) { note.set(L("Only images and text files can be sent", "只能发送图片和文本文件")); continue; }
+      const name = path.split(/[\\/]/).pop() ?? "file";
       try {
         const bytes = await fs.readFile(path);
         attach(new Blob([bytes as Uint8Array<ArrayBuffer>]), name);
       } catch {
-        note.set(L(`Can’t read ${name}`, `读不到 ${name}`));
+        note.set(L(`Can’t read ${name} (a folder can’t be sent)`, `读不到 ${name}（文件夹不能直接发）`));
       }
     }
   }
@@ -2627,13 +2715,13 @@ function createAttachments() {
   }
   /** A Markdown document that goes with the message: a long paste or a pasted/dropped text file. */
   function attachDoc(content: Blob, name: string) {
-    if (list().length >= ATTACH_MAX_COUNT) return note.set(attachProblem("text/markdown", 0, list().length));
     const file = new Blob([content], { type: "text/markdown" });
-    if (file.size > ATTACH_MAX_BYTES) return note.set(L("Text files must be 10 MB or less", "文本文件不能超过 10 MB"));
+    const problem = attachProblem(name, file.size, list().length);
+    if (problem) return note.set(problem);
     note.set(null);
     ++seq;
     // the name rides on the preview URL so the sent message shows it as a document right away
-    list.update((a) => [...a, { id: `a${seq}`, name, type: "text/markdown", size: file.size, file, preview: `${URL.createObjectURL(file)}#${name}` }]);
+    list.update((a) => [...a, { id: `a${seq}`, name, type: "text/markdown", size: file.size, file, preview: `${URL.createObjectURL(file)}#${encodeURIComponent(name)}` }]);
   }
   /** What a composer does with a paste (it takes pastes as reports): files attach, long text becomes a file, the rest goes in at the caret. */
   function paste(e: { text: string; files: File[]; uris: string[] }, value: string, sel: { start: number; end: number } | null, put: (value: string, at: number) => void) {
@@ -2644,10 +2732,106 @@ function createAttachments() {
     const r = insertText(value, e.text, sel);
     put(r.value, r.at);
   }
-  return { list, note, attach, unattach, attachUris, attachText, paste };
+  /** The system's file picker: any type, images too. */
+  async function pick() {
+    try {
+      // a file over the limit comes with its size and no bytes: say which one
+      for (const p of await Picker.pickFiles({ multiple: true, maxSize: ATTACH_MAX_BYTES })) {
+        if (p.file) attach(p.file, p.name);
+        else note.set(attachProblem(p.name, p.size, list().length));
+      }
+    } catch {
+      note.set(L("Can’t pick files on this device", "这台设备上不能选择文件"));
+    }
+  }
+  async function pickPhotos() {
+    try {
+      for (const p of await Picker.pickImages({ multiple: true, limit: ATTACH_MAX_COUNT })) attach(p.file, p.file.name, true);
+    } catch {
+      note.set(L("Can’t pick images on this device", "这台设备上不能选择图片"));
+    }
+  }
+  return { list, note, attach, unattach, attachUris, attachText, paste, pick, pickPhotos };
 }
 
-function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
+/** What the owner can do about a task, under its title: pause and go on, run it again, or change who does it and how. */
+function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onNote: (text: string, bad?: boolean) => void }) {
+  const t = () => props.task, state = () => t().state ?? "";
+  const busy = signal("");
+  const open = signal(false);
+  const change = signal<Ask>({});
+  const priority = signal("");
+  // it is done once the task's state moves on; a primary that never takes it up must not lock the buttons
+  let release: ReturnType<typeof setTimeout> | undefined;
+  let was = untracked(state);
+  effect(() => {
+    const now = state();
+    untracked(() => { busy.set(""); clearTimeout(release); if (now !== was) { was = now; props.onNote(""); } }); // "Pausing…" is over
+  });
+  cleanup(() => clearTimeout(release));
+  /** A task running on a machine other than the primary stops with that machine's next sync. */
+  const away = () => state() === "active" && !!t().host && !(props.hub.status()?.hosts ?? []).find((h) => h.host === t().host)?.primary;
+  async function act(name: string, body: Record<string, unknown>, said: string) {
+    if (untracked(busy)) return false;
+    busy.set(name);
+    clearTimeout(release);
+    release = setTimeout(() => busy.set(""), 120_000);
+    const r = await props.hub.api("POST", "/api/tasks/act", { ...body, id: t().id });
+    if (r.ok) props.onNote(said + (away() ? L(` It runs on ${t().host}, so this can take a minute or two.`, `它在 ${t().host} 上运行，可能要等一两分钟。`) : ""));
+    else { busy.set(""); props.onNote(r.status ? L(`That did not work: ${String(r.data.error ?? r.status)}`, `没有成功：${String(r.data.error ?? r.status)}`) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), true); }
+    return r.ok;
+  }
+  const control = (action: string, said: string) => void act(action, { tool: "control_task", action }, said);
+  const ended = () => ["failed", "cancelled", "rejected", "done"].includes(state());
+  const queued = () => ["inbox", "nohost", "waiting", "parked"].includes(state());
+  const changed = () => Object.keys(change()).length > 0;
+  async function apply() {
+    const who = untracked(change), p = untracked(priority), again = untracked(ended);
+    // an ended task is queued again first, then goes to whom it was given
+    if (again && !(await act("retry", { tool: "control_task", action: "retry" }, L("It runs again.", "已重新开始。")))) return;
+    busy.set("");
+    if (p && p !== (t().priority ?? "normal") && !(await act("change", { tool: "set_priority", priority: p }, L("Priority changed.", "优先级已改。")))) return;
+    if (p) busy.set("");
+    if (Object.keys(who).length && !(await act("change", { tool: "reassign_task", ...who }, L("Changed. It goes on from where it got to.", "已更改，会接着已完成的部分继续。")))) return;
+    if (!untracked(ended) && !untracked(queued)) { /* its state moves on by itself */ } else busy.set("");
+    change.set({}); priority.set(""); open.set(false);
+  }
+  const PRIORITY = () => [{ id: "urgent", label: L("Urgent", "紧急") }, { id: "high", label: L("High", "高") }, { id: "normal", label: L("Normal", "普通") }, { id: "low", label: L("Low", "低") }];
+  return (
+    <If when={state() !== "blocked" && state() !== "proposed" && !!state()}>
+      <View testID="task-controls" style={{ gap: 10 }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+          <If when={state() === "active" || queued()}>
+            <Button testID="task-pause" size="sm" pill icon="pause" label={busy() === "pause" ? L("Pausing…", "正在暂停…") : L("Pause", "暂停")} disabled={!!busy()} onPress={() => control("pause", L("Pausing: what is done so far is kept.", "正在暂停，已完成的部分会保留。"))} />
+          </If>
+          <If when={state() === "paused"}>
+            <Button testID="task-resume" size="sm" pill variant="primary" icon="play" label={L("Go on", "继续")} disabled={!!busy()} onPress={() => control("resume", L("It goes on from where it got to.", "会接着已完成的部分继续。"))} />
+          </If>
+          <If when={ended()}>
+            <Button testID="task-retry" size="sm" pill variant={state() === "failed" ? "primary" : undefined} icon="replace" label={state() === "done" ? L("Do it again", "再做一次") : L("Try again", "重试")} disabled={!!busy()} onPress={() => control("retry", L("It runs again.", "已重新开始。"))} />
+          </If>
+          <Button testID="task-change" size="sm" pill icon="sliders" label={ended() ? L("Try another way", "换个方式重试") : L("Change who or how", "换人或换模型")} checked={undefined} disabled={!!busy()}
+            onPress={() => { if (!untracked(props.settings.view)) props.settings.load(); open.update((v) => !v); }} />
+        </View>
+        <If when={open()}>
+          <View testID="task-choices" style={{ borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.04), overflow: "hidden" }}>
+            <RunChoices settings={props.settings} hub={props.hub} testID="change" value={change()} keep onChange={(v) => change.set(v)} />
+            <If when={queued()}>
+              <SettingsRow label={L("Priority", "优先级")} control={<Dropdown testID="change-priority" label={L("Priority", "优先级")} options={PRIORITY().map((o) => ({ ...o, testID: `change-priority-${o.id}` }))}
+                selected={priority() || (t().priority ?? "normal")} value={PRIORITY().find((o) => o.id === (priority() || (t().priority ?? "normal")))?.label ?? ""} onPick={(id) => priority.set(id)} />} />
+            </If>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 8 }}>
+              <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its machine.", "会先停下，再按新的设置接着做。换机器时，还没推送的改动会留在原来那台上。") : ""}</Text>
+              <Button testID="change-apply" size="sm" pill variant="primary" label={ended() ? L("Try again", "重试") : L("Apply", "应用")} disabled={!!busy() || (!changed() && !priority())} onPress={() => void apply()} />
+            </View>
+          </View>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boolean; onFold?: (folded: Folded | null) => void; onActions?: (acts: TaskActs | null) => void }) {
   // a task past the status snapshot's newest few is read on its own
   const older = signal<(TaskInfo & { decisions?: string[]; events?: HubEvent[] }) | null>(null);
   const missing = signal(false);
@@ -2659,7 +2843,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
   void props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`).then((r) => {
     if (r.ok) older.set(r.data as TaskInfo); else missing.set(true);
   });
-  const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "blocked", "proposed"].includes(t()?.state ?? "");
+  const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(t()?.state ?? "");
   // it ended: talked to again, it can be ended again
   effect(() => { if (t() && !cancellable()) untracked(() => taskEnded(props.id)); });
   const cancel = () => endTask(props.hub, props.id, false, t()?.state === "active");
@@ -2732,7 +2916,8 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
     // what the owner just said is at the end of the page: go there, as the main chat does
     setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40);
     try {
-      await props.hub.send(v, props.id, sent, true);
+      const now = untracked(() => t()?.state === "active" && atOnce());
+      await props.hub.send(v, props.id, sent, true, undefined, undefined, now ? { now } : {});
     } catch (e) {
       text.update((now) => (now.trim() ? `${v}\n${now}` : v));
       files.list.update((now) => [...sent, ...now]);
@@ -2740,6 +2925,8 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
     }
     saying.update((l) => l.filter((x) => x.id !== id));
   }
+  /** To a running task: it stops its current step to hear this, or reads it once the run ends. */
+  const atOnce = signal(true);
   const composerHeight = signal(0);
   const taskFocused = signal(false);
   const showActivity = signal(false);
@@ -2750,7 +2937,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
   // Following the end, as the main chat does: the whole conversation arrives after the page opens.
   const atEnd = signal(true);
   const foldTitle = computed(() => (headPassed() && t() ? t()!.title : null));
-  const foldDetail = computed(() => (headPassed() && t() ? `${props.id} · ${stateLabel()}` : ""));
+  const foldDetail = computed(() => (headPassed() && t() ? stateLabel() : ""));
   effect(() => {
     const title = foldTitle(), detail = foldDetail();
     untracked(() => props.onFold?.(title === null ? null : { title, detail, reveal: () => page?.scrollToIndex({ index: 0, animated: !reduceMotion() }) }));
@@ -2792,13 +2979,14 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             </View>
             <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{props.id}</Text>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted }}>
-              {[displayName(t()!.agent), t()!.host, t()!.activity?.model ?? t()!.model ?? t()!.cli,
+              {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? t()!.cli ?? ""), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
                 t()!.started ? L(`Started ${clock(t()!.started!)}`, `${clock(t()!.started!)} 开始`) : "",
                 t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}`, `用时 ${since(t()!.started, t()!.finished)}`) : "",
-                Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(" · ")}
+                Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(L(", ", "，"))}
             </Text>
           </View>
           <Text testID="task-title" style={{ userSelect: "text", fontSize: 21, lineHeight: 28, fontWeight: "700", letterSpacing: -0.35, color: colors.text }}>{t()!.title}</Text>
+          <TaskControls hub={props.hub} settings={props.settings} task={t()!} onNote={(text, bad) => { note.set(bad ? text : ""); hint.set(bad ? "" : text); }} />
         </View>
         <If when={t()!.state === "active" ? activityLine(t()!.activity) : null}>
           {(a) => (
@@ -2888,7 +3076,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
       contentStyle={{ paddingTop: 24, paddingBottom: composerHeight() + 24 }}
       empty={() => (
         <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24 }}>
-          <Text style={{ fontSize: 15, color: colors.muted }}>{missing() ? L(`Can’t find ${props.id}.`, `找不到 ${props.id}。`) : L("Loading…", "读取中…")}</Text>
+          <Text style={{ fontSize: 15, color: colors.muted }}>{missing() ? L("Can’t find this task.", "找不到这个任务。") : L("Loading…", "读取中…")}</Text>
         </View>
       )}
     >
@@ -2916,13 +3104,13 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 4 }}>
             <Each of={files.list()} key={(a) => a.id}>
               {(a) => (
-                <View testID="task-attachment" style={{ width: 56, height: 56 }}>
-                  <If when={a().type === "text/markdown"} else={
+                <View testID="task-attachment" style={{ height: 56 }}>
+                  <If when={!a().type.startsWith("image/")} else={
                     <MediaMenu src={a().preview} name={a().name}>
                       <Image src={a().preview} accessibilityLabel={a().name} style={{ width: 56, height: 56, borderRadius: radius.inset, backgroundColor: colors.inset, objectFit: "cover" }} />
                     </MediaMenu>
                   }>
-                    <PastedDoc name={a().name} size={56} />
+                    <FileChip file={a()} height={56} />
                   </If>
                   <View
                     role="button"
@@ -2939,7 +3127,16 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             </Each>
           </View>
         </If>
+        <If when={t()!.state === "active" && (!!text().trim() || !!files.list().length)}>
+          <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 4 }}>
+            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L("It is working. It hears this", "它正在干活，这句话")}</Text>
+            <Dropdown testID="hear" label={L("When it hears this", "什么时候告诉它")} value={atOnce() ? L("at once", "马上告诉它") : L("when it is done", "等它做完再说")} selected={atOnce() ? "now" : "later"} onPick={(id) => atOnce.set(id === "now")}
+              options={[{ id: "now", testID: "hear-now", label: L("At once", "马上告诉它"), detail: L("It stops this step and goes on with your words; what is done is kept. A mere question does not stop it.", "停下手头这一步，带着你的话接着做，已完成的保留。只是问进展的话不会打断它。") },
+                { id: "later", testID: "hear-later", label: L("When it is done", "等它做完再说"), detail: L("It finishes this run first, then takes your words in.", "先做完这一轮，再处理你的话。") }]} />
+          </View>
+        </If>
         <View testID="task-composer-box" style={composerRow(taskFocused())}>
+          <AttachButton testID="task-attach" files={files} size={touch ? 40 : 32} onDone={() => taskComposer?.focus()} />
           <Input
             autoComplete="off"
             testID="task-composer"
@@ -2958,7 +3155,7 @@ function TaskDetail(props: { hub: Hub; id: string; wide: boolean; onFold?: (fold
             })}
             submitBehavior={touch ? "newline" : "submit"}
             onSubmit={() => void say()}
-            placeholder={L(`Continue in ${props.id}…`, `在 ${props.id} 里继续说…`)}
+            placeholder={t()!.state === "paused" ? L("Say something and it goes on…", "说句话，它就会继续…") : L("Say more about this task…", "接着说这个任务…")}
             class="placeholder:text-faint"
             style={{ ...composerField(), maxHeight: 160 }}
           />
@@ -3037,7 +3234,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
               <If when={h()!.primary}><PrimaryBadge host={h()!.host} /></If>
             </View>
             <Text style={{ fontSize: 14, color: colors.muted }}>
-              {[L("Online", "在线"), [h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" "), h()!.seen ? L(`Seen ${ago(h()!.seen)}`, `心跳 ${ago(h()!.seen)}`) : "", L(`${h()!.busy ?? 0} running`, `${h()!.busy ?? 0} 个运行中`)].filter(Boolean).join(" · ")}
+              {[L("Online", "在线"), [h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" "), h()!.seen ? L(`Seen ${ago(h()!.seen)}`, `心跳 ${ago(h()!.seen)}`) : "", L(`${h()!.busy ?? 0} running`, `${h()!.busy ?? 0} 个运行中`)].filter(Boolean).join(L(", ", "，"))}
             </Text>
             <If when={h()!.rev}>
               <RevLink host={h()!} />
@@ -3051,7 +3248,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           </View>
           {section(L("Resources", "资源"))}
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores ? L(` · ${h()!.stats!.cores} cores`, ` · ${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()))}
+            {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()))}
             {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()))}
             {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()))}
           </View>
@@ -3090,7 +3287,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                               <Text style={{ fontSize: 14, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
                               <Text style={{ userSelect: "text", fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>
-                                {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(" · ")}
+                                {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(L(", ", "，"))}
                               </Text>
                             </View>
                             <If when={a().state !== "ok"}>
@@ -3118,7 +3315,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           <If when={h()!.running?.length} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Idle", "空闲")}</Text>}>
             <View>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
-                {(t) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(" · "), <Indicator status="running" />)}
+                {(t) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，")), <Indicator status="running" />)}
               </Each>
             </View>
           </If>
@@ -3164,7 +3361,7 @@ function SideEmpty(props: { text: string }) {
 async function confirmEndTask(id: string, done: boolean, running: boolean): Promise<boolean> {
   const r = done
     ? await showAlert({
-      title: L(`Mark ${id} as done?`, `把 ${id} 标记为完成？`),
+      title: L("Mark this task as done?", "把这个任务标记为完成？"),
       description: running ? L("The running agent will be stopped and the task marked done.", "正在运行的 agent 会被停下，任务记为完成。") : L("The task will be marked done and won’t run again.", "任务记为完成，不再执行。"),
       actions: [
         { id: "keep", label: L("Back", "返回"), role: "cancel" },
@@ -3172,7 +3369,7 @@ async function confirmEndTask(id: string, done: boolean, running: boolean): Prom
       ],
     })
     : await showAlert({
-      title: L(`Cancel ${id}?`, `取消 ${id}？`),
+      title: L("Cancel this task?", "取消这个任务？"),
       description: running ? L("The running agent will be stopped. Changes it already made stay in the repository.", "正在运行的 agent 会被停下，已经做了的改动保留在仓库里。") : L("This task won’t run again.", "这个任务不会再执行。"),
       actions: [
         { id: "keep", label: L("Keep", "不取消"), role: "cancel" },
@@ -3197,7 +3394,7 @@ async function endTask(hub: Hub, id: string, done: boolean, running: boolean): P
   if (r.ok) return void setTimeout(() => taskEnded(id, press), 120_000);
   taskEnded(id);
   await showAlert({
-    title: done ? L(`Could not mark ${id} as done`, `没能把 ${id} 标记为完成`) : L(`Could not cancel ${id}`, `没能取消 ${id}`),
+    title: done ? L("Could not mark the task as done", "没能把任务标记为完成") : L("Could not cancel the task", "没能取消任务"),
     description: r.status ? L(`The server returned ${r.status}. Try again.`, `服务器返回 ${r.status}，请重试。`) : L("Couldn’t reach the server. Try again.", "连不上服务器，请重试。"),
     actions: [{ id: "ok", label: L("OK", "好") }],
   });
@@ -3255,7 +3452,13 @@ function Sidebar(props: {
   const waits = computed(() => { const done = props.answered?.() ?? answeredIds(props.hub.events()); return waiting(s()).filter((d) => !done.has(d.id)); });
   // the sidebar's right-click menu: end a task that can't go on without opening it
   const end = (id: string, done: boolean) => void endTask(props.hub, id, done, (s()?.active ?? []).some((a) => a.id === id));
+  const control = (id: string, action: "pause" | "resume") => void props.hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
+    if (!r.ok) void showAlert({ title: action === "pause" ? L("Could not pause the task", "没能暂停任务") : L("The task could not go on", "任务没能继续"), description: r.status ? String(r.data.error ?? r.status) : L("Couldn’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
+  });
+  const stateOf = (id: string) => [...(s()?.active ?? []), ...(s()?.recent ?? [])].find((t) => t.id === id)?.state ?? "";
   const taskItems = (id: string) => [
+    ...(stateOf(id) === "paused" ? [<MenuRow testID={`side-resume-${id}`} icon="play" label={L("Go on", "继续")} onSelect={() => control(id, "resume")} />]
+      : ["active", "inbox", "nohost", "waiting", "parked"].includes(stateOf(id)) ? [<MenuRow testID={`side-pause-${id}`} icon="pause" label={L("Pause", "暂停")} onSelect={() => control(id, "pause")} />] : []),
     <MenuRow testID={`side-done-${id}`} icon="check" label={L("Mark as done", "标记完成")} disabled={endingTasks().has(id)} onSelect={() => end(id, true)} />,
     <MenuRow testID={`side-cancel-${id}`} icon="close" danger label={L("Cancel task", "取消任务")} disabled={endingTasks().has(id)} onSelect={() => end(id, false)} />,
   ];
@@ -3326,7 +3529,6 @@ function Sidebar(props: {
               </>}>
                 <Indicator status="waiting" />
                 <Text style={rowText()}>{d().question || d().id}</Text>
-                <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{d().id}</Text>
               </SidebarRow>
             )}
           </Each>
@@ -3337,7 +3539,7 @@ function Sidebar(props: {
           <SideHeading title={L("In progress", "进行中")} count={s()?.active.length || undefined} />
           <Each of={s()?.active ?? []} key={(a) => a.id}>
             {(a) => (
-                              <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} · ${a().agent}${a().host ? ` @ ${a().host}` : ""}`} menu={taskItems(a().id)}>
+                              <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${a().agent}${a().host ? ` @ ${a().host}` : ""}`} menu={taskItems(a().id)}>
                   <Indicator status="running" />
                   <Text style={rowText()}>{a().title}</Text>
                   <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{since(a().started)}</Text>
@@ -3352,7 +3554,7 @@ function Sidebar(props: {
             <SideHeading testID="side-queued" open={queuedOpen} title={L("Queued", "排队")} count={(s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)).length} />
             <Each of={queuedOpen() ? (s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && isQueued(t.state)) : []} key={(a) => a.id}>
               {(a) => (
-                                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} · ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`} menu={taskItems(a().id)}>
+                                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`} menu={taskItems(a().id)}>
                   <TaskMark state={a().state} />
                   <Text style={{ ...rowText(), color: colors.muted }}>{a().title}</Text>
                   <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{a().state === "waiting" ? L("Waiting on subtasks", "等子任务") : a().state === "parked" ? L("Waiting", "等待") : a().state === "nohost" ? L(`Waiting for ${needsLabel((a() as { needs?: string }).needs)}`, `等 ${needsLabel((a() as { needs?: string }).needs)}`) : L("Queued", "排队中")}</Text>
@@ -3364,7 +3566,7 @@ function Sidebar(props: {
             <SideHeading testID="side-recent" open={recentOpen} title={L("Recent", "最近")} />
             <Each of={!recentOpen() ? [] : (s()?.recent ?? []).filter((t) => !(s()?.active ?? []).some((a) => a.id === t.id) && !isQueued(t.state)).slice(0, 6)} key={(a) => a.id}>
               {(a) => (
-                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} · ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`}>
+                <SidebarRow onPress={() => props.onTask(a().id)} selected={props.task() === a().id} title={`${a().id} ${STATE_OF()[a().state ?? ""]?.[0] ?? ""}`}>
                   <TaskMark state={a().state} />
                   <Text style={{ ...rowText(), color: colors.muted }}>{a().title}</Text>
                   <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{since(a().updated)}</Text>
@@ -3376,7 +3578,7 @@ function Sidebar(props: {
           <SideHeading title={L("Machines", "机器")} count={s()?.hosts.length || undefined} />
           <Each of={s()?.hosts ?? []} key={(h) => h.host}>
             {(h) => (
-              <SidebarRow onPress={() => props.onMachine(h().host)} selected={props.machine() === h().host} title={L(`Load ${loadOf(h())}% · Disk ${h().stats?.diskFreeGB ?? "?"} GB free · ${h().busy ?? 0} running`, `负载 ${loadOf(h())}% · 磁盘 ${h().stats?.diskFreeGB ?? "?"}GB · ${h().busy ?? 0} 个运行中`)}>
+              <SidebarRow onPress={() => props.onMachine(h().host)} selected={props.machine() === h().host} title={L(`Load ${loadOf(h())}%, disk ${h().stats?.diskFreeGB ?? "?"} GB free, ${h().busy ?? 0} running`, `负载 ${loadOf(h())}%，磁盘剩余 ${h().stats?.diskFreeGB ?? "?"} GB，${h().busy ?? 0} 个运行中`)}>
                 <Indicator status="online" />
                 <Text style={rowText()}>{h().host}</Text>
                 <If when={(h().busy ?? 0) > 0}>
@@ -3401,7 +3603,7 @@ function Sidebar(props: {
 
           <If when={queue().some((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准"))}>
             <Text style={{ fontSize: 13, color: colors.faint, paddingHorizontal: 20, paddingTop: 18, fontVariant: ["tabular-nums"] }}>
-              {queue().filter((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准")).map((q) => `${q[0]} ${q[1]}`).join(" · ")}
+              {queue().filter((q) => q[1] && q[0] !== L("Done", "完成") && q[0] !== L("To approve", "待批准")).map((q) => `${q[0]} ${q[1]}`).join(L(", ", "，"))}
             </Text>
           </If>
         </View>
@@ -3892,6 +4094,462 @@ const cliDetail = (c: string[]) => {
     : L(`${name(c[0]!)} first, then ${name(c[1]!)} on failure or when out of quota`, `先用 ${name(c[0]!)}，失败或额度用尽时换 ${name(c[1]!)}`);
 };
 
+/** The two entries above the members: the chat assistant, and what members without a choice of their own use. */
+const SHARED_MEMBERS = (): Record<string, { name: string; about: string }> => ({
+  [ASSISTANT]: { name: L("Chat assistant", "聊天助手"), about: L("Reads what you write, answers you, and turns work into tasks.", "读你发的话，回答问题，把活派给成员。") },
+  [EVERYONE]: { name: L("Default for members", "成员的默认设置"), about: L("Used by every member with no choice of its own.", "没有单独设置的成员都用这个。") },
+});
+const memberName = (id: string) => SHARED_MEMBERS()[id]?.name ?? displayName(id);
+
+/** The choices of `who`, one list for the wide page's menus and the phone's radio rows. */
+type MemberChoice = { key: string; label: string; hint?: string; value: string; selected: string; options: DropdownOption[]; pick: (id: string) => void };
+function memberChoices(st: Settings, who: string): MemberChoice[] {
+  const v = st.view();
+  if (!v) return [];
+  const a = v.effective.agents.find((x) => x.id === who), m = v.options.models, out: MemberChoice[] = [];
+  const add = (c: Omit<MemberChoice, "value">) => out.push({ ...c, options: c.options.map((o) => ({ ...o, testID: `${c.key}-${who}-${o.id || "default"}` })), value: c.options.find((o) => o.id === c.selected)?.label ?? c.selected });
+  if (a) add({ key: "cli", label: L("Runs on", "用哪个 AI"), hint: L("Which to use first; switches to the next on failure or when out of quota.", "先用哪个；失败或额度用尽时换下一个。"),
+    options: v.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c) })), selected: cliKey(a.clis),
+    pick: (k) => { const c = v.options.clis.find((x) => cliKey(x) === k); if (c) st.save(patches.clis(who, c)); } });
+  const uses = (cli: string) => (a ? a.clis.includes(cli) : who === EVERYONE || cli === "claude");
+  if (m && uses("claude")) {
+    const own = runWithOf(v, who, "claude").model ?? "", top = who === ASSISTANT ? m.assistant : who === EVERYONE ? m.default : claudeModelOf(v, EVERYONE);
+    add({ key: "model-claude", label: L("Claude model", "Claude 模型"), selected: own,
+      // `claude -p` never asks before it bills Fable to usage credits, so the choice has to say it
+      hint: m.claude.includes("fable") ? L("Fable is the strongest. Some plans bill it to usage credits, without asking first.", "Fable 最强，但有些套餐会另外扣费，扣费前不会问你。") : undefined,
+      options: [{ id: "", label: L(`Default (${top})`, `默认（${top}）`) }, ...[...new Set([...m.claude, ...(own ? [own] : [])])].map((id) => ({ id, label: modelName(id) }))],
+      pick: (id) => st.save(patches.runWith(who, "claude", { model: id })) });
+  }
+  if (m) for (const cli of ["claude", "codex"]) if (uses(cli)) {
+    const base = who === ASSISTANT || who === EVERYONE ? "" : runWithOf(v, EVERYONE, cli).effort ?? "";
+    add({ key: `effort-${cli}`, label: cli === "claude" ? L("Claude thinking", "Claude 思考等级") : L("Codex thinking", "Codex 思考等级"),
+      hint: L("Higher thinks longer: better on hard work, slower, and it uses more quota.", "越高想得越久：难题做得更好，但更慢、更费额度。"), selected: runWithOf(v, who, cli).effort ?? "",
+      options: [{ id: "", label: base ? L(`Default (${effortLabel(base)})`, `默认（${effortLabel(base)}）`) : L("Default", "默认") }, ...(m.efforts[cli] ?? []).map((id) => ({ id, label: effortLabel(id) }))],
+      pick: (id) => st.save(patches.runWith(who, cli, { effort: id })) });
+  }
+  if (a) add({ key: "autonomy", label: L("Autonomy", "自主程度"), hint: L("How big a decision needs your input first.", "多大的事需要先问你。"),
+    options: v.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l] })), selected: a.autonomy, pick: (l) => st.save(patches.autonomy(who, l)) });
+  return out;
+}
+
+/** What a member is set to, in one line. */
+const memberSummary = (v: SettingsView, id: string) => {
+  const a = v.effective.agents.find((x) => x.id === id);
+  return [a ? cliLabel(a.clis) : "", !a || a.clis.includes("claude") ? runSummary(v, id) : "", a ? autonomyLabel(a.autonomy) : ""].filter(Boolean).join(L(", ", "，"));
+};
+const memberIds = (v: SettingsView) => [...(v.options.models ? [ASSISTANT, EVERYONE] : []), ...v.effective.agents.map((a) => a.id)];
+
+/** "dev, Opus, high thinking": what was chosen, in one line; "" when nothing was. */
+const askSummary = (a: Ask) => [a.agent && displayName(a.agent), a.model && modelName(a.model), a.effort && L(`${effortLabel(a.effort).toLowerCase()} thinking`, `思考${effortLabel(a.effort)}`), a.repo?.split("/").pop(), a.host].filter(Boolean).join(L(", ", "，"));
+
+/** Who does a piece of work and how, a menu each: for the next message, or for a task there already (`keep`: nothing chosen
+ *  leaves it as it is). Only what there is a choice of shows. */
+function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange: (v: Ask) => void; testID: string; repo?: boolean; keep?: boolean }) {
+  const rows = () => {
+    const v = props.settings.view();
+    if (!v) return [];
+    const m = v.options.models, none = props.keep ? L("As it is", "不变") : L("Automatic", "自动");
+    const repos = v.effective.github?.repos?.length ? v.effective.github.repos : props.hub.prs().repos ?? [], hosts = props.hub.status()?.hosts ?? [];
+    const row = (key: keyof Ask, label: string, options: DropdownOption[]) => ({ key, label, options: [{ id: "", label: none }, ...options].map((o) => ({ ...o, testID: `${props.testID}-${key}-${o.id || "none"}` })) });
+    return [
+      row("agent", L("Member", "谁来做"), v.effective.agents.map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about ?? a.title }))),
+      ...(m ? [row("model", L("Model", "模型"), m.claude.map((id) => ({ id, label: modelName(id) }))), row("effort", L("Thinking", "思考等级"), (m.efforts.claude ?? []).map((id) => ({ id, label: effortLabel(id) })))] : []),
+      ...(props.repo && repos.length ? [row("repo", L("Repository", "仓库"), repos.map((id) => ({ id, label: id })))] : []),
+      ...(hosts.length > 1 ? [row("host", L("Machine", "机器"), hosts.map((h) => ({ id: h.host, label: h.host })))] : []),
+    ];
+  };
+  const text = (r: { key: keyof Ask; options: DropdownOption[] }) => r.options.find((o) => o.id === (props.value[r.key] ?? ""))?.label ?? props.value[r.key]!;
+  return (
+    <If when={props.settings.view()} else={<Text style={{ padding: 12, fontSize: 13, color: colors.faint }}>{props.settings.error() || L("Loading…", "读取中…")}</Text>}>
+      <Each of={rows()} key={(r) => r.key}>
+        {(r, i) => (
+          <SettingsRow first={i() === 0} label={r().label}
+            control={<Dropdown testID={`${props.testID}-${r().key}`} label={r().label} value={text(r())} options={r().options} selected={props.value[r().key] ?? ""}
+              onPick={(id) => { const { [r().key]: _, ...rest } = props.value; props.onChange(id ? { ...rest, [r().key]: id } : rest); }} />} />
+        )}
+      </Each>
+    </If>
+  );
+}
+
+/** Codex takes a model by its id, and which ones a login offers is only known to Codex: typed, not picked. */
+function CodexModelField(props: { settings: Settings; who: string }) {
+  const saved = () => { const v = props.settings.view(); return (v && runWithOf(v, props.who, "codex").model) ?? ""; };
+  const draft = signal<string | undefined>(undefined);
+  const ok = () => /^$|^[A-Za-z0-9][\w.:/@-]{0,99}$/.test((draft() ?? "").trim());
+  const submit = async () => { if (draft() !== undefined && ok() && (await props.settings.save(patches.runWith(props.who, "codex", { model: draft()!.trim() })))) draft.set(undefined); };
+  return (
+    <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
+      <Field label={L("Codex model", "Codex 模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={`model-codex-${props.who}`}
+        placeholder={L("Default: what Codex uses on the machine", "默认：跟随机器上 Codex 的设置")}
+        hint={ok() ? L("A model id, as `codex -m` takes it", "填模型 ID，和 `codex -m` 的写法一样") : L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")} />
+      <If when={draft() !== undefined && draft() !== saved()}>
+        <DraftActions testID={`model-codex-${props.who}`} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
+      </If>
+    </View>
+  );
+}
+
+/** A field of several lines in a form. */
+function LongField(props: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; testID: string; height: number; autoFocus?: boolean }) {
+  return (
+    <View style={{ gap: 6 }}>
+      <FieldLabel label={props.label} />
+      <View style={{ ...fieldLook(), paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" }}>
+        <Input autoComplete="off" autoFocus={props.autoFocus} testID={props.testID} multiline value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} class="placeholder:text-faint"
+          style={{ width: "100%", height: props.height, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontSize: controlFont, lineHeight: 21, color: colors.text }} />
+      </View>
+    </View>
+  );
+}
+
+/** Reads one of the team's files: its text, null when there is none, or what went wrong. */
+async function readFile(hub: Hub, path: string): Promise<{ text: string | null } | { error: string }> {
+  const r = await hub.api("GET", `/api/files/read?path=${encodeURIComponent(path)}`);
+  if (r.ok && typeof r.data.content === "string") return { text: r.data.content };
+  return r.status === 404 ? { text: null } : { error: r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器") };
+}
+/** Writes one, or removes it (null). `was` is the text the edit began from: when the team changed it meanwhile nothing is lost, and
+ *  `now` is what it says today. */
+async function writeFile(hub: Hub, path: string, content: string | null, was: string | null): Promise<{ error: string; now?: string | null }> {
+  const r = await hub.api("POST", "/api/files/write", { path, content, was });
+  if (r.ok) return { error: "" };
+  if (r.status === 409) return { error: L("The team changed this meanwhile. Your text is still here: compare it with the latest, then save again to replace it.", "你编辑时团队也改了这份内容。你写的还在：对照最新内容看一眼，再点一次保存就会覆盖。"), now: (r.data.content as string | null | undefined) ?? null };
+  return { error: r.status ? L(`Couldn’t save: ${String(r.data.error ?? r.status)}`, `没能保存：${String(r.data.error ?? r.status)}`) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。") };
+}
+
+/** A member's name, what it is for and how it works: a new one ("" as `id`), from scratch or from a ready-made one, or one there is. */
+function MemberEditor(props: { settings: Settings; id: string | null; onClose: () => void }) {
+  const hub = props.settings.hub;
+  const isNew = () => props.id === "";
+  const name = signal(""), about = signal(""), body = signal(""), note = signal(""), from = signal("");
+  const busy = signal(false);
+  let was: string | null = null, base: Profile = { title: "", about: "", name: "", body: "" };
+  const presets = () => props.settings.view()?.options.members ?? [];
+  /** What the form starts from. The name field only holds a name the owner gave; the member's own shows behind it. */
+  const fill = (id: string, text: string) => {
+    base = parseProfile(text);
+    name.set(base.name); body.set(base.body); about.set(describeMember(id, text, lang() === "zh").about ?? "");
+  };
+  effect(() => {
+    const id = props.id;
+    untracked(() => {
+      note.set(""); from.set(""); was = null; base = { title: "", about: "", name: "", body: "" };
+      name.set(""); about.set(""); body.set("");
+      if (!id) return;
+      busy.set(true);
+      void readFile(hub, `agents/${id}/profile.md`).then((r) => {
+        busy.set(false);
+        if (untracked(() => props.id) !== id) return;
+        if ("error" in r) return note.set(r.error);
+        was = r.text;
+        fill(id, r.text ?? "");
+      });
+    });
+  });
+  const ok = () => !busy() && !!body().trim() && (!isNew() || !!from() || !!name().trim());
+  async function submit() {
+    if (!ok()) return;
+    const taken = (props.settings.view()?.effective.agents ?? []).map((a) => a.id);
+    const id = props.id || from() || memberSlug(name(), taken);
+    // one's own new member is called by its title; any other keeps its title and gets the name beside it
+    const own = isNew() && !from();
+    const text = formatProfile({ ...base, title: own ? name() : base.title, name: own ? "" : name(), about: about(), body: body() });
+    busy.set(true);
+    const r = await writeFile(hub, `agents/${id}/profile.md`, text, was);
+    busy.set(false);
+    note.set(r.error);
+    if (r.now !== undefined) was = r.now;
+    if (r.error) return;
+    props.settings.load();
+    props.onClose();
+  }
+  return (
+    <FormDialog testID="member-editor" open={props.id !== null} onClose={props.onClose} width={600} scroll small
+      title={isNew() ? L("New member", "新增成员") : L(`Edit ${displayName(props.id ?? "")}`, `编辑「${displayName(props.id ?? "")}」`)}
+      action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "member-save" }}
+      note={note()}>
+      <If when={isNew() && presets().length}>
+        <SettingsRow first label={L("Start from", "从哪里开始")} description={L("A ready-made member brings its instructions; change them as you like.", "现成的成员自带工作说明，可以再改。")}
+          control={<Dropdown testID="member-from" label={L("Start from", "从哪里开始")} value={presets().find((m) => m.id === from())?.name ?? L("Blank", "空白")} selected={from()}
+            options={[{ id: "", label: L("Blank", "空白"), testID: "member-from-blank" }, ...presets().map((m) => ({ id: m.id, label: m.name, detail: m.about, testID: `member-from-${m.id}` }))]}
+            onPick={(id) => { from.set(id); const p = presets().find((m) => m.id === id); if (p) fill(id, p.text); else { base = { title: "", about: "", name: "", body: "" }; about.set(""); body.set(""); } }} />} />
+      </If>
+      <Field label={L("Name", "名字")} value={name()} onChange={(v) => { name.set(v); note.set(""); }} testID="member-name" maxLength={40}
+        placeholder={isNew() && !from() ? L("e.g. Data analyst", "例如：数据分析") : presets().find((m) => m.id === from())?.name ?? displayName(props.id || "")}
+        hint={isNew() && !from() ? undefined : L("Leave it empty to call it by what it does.", "留空就按它的职责来称呼。")} />
+      <Field label={L("What it is for", "负责什么")} value={about()} onChange={(v) => { about.set(v); note.set(""); }} testID="member-about-field" maxLength={300} placeholder={L("One sentence", "一句话说清楚")} />
+      <LongField label={L("How it works", "工作说明")} value={body()} onChange={(v) => { body.set(v); note.set(""); }} testID="member-body" height={260}
+        placeholder={L("What it should do and how, what to watch out for, what to bring back.", "让它做什么、怎么做、注意什么、做完给你什么。")} />
+    </FormDialog>
+  );
+}
+
+/** Removes a member after asking; its files go with it, and stay in the history on the server. */
+async function removeMember(settings: Settings, id: string) {
+  const r = await showAlert({
+    title: L(`Remove ${displayName(id)}?`, `移除「${displayName(id)}」？`),
+    description: L("Its instructions and memory are deleted. Tasks it has go to the lead, and its routines need another member.", "它的工作说明和记忆会删除。它手上的任务交给负责人，由它执行的例行任务需要换人。"),
+    actions: [{ id: "remove", label: L("Remove", "移除"), role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }],
+  });
+  if (r.action !== "remove") return;
+  const text = await readFile(settings.hub, `agents/${id}/profile.md`);
+  const w = "error" in text ? text : await writeFile(settings.hub, `agents/${id}/profile.md`, null, text.text);
+  if (w.error) settings.toast.show(w.error, "danger"); else settings.load();
+}
+
+/** What a routine that reads this computer's history says before it is turned on. */
+async function confirmLearning(): Promise<boolean> {
+  const r = await showAlert({
+    title: L("Let it read your AI history?", "允许读取你的 AI 对话记录？"),
+    description: L("On every machine of the team it reads what you typed in Claude Code (~/.claude/projects) and Codex (~/.codex/sessions), from all projects. Keys and tokens are masked, and the extract stays on that machine. What it learns, such as how you decide and what you like, goes into the team's memory, which syncs through your own Cloudflare account and is sent to the AI with each task.",
+      "它会在团队的每台机器上，读取你在 Claude Code（~/.claude/projects）和 Codex（~/.codex/sessions）里输入过的内容，包括所有项目。密钥和令牌会打码，摘录只留在那台机器上。学到的东西，比如你怎么判断、喜欢什么，会写进团队记忆：记忆经过你自己的 Cloudflare 账号同步，并随每个任务发给 AI。"),
+    actions: [{ id: "on", label: L("Turn on", "开启") }, { id: "no", label: L("Not now", "先不开"), role: "cancel" }],
+  });
+  return r.action === "on";
+}
+/** Turns a routine on or off; one that reads the owner's history says what it reads first. */
+async function switchRoutine(settings: Settings, r: Routine, on: boolean) {
+  if (on && r.kind === "learn" && !(await confirmLearning())) return;
+  await settings.save(patches.routine(r.name, { enabled: on }));
+}
+
+const DAY_LABEL = (d: string) => ({ MON: L("Monday", "周一"), TUE: L("Tuesday", "周二"), WED: L("Wednesday", "周三"), THU: L("Thursday", "周四"), FRI: L("Friday", "周五"), SAT: L("Saturday", "周六"), SUN: L("Sunday", "周日") })[d] ?? d;
+/** When it runs: every so often, or on some days at a time. */
+function ScheduleFields(props: { value: Schedule; onChange: (s: Schedule) => void }) {
+  const v = () => props.value;
+  const kinds = () => [["interval", L("Every so often", "每隔一段时间")], ["daily", L("Every day", "每天")], ["weekdays", L("On weekdays", "工作日")], ["weekly", L("Once a week", "每周")]] as const;
+  const at = () => { const s = v(); return s.kind === "interval" ? "09:00" : s.at; };
+  const every = () => { const s = v(); return s.kind === "interval" ? s.every : "1d"; };
+  const day = () => { const s = v(); return s.kind === "weekly" ? s.day : "MON"; };
+  const pick = (kind: string) => props.onChange(kind === "interval" ? { kind, every: "1h" } : kind === "weekly" ? { kind, day: day(), at: at() } : { kind: kind as "daily" | "weekdays", at: at() });
+  return (
+    <View style={{ gap: 6 }}>
+      <FieldLabel label={L("When", "什么时候")} />
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <Dropdown testID="routine-when" label={L("When", "什么时候")} value={kinds().find((k) => k[0] === v().kind)![1]} selected={v().kind} options={kinds().map(([id, label]) => ({ id, label, testID: `routine-when-${id}` }))} onPick={pick} />
+        <If when={v().kind === "interval"}>
+          <Dropdown testID="routine-every" label={L("How often", "多久一次")} value={everyLabel(every())} selected={every()} options={intervalsWith(every()).map((id) => ({ id, label: everyLabel(id), testID: `routine-every-${id}` }))} onPick={(id) => props.onChange({ kind: "interval", every: id })} />
+        </If>
+        <If when={v().kind === "weekly"}>
+          <Dropdown testID="routine-day" label={L("Day", "星期几")} value={DAY_LABEL(day())} selected={day()} options={WEEKDAYS.map((id) => ({ id, label: DAY_LABEL(id), testID: `routine-day-${id}` }))} onPick={(id) => props.onChange({ kind: "weekly", day: id, at: at() })} />
+        </If>
+        <If when={v().kind !== "interval"}>
+          <View style={{ width: 92 }}>
+            <Input testID="routine-at" autoComplete="off" value={at()} maxLength={5} placeholder="09:00" accessibilityLabel={L("Time", "时间")} class="placeholder:text-faint"
+              onChange={({ value }) => { const s = v(), t = value.replace("：", ":"); if (s.kind !== "interval") props.onChange({ ...s, at: t }); }} style={{ ...fieldLook(), height: touch ? size.field : 30, paddingHorizontal: 10, fontSize: controlFont, color: colors.text }} />
+          </View>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/** A routine: what to do, when and who. A new one ("" as `name`), the owner's own, or one that came with Zeno, whose own text one
+ *  press brings back. */
+function RoutineEditor(props: { settings: Settings; name: string | null; onClose: () => void }) {
+  const st = props.settings;
+  const routine = () => st.view()?.effective.routines.find((r) => r.name === props.name);
+  const isNew = () => props.name === "";
+  const title = signal(""), prompt = signal(""), agent = signal("lead"), when = signal<Schedule>({ kind: "daily", at: "09:00" }), note = signal("");
+  effect(() => {
+    void props.name;
+    untracked(() => {
+      const r = routine();
+      note.set(""); title.set(r?.title ?? ""); prompt.set(r?.prompt ?? ""); agent.set(r?.agent ?? "lead");
+      when.set(r ? parseEvery(r.every) : { kind: "daily", at: "09:00" });
+    });
+  });
+  /** Its text is code or fixed: only the schedule is the owner's. */
+  const fixed = () => !!routine()?.kind;
+  const clock = () => { const w = when(); return w.kind === "interval" || validClock(w.at); };
+  const ok = () => clock() && (fixed() || (!!title().trim() && !!prompt().trim())) && st.saving() === 0;
+  const agents = () => st.view()?.effective.agents ?? [];
+  async function submit() {
+    if (!ok()) return;
+    const every = formatEvery(when()), name = props.name || `r-${Date.now().toString(36)}`;
+    const saved = await st.save(patches.routine(name, fixed() ? { every } : { every, title: title().trim(), prompt: prompt().trim(), agent: agent(), ...(isNew() ? { custom: true, enabled: true } : {}) }));
+    if (saved) props.onClose(); else note.set(st.error() || L("Couldn’t save. Try again.", "没能保存，请重试。"));
+  }
+  async function remove() {
+    const r = await showAlert({ title: L(`Delete “${routine()?.title}”?`, `删除「${routine()?.title}」？`), description: L("It will not run again.", "以后不会再运行。"),
+      actions: [{ id: "delete", label: L("Delete", "删除"), role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }] });
+    if (r.action === "delete" && (await st.save(patches.routine(props.name!, { deleted: true })))) props.onClose();
+  }
+  return (
+    <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580} small
+      title={isNew() ? L("New routine", "新建例行任务") : routine()?.title ?? L("Routine", "例行任务")}
+      subtitle={isNew() ? L("Something the team does by itself, again and again.", "让团队自己定期去做的事。") : fixed() ? routine()?.desc : undefined}
+      aside={isNew() || fixed() ? undefined : routine()?.custom
+        ? <Button size="sm" pill label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="routine-delete" />
+        : <Button size="sm" pill label={L("Restore the original", "恢复默认")} variant="ghost" onPress={() => void st.save(patches.routine(props.name!, { title: "", prompt: "", agent: "", every: "" })).then((done) => done && props.onClose())} testID="routine-restore" />}
+      action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "routine-save" }}
+      note={note() || (clock() ? undefined : L("Write the time as 09:00", "时间写成 09:00 这样"))}>
+      <If when={!fixed()}>
+        <Field label={L("Name", "名称")} value={title()} onChange={(v) => { title.set(v); note.set(""); }} testID="routine-title" maxLength={60} placeholder={L("e.g. Watch the competition", "例如：看竞品动态")} />
+        <LongField label={L("What to do", "做什么")} value={prompt()} onChange={(v) => { prompt.set(v); note.set(""); }} testID="routine-prompt" height={150}
+          placeholder={L("e.g. Read our three competitors’ changelogs. Tell me what is new in five lines, most important first.", "例如：看三家竞品的更新日志，用五行告诉我有什么新东西，最重要的放前面。")} />
+      </If>
+      <ScheduleFields value={when()} onChange={(s) => { when.set(s); note.set(""); }} />
+      <If when={!fixed()}>
+        <View style={{ gap: 6, alignItems: "flex-start" }}>
+          <FieldLabel label={L("Who does it", "谁来做")} />
+          <Dropdown testID="routine-agent" label={L("Who does it", "谁来做")} value={displayName(agent())} selected={agent()} options={agents().map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about, testID: `routine-agent-${a.id}` }))} onPick={(id) => agent.set(id)} />
+        </View>
+      </If>
+    </FormDialog>
+  );
+}
+
+const ROUTINES_HINT = () => L("What the team does by itself on a schedule. Nothing runs until you turn it on; what you turn on runs without asking each time. Click one to change what it does.", "团队按时间自己做的事。你不打开就不会运行；打开的不会每次都来问你。点一下某项，可以改它做什么。");
+/** Settings → Routines on a wide window: on or off, when, and a press on the name to change what it does. */
+function RoutineRows(props: { settings: Settings }) {
+  const st = props.settings;
+  const editing = signal<string | null>(null);
+  return (
+    <>
+      <Each of={st.view()?.effective.routines ?? []} key={(r) => r.name}>
+        {(r, i) => (
+          <SettingsItem first={i() === 0} style={{ flexDirection: "row", alignItems: "center", minHeight: 48 }}>
+            <View testID={`routine-edit-${r().name}`} role={canEditTeam(st) ? "button" : undefined} onPress={canEditTeam(st) ? () => editing.set(r().name) : undefined} hoverStyle={{ opacity: 0.8 }} style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
+                <Text style={{ fontSize: 13, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
+                <If when={r().agent && r().kind !== "usage-report"}>
+                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{displayName(r().agent)}</Text>
+                </If>
+              </View>
+              <If when={r().desc}>
+                <Text testID={`routine-desc-${r().name}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
+              </If>
+            </View>
+            <Dropdown
+              testID={`every-${r().name}`}
+              label={L("Runs", "运行")}
+              value={everyLabel(r().every)}
+              options={intervalsWith(r().every).map((iv) => ({ id: iv, label: everyLabel(iv), testID: `every-${r().name}-${iv}` }))}
+              selected={r().every}
+              onPick={(iv) => st.save(patches.routine(r().name, { every: iv }))}
+            />
+            <Switch testID={`routine-${r().name}`} label={r().title ?? r().name} checked={r().enabled} onChange={(on) => void switchRoutine(st, r(), on)} />
+          </SettingsItem>
+        )}
+      </Each>
+      <If when={canEditTeam(st)}>
+        <SetRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "新建例行任务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="routine-add" />
+      </If>
+      <RoutineEditor settings={st} name={editing()} onClose={() => editing.set(null)} />
+    </>
+  );
+}
+
+/** Settings → How it works: the limits and habits of the whole team, for both layouts (`Wrap` draws a group). */
+function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+  const st = props.settings, Wrap = props.Wrap;
+  const w = () => st.view()?.effective.work;
+  const dirs = signal<string | undefined>(undefined), blocked = signal<string | undefined>(undefined);
+  const lines = (t: string) => t.split(/[\n,，]/).map((x) => x.trim()).filter(Boolean);
+  const plain = (c: string) => c.replace(/^Bash\((.*):\*\)$/, "$1");
+  const draftRow = (id: string, label: string, hint: string, draft: typeof dirs, value: () => string, placeholder: string, patch: (v: string[]) => Record<string, unknown>) => (
+    <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
+      <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
+      <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
+      <If when={draft() !== undefined && draft() !== value()}>
+        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void st.save(patch(lines(draft()!))).then((done) => done && draft.set(undefined))} />
+      </If>
+    </View>
+  );
+  const MINUTES = [30, 60, 90, 120, 180, 300];
+  const minutesLabel = (n: number) => (n % 60 ? L(`${n} minutes`, `${n} 分钟`) : L(n === 60 ? "1 hour" : `${n / 60} hours`, `${n / 60} 小时`));
+  const minutesMenu = (id: string, label: string, value: number, options: number[], pick: (n: number) => void) => (
+    <Dropdown testID={id} label={label} value={minutesLabel(value)} selected={String(value)} options={[...new Set([...options, value])].sort((a, b) => a - b).map((n) => ({ id: String(n), label: minutesLabel(n), testID: `${id}-${n}` }))} onPick={(n) => pick(Number(n))} />
+  );
+  return (
+    <If when={w()}>
+      {(x) => (
+        <>
+          <Wrap title={L("How the team works with you", "团队怎么配合你")}>
+            <SettingsRow first label={L("Language", "团队用的语言")} description={L("What the team writes to you in. It follows the app’s language when you change that.", "团队写给你的内容用什么语言。切换应用语言时会一起改。")}
+              control={<Segmented<string> accessibilityLabel={L("The team’s language", "团队用的语言")} value={st.view()!.effective.language ?? "zh"} onChange={(id) => void st.save(patches.language(id as "en" | "zh"))} options={LANGS.map((l) => ({ value: l.id, label: l.label, testID: `team-lang-${l.id}` }))} />} />
+            <SettingsRow label={L("Decide small things for me", "小事替我拍板")} description={L("An AI answers a member’s question when your past decisions make the answer clear. Off: every question comes to you.", "成员的问题，如果从你以前的决定能看出答案，就由 AI 代答。关掉后，每个问题都来问你。")}
+              control={<Switch testID="work-judge" label={L("Decide small things for me", "小事替我拍板")} checked={x().judge} onChange={(on) => void st.save({ judge: { enabled: on } })} />} />
+            <SettingsRow label={L("Suggest next steps when idle", "没事做时建议下一步")} description={L("With nothing left to do, it sends you a short list to pick from. Each list uses some quota.", "手上没活时，列几件可以直接开干的事让你选。每次会用一些额度。")}
+              control={<Switch testID="work-idle" label={L("Suggest next steps when idle", "没事做时建议下一步")} checked={x().idle.enabled} onChange={(on) => void st.save({ idle: { enabled: on } })} />} />
+            <If when={x().idle.enabled}>
+              <SettingsRow label={L("After it has been idle for", "空闲多久后问")} control={minutesMenu("work-idle-after", L("After it has been idle for", "空闲多久后问"), x().idle.after_minutes, [20, 60, 180, 720], (n) => void st.save({ idle: { after_minutes: n } }))} />
+            </If>
+          </Wrap>
+          <Wrap title={L("Each run", "每次运行")}>
+            <SettingsRow first label={L("At most", "一轮最长")} description={L("A task that needs longer saves where it is and goes on in another run.", "到时间还没做完，会先保存进度，再开一轮接着做。")}
+              control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
+            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every machine. The team looks for your repositories there.", "每行一个，所有机器共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
+          </Wrap>
+          <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Claude is stopped before it runs a blocked command. Codex has no such stop: it only has its instructions to go by.", "Claude 会在执行前被拦下。Codex 没有这道拦截，只靠工作说明约束。")}>
+            <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
+            <SettingsRow label={L("Only with your OK", "你同意才做")} description={L("Merge a pull request, publish a release or a package, change a repository’s settings, force-push, push to main or master.", "合并 PR、发布版本或软件包、改仓库设置、强制推送、推送到 main 或 master。")} />
+            <SettingsRow label={L("Never", "从不")} description={L("Delete a repository, touch its secrets, wipe the disk or your home folder, kill processes by name.", "删除仓库、动仓库密钥、清空磁盘或主目录、按名字批量结束进程。")} />
+            {draftRow("work-blocked", L("Commands you forbid", "你另外禁止的命令"), L("One per line, by how the command begins, for example: kubectl delete", "每行一条，写命令的开头，例如：kubectl delete"), blocked, () => x().blocked.map(plain).join("\n"), "kubectl delete", (v) => ({ gates: { extra: v } }))}
+          </Wrap>
+        </>
+      )}
+    </If>
+  );
+}
+
+/** Settings → Members on a wide window: a row per member that opens in place to its choices, one open at a time. */
+function MemberRows(props: { settings: Settings }) {
+  const st = props.settings;
+  const open = signal("");
+  const editing = signal<string | null>(null);
+  return (
+    <>
+    <Each of={st.view() ? memberIds(st.view()!) : []} key={(id) => id}>
+      {(id, i) => (
+        <>
+          <SettingsItem testID={`member-${id()}`} first={i() === 0} onPress={() => open.set(open() === id() ? "" : id())} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 52 }}>
+            <If when={id() !== EVERYONE} else={<View style={{ width: 22, alignItems: "center" }}><Icon name="users" size={16} tint={colors.muted} /></View>}>
+              <Avatar from={id() === ASSISTANT ? "hub" : id()} small />
+            </If>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
+              <Text testID={`member-about-${id()}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
+            </View>
+            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 260, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
+            <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
+          </SettingsItem>
+          <If when={open() === id()}>
+            <View testID={`member-choices-${id()}`} style={{ paddingLeft: 32, paddingBottom: 6 }}>
+              <Each of={memberChoices(st, id())} key={(c) => c.key}>
+                {(c, n) => (
+                  <>
+                    <If when={c().key === "effort-codex"}><CodexModelField settings={st} who={id()} /></If>
+                    <SettingsRow first={n() === 0} label={c().label} description={c().hint}
+                      control={<Dropdown testID={`${c().key}-${id()}`} label={c().label} value={c().value} options={c().options} selected={c().selected} onPick={(k) => c().pick(k)} />} />
+                  </>
+                )}
+              </Each>
+              <If when={!SHARED_MEMBERS()[id()] && canEditTeam(st)}>
+                <View style={{ flexDirection: "row", gap: 8, paddingHorizontal: 12, paddingTop: 10, paddingBottom: 6 }}>
+                  <Button testID={`member-edit-${id()}`} size="sm" pill icon="pencil" label={L("Name and instructions", "名字和工作说明")} onPress={() => editing.set(id())} />
+                  <If when={id() !== "lead"}><Button testID={`member-remove-${id()}`} size="sm" pill variant="ghost" tone="danger" label={L("Remove", "移除")} onPress={() => void removeMember(st, id())} /></If>
+                </View>
+              </If>
+            </View>
+          </If>
+        </>
+      )}
+    </Each>
+    <If when={canEditTeam(st)}>
+      <SetRow label={L("Add a member", "新增成员")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="member-add" />
+    </If>
+    <MemberEditor settings={st} id={editing()} onClose={() => editing.set(null)} />
+    </>
+  );
+}
+
+/** Members, routines and the rest can be written from the app since the primary reports `work`; an older one would drop the edits. */
+const canEditTeam = (st: Settings) => !!st.view()?.effective.work;
+
+
 type DropdownOption = { id: string; label: string; detail?: string; testID?: string };
 
 /** A labelled value that opens a menu of its choices (each with a line saying what it means). */
@@ -4295,7 +4953,7 @@ function createSettings(hub: Hub) {
     const r = await hub.api("DELETE", `/api/mcp-oauth?name=${encodeURIComponent(name)}`);
     if (r.ok && Array.isArray(r.data.servers)) { oauth.set(r.data.servers as never); toast.show(L("Signed out", "已退出登录")); }
   };
-  return { view, error, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
+  return { hub, view, error, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
 }
 type Settings = ReturnType<typeof createSettings>;
 
@@ -4327,7 +4985,7 @@ const SETTINGS_TABS = () => [
   ["notify", L("Notifications", "通知"), "bell"],
   ["members", L("Members", "成员"), "users"],
   ["routines", L("Routines", "例行任务"), "routine"],
-  ["parallel", L("Parallelism", "并行"), "layers"],
+  ["parallel", L("How it works", "工作方式"), "layers"],
   ["commands", L("Commands", "常用指令"), "terminal"],
   ["mcp", "MCP", "components"],
   ["claude", L("AI accounts", "AI 账号"), "key"],
@@ -4354,9 +5012,9 @@ const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "p
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
-  members: "agents model autonomy roles cli 角色 模型 自主",
+  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
-  parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发",
+  parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限",
   commands: "slash prompts 指令 斜杠",
   mcp: "servers tools keys secrets oauth 服务 工具 密钥",
   claude: "token api key subscription account 令牌 订阅 账号",
@@ -4604,85 +5262,19 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               {(e) => (
                 <View style={{ gap: 22 }}>
                   <If when={on("members")}>
-                  <Group title={L("Members", "团队成员")} hint={L("Each role on the team. The model decides who does the work; autonomy decides how big a decision needs your input first.", "团队里的每个角色。模型决定由谁来干活，自主程度决定多大的事要先问你。")}>
-                    <Each of={e().agents} key={(a) => a.id}>
-                      {(a, i) => (
-                        <SettingsItem testID={`member-${a().id}`} first={i() === 0} style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", minHeight: 52 }}>
-                          <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 10 }}>
-                            <Avatar from={a().id} small />
-                            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                              <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                                <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{displayName(a().id)}</Text>
-                                <If when={displayName(a().id) !== a().id}>
-                                  <Text style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{a().id}</Text>
-                                </If>
-                              </View>
-                              <If when={a().about}>
-                                <Text testID={`member-about-${a().id}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{a().about}</Text>
-                              </If>
-                            </View>
-                          </View>
-                          <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingLeft: props.wide ? 0 : 42 }}>
-                            <Dropdown
-                              testID={`cli-${a().id}`}
-                              label={L("Model", "模型")}
-                              value={cliLabel(a().clis)}
-                              options={view()!.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c), testID: `cli-${a().id}-${cliKey(c)}` }))}
-                              selected={cliKey(a().clis)}
-                              onPick={(k) => { const c = view()!.options.clis.find((x) => cliKey(x) === k); if (c) save(patches.clis(a().id, c)); }}
-                            />
-                            <Dropdown
-                              testID={`autonomy-${a().id}`}
-                              label={L("Autonomy", "自主程度")}
-                              value={autonomyLabel(a().autonomy)}
-                              options={view()!.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l], testID: `autonomy-${a().id}-${l}` }))}
-                              selected={a().autonomy}
-                              onPick={(l) => save(patches.autonomy(a().id, l))}
-                            />
-                          </View>
-                        </SettingsItem>
-                      )}
-                    </Each>
+                  <Group title={L("Members", "团队成员")} hint={L("Press one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
+                    <MemberRows settings={props.settings} />
                   </Group>
                   </If>
 
                   <If when={on("routines")}>
-                  <Group title={L("Routines", "例行任务")} hint={L("Rules that create tasks on a schedule: on/off and when they run.", "定时生成任务的规则：开关和运行频率。")}>
-                    <Each of={e().routines} key={(r) => r.name}>
-                      {(r, i) => (
-                        <SettingsItem first={i() === 0} style={{ flexDirection: "row", alignItems: "center", minHeight: 48 }}>
-                          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                            <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                              <Text style={{ fontSize: 13, fontWeight: "500", color: r().enabled ? colors.text : colors.faint, numberOfLines: 1 }}>{r().name}</Text>
-                              <If when={r().agent}>
-                                <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{e().agents.find((a) => a.id === r().agent)?.title ?? r().agent}</Text>
-                              </If>
-                            </View>
-                            <If when={r().desc}>
-                              <Text testID={`routine-desc-${r().name}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
-                            </If>
-                          </View>
-                          <Dropdown
-                            testID={`every-${r().name}`}
-                            label={L("Runs", "运行")}
-                            value={everyLabel(r().every)}
-                            options={intervalsWith(r().every).map((iv) => ({ id: iv, label: everyLabel(iv), testID: `every-${r().name}-${iv}` }))}
-                            selected={r().every}
-                            onPick={(iv) => save(patches.routine(r().name, { every: iv }))}
-                          />
-                          <Switch
-                            testID={`routine-${r().name}`}
-                            label={r().name}
-                            checked={r().enabled}
-                            onChange={(on) => save(patches.routine(r().name, { enabled: on }))}
-                          />
-                        </SettingsItem>
-                      )}
-                    </Each>
+                  <Group title={L("Routines", "例行任务")} hint={ROUTINES_HINT()}>
+                    <RoutineRows settings={props.settings} />
                   </Group>
                   </If>
 
                   <If when={on("parallel")}>
+                  <WorkSettings settings={props.settings} Wrap={Group} />
                   <Group title={L("Concurrency", "任务并发")}>
                     <SettingsRow
                       first
@@ -4748,13 +5340,13 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("storage")}>
-            <Group title={L("Image retention", "图片保留")} hint={MEDIA_HINT()}>
+            <Group title={L("File retention", "文件保留")} hint={MEDIA_HINT()}>
               <SettingsRow
                 first
-                label={L("Keep uploaded images for", "保留聊天截图与图片")}
+                label={L("Keep the chat’s images and files for", "聊天里的图片和文件保留")}
                 control={
                   <Segmented<string>
-                    accessibilityLabel={L("Image retention", "图片保留")}
+                    accessibilityLabel={L("File retention", "文件保留")}
                     value={view() ? String(mediaDaysOf(view())) : "30"}
                     onChange={(id) => save(patches.mediaDays(Number(id)))}
                     options={MEDIA_DAYS.map((d) => ({ value: String(d), label: L(`${d} days`, `${d} 天`), testID: `media-days-${d}` }))}
@@ -4769,7 +5361,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("rules")}>
-            <Group title={L("Memory", "规则与记忆")} hint={L("The rules the team works by, your preferences, member profiles and past decisions. Read-only.", "团队做事依据的规则、你的偏好、成员档案和决策先例。只读。")}>
+            <Group title={L("Memory", "规则与记忆")} hint={L("The rules the team works by, your preferences, member profiles and past decisions. You can change them.", "团队做事依据的规则、你的偏好、成员档案和决策先例。可以修改。")}>
               <SettingsRow
                 first
                 label={L("View rules & memory", "查看规则与记忆")}
@@ -4811,6 +5403,9 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                 </View>
               </SettingsItem>
             </Group>
+            <Group title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
+              <PairDevice hub={props.hub} />
+            </Group>
             <Group title={L("IP allow-list", "IP 白名单")} hint={ALLOW_HINT()}>
               <AllowIpRows hub={props.hub} settings={props.settings} />
             </Group>
@@ -4829,11 +5424,48 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
   );
 }
 
+const PAIR_HINT = () => L("A link signs one device in, once, within 10 minutes. Send it only to yourself.", "一条链接只能登录一台设备，10 分钟内有效，用一次就作废。只发给你自己。");
+/** Settings → Account: a one-time link that signs another device in. */
+function PairDevice(props: { hub: Hub }) {
+  const link = signal<{ url: string; code: string } | null>(null), note = signal(""), busy = signal(false), copied = signal(false);
+  async function make() {
+    if (busy()) return;
+    busy.set(true); note.set(""); copied.set(false);
+    const r = await props.hub.api("POST", "/api/host/pair", {});
+    busy.set(false);
+    if (r.ok && typeof r.data.url === "string") link.set({ url: r.data.url, code: String(r.data.code) });
+    else note.set(r.status === 404 ? L("Update your Zeno server first.", "请先更新 Zeno 服务器。") : L("Couldn’t make a link. Try again.", "没能生成链接，请重试。"));
+  }
+  return (
+    <>
+      <SetRow first label={link() ? L("Make a new link", "重新生成链接") : L("Make a pairing link", "生成配对链接")} tone="accent" disabled={busy()} onPress={() => void make()} testID="pair-make" />
+      <If when={note()}><Text testID="pair-note" style={{ paddingHorizontal: touch ? 16 : 12, paddingBottom: 10, fontSize: 13, color: colors.danger }}>{note()}</Text></If>
+      <If when={link()}>
+        {(l) => (
+          <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 12 }}>
+            <Text testID="pair-url" style={{ userSelect: "text", fontFamily: MONO, fontSize: 12.5, lineHeight: 18, color: colors.text }}>{l().url}</Text>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+              <Text style={{ flex: 1, fontSize: 13, color: colors.muted }}>{L(`Or enter the code ${l().code.slice(0, 4)}-${l().code.slice(4)} in the app`, `或者在应用里填配对码 ${l().code.slice(0, 4)}-${l().code.slice(4)}`)}</Text>
+              <Button testID="pair-copy" size="sm" pill label={copied() ? L("Copied", "已复制") : L("Copy the link", "复制链接")} onPress={() => void Clipboard.writeText(l().url).then(() => copied.set(true)).catch(() => {})} />
+            </View>
+          </View>
+        )}
+      </If>
+    </>
+  );
+}
+
 // ---------------------------------------------------------------- settings on phones (iOS / Android Settings)
 
+/** This device's time zone, for quiet hours set here. */
+const deviceZone = (): string => {
+  try { const tz = Intl.DateTimeFormat().resolvedOptions().timeZone; if (tz) return tz; } catch { /* a runtime without Intl: by the clock's offset */ }
+  const h = -new Date().getTimezoneOffset() / 60;
+  return Number.isInteger(h) && h !== 0 ? `Etc/GMT${h > 0 ? "-" : "+"}${Math.abs(h)}` : "UTC"; // Etc/GMT-8 is UTC+8
+};
 /** What the notification settings show and change, for both layouts. */
 function notifyModel(push: Push, view: () => SettingsView | null, save: (patch: Record<string, unknown>) => void) {
-  const tz = "Asia/Singapore";
+  const tz = deviceZone();
   const prefs = () => notifyPrefsOf(view(), tz);
   const setPrefs = (change: Partial<NotifyPrefs>) => save(notifyPatch({ ...prefs(), ...change }));
   const state = () => {
@@ -5174,10 +5806,10 @@ function AccountRows(props: { settings: Settings }) {
     void st.revealSecrets(names).then((v) => { if (peeked !== stamp) return; peek.set(v); if (names.length && !Object.keys(v).length) peeked = ""; });
   });
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
-  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex · each machine's own login", "Codex · 各机器自己的登录")
-    : r.kind === "oauth" ? L("Claude · subscription token", "Claude · 订阅令牌") : apiKindText(r);
-  /** "Claude · API Key · Host" for an API account with its own host. */
-  const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(" · ");
+  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each machine's own login", "Codex，各机器自己的登录")
+    : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
+  /** "Claude, API Key, Host" for an API account with its own host. */
+  const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
 
   /** What the machines report about an account: in use where, cooling down until when, or needing a sign-in. */
   const statusOf = (r: AccountRow): { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] => {
@@ -5187,18 +5819,18 @@ function AccountRows(props: { settings: Settings }) {
     const hostsOf = (f: (a: (typeof xs)[number]) => boolean) => [...new Set(xs.filter(f).map((a) => a.host))];
     const out: { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] = [];
     const login = hostsOf((a) => a.state === "login");
-    if (login.length) out.push({ label: L(`Sign-in needed · ${where(login)}`, `需要登录 · ${where(login)}`), variant: "danger", testID: "login" });
+    if (login.length) out.push({ label: L(`Sign-in needed: ${where(login)}`, `需要登录：${where(login)}`), variant: "danger", testID: "login" });
     // Each machine keeps its own cooldown and reports it in a heartbeat that can lag: drop ones already over, and
-    // name the machines when only some are cooling, so "In use · 2 machines" beside it is not a contradiction (T-14132).
+    // name the machines when only some are cooling, so "In use: 2 machines" beside it is not a contradiction (T-14132).
     const cool = xs.filter((a) => a.state === "cooldown" && !(a.until && Date.parse(a.until) <= Date.now()));
     if (cool.length) {
       const until = cool.map((a) => a.until ?? "").filter(Boolean).sort()[0];
       const coolHosts = [...new Set(cool.map((a) => a.host))];
-      const which = coolHosts.length < new Set(xs.map((a) => a.host)).size ? ` · ${where(coolHosts)}` : "";
-      out.push({ label: until ? L(`Cooling down${which} until ${dateTimeOf(until)}`, `冷却中${which} 至 ${dateTimeOf(until)}`) : L(`Cooling down${which}`, `冷却中${which}`), variant: "warn", testID: "cooldown" });
+      const which = coolHosts.length < new Set(xs.map((a) => a.host)).size ? L(` on ${where(coolHosts)}`, `（${where(coolHosts)}）`) : "";
+      out.push({ label: until ? L(`Cooling down${which} until ${dateTimeOf(until)}`, `冷却中${which}，至 ${dateTimeOf(until)}`) : L(`Cooling down${which}`, `冷却中${which}`), variant: "warn", testID: "cooldown" });
     }
     const using = hostsOf((a) => !!a.active);
-    if (using.length) out.unshift({ label: L(`In use · ${where(using)}`, `使用中 · ${where(using)}`), variant: "info", testID: "active" });
+    if (using.length) out.unshift({ label: L(`In use: ${where(using)}`, `使用中：${where(using)}`), variant: "info", testID: "active" });
     if (!out.length && xs.length) out.push({ label: L("Available", "可用"), variant: "neutral", testID: "ok" });
     return out;
   };
@@ -5331,7 +5963,7 @@ function AccountRows(props: { settings: Settings }) {
                   <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
                 </If>
               </View>
-              <Text style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(" · ")}</Text>
+              <Text style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(L(", ", "，"))}</Text>
               <If when={statusOf(r()).length > 0}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
                   <Each of={statusOf(r())} key={(b) => b.testID}>
@@ -5595,7 +6227,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
           label={L("IP or range", "IP 或网段")}
           value={entry()}
           onChange={(v) => { entry.set(v); entryNote.set(""); }}
-          placeholder="203.0.113.7 · 203.0.113.0/24 · 2001:db8::/64"
+          placeholder={L("203.0.113.7 or 203.0.113.0/24", "203.0.113.7 或 203.0.113.0/24")}
           testID="allow-entry"
           autoFocus
           hint={L("Added to the list below; nothing changes until you Save.", "加到下方名单里，点保存后才生效。")}
@@ -5863,7 +6495,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
   const toneColor = (t: UpdateLine["tone"]) => (t === "ok" ? colors.up : t === "bad" ? colors.danger : colors.muted);
   // This app's own code: the release it was built for, or the OTA package it runs (nsh/updater).
   const ota = runningPackage();
-  const client = ota ? L(`${ota.version} · OTA build ${ota.build}`, `${ota.version} · OTA 构建 ${ota.build}`) : CLIENT_VERSION;
+  const client = ota ? L(`${ota.version} (OTA build ${ota.build})`, `${ota.version}（OTA 构建 ${ota.build}）`) : CLIENT_VERSION;
   // The installed app around that code (on iOS its CFBundleShortVersionString / CFBundleVersion) and its NSH runtime.
   const info = (nshUpdater as { shellInfo?: () => ShellInfo }).shellInfo?.();
   const shell = shellLine(info, platform.os);
@@ -5957,7 +6589,7 @@ function LicenseRows() {
             testID={`license-${i()}`}
           />
           <If when={open() === l().name}>
-            <Text selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14, fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text>
+            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
           </If>
         </>
       )}
@@ -6391,7 +7023,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                   <Text testID="discord-state" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
                 </View>
                 <If when={v().state === "connected" && v().bot}>
-                  <Text testID="discord-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot} · ${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
+                  <Text testID="discord-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
                 </If>
                 <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，解答 ${v().replied} 条`)
@@ -6507,7 +7139,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
               <Field
                 label={L("Follow only messages containing", "只跟进包含这些关键词的消息")}
-                value={keywords() ?? (v().rules.keywords ?? ["@NSH", "@huacnlee"]).join(", ")}
+                value={keywords() ?? (v().rules.keywords ?? []).join(", ")}
                 onChange={keywords.set}
                 onSubmit={saveKeywords}
                 placeholder={L("Empty: every message", "留空：所有消息")}
@@ -6557,7 +7189,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
                 </View>
                 {/* Connected: who on one line (the handle first, a long workspace name truncates), today's count on the next, so neither wraps mid-phrase. */}
                 <If when={v().state === "connected"}>
-                  <Text testID="slack-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().user} · ${v().team}`}</Text>
+                  <Text testID="slack-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().user}${L(", ", "，")}${v().team}`}</Text>
                 </If>
                 <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，代答 ${v().replied} 条`)
@@ -6652,14 +7284,14 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   );
 }
 
-const MEDIA_HINT = () => L("How long screenshots and images in the chat are kept. They’re deleted when they expire.", "聊天里的截图和图片保存多久，过期后自动删除。");
+const MEDIA_HINT = () => L("How long images and files in the chat are kept. They’re deleted when they expire.", "聊天里的图片和文件保存多久，过期后自动删除。");
 
 /** How long images are kept: 7, 14, 30 or 90 days. */
 function MediaDaysChoices(props: { settings: Settings }) {
   const { view, save } = props.settings;
   return (
     <Choices
-      label={L("Image retention", "图片保留")}
+      label={L("File retention", "文件保留")}
       choices={MEDIA_DAYS.map((d) => ({ id: String(d), label: L(`${d} days`, `${d} 天`), testID: `media-days-${d}` }))}
       selected={view() ? String(mediaDaysOf(view())) : null}
       onPick={(id) => save(patches.mediaDays(Number(id)))}
@@ -6750,7 +7382,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
             <Text style={{ fontSize: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{hostText(props.hub.cfg.url)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
-              <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(" · Account & connection", " · 账号与连接")}</Text>
+              <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
             </View>
           </View>
           <Icon name="chevron" size={16} tint={colors.faint} />
@@ -6763,7 +7395,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; onOpen
       <Section title={L("Team", "团队")}>
         {row("members", true, () => eff() ? String(eff()!.agents.length) : undefined)}
         {row("routines", false, () => eff() ? L(`${on()} on`, `${on()} 个开启`) : undefined)}
-        {row("parallel", false, () => eff() ? String(eff()!.max_parallel ?? 2) : undefined)}
+        {row("parallel", false, () => eff() ? L(`${eff()!.max_parallel ?? 2} at once`, `同时 ${eff()!.max_parallel ?? 2} 个`) : undefined)}
       </Section>
       <Section title={L("Tools", "工具")}>
         {row("commands", true)}
@@ -6792,6 +7424,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
   props.settings.load();
   const eff = () => view()?.effective;
   const is = (s: PhoneSection) => props.section === s;
+  const adding = signal<"member" | "routine" | null>(null);
   async function logout() {
     const r = await showAlert({
       title: L("Sign out?", "退出登录？"),
@@ -6821,31 +7454,32 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           {(e) => (
             <View style={{ gap: 28 }}>
               <If when={is("members")}>
-                <Section hint={L("Model: which to use first, and which to switch to on failure or when out of quota. Autonomy: how big a decision needs your input first.", "模型：先用哪个、失败或额度用尽时换哪个；自主程度：多大的事需要先问你。")}>
-                  <Each of={e().agents} key={(a) => a.id}>
-                    {(a, i) => (
+                <Section hint={L("Open one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
+                  <Each of={memberIds(view()!)} key={(id) => id}>
+                    {(id, i) => (
                       <SetRow
                         first={i() === 0}
                         inset={58}
-                        leading={<Avatar from={a().id} />}
-                        label={displayName(a().id)}
-                        detail={`${cliLabel(a().clis)} · ${autonomyLabel(a().autonomy)}`}
+                        leading={id() === EVERYONE ? <View style={{ width: 36, alignItems: "center" }}><Icon name="users" size={20} tint={colors.muted} /></View> : <Avatar from={id() === ASSISTANT ? "hub" : id()} />}
+                        label={memberName(id())}
+                        detail={memberSummary(view()!, id())}
                         chevron
-                        onPress={() => props.onOpen({ name: "member", id: a().id })}
-                        testID={`member-${a().id}`}
+                        onPress={() => props.onOpen({ name: "member", id: id() })}
+                        testID={`member-${id()}`}
                       />
                     )}
                   </Each>
+                  <If when={canEditTeam(props.settings)}><SetRow label={L("Add a member", "新增成员")} tone="accent" onPress={() => adding.set("member")} testID="member-add" /></If>
                 </Section>
               </If>
               <If when={is("routines")}>
-                <Section hint={L("Things the team does on a schedule.", "团队定时自己做的事。")}>
+                <Section hint={ROUTINES_HINT()}>
                   <Each of={e().routines} key={(r) => r.name}>
                     {(r, i) => (
                       <SetRow
                         first={i() === 0}
-                        label={r().name}
-                        detail={r().agent}
+                        label={r().title ?? r().name}
+                        detail={displayName(r().agent)}
                         value={routineValue(r())}
                         chevron
                         onPress={() => props.onOpen({ name: "routine", routine: r().name })}
@@ -6853,9 +7487,13 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
+                  <If when={canEditTeam(props.settings)}><SetRow first={!e().routines.length} label={L("Add a routine", "新建例行任务")} tone="accent" onPress={() => adding.set("routine")} testID="routine-add" /></If>
                 </Section>
               </If>
+              <MemberEditor settings={props.settings} id={adding() === "member" ? "" : null} onClose={() => adding.set(null)} />
+              <RoutineEditor settings={props.settings} name={adding() === "routine" ? "" : null} onClose={() => adding.set(null)} />
               <If when={is("parallel")}>
+                <WorkSettings settings={props.settings} Wrap={Section} />
                 <Section hint={L("Tasks each machine runs at once, 1 to 32.", "每台机器同时运行的任务数，1 到 32。")}>
                   <SetRow
                     first
@@ -6904,7 +7542,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         <GithubSettings hub={props.hub} settings={props.settings} Wrap={Section} />
       </If>
       <If when={is("storage")}>
-        <Section title={L("Image retention", "图片保留")} hint={MEDIA_HINT()}>
+        <Section title={L("File retention", "文件保留")} hint={MEDIA_HINT()}>
           <MediaDaysChoices settings={props.settings} />
         </Section>
       </If>
@@ -6926,6 +7564,9 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
             label={hostText(props.hub.cfg.url)}
           />
           <SetRow label={demoLabel(props.hub.cfg)} onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" inset={0} />
+        </Section>
+        <Section title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
+          <PairDevice hub={props.hub} />
         </Section>
         <Section title={L("IP allow-list", "IP 白名单")} hint={ALLOW_HINT()}>
           <AllowIpRows hub={props.hub} settings={props.settings} />
@@ -7003,33 +7644,31 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
   );
 }
 
-/** A member on a phone: its models and its autonomy. */
+/** A member on a phone: which AI it runs on, how hard it thinks, and its autonomy. */
 function PhoneMember(props: { id: string; settings: Settings }) {
-  const { view, save } = props.settings;
-  const agent = () => view()?.effective.agents.find((a) => a.id === props.id);
+  const { view } = props.settings;
+  const known = () => !!view() && memberIds(view()!).includes(props.id);
+  const editing = signal(false);
   return (
     <Grouped testID="phone-member" settings={props.settings}>
-      <If when={agent()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
-        {(a) => (
-          <>
-            <Section title={L("Model", "模型")} hint={L("Which to use first; switches to the next on failure or when out of quota.", "先用哪个；失败或额度用尽时换下一个。")}>
-              <Choices
-                label={L("Model", "模型")}
-                choices={view()!.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), testID: `cli-${props.id}-${cliKey(c)}` }))}
-                selected={cliKey(a().clis)}
-                onPick={(id) => save(patches.clis(props.id, view()!.options.clis.find((c) => cliKey(c) === id)!))}
-              />
-            </Section>
-            <Section title={L("Autonomy", "自主程度")} hint={L("How big a decision needs your input first.", "多大的事需要先问你。")}>
-              <Choices
-                label={L("Autonomy", "自主程度")}
-                choices={view()!.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), testID: `autonomy-${props.id}-${l}` }))}
-                selected={a().autonomy}
-                onPick={(l) => save(patches.autonomy(props.id, l))}
-              />
-            </Section>
-          </>
-        )}
+      <If when={known()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
+        <Each of={memberChoices(props.settings, props.id)} key={(c) => c.key}>
+          {(c) => (
+            <>
+              <If when={c().key === "effort-codex"}><Section><CodexModelField settings={props.settings} who={props.id} /></Section></If>
+              <Section title={c().label} hint={c().hint}>
+                <Choices label={c().label} choices={c().options.map((o) => ({ id: o.id, label: o.label, testID: o.testID }))} selected={c().selected} onPick={(k) => c().pick(k)} />
+              </Section>
+            </>
+          )}
+        </Each>
+        <If when={!SHARED_MEMBERS()[props.id] && canEditTeam(props.settings)}>
+          <Section>
+            <SetRow first label={L("Name and instructions", "名字和工作说明")} chevron onPress={() => editing.set(true)} testID={`member-edit-${props.id}`} />
+            <If when={props.id !== "lead"}><SetRow label={L("Remove", "移除")} tone="danger" onPress={() => void removeMember(props.settings, props.id)} testID={`member-remove-${props.id}`} /></If>
+          </Section>
+          <MemberEditor settings={props.settings} id={editing() ? props.id : null} onClose={() => editing.set(false)} />
+        </If>
       </If>
     </Grouped>
   );
@@ -7037,6 +7676,7 @@ function PhoneMember(props: { id: string; settings: Settings }) {
 
 /** A routine on a phone: on or off, and how often. */
 function PhoneRoutine(props: { name: string; settings: Settings }) {
+  const editing = signal(false);
   const { view, save } = props.settings;
   const routine = () => view()?.effective.routines.find((r) => r.name === props.name);
   return (
@@ -7044,12 +7684,13 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
       <If when={routine()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such routine", "没有这个例行任务")}</Text>}>
         {(r) => (
           <>
-            <Section hint={[r().desc, r().agent && L(`Run by ${r().agent}.`, `由 ${r().agent} 执行。`)].filter(Boolean).join("\n")}>
+            <Section hint={[r().desc, r().agent && L(`Done by ${displayName(r().agent)}.`, `由「${displayName(r().agent)}」执行。`)].filter(Boolean).join("\n")}>
               <SetRow
                 first
                 label={L("Enabled", "启用")}
-                trailing={<Switch testID={`routine-${props.name}`} label={L("Enabled", "启用")} checked={r().enabled} onChange={(on) => save(patches.routine(props.name, { enabled: on }))} />}
+                trailing={<Switch testID={`routine-${props.name}`} label={L("Enabled", "启用")} checked={r().enabled} onChange={(on) => void switchRoutine(props.settings, r(), on)} />}
               />
+              <If when={canEditTeam(props.settings)}><SetRow label={L("Change what it does", "改内容和时间")} chevron onPress={() => editing.set(true)} testID={`routine-edit-${props.name}`} /></If>
             </Section>
             <Section title={L("Interval", "运行间隔")}>
               <Choices
@@ -7059,6 +7700,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
                 onPick={(iv) => save(patches.routine(props.name, { every: iv }))}
               />
             </Section>
+            <RoutineEditor settings={props.settings} name={editing() ? props.name : null} onClose={() => editing.set(false)} />
           </>
         )}
       </If>
@@ -7066,7 +7708,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
   );
 }
 
-// ---------------------------------------------------------------- the team's rules and memory (read-only)
+// ---------------------------------------------------------------- the team's rules and memory
 
 /** 记忆: policies, the owner's memory, each agent's profile and memory, closed decisions. */
 function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
@@ -7075,6 +7717,18 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
   /** Groups whose history is open; folded by default so the files in force are what the page shows. */
   const unfolded = signal<Set<string>>(new Set());
   const toggle = (key: string) => { const s = new Set(unfolded()); if (!s.delete(key)) s.add(key); unfolded.set(s); };
+  const adding = signal(false), saying = signal(""), note = signal(""), busy = signal(false);
+  /** What the owner wants kept in mind, as a line of memory/principles.md, which every member reads. */
+  async function add() {
+    const text = saying().trim(), path = "memory/principles.md";
+    if (!text || busy()) return;
+    busy.set(true);
+    const r = await readFile(props.hub, path);
+    const w = "error" in r ? r : await writeFile(props.hub, path, `${(r.text ?? "# Principles\n").replace(/\s*$/, "\n")}- ${text.replace(/\s*\n\s*/g, " ")} (${new Date().toISOString().slice(0, 10)})\n`, r.text);
+    busy.set(false);
+    note.set(w.error);
+    if (!w.error) { saying.set(""); adding.set(false); props.onOpen(path); }
+  }
   void (async () => {
     const lists: Record<string, DataFile[]> = {};
     for (const pre of RULE_PREFIXES) {
@@ -7086,9 +7740,13 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
   })();
   return (
     <Grouped testID="rules">
-      <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. Read-only; the team maintains them as it works.", "团队做事依据的规则和记忆。这里只读，内容由团队在工作中维护。")}</Text>
+      <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
       <If when={groups()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
         {(gs) => (
+          <>
+          <Section>
+            <SetRow first label={L("Tell the team something to keep in mind", "告诉团队一件要一直记住的事")} tone="accent" onPress={() => { note.set(""); adding.set(true); }} testID="rule-add" />
+          </Section>
           <Each of={gs()} key={(g) => g.key}>
             {(g) => (
               <Section title={g().title} hint={g().hint} testID={`rules-${g().key}`}>
@@ -7120,30 +7778,67 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
               </Section>
             )}
           </Each>
+          </>
         )}
       </If>
+      <FormDialog testID="rule-add-editor" open={adding()} onClose={() => adding.set(false)} width={520} small title={L("Something to keep in mind", "要一直记住的事")}
+        subtitle={L("Every member reads it before each task.", "每个成员开工前都会读到。")}
+        action={{ label: L("Add", "添加"), disabled: !saying().trim() || busy(), onPress: () => void add(), testID: "rule-add-save" }} note={note()}>
+        <LongField label={L("What", "内容")} value={saying()} onChange={(v) => { saying.set(v); note.set(""); }} testID="rule-add-text" height={110} autoFocus
+          placeholder={L("e.g. Write commit messages in English. Never touch the payment code without asking me.", "例如：提交说明用中文写。没问过我不要动支付相关的代码。")} />
+      </FormDialog>
     </Grouped>
   );
 }
 
-/** One rules or memory file, rendered as markdown. Read-only. */
+/** What the owner may change here (backend/cloud/src/files.ts `editable`); decisions, reports and reviews are records. */
+const editableDoc = (path: string) => /^(?:memory\/.+|policies\/[^/]+|agents\/[\w-]+\/(?:profile|memory))\.md$/.test(path);
+/** One rules or memory file, rendered as markdown; the owner's own ones open for editing in place. */
 function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
-  const text = signal<string | null>(null);
-  const error = signal("");
-  void props.hub.api("GET", `/api/files/read?path=${encodeURIComponent(props.path)}`).then((r) => {
-    if (r.ok && typeof r.data.content === "string") text.set(stripFrontMatter(r.data.content));
-    else error.set(r.status === 404 ? L("This file no longer exists.", "这个文件已经不在了。") : r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器"));
+  const file = signal<string | null>(null);
+  const error = signal(""), note = signal(""), busy = signal(false);
+  /** The text being edited, front matter and all; undefined while reading. */
+  const draft = signal<string | undefined>(undefined);
+  const text = () => (file() === null ? null : stripFrontMatter(file()!));
+  void readFile(props.hub, props.path).then((r) => {
+    if ("error" in r) error.set(r.error); else if (r.text === null) error.set(L("This file no longer exists.", "这个文件已经不在了。")); else file.set(r.text);
   });
+  async function save() {
+    if (draft() === undefined || busy()) return;
+    busy.set(true);
+    const r = await writeFile(props.hub, props.path, draft()!, file());
+    busy.set(false);
+    note.set(r.error);
+    if (r.now !== undefined) file.set(r.now);
+    if (!r.error) { file.set(draft()!); draft.set(undefined); }
+  }
   return (
-    <Scroll testID="rule-doc" style={{ flex: 1, backgroundColor: colors.background }} contentStyle={pageContent}>
+    <Scroll testID="rule-doc" style={{ flex: 1, backgroundColor: colors.background }} contentStyle={pageContent} keyboardShouldPersistTaps="handled">
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: Math.max(32, safeArea().bottom + 16) }}>
         <PageHeader style={{ marginBottom: 8 }}>
-          <Text style={{ fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
+          <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+            <Text style={{ flex: 1, minWidth: 0, fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
+            <If when={file() !== null && editableDoc(props.path) && draft() === undefined}>
+              <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} onPress={() => { note.set(""); draft.set(file()!); }} />
+            </If>
+          </View>
           <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint }}>{props.path}</Text>
         </PageHeader>
-        <If when={text() !== null} else={<Text style={{ fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
-          <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
-            <Rich text={text() ?? ""} />
+        <If when={draft() !== undefined}>
+          <View style={{ gap: 10 }}>
+            <LongField label={L("Text", "内容")} value={draft() ?? ""} onChange={(v) => { draft.set(v); note.set(""); }} testID="rule-text" height={Math.max(260, windowSize().height - 360)} autoFocus />
+            <If when={note()}><Text testID="rule-note" style={{ fontSize: 13, lineHeight: 19, color: colors.danger }}>{note()}</Text></If>
+            <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
+              <Button testID="rule-cancel" size="sm" pill variant="ghost" label={L("Cancel", "取消")} onPress={() => { draft.set(undefined); note.set(""); }} />
+              <Button testID="rule-save" size="sm" pill variant="primary" label={busy() ? L("Saving…", "保存中…") : L("Save", "保存")} disabled={busy() || (draft() === file() && !note())} onPress={() => void save()} />
+            </View>
+          </View>
+        </If>
+        <If when={draft() === undefined || !!note()}>
+          <If when={text() !== null} else={<Text style={{ fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
+            <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
+              <Rich text={text() ?? ""} />
+            </If>
           </If>
         </If>
       </View>
@@ -7225,7 +7920,7 @@ function CommandList(props: {
       </If>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 30, paddingHorizontal: 10, marginTop: 4, borderTopWidth: 0.5, borderTopColor: cardEdge() }}>
         <If when={!props.touch}>
-          <Text style={{ flex: 1, fontSize: 11.5, color: colors.faint }}>{L("↑↓ Select · ↵ Run · Esc Close", "↑↓ 选择 · ↵ 执行 · Esc 关闭")}</Text>
+          <Text style={{ flex: 1, fontSize: 11.5, color: colors.faint }}>{L("↑↓ Select, ↵ Run, Esc Close", "↑↓ 选择，↵ 执行，Esc 关闭")}</Text>
         </If>
         <View
           testID="manage-commands"
@@ -7248,11 +7943,11 @@ const SHORTCUTS = (): [string, string][] => [
   ["Enter", L("Send", "发送")],
   ["Shift+Enter", L("New line", "换行")],
   [`${keymap.label("mod+enter")}`, L("Send (anytime)", "发送（任何时候）")],
-  [`/  ·  ${keymap.label("mod+k")}`, L("Focus the message box", "聚焦输入框")],
-  [`1 – 9  ·  ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选择当前决策的选项")],
-  [`J / K  ·  ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一个 / 上一个待决策")],
-  [`R  ·  ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前决策（其他指示）")],
-  [`G  ·  ${keymap.label("alt+g")}`, L("Back to bottom", "回到底部")],
+  [`/ | ${keymap.label("mod+k")}`, L("Focus the message box", "聚焦输入框")],
+  [`1 – 9 | ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选择当前决策的选项")],
+  [`J / K | ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一个 / 上一个待决策")],
+  [`R | ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前决策（其他指示）")],
+  [`G | ${keymap.label("alt+g")}`, L("Back to bottom", "回到底部")],
   ["Esc", L("Cancel reply / leave the message box / close", "取消回复 / 离开输入框 / 关闭")],
   [keymap.label("shift+escape"), L("Maximize / restore report reader", "放大 / 还原阅读栏")],
   [keymap.label("mod+,"), L("Team settings", "团队设置")],
@@ -7298,7 +7993,7 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
               <View style={{ flexDirection: "row", alignItems: "center", minHeight: 38, paddingHorizontal: 20, gap: 12 }}>
                 <Text style={{ flex: 1, fontSize: 15, color: colors.text }}>{s()[1]}</Text>
                 <View style={{ flexDirection: "row", gap: 4 }}>
-                  <Each of={s()[0].split("  ·  ")}>{(k) => <Kbd keys={k()} />}</Each>
+                  <Each of={s()[0].split(" | ")}>{(k) => <Kbd keys={k()} />}</Each>
                 </View>
               </View>
             )}
@@ -7351,6 +8046,14 @@ const drawerGlass = (): ViewStyle => ({
 function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => void; onDisconnect: () => void; onTray?: (chat: TrayChat | null) => void; onMenu?: (chat: MenuChat | null) => void }) {
   const hub = props.hub;
   const settings = createSettings(hub);
+  // the names as the settings have them, a change just made included; else as the status brings them
+  effect(() => {
+    const names = { ...hub.status()?.names };
+    for (const a of settings.view()?.effective.agents ?? []) if (a.name) { if (a.custom || !ROLES[a.id]) names[a.id] = a.name; else delete names[a.id]; }
+    givenNames.set(names);
+  });
+  teamLanguage = (id) => void settings.save(patches.language(id));
+  cleanup(() => { teamLanguage = null; givenNames.set({}); });
   const push = createPush(hub, settings.toast.show);
   const reads = createMessageReads(hub);
   const channels = createChannels(hub, reads);
@@ -7479,6 +8182,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** What the reply answers, for the chip ("Kai：nsh #812 主要修的是…"); none for a decision (its id says it). */
   const replyNote = signal<string | null>(null);
   const focused = signal(false);
+  /** Who does the next message and how, where the owner chose; empty leaves it to the assistant. */
+  const ask = signal<Ask>({});
+  const askOpen = signal(false);
   const inputHeight = signal(28);
   const outbox = signal<Outgoing[]>([]);
   const delivered = signal<Outgoing[]>([]);
@@ -7818,10 +8524,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
   // Back at the end, the message itself is in sight.
   effect(() => { if (atEnd()) untracked(() => statusId.set(null)); });
-  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false) {
+  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false, who?: Ask) {
     const ts = sentAt(untracked(shown));
     const channel = untracked(scope) ?? undefined;
-    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel }]);
+    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel, ...(who ? { ask: who } : {}) }]);
     // answering a card is a quiet act: the reader stays where the card is. Reading further up, the
     // reader stays too, and a status above the composer says at once that the message is in the timeline.
     if (!silent) {
@@ -7866,6 +8572,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       replyNote.set(null);
       replyTo.set(o.ref);
       attachments.update((a) => [...o.files, ...a]);
+      if (o.ask) ask.set(o.ask);
       composer?.focus();
     }
     return true;
@@ -7873,11 +8580,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   async function deliver(id: string) {
     const o = outbox().find((x) => x.id === id);
     if (!o || o.state === "sending") return;
-    const { text, ref, files, channel } = o;
+    const { text, ref, files, channel, ask: who } = o;
     if (o.state === "failed" && untracked(statusId) === id) statusId.set(null); // retried: nothing to say until it is known
     outbox.update((l) => l.map((x) => (x.id === id ? { ...x, state: "sending" } : x)));
     try {
-      markSent(await hub.send(text, ref, files, false, id, channel));
+      markSent(await hub.send(text, ref, files, false, id, channel, who ? { ask: who } : {}));
       delivered.update((d) => [...d.slice(-50), o]); // until the hub's own event arrives
       outbox.update((o) => o.filter((x) => x.id !== id));
     } catch {
@@ -7907,37 +8614,32 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const v = draft().trim();
     const files = attachments();
     if (!v && !files.length) return;
+    const who = !replyTo() && askSummary(ask()) ? ask() : undefined;
     // A bare choice ("1", "B", "1,3", "全部") answers the decision the keyboard is on, never becomes a new task.
-    const r = replyTo() ?? (!files.length && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? target() : null);
+    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? target() : null);
     draft.set("");
     replyTo.set(null);
     attachments.set([]);
     attachNote.set(null);
+    ask.set({});
+    askOpen.set(false);
     inputHeight.set(28);
     const id = `local:${crypto.randomUUID()}`;
     composerSent.add(id);
-    send(v, r, id, files);
+    send(v, r, id, files, false, who);
   }
 
   // Images the owner attaches: pasted, dropped on the window, or picked.
-  const { list: attachments, note: attachNote, attach, unattach, attachUris, paste } = createAttachments();
-  /** The attached images (pasted text files are not paged through as images). */
-  const imageAttachments = () => attachments().filter((a) => a.type !== "text/markdown");
+  const files = createAttachments();
+  const { list: attachments, note: attachNote, attach, unattach, attachUris, paste } = files;
+  /** The attached images, to page through full size. */
+  const imageAttachments = () => attachments().filter((a) => a.type.startsWith("image/"));
   const viewAttachment = (id: string) => {
     const images = imageAttachments();
     void openMedia(images.map((a) => ({ src: a.preview, name: a.name })), images.findIndex((a) => a.id === id));
   };
   // A file drag over the window: null when none, else the offered files (empty until the shell reports them).
   const dropping = signal<string[] | null>(null);
-  async function pickImages() {
-    try {
-      const picked = await Picker.pickImages({ multiple: true, limit: 10 });
-      for (const p of picked) attach(p.file, p.file.name, true);
-    } catch {
-      attachNote.set(L("Can’t pick images on this device", "这台设备上不能选择图片"));
-    }
-    composer?.focus();
-  }
   // Dictation (语音输入): nsh-extra's Speech, which uses the system recognizer in the native apps and
   // the browser's speech recognition on the web. Its words land in the composer where the caret was
   // (or at the end), live as they are heard; nothing is sent. Where it is unavailable, there is no button.
@@ -8046,7 +8748,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
 
   const canSend = () => !!draft().trim() || attachments().length > 0;
-  const compactComposer = () => !focused() && !draft() && !attachments().length && !replyTo() && speech() === "off";
+  const compactComposer = () => !focused() && !draft() && !attachments().length && !replyTo() && speech() === "off" && !askOpen() && !askSummary(ask());
   const answer = (ref: string, c: string) => {
     if (untracked(answeredAll).has(ref)) return; // a second press before the card has locked
     clearNotification(ref);
@@ -8614,8 +9316,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingTop: 2 }}>
                       <Each of={attachments()} key={(a) => a.id}>
                         {(a) => (
-                          <View testID="attachment" style={{ width: 64, height: 64 }}>
-                            <If when={a().type === "text/markdown"} else={
+                          <View testID="attachment" style={{ height: 64 }}>
+                            <If when={!a().type.startsWith("image/")} else={
                               <MediaMenu src={a().preview} name={a().name} onZoom={() => viewAttachment(a().id)}>
                                 <View
                                   role="button"
@@ -8630,7 +9332,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                                 </View>
                               </MediaMenu>
                             }>
-                              <PastedDoc name={a().name} size={64} />
+                              <FileChip file={a()} height={64} />
                             </If>
                             <View
                               testID="remove-attachment"
@@ -8652,6 +9354,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       </Each>
                     </View>
                   </>
+                </If>
+                <If when={askOpen() && !replyTo()}>
+                  <View testID="send-choices" style={{ borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.04), overflow: "hidden" }}>
+                    <RunChoices settings={settings} hub={hub} testID="ask" value={ask()} repo onChange={(v) => ask.set(v)} />
+                    <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 8 }}>
+                      <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{askSummary(ask()) ? L("Only for the next message: it becomes a task at once.", "只管接下来这一条：发出后直接变成任务。") : L("Leave it as it is and the assistant decides.", "都不选，就由助手决定。")}</Text>
+                      <If when={askSummary(ask())}><Button testID="ask-clear" size="sm" pill variant="ghost" label={L("Clear", "清空")} onPress={() => ask.set({})} /></If>
+                      <Button testID="ask-done" size="sm" pill label={L("Done", "好了")} onPress={() => { askOpen.set(false); composer?.focus(); }} />
+                    </View>
+                  </View>
                 </If>
                 <If when={attachNote()}>
                   {(note) => <Text testID="attach-note" style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>}
@@ -8685,11 +9397,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   }}
                   // the text's height, plus the 2 + 2 of padding below, or the last line scrolls under the bottom edge
                   onContentSizeChange={({ size: s }) => inputHeight.set(Math.min(220, Math.max(28, s.height + 4)))}
-                  placeholder={replyTo() ? L(`Reply to ${replyTo()}…`, `回复 ${replyTo()}…`) : scope() ? L(`Message #${scoped()?.name ?? scope()}`, `在 #${scoped()?.name ?? scope()} 里讨论…`) : L("Message your team…", "给团队发消息…")}
+                  placeholder={replyTo() ? L("Your reply…", "写下你的回复…") : scope() ? L(`Message #${scoped()?.name ?? scope()}`, `在 #${scoped()?.name ?? scope()} 里讨论…`) : L("Message your team…", "给团队发消息…")}
                   class={platform.os === "ios" ? "placeholder:text-muted-foreground" : "placeholder:text-faint"}
                   style={{
                     height: compactComposer() ? (touch ? 44 : 36) : inputHeight(),
-                    marginLeft: compactComposer() ? (touch ? 44 : 36) - 2 : 0,
+                    marginLeft: compactComposer() ? (touch ? 44 : 36) * 2 - 6 : 0,
                     marginRight: compactComposer() && canDictate() ? (touch ? 44 : 36) + 8 : 0,
                     // desktops: a size under the messages', so the field reads as a field, not as another message
                     // (its line 22 pt, padded to the same 36 pt pill, so the text stays centred on the round buttons)
@@ -8704,17 +9416,18 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 {/* Keep the toolbar and its buttons in one place in the tree as the field expands. */}
                 <View style={{ position: "absolute", left: compactComposer() ? 12 : 18, right: compactComposer() ? 4 : 8, bottom: compactComposer() ? 4 : 8, flexDirection: "row", alignItems: "center", gap: 8, pointerEvents: "box-none" }}>
                   <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, pointerEvents: "box-none" }}>
-                    <View
-                      testID="attach"
-                      role="button"
-                      accessibilityLabel={L("Add image", "添加图片")}
-                      tooltip={touch ? undefined : <Tooltip label={L("Add image (or paste or drop)", "添加图片（也可粘贴或拖入）")} />}
-                      onPress={() => void pickImages()}
-                      hoverStyle={hovered()}
-                      style={{ width: touch ? 44 : 36, height: touch ? 44 : 36, marginLeft: -8, borderRadius: touch ? 22 : 18, alignItems: "center", justifyContent: "center" }}
-                    >
-                      <Icon name="plus" size={touch ? 22 : 18} tint={colors.text} />
-                    </View>
+                    <AttachButton testID="attach" files={files} size={touch ? 44 : 36} style={{ marginLeft: -8 }} onDone={() => composer?.focus()} />
+                    <If when={!replyTo()}>
+                      <View testID="send-options" role="button" accessibilityLabel={L(`Who does it and how: ${askSummary(ask()) || "the assistant decides"}`, `交给谁、怎么做：${askSummary(ask()) || "由助手决定"}`)}
+                        accessibilityState={{ expanded: askOpen() }}
+                        tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the machine", "选谁来做、用什么模型、哪个仓库、哪台机器")} />}
+                        onPress={() => { if (!untracked(settings.view)) settings.load(); askOpen.update((v) => !v); }}
+                        hoverStyle={hovered()}
+                        style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: touch ? 22 : 18, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
+                        <Icon name="sliders" size={touch ? 20 : 16} tint={askSummary(ask()) || askOpen() ? colors.info : colors.muted} />
+                        <If when={askSummary(ask())}><Text testID="send-options-summary" style={{ flexShrink: 1, minWidth: 0, fontSize: 13, color: colors.info, numberOfLines: 1 }}>{askSummary(ask())}</Text></If>
+                      </View>
+                    </If>
                     <If when={speech() !== "off"}>
                       <Text testID="dictating" style={{ fontSize: 13, color: colors.accent, numberOfLines: 1 }}>
                         {speech() === "on" ? L("Listening…", "正在听…") : L("Recognizing…", "正在识别…")}
@@ -8761,7 +9474,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     switch (r.name) {
       case "channel": return scope() ? `# ${scoped()?.name ?? scope()}` : L("Channel", "主会话");
       case "team": return wide() ? L("Team settings", "团队设置") : L("Settings", "设置");
-      case "task": return L(`Task ${r.id}`, `任务 ${r.id}`);
+      case "task": return L("Task", "任务");
       case "tasks": return L("All tasks", "全部任务");
       case "prs": return "Pull Requests";
       case "pr": return r.id.slice(r.id.lastIndexOf("/") + 1).replace("#", " #");
@@ -8769,8 +9482,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "host": return L(`Machine ${r.host}`, `机器 ${r.host}`);
       case "notify": return L("Notifications", "通知");
       case "settings": return phoneSectionTitle(r.section);
-      case "member": return displayName(r.id);
-      case "routine": return r.routine;
+      case "member": return memberName(r.id);
+      case "routine": return settings.view()?.effective.routines.find((x) => x.name === r.routine)?.title ?? r.routine;
       case "rules": return L("Memory", "记忆");
       case "doc": return r.path.split("/").pop()!.replace(/\.md$/i, "");
     }
@@ -8913,7 +9626,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const content = (r: Route) => {
     switch (r.name) {
       case "channel": return channelPage();
-      case "task": return <TaskDetail hub={hub} id={r.id} wide={wide()} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
+      case "task": return <TaskDetail hub={hub} settings={settings} id={r.id} wide={wide()} onFold={(f) => taskFolds.update((m) => ({ ...m, [r.id]: f }))} onActions={(a) => taskActs.update((m) => ({ ...m, [r.id]: a }))} />;
       case "tasks": return <TaskHistory hub={hub} wide={wide()} onTask={openTask} />;
       case "prs": return (
         <PrsPage
@@ -9084,7 +9797,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <Indicator status="waiting" />
                     <Text style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: "600", color: colors.muted, numberOfLines: 1 }}>
-                      {L(`New decision ${t().ref}`, `新决策 ${t().ref}`)}
+                      {L("Needs your decision", "有件事等你决定")}
                     </Text>
                   </View>
                   <Text style={{ fontSize: 16, color: colors.text, numberOfLines: 2 }}>{shortGitHubRefs(t().text)}</Text>
@@ -9200,20 +9913,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
 /** What a file drag over the window shows: the whole window becomes the target, saying what the drop will do. */
 function DropTarget(props: { files: string[] }) {
   const names = () => props.files.map((u) => { const n = u.split(/[\\/]/).pop() ?? ""; try { return decodeURIComponent(n); } catch { return n; } });
-  const images = () => names().filter((n) => imageType(undefined, n)).length;
   const detail = () => {
     const n = names().length;
-    if (n === 0) return L("Images are added to the message", "图片会添加到消息中");
-    if (images() === 0) return L("Only images can be sent", "只能发送图片");
-    if (images() < n) return L(`${images()} of ${n} files are images`, `${n} 个文件中有 ${images()} 张图片`);
-    return n === 1 ? names()[0] : L(`${n} images`, `${n} 张图片`);
+    if (n === 0) return L("Files are added to the message", "文件会添加到消息中");
+    return n === 1 ? names()[0] : L(`${n} files`, `${n} 个文件`);
   };
-  const ok = () => names().length === 0 || images() > 0;
   return (
     <View testID="drop-target" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, padding: 12, pointerEvents: "none" }}>
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: 20, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: ok() ? colors.accent : colors.faint, backgroundColor: alpha(colors.background, 0.88) }}>
-        <View style={{ width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: ok() ? tints.accent : colors.raised }}>
-          <Icon name="image" size={28} tint={ok() ? colors.accent : colors.muted} />
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: 20, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: colors.accent, backgroundColor: alpha(colors.background, 0.88) }}>
+        <View style={{ width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
+          <Icon name="document" size={28} tint={colors.accent} />
         </View>
         <Text style={{ fontSize: 17, fontWeight: "600", color: colors.text }}>{L("Drop to attach", "松开以添加附件")}</Text>
         <Text testID="drop-detail" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1, maxWidth: 360 }}>{detail()}</Text>
@@ -9411,14 +10120,16 @@ async function postJson(url: string, body: unknown): Promise<{ status: number; d
   return { status: r.status, data };
 }
 
-/** Login: the email gets a one-time code. On the web served by the hub the server is the page's own origin. */
-function Login(props: { url: string; served: boolean; email: string; notice?: string; onLogin: (c: Config) => void }) {
+/** Login: a pairing link or code made on the owner's computer, or an email that gets a one-time code. On the web served by the hub the server is the page's own origin. */
+function Login(props: { url: string; served: boolean; email: string; pair?: string; notice?: string; onLogin: (c: Config) => void }) {
   const url = signal(props.url);
   const editUrl = signal(!props.served);
   const email = signal(props.email);
   const code = signal("");
   const totp = signal(""); // the authenticator app's 6 digits: every sign-in needs it (bound on the host: zeno 2fa setup)
-  const step = signal<"email" | "code">("email");
+  /** Pairing needs nothing set up on the server, so a device that never used an email starts with it. */
+  const step = signal<"pair" | "email" | "code">(props.email && !props.pair ? "email" : "pair");
+  const pairCode = signal(props.pair ?? "");
   const error = signal(props.notice ?? "");
   const busy = signal(false);
   const wait = signal(0);
@@ -9492,6 +10203,37 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
     await Storage.setItem(KEYS.token, DEMO_TOKEN);
     props.onLogin({ url: DEMO_URL, token: DEMO_TOKEN });
   }
+  /** A whole link in either field signs in at once. */
+  const onPair = (v: string, set: (v: string) => void) => {
+    const p = pairOf(v);
+    if (!p) return set(v);
+    url.set(p.url); pairCode.set(p.code);
+    void pair();
+  };
+  async function pair() {
+    const c = pairCode().toUpperCase().replace(/[^A-Z0-9]/g, "");
+    if (busy()) return;
+    if (!props.served && isDemo(server())) return enterDemo();
+    if (!server()) return error.set(L("Enter the server address, or paste the whole link", "请填写服务器地址，或者直接粘贴整条链接"));
+    if (c.length !== CODE_LEN) return error.set(L(`The pairing code has ${CODE_LEN} characters`, `配对码是 ${CODE_LEN} 位`));
+    busy.set(true);
+    error.set("");
+    try {
+      const r = await postJson(`${server()}/api/auth/pair`, { code: c });
+      const ip = ipBlocked(r.status, r.data);
+      if (ip) throw new Error(L(`This device's public IP ${ip} isn't on the allow-list.`, `这台设备的公网 IP ${ip} 不在白名单里。`));
+      if (r.status === 404) throw new Error(L("This server is older and can’t pair yet. Update it, or sign in with email.", "这个服务器版本较旧，还不支持配对。请先更新它，或者用邮箱登录。"));
+      if (r.status >= 400 || typeof r.data.session !== "string") throw new Error(typeof r.data.error === "string" ? r.data.error : L(`The server returned ${r.status}. This address may not be a zeno server.`, `服务器返回 ${r.status}，这个地址可能不是 zeno`));
+      await Storage.setItem(KEYS.url, server());
+      await Storage.setItem(KEYS.token, r.data.session);
+      props.onLogin({ url: server(), token: r.data.session });
+    } catch (err) {
+      error.set(err instanceof Error && err.message !== "unreachable" ? err.message : unreachable());
+    } finally {
+      busy.set(false);
+    }
+  }
+  if (props.pair) void pair(); // the page was opened with the link
   const onCode = (v: string) => {
     const c = v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, CODE_LEN);
     code.set(c);
@@ -9511,12 +10253,19 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
             <Mark size={48} />
             <Text style={{ fontSize: 28, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Zeno", "登录 Zeno")}</Text>
             <Text style={{ fontSize: 15.5, lineHeight: 23, color: colors.muted, textAlign: "center" }}>
-              {step() === "email" ? L("Sign in with email. We’ll send you an 8-character code.", "用邮箱登录：我们会发一个 8 位验证码给你（字母和数字）。") : viaDemo() ? L(`Demo server: enter ${DEMO_CODE} and ${DEMO_TOTP}.`, `演示服务器：验证码填 ${DEMO_CODE}，两步验证码填 ${DEMO_TOTP}。`) : viaCli() ? L("Email isn’t set up yet. Run zeno login in your host’s terminal to see the code.", "还没配置发信邮箱：在你的主机终端运行 zeno login 查看验证码。") : L(`We sent a code to ${email().trim()}. Check your email.`, `验证码已发到 ${email().trim()}，请查收邮件。`)}
+              {step() === "pair" ? L("On the computer that runs Zeno, run zeno pair. Open the link it gives you here, or paste it below.", "在运行 Zeno 的电脑上执行 zeno pair，在这台设备上打开它给的链接，或者粘贴到下面。") : step() === "email" ? L("Sign in with email. We’ll send you an 8-character code.", "用邮箱登录：我们会发一个 8 位验证码给你（字母和数字）。") : viaDemo() ? L(`Demo server: enter ${DEMO_CODE} and ${DEMO_TOTP}.`, `演示服务器：验证码填 ${DEMO_CODE}，两步验证码填 ${DEMO_TOTP}。`) : viaCli() ? L("Email isn’t set up yet. Run zeno login in your host’s terminal to see the code.", "还没配置发信邮箱：在你的主机终端运行 zeno login 查看验证码。") : L(`We sent a code to ${email().trim()}. Check your email.`, `验证码已发到 ${email().trim()}，请查收邮件。`)}
             </Text>
           </View>
           <View style={{ gap: 18, padding: 22, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+            <If when={step() === "pair"}>
+              <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(""); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
+                placeholder="https://zeno.you.workers.dev/#pair=…" keyboardType="url" autoFocus testID="pair-link" />
+              <If when={!props.served}>
+                <Field label={L("Pairing code", "配对码")} value={pairCode()} onChange={(v) => { error.set(""); onPair(v, pairCode.set); }} onSubmit={() => void pair()} placeholder="AB12-CD34" testID="pair-code" maxLength={200} hint={L("Not needed when you pasted the link.", "粘贴了整条链接就不用填。")} />
+              </If>
+            </If>
             <If
-              when={step() === "code"}
+              when={step() !== "email"}
               else={
                 <>
                   <Field
@@ -9547,6 +10296,8 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
                 </>
               }
             >
+              <If when={step() === "code"}>
+              <>
               <View style={{ gap: 6 }}>
                 <FieldLabel label={L("Code", "验证码")} />
                 <CodeField
@@ -9590,20 +10341,28 @@ function Login(props: { url: string; served: boolean; email: string; notice?: st
                   </Text>
                 </View>
               </View>
+              </>
+              </If>
             </If>
             <If when={error()}>
               <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.control, backgroundColor: tints.danger }}>
                 <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()}</Text>
               </View>
             </If>
+            <If when={step() === "pair"}><Button testID="pair" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} grow onPress={() => void pair()} /></If>
             <If
-              when={step() === "code"}
+              when={step() !== "email"}
               else={<Button testID="send-code" label={busy() ? L("Sending…", "发送中…") : L("Send code", "发送验证码")} variant="primary" loading={busy()} grow onPress={sendCode} />}
             >
-              <Button testID="verify" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} disabled={code().length !== CODE_LEN || totp().length !== 6} grow onPress={verify} />
+              <If when={step() === "code"}><Button testID="verify" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} disabled={code().length !== CODE_LEN || totp().length !== 6} grow onPress={verify} /></If>
             </If>
           </View>
-          <If when={!props.served && step() === "email"}>
+          <If when={step() !== "code"}>
+            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(""); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
+              <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
+            </View>
+          </If>
+          <If when={!props.served && step() !== "code"}>
             <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 4 }}>
               <Text style={{ fontSize: 14, color: colors.muted }}>{L("No Zeno server yet?", "还没有 Zeno 服务器？")}</Text>
               <View role="button" testID="try-demo" accessibilityLabel={L("Try the demo", "试用演示")} onPress={enterDemo} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 6, borderRadius: 6 }}>
@@ -9681,6 +10440,8 @@ function App() {
   const config = signal<Config | null>(null);
   const url = signal("");
   const served = signal(false);
+  /** The code of the pairing link the page was opened with, on a device that is not signed in. */
+  const pairWith = signal("");
   const email = signal("");
   const notice = signal("");
   let openRef: string | null = null;
@@ -9696,6 +10457,7 @@ function App() {
     config.set(r.config);
     url.set(r.config?.url ?? r.suggested);
     served.set(r.served);
+    if (r.pair && !r.config) pairWith.set(r.pair);
     email.set(r.email);
     ready.set(true);
   });
@@ -9729,6 +10491,7 @@ function App() {
             <Login
               url={url()}
               served={served()}
+              pair={pairWith() || undefined}
               email={email()}
               notice={notice()}
               onLogin={(c) => {
@@ -9758,7 +10521,7 @@ function SectionHead(props: { label: string; detail?: string; count?: number; op
       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 2, cursor: foldable() ? "pointer" : undefined }}>
       <Text style={{ fontSize: 12, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
       <If when={props.count}><Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
-      <If when={props.detail}><Text style={{ fontSize: 12, color: colors.faint }}>{"· " + props.detail}</Text></If>
+      <If when={props.detail}><Text style={{ fontSize: 12, color: colors.faint }}>{props.detail}</Text></If>
       <If when={foldable()}>
         <View style={{ transform: [{ rotate: props.open ? "0deg" : "-90deg" }] }}><Icon name="chevron-down" size={11} tint={colors.faint} /></View>
       </If>
@@ -9792,8 +10555,8 @@ function TaskDecisions(props: { items: { ref: string; ts: string; question: stri
       <View style={{ gap: 10 }}>
         <Each of={props.items}>
           {(d) => d().answer === null
-            ? row(ring(colors.warn), clock(d().ts), d().question, props.pending(d().ref) ? L(`${d().ref} · Needs your decision`, `${d().ref} · 等你决定`) : d().ref, colors.warn, "task-decision")
-            : row(d().ignored ? ring(colors.faint) : check(colors.up), clock(d().ts), d().question, `${d().ref} · ${d().answer}`, colors.muted, "task-decision")}
+            ? row(ring(colors.warn), clock(d().ts), d().question, props.pending(d().ref) ? L("Needs your decision", "等你决定") : "", colors.warn, "task-decision")
+            : row(d().ignored ? ring(colors.faint) : check(colors.up), clock(d().ts), d().question, d().answer ?? "", colors.muted, "task-decision")}
         </Each>
         <If when={props.result}>
           {(r) => row(failed() ? <Icon name="close" size={12} tint={colors.danger} weight={2.5} /> : check(colors.muted), clock(r().ts), L("Result", "结果"), firstLine(r().summary), failed() ? colors.danger : colors.muted, "task-result")}

@@ -1,0 +1,40 @@
+// Which model a member runs on and how hard it thinks: the choices the app offers, and what is accepted from it.
+// Pure, so the Worker's tools and the daemon check the same thing.
+
+/** Claude Code's model aliases: each is the newest of its family, so a choice does not go stale. */
+export const CLAUDE_MODELS = ["fable", "opus", "sonnet", "haiku"];
+/** `claude --effort` and Codex's `model_reasoning_effort`, lowest first. */
+export const EFFORTS: Record<string, string[]> = {
+  claude: ["low", "medium", "high", "xhigh", "max"],
+  codex: ["minimal", "low", "medium", "high", "xhigh", "max"],
+};
+
+/** A model id as a CLI takes it. It becomes a command-line argument, so nothing a shell could read passes. */
+export const validModel = (m: unknown): m is string => typeof m === "string" && m.length <= 100 && /^[A-Za-z0-9][\w.:/@-]*(\[\w+\])?$/.test(m);
+export const validEffort = (cli: string, e: unknown): e is string => typeof e === "string" && (EFFORTS[cli] ?? []).includes(e);
+/** Whether a model named without its CLI is one Claude Code runs. */
+export const claudeModel = (m: string): boolean => CLAUDE_MODELS.includes(m) || /claude/i.test(m);
+
+export type RunWith = { model?: string; effort?: string };
+
+/** One CLI's choice as the app saves it; "" goes back to the default. Anything else is left out. */
+export function runWithPatch(cli: string, v: unknown): RunWith {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>;
+  return { ...(x.model === "" || validModel(x.model) ? { model: x.model as string } : {}), ...(x.effort === "" || validEffort(cli, x.effort) ? { effort: x.effort as string } : {}) };
+}
+
+/** What the owner picks for one message or task: who does it, with which model and how hard it thinks, where. */
+export type Ask = { agent?: string; model?: string; effort?: string; repo?: string; host?: string };
+/** The valid parts of an `Ask` from outside; undefined when nothing is chosen. */
+export function askOf(v: unknown): Ask | undefined {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>, s = (k: string) => (typeof x[k] === "string" ? (x[k] as string).trim() : "");
+  const out: Ask = {};
+  if (/^[\w-]{1,40}$/.test(s("agent"))) out.agent = s("agent");
+  if (validModel(s("model"))) out.model = s("model");
+  if (Object.values(EFFORTS).flat().includes(s("effort"))) out.effort = s("effort");
+  if (/^[\w.-]{1,60}\/[\w.-]{1,100}$/.test(s("repo"))) out.repo = s("repo");
+  if (/^[\w.-]{1,64}$/.test(s("host"))) out.host = s("host");
+  return Object.keys(out).length ? out : undefined;
+}
+/** A chosen model decides the CLI too: "opus" for a member that starts with Codex would otherwise never be used. */
+export const cliOf = (model?: string) => (model ? (claudeModel(model) ? "claude" : "codex") : undefined);

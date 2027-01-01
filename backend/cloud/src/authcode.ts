@@ -8,4 +8,6 @@ export function newCode() { // unbiased: bytes ≥ 248 (= 8 × 31) are redrawn
 }
 /** What the owner typed → the canonical code: case-insensitive, spaces and dashes ignored. */
 export const normCode = (c: unknown) => typeof c === "string" ? c.toUpperCase().replace(/[\s-]/g, "") : "";
+/** A pairing link: the code rides after "#", which browsers never send to a server or log. */
+export const pairLink = (origin: string, code: string) => `${origin.replace(/\/$/, "")}/#pair=${code}`;
 export const CODE_RE = new RegExp(`^[${CODE_ALPHABET}]{${CODE_LEN}}$`);

@@ -17,7 +17,8 @@ const desktop = [
 ];
 const deployUrl = `https://deploy.workers.cloudflare.com/?url=${repo}/tree/main/deploy/cloudflare`;
 const panels = [
-  { id: 'first', label: t.first, note: t.firstNote, requirements: t.requirements, rows: [{ label: 'macOS / Linux', script: 'install.sh', command: `curl -fsSL ${site}/install.sh | bash -s -- --primary` }] },
+  { id: 'first', label: t.first, note: t.firstNote, requirements: t.requirements, rows: [{ label: 'macOS / Linux', script: 'install.sh', command: `curl -fsSL ${site}/install.sh | bash -s -- --primary` },
+    { label: 'Windows', script: 'install.ps1', command: `& ([scriptblock]::Create((irm ${site}/install.ps1))) --primary` }] },
   { id: 'cloudflare', label: t.cloudflare, note: t.cloudflareNote, requirements: t.requirements, deploy: deployUrl, rows: [
     { label: t.cloudflareThen, script: 'install.sh', command: `curl -fsSL ${site}/install.sh | bash -s -- --primary https://zeno.<you>.workers.dev --token <HUB_TOKEN>` },
   ] },

@@ -530,7 +530,7 @@ export async function syncStatus(): Promise<string> {
   const mode = await syncMode();
   const st = loadState();
   const pending = mode === "remote" ? scan(structuredClone(st)).length : 0;
-  return `${mode}${mode === "remote" ? ` → ${readHubToml().cloud?.url ?? process.env.HUB_SYNC_FAKE}` : ""} · rev ${st.rev} · ${Object.keys(st.files).length} files · ${pending} pending`;
+  return `${mode}${mode === "remote" ? ` → ${readHubToml().cloud?.url ?? process.env.HUB_SYNC_FAKE}` : ""}, rev ${st.rev}, ${Object.keys(st.files).length} files, ${pending} pending`;
 }
 
 /** Drop machine sync state (tests / re-init). */

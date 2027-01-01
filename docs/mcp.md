@@ -16,8 +16,9 @@ in the Zeno app, and receive live events.
 | `read_memory` / `search_journal` | Durable memory (`memory/*.md`, `agents/<name>/memory.md`); the fleet's daily journal |
 | `send_message` | A chat message to the fleet, as you (the chat brain answers it) |
 | `create_task` | Hands work to an agent (default `lead`), optionally continuing a task (`follows`) |
-| `amend_task` | Adds your follow-up to an open task (a waiting task is woken) |
-| `cancel_task` (destructive) / `set_priority` / `reassign_task` | Stop a task; change its priority; give a not-yet-started task to another agent or machine |
+| `amend_task` | Adds your follow-up to an open task (a waiting task is woken; with `now`, a running one stops its current step and goes on with it) |
+| `control_task` | Pause a task, let it go on, or run an ended one again |
+| `cancel_task` (destructive) / `set_priority` / `reassign_task` | Stop a task; change its priority; give an open task to another agent, machine, model or thinking level |
 | `remember` | Writes a rule or preference into memory for the whole fleet or one agent |
 | `edit_memory` (destructive) | Corrects or deletes one memory entry |
 | `answer_decision` | Answers a card, like tapping an option |
@@ -65,6 +66,8 @@ The access token is an owner session, so revoking all sessions (`POST /api/host/
 key) cuts the connectors off too. Refresh tokens rotate on every use.
 
 Local clients can skip OAuth and send `Authorization: Bearer <session or HUB_TOKEN>`.
+
+The sign-in page takes an email code and your authenticator's, not a pairing link: fill in `[email]` in `config.toml`, run `zeno cloud deploy`, then `zeno 2fa setup`.
 
 ## Claude
 

@@ -63,6 +63,9 @@ test("media: active content is a sandboxed download, images stay inline", () => 
   const png = mediaHeaders("image/png", "a b.png");
   expect(png["content-type"]).toBe("image/png");
   expect(png["content-disposition"]).toBe('inline; filename="a_b.png"');
+  // the name it was sent with, in any language, without the id before it
+  expect(mediaHeaders("application/zip", "1798602886821-942c11a8-报价.zip")["content-disposition"]).toBe(`attachment; filename="__.zip"; filename*=UTF-8''${encodeURIComponent("报价.zip")}`);
+  expect(() => new Headers(mediaHeaders("application/pdf", "1798602886821-942c11a8-报价.pdf"))).not.toThrow();
   expect(png["x-content-type-options"]).toBe("nosniff");
   expect(png["content-security-policy"]).toStartWith("sandbox");
 });

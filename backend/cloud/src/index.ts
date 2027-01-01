@@ -5,7 +5,7 @@
 // Client API (same shape as the local hub server):
 //   GET /api/feed?since=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
 //   GET /api/status  · GET|PUT /api/settings  · POST /api/media (multipart) · GET /media/<id>
-//   POST /api/uploads (multipart `file`; the owner's images for a message: image/*, ≤ 10 MB) → {url: "/media/<id>"}
+//   POST /api/uploads (multipart `file`; the owner's files for a message: any type, ≤ 25 MB) → {url: "/media/<id>"}
 // Fleet API (primary host):
 //   POST /api/events (event)  · PUT /api/host/state {status, settings}  · GET /api/host/inbox?after=<seq>
 //   POST /api/host/revoke-sessions (HUB_TOKEN only)
@@ -17,12 +17,14 @@
 // MCP (Claude / ChatGPT connectors): /mcp + OAuth 2.1 at /oauth/* and /.well-known/oauth-* — see mcp.ts and docs/mcp.md.
 // Every other /api/* and /media/* needs Bearer <HUB_TOKEN|session> (or ?token= for WebSocket / <img>).
 import { DurableObject } from "cloudflare:workers";
-import { b64dec, b64enc, handleFiles, handleReadFiles, initFilesSchema } from "./files";
+import { b64dec, b64enc, handleFiles, handleOwnerWrite, handleReadFiles, initFilesSchema } from "./files";
+import { withMemberFile } from "../../../src/state/roles";
 import { FREE, LEAN, SHED, TARGET, latestOnly } from "./budget";
-import { CHANNEL_SLUG, channelDigest, channelsView, taskHistory, taskInfo } from "./tools";
-import { CODE_RE, newCode, normCode } from "./authcode";
+import { type Ask, askOf } from "./models";
+import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
+import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
-import { mediaResponse, ownerAttachments, sniffImage, uploadId, uploadProblem } from "./uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
 import { loginCodeMail, mimeBody } from "./codemail";
 import { EmailMessage } from "cloudflare:email";
@@ -55,7 +57,7 @@ async function cfMail(binding: SendEmail, from: string, to: string, subject: str
 }
 import { sendPush, type PushSub, type Vapid } from "./push";
 import { CORS, Mcp } from "./mcp";
-import { L, setLang } from "./i18n";
+import { alertTime, L, setLang } from "./i18n";
 import { DailyReport, telemetryUrl } from "./telemetry";
 import { checkAllowEdit, ipAllowed, normalizeAllowList, parseAllowList } from "./ipallow";
 import { notificationFor, type NotifyRules } from "../../../src/state/notify";
@@ -99,7 +101,6 @@ function sameStr(a: string, b: string) { // constant-time for equal lengths
   return d === 0;
 }
 const normEmail = (e: unknown) => typeof e === "string" ? e.trim().toLowerCase() : "";
-const alertTime = () => L(`Time: ${new Date().toISOString()}`, `时间：${new Date().toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false })}（北京时间）`);
 const validEmail = (e: string) => e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 export default {
@@ -210,6 +211,12 @@ export class Hub extends DurableObject<Env> {
   usageSaved = 0;
   /** Rows written since the counters were last persisted: a busy burst is saved before an eviction can drop it. */
   unsaved = 0;
+  /** The language the owner picked in the app; the deploy's HUB_LANG until they did. */
+  teamLang?: string;
+  language(): string {
+    const v = this.get("settings");
+    return String(v?.current?.owner?.language ?? v?.effective?.language ?? this.env.HUB_LANG ?? "zh");
+  }
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     setLang(env.HUB_LANG);
@@ -328,8 +335,8 @@ export class Hub extends DurableObject<Env> {
   origin(req: Request): string[] {
     const cf = (req as Request & { cf?: Record<string, unknown> }).cf ?? {};
     const place = [cf.country, cf.region, cf.city].filter(Boolean).join(" ");
-    return [alertTime(),
-      `IP: ${req.headers.get("cf-connecting-ip") ?? L("unknown", "未知")}${place ? ` (${place})` : ""}${cf.asOrganization ? ` · ${cf.asOrganization}` : ""}`,
+    return [alertTime(String(this.get("settings")?.current?.notify_prefs?.tz ?? "")),
+      `IP: ${req.headers.get("cf-connecting-ip") ?? L("unknown", "未知")}${place ? ` (${place})` : ""}${cf.asOrganization ? `, ${cf.asOrganization}` : ""}`,
       `${L("Device", "设备")}: ${(req.headers.get("user-agent") ?? L("unknown", "未知")).slice(0, 200)}`];
   }
   /** A security event: mailed to every HUB_OWNER_EMAIL address and put in the feed. Never blocks or fails the request. */
@@ -395,6 +402,7 @@ export class Hub extends DurableObject<Env> {
   /** Writes only when the value changed. Hot keys (status, host_seen) are kept in memory and persisted at most every
    *  HOT_PERSIST_MS (longer when the budget is tight): losing a few minutes of them on eviction is harmless, the daemon re-sends. */
   set(k: string, v: unknown) {
+    if (k === "settings") this.teamLang = undefined; // it may name another one
     const s = JSON.stringify(v);
     if (this.mem.get(k) === s) return;
     if (!this.mem.has(k) && this.sql.exec("SELECT v FROM kv WHERE k = ?", k).toArray()[0]?.v === s) { this.mem.set(k, s); return; }
@@ -462,12 +470,12 @@ export class Hub extends DurableObject<Env> {
     for (const ws of this.ctx.getWebSockets("host")) try { ws.send('{"type":"inbox"}'); } catch {}
   }
 
-  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string): Ev {
+  ownerMessage(text: string, ref?: string, attachments?: string[], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean } = {}): Ev {
     if (clientId) {
       const previous = this.sql.exec("SELECT json FROM events WHERE json_extract(json, '$.client_id') = ? LIMIT 1", clientId).toArray()[0];
       if (previous) return JSON.parse(previous.json as string) as Ev;
     }
-    const ev = this.append({ from: "owner", kind: "owner", text, ref, ...(clientId ? { client_id: clientId } : {}), ...(attachments?.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}) });
+    const ev = this.append({ from: "owner", kind: "owner", text, ref, ...(clientId ? { client_id: clientId } : {}), ...(attachments?.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}), ...how });
     this.toInbox({ type: "message", event: ev });
     if (!this.hostOnline()) this.append({ from: "hub", kind: "system", text: L("Got it. The team's machines are all offline right now, this will be handled as soon as one is back.", "收到。团队的电脑暂时都不在线，上线后会马上处理。"), ref: ev.id, ...(channel ? { channel } : {}) });
     return ev;
@@ -631,6 +639,24 @@ export class Hub extends DurableObject<Env> {
       if (!r.email) return json({ error: r.error }, r.status ?? 401);
       return json({ session: await this.newSession(r.email, req.headers.get("user-agent") ?? "") });
     }
+    // A device signs in with a one-time code that a machine of the owner or a device already signed in made (/api/host/pair):
+    // whoever holds the machine key or a session can do all a new session can, so this gives away nothing more.
+    if (p === "/api/auth/pair") {
+      // hashed first: from reading the pairing to using it up nothing awaits, so requests at the same moment cannot share a try
+      const code = normCode(body?.code), hash = await sha256(`pair:${code}`);
+      const c = this.get("pair") as { hash: string; expires: number; tries: number } | null;
+      const gone = () => { this.sql.exec("DELETE FROM kv WHERE k = 'pair'"); this.mem.delete("pair"); };
+      if (!c || c.expires < now) { if (c) gone(); return json({ error: L("This link has expired. Make a new one: run zeno pair on your computer, or add a device in Settings", "这个链接已失效。请重新生成：在电脑上运行 zeno pair，或在已登录设备的设置里添加设备") }, 401); }
+      if (!CODE_RE.test(code) || !sameStr(hash, c.hash)) {
+        if (c.tries + 1 >= CODE_TRIES) gone(); else this.set("pair", { ...c, tries: c.tries + 1 });
+        return json({ error: L("The pairing code is wrong", "配对码不对") }, 401);
+      }
+      gone(); // once
+      const session = await this.newSession(this.owners()[0] ?? "owner", req.headers.get("user-agent") ?? "");
+      this.alert(L("New login", "新登录"), [L("Method: pairing link", "方式：配对链接"), ...this.origin(req),
+        "", L("If this was not you: run zeno revoke-sessions on your host to sign out everything at once.", "如果不是你：在你的主机上运行 zeno revoke-sessions，立即退出所有设备。")]);
+      return json({ session });
+    }
     if (p === "/api/auth/logout") {
       const w = await this.who(req, new URL(req.url));
       if (w && w !== "machine") {
@@ -734,6 +760,7 @@ export class Hub extends DurableObject<Env> {
   });
 
   async fetch(req: Request): Promise<Response> {
+    setLang(this.teamLang ??= this.language()); // the entry above has set the deploy's own
     try { return await this.handle(req); } finally {
       this.settle(1, routeKey(req));
       const send = this.report.tick();
@@ -773,6 +800,17 @@ export class Hub extends DurableObject<Env> {
       const b = (await req.clone().json().catch(() => null)) as { changes?: { path?: string }[] } | null;
       if (b?.changes?.length && b.changes.every((c) => latestOnly(String(c.path ?? ""))))
         return Response.json({ error: "over the daily budget", retry_after: 600 }, { status: 429, headers: { "retry-after": "600" } });
+    }
+    if (p === "/api/files/write" && m === "POST") { // the owner edits a rule, a memory or a member
+      if (who === "machine") return json({ error: "forbidden" }, 403);
+      const b = await req.json().catch(() => null) as { path?: string; content?: string | null } | null;
+      const r = await handleOwnerWrite(this.sql, b);
+      if (r.ok) {
+        const view = this.get("settings");
+        if (view) { const next = withMemberFile(view, String(b!.path), b!.content ?? null); if (next !== view) this.set("settings", next); }
+        this.toInbox({ type: "files" }); // the primary pulls it now, not at its next turn
+      }
+      return r;
     }
     if (p.startsWith("/api/files/")) {
       const ownerOnly = p === "/api/files/history" || p === "/api/files/revert";
@@ -821,6 +859,11 @@ export class Hub extends DurableObject<Env> {
         return json({ ok: true, replaced: was });
       }
       return json({ error: "not found" }, 404);
+    }
+    if (p === "/api/host/pair" && m === "POST") { // `zeno pair`, or Settings on a device that is signed in; a new code replaces the last
+      const code = newCode(), expires = Date.now() + CODE_TTL;
+      this.set("pair", { hash: await sha256(`pair:${code}`), expires, tries: 0 });
+      return json({ code, url: pairLink(url.origin, code), expires });
     }
     if (p === "/api/host/login-code") { // `zeno login` on the owner's machine, when email isn't configured
       if (who !== "machine") return json({ error: "forbidden" }, 403);
@@ -895,7 +938,7 @@ export class Hub extends DurableObject<Env> {
     }
 
     if (p === "/api/messages" && m === "POST") {
-      const { text = "", reply_to, attachments, thread, client_id, channel } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
+      const { text = "", reply_to, attachments, thread, client_id, channel, ask, now } = (await req.json()) as { text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown; ask?: unknown; now?: unknown };
       const room = typeof channel === "string" && channel ? channelsView(this.mcp.store()).channels.find((c) => c.slug === channel)?.slug : undefined;
       if (channel !== undefined && channel !== "" && !room) return json({ error: "channel not found" }, 400);
       if (client_id !== undefined && (typeof client_id !== "string" || !/^[\w:-]{1,100}$/.test(client_id)))
@@ -905,16 +948,16 @@ export class Hub extends DurableObject<Env> {
       if (files.some((f) => !this.sql.exec("SELECT 1 FROM media WHERE id = ? LIMIT 1", f.slice(7)).toArray().length))
         return json({ error: "attachment not found" }, 400);
       if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
-      return json(this.ownerMessage(text, reply_to, files, thread === true && /^T-/.test(reply_to ?? ""), client_id as string | undefined, room));
+      return json(this.ownerMessage(text, reply_to, files, thread === true && /^T-/.test(reply_to ?? ""), client_id as string | undefined, room, { ...(askOf(ask) ? { ask: askOf(ask) } : {}), ...(now === true ? { now: true } : {}) }));
     }
 
-    // The owner's images for a message (paste / drop / pick in the app): images only, ≤ 10 MB, kept with the media.
+    // The owner's files for a message (paste / drop / pick in the app): any type, ≤ 25 MB, kept with the media.
     if (p === "/api/uploads" && m === "POST") {
       const f = (await req.formData().catch(() => null))?.get("file") as File | null;
       if (!f || typeof f === "string") return json({ error: "file required" }, 400);
       const bytes = new Uint8Array(await f.arrayBuffer());
       const type = sniffImage(bytes.subarray(0, 16), f.type);
-      const bad = uploadProblem(type, f.size);
+      const bad = uploadProblem(f.size);
       if (bad) return json({ error: bad.error }, bad.status);
       const id = uploadId(f.name);
       for (let i = 0, n = 0; i < bytes.length; i += CHUNK, n++)
@@ -1091,6 +1134,13 @@ export class Hub extends DurableObject<Env> {
       this.toInbox({ type: "cancel", id, done: done === true });
       return json({ ok: true });
     }
+    if (p === "/api/tasks/act" && m === "POST") { // owner: pause, resume, retry, reassign, reprioritise; the primary host acts on it
+      if (who === "machine") return json({ error: "forbidden" }, 403);
+      const { tool, ...args } = (await req.json().catch(() => ({}))) as { tool?: unknown };
+      if (typeof tool !== "string" || !TASK_ACTS.includes(tool)) return json({ error: "unknown action" }, 400);
+      const r = await runTool(this.mcp.store(), tool, args);
+      return r.ok ? json({ ok: true }) : json({ error: r.error }, 400);
+    }
     if (p === "/api/channels" && m === "GET") return json(channelsView(this.mcp.store()));
     if (p === "/api/channels/feed" && m === "GET") { // the channel's digest, however far back the app's feed doesn't reach
       const c = channelsView(this.mcp.store()).channels.find((c) => c.slug === url.searchParams.get("slug"));
@@ -1161,7 +1211,7 @@ export class Hub extends DurableObject<Env> {
       const f = (await req.formData()).get("file") as File | null;
       if (!f) return json({ error: "file required" }, 400);
       if (f.size > MAX_MEDIA) return json({ error: "file too large" }, 413);
-      const id = `${Date.now()}-${f.name.replace(/[^\w.\-]/g, "_")}`;
+      const id = `${Date.now()}-${safeName(f.name) || "file"}`;
       const buf = new Uint8Array(await f.arrayBuffer());
       for (let i = 0, n = 0; i < buf.length; i += CHUNK, n++)
         this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n, f.type || "application/octet-stream", buf.slice(i, i + CHUNK));
@@ -1179,7 +1229,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through
-      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? ""))) return json({ dropped: "write budget" });
+      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? "")) && !e.assistant) return json({ dropped: "write budget" });
       // the event id is the idempotency key: a host that never saw the reply (timeout, Worker restart, a retry after a
       // dropped response) posts the same event again, and storing it twice shows the same message twice in the chat.
       // Same rule ownerMessage already applies to client_id. The check and the insert below run without an await in

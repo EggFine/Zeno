@@ -25,11 +25,11 @@ async function context(): Promise<string> {
   const svc = platform() === "linux" ? await sh("journalctl --user -u zeno -u agent-hub -n 80 --no-pager 2>&1")
     : platform() === "darwin" || platform() === "win32" ? tail(join(DATA, "logs", "daemon.log")) : "";
   return [
-    `OS: ${platform()} ${release()} ${arch()} · host ${hostName({})}`,
-    `framework: ${CODE} @ ${await sh(`git -C '${CODE}' log -1 --oneline 2>&1`)} · status:\n${await sh(`git -C '${CODE}' status --short 2>&1 | head -20`)}`,
-    `data: ${DATA} · sync ${await (await import("./sync")).syncStatus().catch((e) => String(e))}`,
+    `OS: ${platform()} ${release()} ${arch()}, host ${hostName({})}`,
+    `framework: ${CODE} @ ${await sh(`git -C '${CODE}' log -1 --oneline 2>&1`)}, status:\n${await sh(`git -C '${CODE}' status --short 2>&1 | head -20`)}`,
+    `data: ${DATA}, sync ${await (await import("./sync")).syncStatus().catch((e) => String(e))}`,
     `tools: ${await sh("for b in bun git gh claude codex; do printf '%s=%s ' $b \"$(command -v $b || echo missing)\"; done")}`,
-    `bun ${await sh("bun --version 2>&1")} · gh auth: ${await sh("gh auth status 2>&1 | head -4")}`,
+    `bun ${await sh("bun --version 2>&1")}, gh auth: ${await sh("gh auth status 2>&1 | head -4")}`,
     `service log tail:\n${svc}`,
   ].join("\n");
 }
@@ -53,6 +53,21 @@ ${ctx}
 
 End with one \`\`\`json block: {"fixed": true|false, "summary": "...", "owner_action": "command or empty", "pr": "url or empty"}`;
 
+/** The account to repair with, as for any task: the owner's keys from Settings first of all. Read late and best effort, as
+ *  the medic also runs when that code is what broke; then the CLI's own login on this machine has to do. */
+export async function signIn(cfg: Cfg, clis: string[]): Promise<{ cli: string; env: Record<string, string>; args: string[] }> {
+  try {
+    const { accountEnv, accounts, claudeAuthArgs, usable } = await import("./accounts");
+    const { sharedSecrets } = await import("./secrets");
+    await sharedSecrets(cfg).catch(() => {});
+    for (const cli of clis) {
+      const a = accounts(cfg, cli).find(usable);
+      if (a) { const env = accountEnv(a); return { cli, env, args: cli === "claude" ? claudeAuthArgs(env) : [] }; }
+    }
+  } catch (e) { console.error(`medic: accounts are not readable (${e})`); }
+  return { cli: clis[0]!, env: {}, args: [] };
+}
+
 /** Run the medic. `auto` = triggered by a failure (rate-limited to once per hour per problem kind). */
 export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; kind?: string } = {}) {
   if (process.env.HUB_NO_MEDIC || cfg.medic?.enabled === false) return null;
@@ -63,15 +78,16 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
   mkdirSync(LOGDIR, { recursive: true });
   writeFileSync(STATE, JSON.stringify(state));
 
-  const cli = ["claude", "codex"].find((c) => Bun.which(c));
-  if (!cli) { console.error("medic: neither claude nor codex is installed"); return null; }
+  const clis = ["claude", "codex"].filter((c) => Bun.which(c));
+  if (!clis.length) { console.error("medic: neither claude nor codex is installed"); return null; }
+  const { cli, env, args } = await signIn(cfg, clis);
   const prompt = PROMPT(problem, await context(), cfg.medic?.push !== false);
   const cmd = cli === "claude"
-    ? ["claude", "-p", "--output-format", "text", "--permission-mode", "bypassPermissions", "--disallowedTools", ...restrictedPushGates(["--force", "-f"]), "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)"]
+    ? ["claude", "-p", "--output-format", "text", "--permission-mode", "bypassPermissions", "--disallowedTools", ...restrictedPushGates(["--force", "-f"]), "Bash(rm -rf /:*)", "Bash(rm -rf ~:*)", ...args]
     : ["codex", "exec", "--json", "--skip-git-repo-check", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "-"];
   console.error(`🩺 medic (${cli}) is looking at: ${problem.split("\n")[0].slice(0, 120)}`);
   const input = promptStdin(prompt);
-  const p = Bun.spawn(unshim(cmd), { cwd: CODE, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, HUB_NO_MEDIC: "1" } });
+  const p = Bun.spawn(unshim(cmd), { cwd: CODE, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env, HUB_NO_MEDIC: "1" } });
   input.done();
   const timer = setTimeout(() => p.kill(), (cfg.medic?.timeout_minutes ?? 30) * 60_000);
   const [raw, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);

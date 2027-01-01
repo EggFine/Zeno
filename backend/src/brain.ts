@@ -12,8 +12,10 @@ import { type Account, accountEnv, accounts, claudeAuthArgs, classify, classifyF
 import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
-import { join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
+import { cliOf } from "../cloud/src/models";
+import { stopRun } from "./runner";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
@@ -81,7 +83,7 @@ async function ghJson(args: string[]): Promise<any | null> {
 /** A task is one conversation: the owner's message on a finished task puts it back in the queue, same id, its runs as context. */
 export function reopenTask(file: string, text: string) {
   const { meta, body } = readDoc(file);
-  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
+  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, stalls: undefined, wakes: undefined, run_limits: undefined, stuck_notified: undefined, cancelled: undefined, stop: undefined, resumed: "yes" },
     `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n\nReopened by the owner's message above: the earlier runs are your context, act on it now.\n`);
   unlinkSync(file);
 }
@@ -94,10 +96,27 @@ export function addFollowUp(file: string, text: string, waiting: boolean) {
   const added = `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n`;
   if (!waiting) return writeDoc(file, meta, added);
   const kids = meta.children ? ` Its sub-tasks (${meta.children}) may still be open: check them, don't start them again.` : "";
-  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, wake_at: undefined, resumed: "yes" },
+  writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, wake_at: undefined, paused: undefined, paused_from: undefined, resumed: "yes" },
     `${added}\nWoken from waiting by the owner's message above: act on it now.${kids}\n`);
   unlinkSync(file);
 }
+
+/** The owner does not wait for the run to end: it stops, and goes on with their words (processTask). `host`: this machine; one
+ *  that runs elsewhere stops with that machine's next pull. */
+export function hearNow(file: string, host: string) {
+  const { meta, body } = readDoc(file);
+  writeDoc(file, { ...meta, stop: "steer" }, body);
+  if (meta.claimed_by === host) stopRun(meta.id!);
+}
+
+/** A paused task lies in tasks/waiting with `paused`: nothing wakes it but the owner. `paused_from` says whether it goes back
+ *  to the queue or to the wait it was in. */
+export function pauseTask(file: string, meta: Record<string, string>, body: string, from: "inbox" | "waiting") {
+  const to = P("tasks", "waiting", `${meta.id}.md`);
+  writeDoc(to, { ...meta, claimed_by: undefined, stop: undefined, paused: now(), paused_from: from, ...(from === "inbox" ? { status: undefined, wake_at: undefined, wait_kind: undefined } : {}) }, body);
+  if (file !== to && existsSync(file)) unlinkSync(file);
+}
+export const PAUSED_NOTE = "The owner paused this task and has now let it go on. Continue from where it got to: first check what is already done (your worktree, branch, commits, PRs, comments you posted) and don't redo it.";
 
 /** Writes that only touch task metadata or memory files: done right here (git-synced data repo). */
 export function dataActs(host: string, io = { pull: _pull, push: _commitPush }): Acts {
@@ -116,10 +135,11 @@ export function dataActs(host: string, io = { pull: _pull, push: _commitPush }):
     }),
     reassign_task: (op) => locked(async () => {
       await pull();
-      const f = findTask(op.id, ["inbox", "waiting", "blocked"]);
-      if (!f) return { ok: false, error: `${op.id} is not queued, waiting or blocked` };
+      const f = findTask(op.id, ["active", "inbox", "waiting", "blocked"]);
+      if (!f) return { ok: false, error: `${op.id} is not open` };
       const { meta, body } = readDoc(f);
-      const next: Record<string, string> = { ...meta, agent: op.agent || meta.agent, host: op.host || meta.host };
+      const next: Record<string, string> = { ...meta, agent: op.agent || meta.agent, host: op.host || meta.host,
+        ...(op.model ? { ask_model: op.model, cli: cliOf(op.model)! } : {}), ...(op.effort ? { ask_effort: op.effort } : {}) };
       if (op.host) { // agents pin a machine as a `host:` tag; the owner's choice replaces that pin too
         next.requires = (meta.requires ?? "").split(",").map((r) => r.trim()).filter((r) => r && !r.startsWith("host:")).join(",");
         next.soft_pins = "";
@@ -130,12 +150,41 @@ export function dataActs(host: string, io = { pull: _pull, push: _commitPush }):
         const caps = [...machine.caps, ...Object.keys(machine.paused ?? {})];
         if (!matches(next, caps)) return { ok: false, error: `${op.host} cannot run ${op.id}: it needs ${meta.requires || "tools its repo uses"}, and that machine has ${caps.join(", ")}` };
       }
-      const moved = [...(op.agent ? [`${meta.agent ?? "?"} → ${op.agent}`] : []), ...(op.host ? [`${meta.host || "any"} → ${op.host}`] : [])].join(", ");
+      const moved = [...(op.agent ? [`${meta.agent ?? "?"} → ${op.agent}`] : []), ...(op.host ? [`${meta.host || "any"} → ${op.host}`] : []), ...(op.model ? [`model ${op.model}`] : []), ...(op.effort ? [`thinking ${op.effort}`] : [])].join(", ");
+      const running = basename(dirname(f)) === "active";
       // its machine or agent changed: waiting for the old one is over
-      writeDoc(f, { ...next, parked: undefined, unservable_since: undefined }, `${body}\n\n## Reassigned ${now()}\nThe owner moved this task: ${moved}.\n`);
+      writeDoc(f, { ...next, parked: undefined, unservable_since: undefined, ...(running ? { stop: "move" } : {}) }, `${body}\n\n## Reassigned ${now()}\nThe owner moved this task: ${moved}.\n`);
       journal(host, `🔀 ${op.id} reassigned ${moved} (owner chat)`);
-      await push(`[${host}] reassign ${op.id} ${op.agent ?? op.host}`);
+      if (running && meta.claimed_by === host) stopRun(op.id);
+      await push(`[${host}] reassign ${op.id} ${moved}`);
       return { ok: true, id: op.id, agent: next.agent, host: next.host };
+    }),
+    control_task: (op) => locked(async () => {
+      await pull();
+      const done = async (note: string, r: Record<string, unknown> = {}) => { journal(host, note); await push(`[${host}] ${op.action} ${op.id}`); return { ok: true, id: op.id, ...r }; };
+      if (op.action === "retry") {
+        const f = findTask(op.id, ["failed", "rejected", "done", "blocked"]);
+        if (!f) return { ok: false, error: `${op.id} has not ended` };
+        const { meta } = readDoc(f);
+        if (meta.decision && existsSync(P("decisions", "open", `${meta.decision}.md`))) return { ok: false, error: `${op.id} waits for the owner's answer to ${meta.decision}` };
+        reopenTask(f, L("Try this again.", "再试一次。"));
+        return done(L(`🔁 ${op.id} runs again, as you asked`, `🔁 ${op.id} 按你的要求重新开始`), { state: "queued" });
+      }
+      const f = findTask(op.id, op.action === "pause" ? ["active", "inbox", "waiting"] : ["waiting"]);
+      const { meta, body } = f ? readDoc(f) : { meta: {} as Record<string, string>, body: "" };
+      if (op.action === "resume") {
+        if (!f || !meta.paused) return { ok: false, error: `${op.id} is not paused` };
+        const back = { ...meta, paused: undefined, paused_from: undefined };
+        if (meta.paused_from === "waiting") writeDoc(f, back, body);
+        else { writeDoc(P("tasks", "inbox", `${op.id}.md`), { ...back, resumed: "yes", ...(meta.started ? { requeue_note: PAUSED_NOTE } : {}) }, body); unlinkSync(f); }
+        return done(L(`▶️ ${op.id} goes on`, `▶️ ${op.id} 继续`), { state: "queued" });
+      }
+      if (!f) return { ok: false, error: `${op.id} is not running, queued or waiting` };
+      if (meta.paused) return { ok: true, id: op.id, state: "paused" };
+      const where = basename(dirname(f));
+      if (where !== "active") pauseTask(f, meta, body, where as "inbox" | "waiting");
+      else { writeDoc(f, { ...meta, stop: "pause" }, body); if (meta.claimed_by === host) stopRun(op.id); } // the machine running it parks it (cli.ts)
+      return done(L(`⏸️ ${op.id} paused, as you asked`, `⏸️ ${op.id} 已按你的要求暂停`), { state: "paused" });
     }),
     remember: (op) => locked(async () => {
       await pull();
@@ -184,17 +233,19 @@ const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUDE.md, n
  * CLI start (~2 s). One process per conversation (no history carries over); the next one is spawned as this one is used. */
 class ClaudeProcessModel implements Model {
   private next: { proc: ReturnType<typeof Bun.spawn>; system: string } | null = null;
-  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private account?: Account) {}
+  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private account?: Account, private effort = "") {}
   private spawn(system: string) {
     mkdirSync(BRAIN_DIR, { recursive: true });
     const authEnv = this.account ? accountEnv(this.account) : {};
     const proc = Bun.spawn([this.cli, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--model", this.model, "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", "", "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
       "--no-session-persistence", "--system-prompt", system, ...claudeAuthArgs(authEnv)], { cwd: BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...userSettingsEnv(), ...authEnv } });
     return { proc, system };
   }
   /** Spawn the next process now (the daemon calls this at start), so the first message is fast too. */
   warm(system: string) { if (!this.next || this.next.system !== system || this.next.proc.exitCode !== null) { this.next?.proc.kill(); this.next = this.spawn(system); } }
+  /** Let go of the waiting process: another model takes over. */
+  cool() { this.next?.proc.kill(); this.next = null; }
   async open(system: string) {
     this.warm(system);
     const { proc } = this.next!;
@@ -235,7 +286,8 @@ class ClaudeProcessModel implements Model {
 /** Chat shares the task runner's account priority, cooldowns, and assisted login. */
 export class ClaudeModel implements Model {
   private processes = new Map<string, ClaudeProcessModel>();
-  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000) {}
+  constructor(private model = "claude-haiku-5-5", private cli = "claude", private timeoutMs = 45_000, private effort = "") {}
+  cool() { for (const p of this.processes.values()) p.cool(); }
   private candidates() {
     return accounts(loadConfig(), "claude").filter(usable);
   }
@@ -244,7 +296,7 @@ export class ClaudeModel implements Model {
     const key = `${a.name}:${a.auth ?? "default"}:${sharedKeyId(a)}`;
     let model = this.processes.get(key);
     if (!model) {
-      model = new ClaudeProcessModel(this.model, this.cli, this.timeoutMs, a);
+      model = new ClaudeProcessModel(this.model, this.cli, this.timeoutMs, a, this.effort);
       this.processes.set(key, model);
     }
     return model;
@@ -333,21 +385,24 @@ How to decide:
   routine run) about X is open is that task's next step — amend it. create_task refuses a likely duplicate and names it.
 - ${L(`"remember / always do this / note this"`, `"记住/以后都这样/记下来"`)} or a standing rule for how the fleet should work: remember it (pick the file that fits;
   agents/<name>/memory.md when it only concerns one agent's kind of work). If it also asks for work, do both.
-- A complaint or change request about a product (Zeno, NSH, ...) is work, not a rule: create_task only, never remember it.
+- A complaint or change request about a product (Zeno, or one of theirs) is work, not a rule: create_task only, never remember it.
   Read it together with the owner's previous messages: one in a series of product changes belongs to that series. When
   you cannot tell, do not remember; say what you took it as, so the owner can correct you.
 - A memory is wrong, outdated or should go (${L(`"delete that one", "that is wrong"`, `"删掉那条", "记错了"`)}): find it with read_memory (query), then edit_memory; only when the
   owner asks. Without text it deletes the entry.
-- Answering or changing the answer to a decision card: answer_decision. Stop/drop a task only when clearly asked: cancel_task.
+- Answering or changing the answer to a decision card: answer_decision. Stop/drop a task only when clearly asked: cancel_task; "wait with it", "go on", "try again": control_task.
   Priority / who does it / which machine: set_priority / reassign_task (host when the owner names a machine; text in the task does not move it).
 - Merging, releases, deploys, settings, money, messages to people: you cannot; create_task and the agent asks the owner
   with a decision card.
 
 The reply:
-- In the owner's language; one or two short sentences (a list only when asked for one); specific, like a person. Say what you did or found ${L(`("Noted: …", "T-0184 is running on the macbook,
-  writing tests")`, `("记下了：…", "T-0184 在 macbook 上跑，
-  正在写测试")`)}. Never a template, never process promises ${L(`("will report back when done", "when you need to decide…")`, `("做完带结果回来", "需要你拍板时…")`)}, no filler.
-- Empty when there is nothing useful to say (a bare "A", ${L(`"ok", "thanks",`, `"ok", "好的",`)} or when the action speaks for itself).
+- In the owner's language, specific, like a person. Answer a question first and fully: as short as the answer allows, a
+  short list when it has several parts ${L(`("T-0184 is running on the macbook, writing tests")`, `("T-0184 在 macbook 上跑，正在写测试")`)}.
+- After create_task the channel shows a card with the task's title, who does it and how it goes, so do not say that you
+  noted it, created it or handed it over, and do not repeat what the owner asked. Reply only with what the card cannot
+  show: an assumption you made, something you need from the owner, a part you left out. Otherwise the reply is empty.
+- Never a template, never process promises ${L(`("will report back when done", "when you need to decide…")`, `("做完带结果回来", "需要你拍板时…")`)}, no filler.
+- Empty too when there is nothing useful to say (a bare "A", ${L(`"ok", "thanks",`, `"ok", "好的",`)} or when the action speaks for itself).
 - Never invent facts: if you did not see it in the context or a tool result, look it up or say you don't know.
 
 Tools (args as JSON; [w] = write):
@@ -448,7 +503,7 @@ export function parseTurn(out: string): { calls: { tool: string; args: any }[]; 
 }
 
 /** One owner message → reply + tool calls. `post` puts the reply in the channel (as soon as it is final, before the
- * writes run, so the owner sees it within seconds even when a write syncs the data repo). */
+ * writes run, so the owner sees it within seconds even when a write syncs the data repo; about a new task, once it exists). */
 export async function think(m: BrainIn, st: ToolStore, model: Model, post: (reply: string, ref?: string) => void): Promise<BrainOut> {
   const t0 = Date.now();
   const res: BrainOut = { reply: "", calls: [], rounds: 0, ms: { model: [], total: 0 } };
@@ -483,14 +538,23 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
         input = `Tool results:\n${results.join("\n")}\n\n${round === MAX_ROUNDS - 2 ? "Last turn: no more read calls, reply now with what you have" : "Now answer"}: one JSON object.`;
         continue;
       }
-      // final turn: post the reply, then run the writes
-      res.reply = turn.reply;
+      // final turn: post the reply, then run the writes. What is said about a new task waits until the task exists: "handed
+      // over" used to be posted first, and stayed there when the task could not be made.
       const ref = m.replyTo ?? writes.map((c) => c.args?.id).find((x) => typeof x === "string" && /^T-/.test(x));
-      if (turn.reply) { post(turn.reply, ref); res.ms.first_reply = Date.now() - t0; }
+      const say = (to?: string) => { res.reply = turn.reply; if (turn.reply) { post(turn.reply, to); res.ms.first_reply = Date.now() - t0; } };
+      const making = writes.some((c) => c.tool === "create_task");
+      if (!making) say(ref);
+      let made: string | undefined;
       for (const c of writes) {
         const r = await runTool(st, c.tool, c.args);
-        res.calls.push({ ...c, ok: r.ok, ...(r.ok ? { result: r.data } : { error: r.error }) });
+        // an act that ran and refused answers { ok: false } as its result
+        const did = r.ok && (r.data as { ok?: boolean } | undefined)?.ok !== false;
+        res.calls.push({ ...c, ok: did, ...(r.ok ? { result: r.data } : { error: r.error }) });
+        if (c.tool === "create_task") { if (did) made ??= String((r.data as { id?: string } | undefined)?.id ?? "") || undefined; }
+        else if (!did) post(L(`That did not go through${c.args?.id ? ` for ${c.args.id}` : ""}: nothing was changed.`, `${c.args?.id ? `${c.args.id} ` : ""}没有改成，保持原样。`), ref);
       }
+      // with no task made and nothing else done, the caller hands the message to the lead instead
+      if (making && res.calls.some((c) => isWrite(c.tool) && c.ok)) say(ref ?? made);
       break;
     }
   } finally { conv.close(); }

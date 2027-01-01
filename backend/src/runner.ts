@@ -86,7 +86,7 @@ const RESULT_SPEC = () => `Finish the work, then end your final reply with EXACT
   "wait_minutes": 15,   // waiting only: latest time to wake you to check again (5-120)
   "wait_check": "waiting only: a quick read-only shell command whose exit code changes when the wait is over, e.g. gh pr checks 123 -R o/r (exits 8 while pending); the daemon runs it every few minutes and wakes you as soon as it changes",
   "summary": "1-3 sentences: what you did / found (links to PRs, commits, files). For needs_decision this is all the owner reads before choosing: say what the PR / change does and what is at stake, the facts they need to choose (not why it needs them, they know)",
-  "question": "needs_decision only: one short sentence (under 30 characters) naming what the PR or change does and what to decide, e.g. ${L("gpui-fast #97 (faster scrolling): take the new API?", "gpui-fast #97 滚动提速：收新接口吗？")}; the owner sees several cards in a row, so never a wording that would fit another card with only the number changed; name PRs/issues with their full URL in summary and options",
+  "question": "needs_decision only: one short sentence (under 30 characters) naming what the PR or change does and what to decide, e.g. ${L("web-app #97 (faster scrolling): take the new API?", "web-app #97 滚动提速：收新接口吗？")}; the owner sees several cards in a row, so never a wording that would fit another card with only the number changed; name PRs/issues with their full URL in summary and options",
   "options": ["A: <recommended> — consequence", "B: ... — consequence"],
   "recommendation": "A",
   "about": ["slower", "visible"],   // needs_decision only, leave out what does not apply. "slower": the card asks to accept a case that is slower or uses more memory; the summary then gives the peak memory and what main against main varies. "visible": the owner would see the difference on screen; attach the same scene before and after. A card that lacks these comes back to you once
@@ -179,7 +179,7 @@ function rosterLine(): string {
       const first = prof.split("\n").find((l) => l.startsWith("# ")) ?? d.name;
       return `- \`${d.name}\` ${agentName(d.name)}: ${first.replace(/^# /, "")}`;
     }).join("\n")
-    + "\n- `medic` Qianli 千里眼 (system role, not routable): host self-repair — wakes when install, self-update or the daemon breaks, fixes it and opens a framework PR (backend/src/medic.ts)";
+    + "\n- `medic` (system role, not routable): host self-repair — wakes when install, self-update or the daemon breaks, fixes it and opens a framework PR (backend/src/medic.ts)";
 }
 
 /** workspace-write only covers the cwd and /tmp; agents also need project checkouts, scratch, the hub, its feed
@@ -208,7 +208,8 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
   if (Array.isArray(c.command)) return c.command;
   if (cli === "claude") {
     const cmd = ["claude", "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", c.permission_mode ?? "bypassPermissions"];
-    cmd.push("--model", c.model ?? DEFAULT_CLAUDE_MODEL);
+    cmd.push("--model", c.model || DEFAULT_CLAUDE_MODEL);
+    if (c.effort) cmd.push("--effort", c.effort);
     // the agent signature is the only attribution; drop Claude Code's own "Generated with" / co-author lines
     cmd.push("--settings", JSON.stringify({ attribution: { commit: "", pr: "" }, includeCoAuthoredBy: false }));
     const deny = claudeDisallowed(cfg, gateOverride);
@@ -222,6 +223,7 @@ export function cliCommand(cli: string, cfg: Cfg, gateOverride = false, mcpArgs:
       "-c", 'approval_policy="never"', "-c", "sandbox_workspace_write.network_access=true"];
     for (const dir of codexWritableDirs(homedir(), [...(cfg.resources?.work_dirs ?? []), ...(cfg.resources?.workspace_dir ? [cfg.resources.workspace_dir] : [])])) cmd.push("--add-dir", dir);
     if (c.model) cmd.push("-m", c.model);
+    if (c.effort) cmd.push("-c", `model_reasoning_effort="${c.effort}"`);
     cmd.push(...mcpArgs);
     return [...cmd, "-"];
   }
@@ -288,6 +290,10 @@ export function workspaceNote(meta: Record<string, string | undefined>, root = R
 
 /** Running agent processes by task id (so the owner can cancel one). */
 export const agentProcs = new Map<string, { kill: (sig?: number | NodeJS.Signals) => void }>();
+/** Runs of this machine stopped on purpose; what comes next stands in the task file's `stop` (TaskStop). */
+export const stopped = new Set<string>();
+export type TaskStop = "steer" | "pause" | "move" | "cancel" | "finish";
+export function stopRun(id: string) { stopped.add(id); agentProcs.get(id)?.kill("SIGTERM"); }
 
 /** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
 /** A TodoWrite call's list as the run's plan; null when it carries none. Long items are cut so the heartbeat stays small. */
@@ -305,7 +311,7 @@ export function planOf(input: any): PlanItem[] | null {
 function toolStep(name: string, input: any): string {
   const i = input ?? {};
   const v = i.description || i.command || i.CommandLine || i.file_path || i.path || i.Path || i.TargetFile || i.pattern || i.Pattern || i.url || i.Url || i.query || i.Query || i.prompt || i.Prompt || "";
-  return `${name}${v ? ` · ${String(v).split("\n")[0].slice(0, 120)}` : ""}`;
+  return `${name}${v ? `: ${String(v).split("\n")[0].slice(0, 120)}` : ""}`;
 }
 
 /** One stream-json line as it goes into the run log: base64 images (a Read of a screenshot carries each one twice,
@@ -368,7 +374,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // a measurement holds this host (backend/src/bench.ts): a new agent would run unpaused through it, so start after it
   while (leaseHeld()) await Bun.sleep(2000);
   const input = promptStdin(prompt);
-  const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${logFile.split("/").pop()!.replace(/\.log$/, "")}-${Date.now()}`), {
+  const proc = Bun.spawn(scoped(prioritized(unshim(cmd), cfg), `${basename(logFile, ".log")}-${Date.now()}`), {
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
     // ZENO_MODEL: the run's model, for signatures the agent's commands add (`zeno slack reply`)
@@ -376,7 +382,8 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   });
   input.done();
   if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
-  const tid = logFile.split("/").pop()!.match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
+  // basename, not split("/"): on Windows no run was ever found by its task, so Cancel stopped none and no activity showed
+  const tid = basename(logFile).match(/^([A-Z]-[\w]*?\d{4})-\d{10,}/)?.[1];
   if (tid) { agentProcs.set(tid, proc); try { registerAgent(tid, proc.pid); } catch {} }
   void proc.exited.then(() => {
     if (tid && agentProcs.get(tid) === proc) agentProcs.delete(tid);
@@ -531,7 +538,7 @@ export async function runAgent(cli: string, prompt: string, cwd: string, cfg: Cf
   // effects. The second spawn re-resolves DNS and walks the CLI's own connect retries again.
   const nothingRan = !act.steps && !assistantText.trim();
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
-  if (retryEmpty && nothingRan && (unreachable || (!out.trim() && !code))) {
+  if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
     const again = await runAgent(cli, prompt, cwd, cfg, logFile, gateOverride, extraEnv, false);
     const why = unreachable ? "an unreachable API" : "an empty response";

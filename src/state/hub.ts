@@ -1,5 +1,5 @@
 // zeno: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
-import { L } from "./i18n";
+import { L, plainFields } from "./i18n";
 import { isWaiting } from "./badge";
 
 export type Kind = "notice" | "decision" | "menu" | "proposals" | "login" | "owner" | "system";
@@ -21,6 +21,12 @@ export type HubEvent = {
   attachments?: string[];
   /** Why the card `ref` was withdrawn: nothing is left to answer (the hub's decisions.tellWithdrawn). */
   withdrawn?: string;
+  /** Said by the chat assistant to the owner: a message like any other, not one of the hub's own grey lines. */
+  assistant?: boolean;
+  /** The owner's message: who they chose to do it, and how. */
+  ask?: Ask;
+  /** The task the assistant just made from the owner's message: drawn as a card that opens it. */
+  task?: { id: string; title: string; agent: string };
 };
 
 export type HostInfo = {
@@ -53,20 +59,20 @@ export type Activity = { at: string; step?: string; steps?: number; model?: stri
   /** Claude's plan for the run (its latest TodoWrite), in order. */
   plan?: { text: string; state: "done" | "active" | "todo" }[] };
 
-/** "最近：Bash · gh pr checks 814 · 2 分钟前"; quiet for 10+ minutes reads as such (the fleet stops it at 20 and runs it again). */
+/** "最近：Bash: gh pr checks 814，2 分钟前"; quiet for 10+ minutes reads as such (the fleet stops it at 20 and runs it again). */
 export function activityLine(a: Activity | undefined, now = Date.now()): { text: string; quiet: boolean } | null {
   if (!a?.at) return null;
   const min = Math.max(0, Math.floor((now - Date.parse(a.at)) / 60_000));
   const when = min < 1 ? L("just now", "刚刚") : L(`${min} min ago`, `${min} 分钟前`);
-  if (min >= 10) return { text: L(`Quiet for ${min} min${a.step ? `, last step: ${a.step}` : ""}; after 20 min it is stopped and run again`, `已经 ${min} 分钟没有动静${a.step ? `，最后一步：${a.step}` : ""}；20 分钟没动静会自动中止并接着跑`), quiet: true };
-  return { text: a.step ? L(`Latest: ${a.step} · ${when}`, `最近：${a.step} · ${when}`) : L(`Output · ${when}`, `最近有输出 · ${when}`), quiet: false };
+  if (min >= 10) return { text: L(`Quiet for ${min} min${a.step ? `, last step: ${plainFields(a.step)}` : ""}; after 20 min it is stopped and run again`, `已经 ${min} 分钟没有动静${a.step ? `，最后一步：${plainFields(a.step)}` : ""}；20 分钟没动静会自动中止并接着跑`), quiet: true };
+  return { text: a.step ? L(`Latest: ${plainFields(a.step)}, ${when}`, `最近：${plainFields(a.step)}，${when}`) : L(`Output ${when}`, `最近有输出，${when}`), quiet: false };
 }
 
 export type TaskInfo = {
   id: string; title: string; agent: string; host?: string; state?: string;
   /** state "nohost": what the task needs that no online machine has ("os:windows"). */
   needs?: string;
-  started?: string; created?: string; finished?: string; updated?: string; attempt?: string; decision?: string; cli?: string; model?: string;
+  started?: string; created?: string; finished?: string; updated?: string; attempt?: string; decision?: string; cli?: string; model?: string; effort?: string; priority?: string;
   request?: string;
   /** history rows: the latest run's summary, one line. */
   summary?: string;
@@ -76,19 +82,20 @@ export type TaskInfo = {
   steps?: { day?: string; time?: string; host?: string; kind?: string; text: string }[];
 };
 
-const ATTACHED = /\n*Attached images from the owner \(absolute paths[^\n]*\n((?:- [^\n]*(?:\n|$))+)/;
+const ATTACHED = /\n*Attached (?:images|files) from the owner \(absolute paths[^\n]*\n((?:- [^\n]*(?:\n|$))+)/;
 
 /**
- * A task request made from a chat message lists the owner's images as host paths for the agent (server `withAttachments`).
- * The app cannot open those: it drops the list from the text and shows the images from the server's media instead, which
- * keeps the same file names.
+ * A task request made from a chat message lists the owner's files as host paths for the agent (server `withAttachments`).
+ * The app cannot open those: it drops the list, and the first lines of a file quoted after it, from the text and shows the
+ * files from the server's media instead, which keeps the same file names.
  */
 export function requestAttachments(request: string): { text: string; attachments: string[] } {
+  request = request.replace(/\n*--- start of [\s\S]*?(?:--- the rest is in the file ---|$)/g, "");
   const m = request.match(ATTACHED);
   if (!m) return { text: request, attachments: [] };
   const attachments = m[1].split("\n").map((l) => l.replace(/^- /, "").trim())
-    .filter((l) => l.startsWith("/") && !l.startsWith("("))
-    .map((l) => `/media/${l.slice(l.lastIndexOf("/") + 1)}`);
+    .filter((l) => /^(?:\/|[A-Za-z]:[\\/])/.test(l)) // the primary may run on Windows
+    .map((l) => `/media/${l.replace(/^.*[\\/]/, "")}`);
   return { text: request.replace(m[0], m.index! + m[0].length < request.length ? "\n\n" : "").trim(), attachments };
 }
 
@@ -115,6 +122,8 @@ export function taskConversation(task: TaskInfo, events: HubEvent[]): HubEvent[]
 }
 
 export type Status = {
+  /** Names an app cannot know: those the owner gave, and those of members that are not built in. */
+  names?: Record<string, string>;
   channels_revision?: string;
   tasks: Record<"proposed" | "inbox" | "active" | "blocked" | "failed" | "done", number>;
   active: TaskInfo[];
@@ -174,8 +183,12 @@ export { answerOf } from "./answers";
 export const TAGS = (): Partial<Record<Kind, string>> => ({ decision: L("Decide", "需要决定"), menu: L("Next", "下一步"), proposals: L("Approve", "待批准"), login: L("Login", "登录") });
 
 export const isHub = (from: string) => /^hub/.test(from);
+/** One of the hub's own lines (a machine is offline, a card was withdrawn): small and grey, for whoever looks for it. */
+export const isHubLine = (e: Pick<HubEvent, "from" | "kind" | "assistant">) => isHub(e.from) && e.kind === "system" && !e.assistant;
 export const displayName = (from: string) => from.replace(/@.*/, "");
 export const initials = (from: string) => (from || "?").replace(/@.*/, "").slice(0, 2).toUpperCase();
+/** "2.4 MB" */
+export const fileSize = (n: number) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
 export const isVideo = (url: string) => /\.(mp4|webm|mov)(\?|$)/i.test(url);
 /** A sound file: played inline in its message by an audio card, never handed to the image decoder or the browser. */
 export const isAudio = (url: string) => /\.(wav|mp3|m4a|aac|ogg|oga|opus|flac)(\?|$)/i.test(url);
@@ -301,14 +314,14 @@ export const wsUrl = (base: string, token: string) =>
 export const mediaUrl = (base: string, token: string, path: string) =>
   /^(blob|data):/i.test(path)
     ? path // a local preview of an image not sent yet
-    : `${/^https?:/i.test(path) ? path : base + path}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
+    : `${/^https?:/i.test(path) ? path : base + encodeURI(path)}${path.includes("?") ? "&" : "?"}token=${encodeURIComponent(token)}`;
 
-// ---------------------------------------------------------------- attachments (images the owner sends with a message)
+// ---------------------------------------------------------------- attachments (files the owner sends with a message)
 
-/** An image waiting in the composer (or in a held message): its bytes and a local URL that shows it. */
+/** A file waiting in the composer (or in a held message): its bytes and a local URL that shows it (with "#name" unless it is an image). */
 export type Attachment = { id: string; name: string; type: string; size: number; file: Blob; preview: string };
 
-export const ATTACH_MAX_BYTES = 10 * 1024 * 1024;
+export const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACH_MAX_COUNT = 10;
 const IMAGE_EXT: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif", bmp: "image/bmp",
@@ -346,10 +359,10 @@ export function insertText(value: string, text: string, sel: { start: number; en
 }
 
 /** Why a file cannot be attached ("" when it can). */
-export function attachProblem(type: string | null, size: number, count: number): string {
-  if (!type) return L("Only images can be sent", "只能发送图片");
-  if (size > ATTACH_MAX_BYTES) return L("Images must be 10 MB or less", "图片不能超过 10 MB");
-  if (count >= ATTACH_MAX_COUNT) return L(`Up to ${ATTACH_MAX_COUNT} images at a time`, `一次最多发送 ${ATTACH_MAX_COUNT} 张图片`);
+export function attachProblem(name: string, size: number, count: number): string {
+  if (!size) return L(`${name} is empty`, `${name} 是空文件`);
+  if (size > ATTACH_MAX_BYTES) return L(`${name} is over 25 MB`, `${name} 超过 25 MB，发不了`);
+  if (count >= ATTACH_MAX_COUNT) return L(`Up to ${ATTACH_MAX_COUNT} files at a time`, `一次最多发送 ${ATTACH_MAX_COUNT} 个文件`);
   return "";
 }
 
@@ -365,9 +378,16 @@ export type Autonomy = "onboarding" | "assisted" | "autonomous" | (string & {});
 export type SettingsView = {
   current: Record<string, unknown>;
   effective: {
-    agents: { id: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy }[];
+    /** `name`: what it is called; `custom`: the name the owner gave it, if any. Absent on a primary from before members had names. */
+    agents: { id: string; name?: string; custom?: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy; use?: Record<string, RunWith> }[];
+    /** The model and thinking level of members with no choice of their own, by CLI, and the chat assistant's. */
+    use?: Record<string, RunWith>;
+    assistant?: RunWith;
     autonomy: Autonomy;
-    routines: { name: string; desc?: string; every: string; agent: string; enabled: boolean }[];
+    routines: Routine[];
+    /** The language the team writes in, and how it works; absent on an older primary. */
+    language?: "en" | "zh";
+    work?: { timeout_minutes: number; work_dirs: string[]; judge: boolean; idle: { enabled: boolean; after_minutes: number }; blocked: string[] };
     max_parallel: number | null;
     media_days?: number;
     /** Machines and their task priority (higher takes tasks first; 0 by default). */
@@ -379,8 +399,41 @@ export type SettingsView = {
     /** Monitored GitHub repositories & default PR merge method (backend/src/prs.ts). */
     github?: { repos: string[]; default_merge_method: "squash" | "merge" | "rebase" };
   };
-  options: { clis: string[][]; autonomy: string[] };
+  /** `models`: what can be chosen, and the names of the defaults; absent on a primary from before the choice existed. */
+  options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string }; members?: MemberPreset[] };
 };
+
+/** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own. */
+export type Routine = { name: string; title?: string; desc?: string; every: string; agent: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
+/** A ready-made member the team does not have yet. */
+export type MemberPreset = { id: string; name: string; about?: string; text: string };
+/** What the owner picks for one message or task: who does it, with which model and how hard it thinks, for which repository and where. */
+export type Ask = { agent?: string; model?: string; effort?: string; repo?: string; host?: string };
+/** A model and how hard it thinks; "" or absent is the default. */
+export type RunWith = { model?: string; effort?: string };
+/** Whose choice it is: a member's id, everyone without a choice of their own, or the chat assistant. */
+export const EVERYONE = "*", ASSISTANT = "@assistant";
+/** "opus" → "Opus", "claude-opus-5-6" → "Opus 5.6"; other models by their id. */
+export function modelName(m: string): string {
+  const x = m.match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/), up = (s: string) => s[0]!.toUpperCase() + s.slice(1);
+  return x ? `${up(x[1]!)} ${x[2]}${x[3] ? `.${x[3]}` : ""}` : /^[a-z]+$/.test(m) ? up(m) : m;
+}
+const EFFORT_LABELS = (): Record<string, string> => ({ minimal: L("Minimal", "极低"), low: L("Low", "低"), medium: L("Medium", "中"), high: L("High", "高"), xhigh: L("Very high", "很高"), max: L("Maximum", "最高") });
+export const effortLabel = (e: string) => EFFORT_LABELS()[e] ?? e;
+/** What was chosen for `who` with one CLI. */
+export const runWithOf = (v: SettingsView, who: string, cli: string): RunWith =>
+  (who === ASSISTANT ? v.effective.assistant : who === EVERYONE ? v.effective.use?.[cli] : v.effective.agents.find((a) => a.id === who)?.use?.[cli]) ?? {};
+/** The Claude model `who` ends up with, by name: its own, else everyone's, else Zeno's default. */
+export function claudeModelOf(v: SettingsView, who: string): string {
+  const m = v.options.models, own = runWithOf(v, who, "claude").model || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").model);
+  return own ? modelName(own) : (who === ASSISTANT ? m?.assistant : m?.default) ?? "";
+}
+/** "Opus 5.6 , High": the Claude model and thinking level `who` ends up with. */
+export function runSummary(v: SettingsView, who: string): string {
+  if (!v.options.models) return "";
+  const effort = runWithOf(v, who, "claude").effort || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").effort);
+  return [claudeModelOf(v, who), effort ? L(`${effortLabel(effort)} thinking`, `思考${effortLabel(effort)}`) : ""].filter(Boolean).join(L(", ", "，"));
+}
 
 const CLI_LABELS = (): Record<string, string> => ({
   claude: L("Claude only", "仅 Claude"),
@@ -416,14 +469,28 @@ export const intervalsWith = (every: string) => (INTERVALS.includes(every) ? INT
 const withSaved = <T extends { cli?: string[] }>(reported: T, saved: object | undefined): T =>
   ({ ...reported, ...saved, ...(Array.isArray(reported.cli) ? {} : { cli: undefined }) });
 
+/** The routines with what was saved over them; a new one shows, and a deleted one goes, before the primary reports back. */
+function routinesShown(list: Routine[], saved: Record<string, Partial<Routine> & { deleted?: boolean }> = {}): Routine[] {
+  const over = (t: Partial<Routine>) => Object.fromEntries(Object.entries(t).filter(([k, x]) => x !== "" && x !== undefined && k !== "deleted"));
+  const mine = Object.entries(saved).filter(([name, t]) => t.custom && t.prompt && !list.some((r) => r.name === name))
+    .map(([name, t]) => ({ name, agent: "lead", every: "1d", enabled: true, ...over(t) }) as Routine);
+  return [...list.map((r) => ({ ...r, ...over(saved[r.name] ?? {}) })), ...mine].filter((r) => !saved[r.name]?.deleted);
+}
+
 /** The settings as the page shows them: what was saved (`current`) laid over what the primary last reported
  *  (`effective`). Through the cloud a save only updates `current` until the primary reports back, so every control
  *  that reads `effective` must find its saved value here, or it snaps back after "Saved". */
 export function settingsShown(v: SettingsView): SettingsView {
   const current = (v.current ?? {}) as {
-    clis?: { agents?: Record<string, string[]> };
+    clis?: { agents?: Record<string, string[]>; members?: Record<string, Record<string, RunWith>>; claude?: RunWith; codex?: RunWith; timeout_minutes?: number };
+    assistant?: RunWith;
     autonomy?: { agents?: Record<string, Autonomy> };
-    routines?: Record<string, { enabled?: boolean; every?: string }>;
+    routines?: Record<string, Partial<Routine> & { deleted?: boolean }>;
+    owner?: { language?: "en" | "zh" };
+    resources?: { work_dirs?: string[] };
+    judge?: { enabled?: boolean };
+    idle?: { enabled?: boolean; after_minutes?: number };
+    gates?: { extra?: string[] };
     host?: { max_parallel?: number };
     media_days?: number;
     fleet?: { host_priority?: Record<string, number>; host_tags?: Record<string, string[]> };
@@ -442,8 +509,14 @@ export function settingsShown(v: SettingsView): SettingsView {
   const state = e.slack && typeof saved.enabled === "boolean" && saved.enabled !== e.slack.rules.enabled
     ? (saved.enabled ? "connecting" : "off") : e.slack?.state;
   return { ...v, effective: { ...e,
-    agents: e.agents.map((a) => ({ ...a, clis: current.clis?.agents?.[a.id] ?? a.clis, autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy })),
-    routines: e.routines.map((r) => ({ ...r, ...current.routines?.[r.name] })),
+    agents: e.agents.map((a) => ({ ...a, clis: current.clis?.agents?.[a.id] ?? a.clis, autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy,
+      ...(a.use ? { use: { claude: { ...a.use.claude, ...current.clis?.members?.[a.id]?.claude }, codex: { ...a.use.codex, ...current.clis?.members?.[a.id]?.codex } } } : {}) })),
+    ...(e.use ? { use: { claude: { ...e.use.claude, ...current.clis?.claude }, codex: { ...e.use.codex, ...current.clis?.codex } } } : {}),
+    ...(e.assistant ? { assistant: { ...e.assistant, ...current.assistant } } : {}),
+    routines: routinesShown(e.routines, current.routines),
+    ...(e.language ? { language: current.owner?.language ?? e.language } : {}),
+    ...(e.work ? { work: { timeout_minutes: current.clis?.timeout_minutes ?? e.work.timeout_minutes, work_dirs: current.resources?.work_dirs ?? e.work.work_dirs, judge: current.judge?.enabled ?? e.work.judge,
+      idle: { ...e.work.idle, ...current.idle }, blocked: current.gates?.extra ?? e.work.blocked } } : {}),
     max_parallel: current.host?.max_parallel ?? e.max_parallel,
     media_days: current.media_days ?? e.media_days,
     // the cloud answers a save with the saved `current` but the previous `effective` until the primary pushes again
@@ -482,7 +555,7 @@ export const slackCreateUrl = (manifest: unknown) => `https://api.slack.com/apps
 /** Channel IDs typed by the owner ("C0123ABCD, C0456" or links to them) → the IDs. */
 export const slackChannels = (text: string): string[] => [...new Set((text.toUpperCase().match(/\b[CGD](?=[A-Z0-9]*\d)[A-Z0-9]{6,14}\b/g) ?? []))];
 /** How Zeno's default signature reads in Slack (backend/src/slack.ts `signature`), for the settings preview. */
-export const slackSignature = (user?: string) => `🤖 Zeno (lead) · Opus 5.6 acting for @${user || "you"}`;
+export const slackSignature = (user?: string) => `🤖 Zeno (lead), Opus 5.6 acting for @${user || "you"}`;
 
 export type DiscordGuildRule = { id: string; name?: string; channels: string[] };
 export type DiscordRules = { enabled: boolean; guilds: DiscordGuildRule[]; daily_limit: number; signature: string; keywords?: string[]; cli?: string[] };
@@ -506,14 +579,17 @@ export function toggleDiscordChannel(guilds: DiscordGuildRule[], guild: { id: st
   g.channels = on ? [...new Set([...g.channels, channel])] : g.channels.filter((c) => c !== channel);
   return list.filter((x) => x.channels.length);
 }
-export const discordSignature = () => "🤖 Zeno · Opus 5.6 acting for the maintainers";
+export const discordSignature = () => "🤖 Zeno, Opus 5.6 acting for the maintainers";
 
 export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),
   slack: (rules: Partial<SlackRules>) => ({ slack: rules }),
   clis: (agent: string, clis: string[]) => ({ clis: { agents: { [agent]: clis } } }),
+  runWith: (who: string, cli: string, change: RunWith) =>
+    who === ASSISTANT ? { assistant: change } : who === EVERYONE ? { clis: { [cli]: change } } : { clis: { members: { [who]: { [cli]: change } } } },
   autonomy: (agent: string, level: string) => ({ autonomy: { agents: { [agent]: level } } }),
-  routine: (name: string, change: { enabled?: boolean; every?: string }) => ({ routines: { [name]: change } }),
+  routine: (name: string, change: Partial<Routine> & { deleted?: boolean }) => ({ routines: { [name]: change } }),
+  language: (language: "en" | "zh") => ({ owner: { language } }),
   maxParallel: (n: number) => ({ host: { max_parallel: n } }),
   mediaDays: (days: number) => ({ media_days: days }),
   hostPriority: (host: string, priority: number) => ({ fleet: { host_priority: { [host]: priority } } }),
@@ -613,7 +689,7 @@ export function groupRules(lists: Record<string, DataFile[]>): RuleGroup[] {
   const agents = md("agents/")
     .map((f) => f.path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i))
     .filter((m): m is RegExpMatchArray => !!m)
-    .map((m) => ({ path: m[0], title: `${m[1]} · ${m[2].toLowerCase() === "profile" ? L("Profile", "档案") : L("Memory", "记忆")}`, detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
+    .map((m) => ({ path: m[0], title: `${m[1]} ${m[2].toLowerCase() === "profile" ? L("profile", "档案") : L("memory", "记忆")}`, detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
   const memory = md("memory/").map((f) => plain(f, f.path.slice("memory/".length).replace(/\.md$/i, "")));
   const newest = (a: DataFile, b: DataFile) => ((b.updated ?? "") < (a.updated ?? "") ? -1 : (b.updated ?? "") > (a.updated ?? "") ? 1 : a.path < b.path ? 1 : -1);
   const decisions = [...md("decisions/closed/")].sort(newest).map((f) => plain(f));
@@ -638,7 +714,7 @@ export function needsLabel(needs = ""): string {
 }
 
 /** Not finished and not running now: queued, waiting on sub-tasks or something slow, or waiting for a machine that can run it. */
-export const isQueued = (state?: string) => state === "inbox" || state === "waiting" || state === "parked" || state === "nohost";
+export const isQueued = (state?: string) => state === "inbox" || state === "waiting" || state === "parked" || state === "paused" || state === "nohost";
 
 /** A machine's line under 版本 while (and after) an update runs; `busy` while it is still on the way. */
 export type UpdateLine = { text: string; tone: "muted" | "ok" | "bad" | "busy"; busy: boolean };
@@ -666,7 +742,7 @@ export function updateLine(h: HostInfo, request: string | undefined, now = Date.
     case "restarting": return { text: L("Restarting…", "正在重启…"), tone: "busy", busy: true };
     case "deploying": return { text: L("Redeploying…", "正在重新发布线上…"), tone: "busy", busy: true };
     case "done": return { text: L(`Updated to ${u.detail ?? h.rev?.slice(0, 7) ?? "latest"}`, `已更新到 ${u.detail ?? h.rev?.slice(0, 7) ?? "最新"}`), tone: "ok", busy: false };
-    case "current": return { text: u.detail ? L(`Up to date · ${u.detail}`, `已是最新 · ${u.detail}`) : L("Up to date", "已是最新"), tone: "ok", busy: false };
+    case "current": return { text: u.detail ? L(`Up to date (${u.detail})`, `已是最新（${u.detail}）`) : L("Up to date", "已是最新"), tone: "ok", busy: false };
     case "failed": return { text: L(`Update failed: ${u.detail ?? "unknown reason"}`, `更新失败：${u.detail ?? "原因未知"}`), tone: "bad", busy: false };
     default: return { text: u.state, tone: "muted", busy: false };
   }
@@ -684,11 +760,11 @@ export function requestLine(req: FleetRequest | null | undefined, s: Status | nu
   return { text: L("Asking every machine to update…", "正在通知所有机器更新…"), tone: "busy", busy: true };
 }
 
-/** The fleet's update as one line: "正在更新 · 1/3 完成", or null when nothing is on the way. */
+/** The fleet's update as one line: "正在更新：1/3 完成", or null when nothing is on the way. */
 export function updateSummary(s: Status | null | undefined, now = Date.now()): { text: string; busy: boolean } | null {
   const lines = (s?.hosts ?? []).map((h) => updateLine(h, s?.update?.at, now)).filter((l): l is UpdateLine => !!l);
   if (!lines.length) return null;
   const done = lines.filter((l) => l.tone === "ok").length, bad = lines.filter((l) => l.tone === "bad").length;
   const busy = lines.some((l) => l.busy);
-  return { text: L(`${busy ? "Updating" : "Update finished"} · ${done}/${lines.length} done${bad ? ` · ${bad} with problems` : ""}`, `${busy ? "正在更新" : "更新结束"} · ${done}/${lines.length} 完成${bad ? ` · ${bad} 台有问题` : ""}`), busy };
+  return { text: L(`${busy ? "Updating" : "Update finished"}: ${done}/${lines.length} done${bad ? `, ${bad} with problems` : ""}`, `${busy ? "正在更新" : "更新结束"}：${done}/${lines.length} 完成${bad ? `，${bad} 台有问题` : ""}`), busy };
 }

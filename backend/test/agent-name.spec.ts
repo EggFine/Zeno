@@ -1,11 +1,8 @@
 import { expect, test } from "bun:test";
 import { agentDisplayName } from "../../src/state/avatars";
-test("agent names follow the client language", () => {
-  expect(agentDisplayName("Tripitaka@host", true)).toBe("唐僧");
-  expect(agentDisplayName("Tripitaka@host", false)).toBe("Tripitaka");
-  expect(agentDisplayName("Argus@h", false)).toBe("Monkey");
-  expect(agentDisplayName("reviewer", true)).toBe("悟空");
-  expect(agentDisplayName("hub@h", true)).toBe("顺风耳");
-  expect(agentDisplayName("hub@h", false)).toBe("Shunfeng");
+test("member names follow the client language", () => {
+  expect([agentDisplayName("Tripitaka@host", true), agentDisplayName("Tripitaka@host", false)]).toEqual(["负责人", "Lead"]);
+  expect([agentDisplayName("Argus@h", false), agentDisplayName("reviewer", true)]).toEqual(["Reviewer", "评审"]);
+  expect([agentDisplayName("hub@h", true), agentDisplayName("hub@h", false)]).toEqual(["助手", "Assistant"]);
   expect(agentDisplayName("unknown@h", true)).toBe("unknown");
 });

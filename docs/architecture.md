@@ -19,7 +19,7 @@
 - Commits are compare-and-swap per path (`base_version`). A 409 means another host won; task claims rely on this, so exactly one host claims a task.
 - Every file version is kept in `history` (90 days / 20k rows, latest per path always kept; past 500 MB only that latest version, and none for `reports/`) and can be reverted — this is how self-evolution edits are audited and undone.
 - The primary mirrors chat events to the Worker and long-polls its inbox (`GET /api/host/inbox?wait=25`: the Worker holds the request until something arrives) for the owner's messages, settings and MCP writes (`backend/src/cloud.ts`).
-- Chat brain (`backend/src/brain.ts`): every owner message that isn't a bare `D-0012 A` goes to a fast model (Claude Haiku via the local `claude` CLI, a pre-spawned warm process) that runs a short agent loop over Zeno's tools (`backend/cloud/src/tools.ts`, shared with the MCP server): answer, look up, create/amend/cancel/reprioritise/reassign tasks, answer decisions, remember, edit or delete memories. The owner's model login stays on the primary; only the message and the reply cross the Worker. Latency per message: `~/.zeno/brain.jsonl`.
+- Chat brain (`backend/src/brain.ts`): every owner message that isn't a bare `D-0012 A` goes to the chat assistant's model (Claude Sonnet unless Settings → Members → Chat assistant says otherwise, via the local `claude` CLI, a pre-spawned warm process) that runs a short agent loop over Zeno's tools (`backend/cloud/src/tools.ts`, shared with the MCP server): answer, look up, create/amend/cancel/reprioritise/reassign tasks, answer decisions, remember, edit or delete memories. The owner's model login stays on the primary; only the message and the reply cross the Worker. Latency per message: `~/.zeno/brain.jsonl`.
 
 ## Layout
 
@@ -82,7 +82,7 @@ Machine-local files live in `HOME_DIR` (`$ZENO_HOME`, else `~/.zeno`, falling ba
 
 ## Worker API
 
-Auth: the machine token (hosts) or an owner session from email login (clients). `?token=` is accepted only for WebSocket and media URLs.
+Auth: the machine token (hosts) or an owner session (clients), from a one-time pairing link (`zeno pair`, or Settings on a signed-in device) or email login. `?token=` is accepted only for WebSocket and media URLs.
 
 | Route | Who | Purpose |
 |---|---|---|

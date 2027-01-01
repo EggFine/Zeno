@@ -17,7 +17,7 @@ describe("tray menu", () => {
     const calls: string[] = [];
     const chat = { pending: 2, review: () => calls.push("review"), settings: () => calls.push("settings") };
     const t = trayMenu(chat, () => calls.push("show"));
-    expect(t.tooltip).toBe("Zeno · 2 件事等你拍板");
+    expect(t.tooltip).toBe("Zeno：2 件事等你拍板");
     expect(labels(t.menu)).toEqual(["打开 Zeno", "2 件事等你拍板", "---", "团队设置…", "---", "退出 Zeno"]);
     (t.menu[1] as { onSelect: () => void }).onSelect();
     (t.menu[3] as { onSelect: () => void }).onSelect();

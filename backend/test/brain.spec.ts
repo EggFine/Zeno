@@ -2,7 +2,7 @@
 import { expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { type Model, addFollowUp, context, dataActs, localStamp, localStore, reopenTask, parseTurn, think } from "../src/brain";
+import { systemPrompt, type Model, addFollowUp, context, dataActs, localStamp, localStore, reopenTask, parseTurn, think } from "../src/brain";
 import { type Cfg, DATA, readDoc, writeDoc } from "../src/core";
 import { claudeDisallowed } from "../src/gates";
 import { runTool, taskInfo, toolsFor, TOOLS, type WriteOp, listRoutines } from "../cloud/src/tools";
@@ -67,7 +67,9 @@ test("writes are validated once, then performed by the store's acts", async () =
   expect(await bad("amend_task", { id: "T-0999", text: "more" })).toContain("cannot be continued");
   expect((await runTool(st, "amend_task", { id: "T-0100", text: "more" })).ok).toBe(true); // finished: it reopens
   did.length = 0;
-  expect(await bad("reassign_task", { id: "T-0184", agent: "reviewer" })).toContain("amend"); // running keeps its agent
+  expect(await bad("reassign_task", { id: "T-0100", agent: "reviewer" })).toContain("not open"); // it is finished
+  expect(await bad("control_task", { id: "T-0184", action: "retry" })).toContain("has not ended");
+  expect(await bad("control_task", { id: "T-0100", action: "pause" })).toContain("not running");
   expect(await bad("reassign_task", { id: "T-0190", agent: "nobody" })).toContain("unknown agent");
   expect(await bad("remember", { text: "x", file: "policies/autonomy.md" })).toContain("memory/");
   expect(await bad("set_priority", { id: "T-0190", priority: "asap" })).toContain("priority");
@@ -87,7 +89,7 @@ test("writes are validated once, then performed by the store's acts", async () =
   put("fleet/hosts/h1.json", JSON.stringify({ host: "h1", caps: ["os:linux", "host:h1"], seen: "2026-11-03T10:00:00Z" }));
   const task = () => readDoc(join(DATA, "tasks/inbox/T-0190.md")).meta;
   const set = (requires: string) => writeDoc(join(DATA, "tasks/inbox/T-0190.md"), { ...task(), requires, parked: "2026-11-03T10:00:00Z" }, "x");
-  expect(await bad("reassign_task", { id: "T-0190" })).toContain("agent or host");
+  expect(await bad("reassign_task", { id: "T-0190" })).toContain("agent, host");
   expect(await bad("reassign_task", { id: "T-0190", host: "h9" })).toContain("unknown machine h9 (h1)");
   set("os:macos,bench");
   expect((await runTool(st, "reassign_task", { id: "T-0190", host: "h1" }) as any).data).toMatchObject({ ok: false, error: expect.stringContaining("needs os:macos,bench") });
@@ -143,6 +145,24 @@ test("brain: reads, then answers; writes run after the reply is posted", async (
   expect(model.seen[1]).toContain("T-0184 tests pass"); // the tool result went back to the model
   expect(did).toEqual([{ tool: "amend_task", id: "T-0184", text: "顺便加上测试" }]);
   expect(out.rounds).toBe(2);
+});
+
+test("brain: what is said about a new task waits until the task exists; a task that could not be made is never announced", async () => {
+  const make = '{"calls":[{"tool":"create_task","args":{"title":"Extend the FlymeX components"}}],"reply":"I took the phone screens only."}';
+  const said = async (ok: boolean) => {
+    const { st } = store(), order: string[] = [];
+    st.act = (async () => { order.push("made"); return ok ? { ok: true, id: "T-0900" } : { ok: false, error: "disk full" }; }) as any;
+    const out = await think({ text: "extend the components" }, st, scripted([make]), (r, ref) => { order.push(`${ref}: ${r}`); });
+    return { order, reply: out.reply };
+  };
+  expect(await said(true)).toEqual({ order: ["made", "T-0900: I took the phone screens only."], reply: "I took the phone screens only." });
+  expect(await said(false)).toEqual({ order: ["made"], reply: "" }); // the daemon then gives the message to the lead
+});
+
+test("brain: the reply rules ask for an answer, not for a receipt", () => {
+  const p = systemPrompt();
+  expect(p).not.toMatch(/Noted:|记下了/);
+  expect(p).toContain("do not repeat what the owner asked");
 });
 
 test("brain: nothing to say → nothing posted; invalid writes go back to the model", async () => {
@@ -322,12 +342,12 @@ test("system prompt: status questions look things up instead of narrating missin
 test("a running task's heartbeat activity reaches get_task and the chat context", async () => {
   const at = new Date(Date.now() - 3 * 60_000).toISOString();
   const st = localStore({
-    status: () => ({ hosts: [{ host: "h1", online: true }], active: [{ id: "T-0184", activity: { at, step: "Bash · cargo test", steps: 26 } }] }),
+    status: () => ({ hosts: [{ host: "h1", online: true }], active: [{ id: "T-0184", activity: { at, step: "Bash: cargo test", steps: 26 } }] }),
     feed: () => [], acts: {},
   });
   const t = await runTool(st, "get_task", { id: "T-0184" });
-  expect(t.ok && t.data.activity).toEqual({ at, step: "Bash · cargo test", steps: 26 });
+  expect(t.ok && t.data.activity).toEqual({ at, step: "Bash: cargo test", steps: 26 });
   const q = await runTool(st, "get_task", { id: "T-0190" }); // queued: no activity
   expect(q.ok && q.data.activity).toBeUndefined();
-  expect(context(st, { text: "T-0184 进度？" } as any)).toContain("T-0184 [active, lead on h1] zeno: MCP server — last activity 3 min ago (26 steps): Bash · cargo test");
+  expect(context(st, { text: "T-0184 进度？" } as any)).toContain("T-0184 [active, lead on h1] zeno: MCP server — last activity 3 min ago (26 steps): Bash: cargo test");
 });

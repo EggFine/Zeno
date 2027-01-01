@@ -85,7 +85,29 @@ export const enabled = (a: Pick<Account, "cli" | "name">, cfg: Cfg) => accountPr
 
 /** Every account this machine has for a CLI, whatever the owner pinned. */
 export function allAccounts(cfg: Cfg, cli: string): Account[] {
-  return cli === "claude" ? byPriority([...baseAccounts(cfg, cli), ...namedAccounts()], cfg) : byPriority(baseAccounts(cfg, cli), cfg);
+  if (cli !== "claude") return byPriority(baseAccounts(cfg, cli), cfg);
+  const list = [...baseAccounts(cfg, cli), ...namedAccounts()];
+  // The machine's own login is only an account where somebody signed in. It used to be tried first everywhere: an owner
+  // who had entered a token or a key in Settings was still asked to log in to Claude Code on each machine.
+  const real = list.filter((a) => !a.default || a.shared || a.auth === "api" || claudeSignedIn(a));
+  return byPriority(real.length ? real : list, cfg);
+}
+
+let keychain = { at: 0, found: false };
+/** Whether Claude Code has a login of its own on this machine, or its environment signs it in. */
+export function claudeSignedIn(a: Account, env: Record<string, string | undefined> = process.env, home = homedir()): boolean {
+  if (claudeOAuthToken(a) || usesGateway(a)) return true;
+  if (env.CLAUDE_CODE_OAUTH_TOKEN || env.CLAUDE_CODE_USE_BEDROCK || env.CLAUDE_CODE_USE_VERTEX || env.CLAUDE_CODE_USE_FOUNDRY) return true;
+  const json = (f: string) => { try { return JSON.parse(readFileSync(f, "utf8")) ?? {}; } catch { return {}; } };
+  const dir = env.CLAUDE_CONFIG_DIR || join(home, ".claude");
+  if (existsSync(join(dir, ".credentials.json"))) return true;
+  if (json(env.CLAUDE_CONFIG_DIR ? join(dir, ".claude.json") : join(home, ".claude.json")).oauthAccount) return true;
+  const settings = json(join(dir, "settings.json"));
+  if (settings.apiKeyHelper || settings.env?.CLAUDE_CODE_USE_BEDROCK || settings.env?.CLAUDE_CODE_USE_VERTEX || settings.env?.CLAUDE_CODE_USE_FOUNDRY) return true;
+  if (process.platform !== "darwin") return false;
+  // this list is read many times a tick, and each look into the Keychain starts a process
+  if (Date.now() - keychain.at > 60_000) keychain = { at: Date.now(), found: keychainStamp("Claude Code-credentials") > 0 };
+  return keychain.found;
 }
 
 /** The owner's per-account settings (settings.json `claude_accounts`, keyed by account name: "default" is the
@@ -596,6 +618,11 @@ export function loginArgv(a: Account): string[] {
 
 export async function startLogin(a: Account, cfg: Cfg) {
   const k = key(a);
+  if (a.cli === "claude" && a.default) {
+    // right after a start the shared keys are not read yet: with one of them, nobody has to sign in here
+    await sharedSecrets(cfg).catch(() => {});
+    if (!allAccounts(cfg, "claude").some((x) => key(x) === k)) return;
+  }
   if ([...pending.values()].some((p) => p.account === k)) return;
   const s = load();
   const id = `L-${String(++s.seq).padStart(4, "0")}`;
@@ -620,9 +647,9 @@ export async function startLogin(a: Account, cfg: Cfg) {
     if (url && !sent && (needsCode || code || buf.length > 2000 || /enter|code/i.test(buf))) {
       sent = true;
       await notify([
-        L(`🔑 *${id}* · the ${a.cli} account "${a.name}" on ${host} needs to log in again`, `🔑 *${id}* · ${host} 上的 ${a.cli} 账户「${a.name}」需要重新登录`),
+        L(`🔑 *${id}*: the ${a.cli} account "${a.name}" on ${host} needs to log in again`, `🔑 *${id}*：${host} 上的 ${a.cli} 账户「${a.name}」需要重新登录`),
         L(`1. Open: ${url}`, `1. 打开：${url}`),
-        code ? L(`2. Enter the device code: \`${code}\` (takes effect automatically, no reply needed)`, `2. 输入设备码：\`${code}\`（完成后会自动生效，无需回复）`) : L(`2. After logging in, reply with the code the page gives you: \`${id} <code>\``, `2. 登录后把页面给出的授权码回复：\`${id} <code>\``),
+        code ? L(`2. Enter the device code: \`${code}\` (takes effect automatically, no reply needed)`, `2. 输入设备码：\`${code}\`（完成后会自动生效，无需回复）`) : L(`2. After logging in, put the code the page gives you in the box below. In Slack or Discord, reply \`${id} <code>\``, `2. 登录后把页面给出的授权码填到下面的框里。在 Slack 或 Discord 里就回复 \`${id} <授权码>\``),
       ].join("\n"), cfg);
       journal(host, `🔑 ${id} login link sent for ${k}`);
     }

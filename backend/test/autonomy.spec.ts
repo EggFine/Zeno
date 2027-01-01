@@ -69,7 +69,7 @@ test("a pick whose task left the queue before the answer is recorded on the card
   expect(A.resolveProposals("P-0001", "1,2,3", "owner(chat)")).toBe(true);
   const closed = readDoc(P("decisions", "closed", "P-0001.md"));
   expect(closed.body).toContain("T-0001（inbox）"); // where the picked task went, so the pick is not lost silently
-  expect(closed.body).toContain("T-0003（rejected · superseded:T-0009）"); // and what replaced it
+  expect(closed.body).toContain("T-0003（rejected, superseded:T-0009）"); // and what replaced it
   expect(files("tasks", "inbox")).toEqual(["T-0001.md", "T-0002.md"]); // T-0002 was approved by this answer
   expect(files("tasks", "proposed")).toEqual([]);
 });

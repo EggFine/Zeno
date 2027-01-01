@@ -15,10 +15,11 @@ export function needsApproval(cfg: Cfg, source: string): boolean {
   const l = level(cfg);
   if (l === "autonomous") return false;
   if (l === "assisted") return /^followup/.test(source) && cfg.autonomy?.assisted_approve_followups === true;
+  // one the owner switched on or wrote in the app was approved by that. Then:
   // read-only routines ([[routine]] readonly = true, or [autonomy] auto_routines) only observe; whatever they
   // want changed comes back as followups, which are still gated
   const rn = source.match(/^routine:(.+)$/)?.[1];
-  if (rn && ((cfg.autonomy?.auto_routines ?? []).includes(rn) || (cfg.routine ?? []).some((r: any) => r.name === rn && r.readonly === true))) return false;
+  if (rn && ((cfg.autonomy?.auto_routines ?? []).includes(rn) || (cfg.routine ?? []).some((r: any) => r.name === rn && (r.readonly === true || r.by_owner === true)))) return false;
   // onboarding: everything self-generated, except the hub's own housekeeping. Match the exact source, not a prefix:
   // `routine:evolve` used to pass `routine:evolve-deep` (and `learn` would pass any `learn-*` routine), so a new
   // routine could bypass the owner's approval just by starting with one of these words.
@@ -158,7 +159,7 @@ export function newestParkedCopies(): Map<string, { id: string; at: string }> {
   const out = new Map<string, { id: string; at: string }>();
   for (const p of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
     const m = readDoc(p).meta;
-    const key = parkedKey(m);
+    const key = m.paused ? "" : parkedKey(m);
     if (!key) continue;
     const at = parkedAt(m);
     if ((out.get(key)?.at ?? "") < at) out.set(key, { id: m.id, at });
@@ -300,14 +301,14 @@ export function proposalPicks(answer: string, items: string[]) {
 }
 
 /** Where a task id sits now, for a pick whose file left tasks/proposed before the answer arrived: the queue
- *  state, plus its approval tag when it has one ("rejected · superseded:T-0009"), so the card points at what
+ *  state, plus its approval tag when it has one ("rejected, superseded:T-0009"), so the card points at what
  *  replaced it instead of reading like the owner's pick was refused. */
 const taskHome = (tid: string): string => {
   for (const s of ["inbox", "active", "waiting", "blocked", "done", "rejected", "failed"]) {
     const p = P("tasks", s, `${tid}.md`);
     if (!existsSync(p)) continue;
     const how = readDoc(p).meta.approval;
-    return how ? `${s} · ${how}` : s;
+    return how ? `${s}, ${how}` : s;
   }
   return "gone";
 };

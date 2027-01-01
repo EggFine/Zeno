@@ -36,9 +36,9 @@ function Fixture() {
       <Text>{merged()}</Text>
       <PrsPage
         wide
-        selectedId="longbridge/nsh#8625"
+        selectedId="acme/mobile#8625"
         onSelect={() => {}}
-        bridge={{ prs, configuredRepos: () => ["longbridge/nsh"], api, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
+        bridge={{ prs, configuredRepos: () => ["acme/mobile"], api, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
       />
     </View>
   );

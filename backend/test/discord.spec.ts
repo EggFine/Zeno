@@ -12,7 +12,7 @@ import {
 } from "../src/discord";
 
 const G = "100000000000000001", CH = "200000000000000001", FORUM = "200000000000000002", OTHER = "200000000000000009", BOT = "900000000000000001";
-const cfg = { discord: { enabled: true, guilds: [{ id: G, name: "NSH", channels: [CH, FORUM] }], daily_limit: 2 } };
+const cfg = { discord: { enabled: true, guilds: [{ id: G, name: "NSH", channels: [CH, FORUM] }], daily_limit: 2, keywords: ["@NSH", "@huacnlee"] } };
 const today = "2026-12-16";
 const st = (o: Partial<DiscordState> = {}): DiscordState => ({ acked: 0, digested: 0, seen: {}, sent: {}, self: BOT, ...o });
 const seen = (o: Record<string, unknown> = {}) => ({ m1: { channel: CH, parent: CH, author: "u1", ...o } });
@@ -27,7 +27,7 @@ test("the bot asks for the minimum: Guilds, Guild Messages, Message Content; Vie
 test("settings keep only valid rules, never a token", () => {
   expect(discordRules({ enabled: true, token: "x", guilds: [{ id: G, channels: [CH, "bad", CH] }, { id: "nope" }], daily_limit: 500 }))
     .toEqual({ enabled: true, guilds: [{ id: G, channels: [CH] }], daily_limit: 100 });
-  expect(discordRules({}, true)).toEqual({ enabled: false, guilds: [], daily_limit: 20, signature: "", cli: [], keywords: ["@NSH", "@huacnlee"] });
+  expect(discordRules({}, true)).toEqual({ enabled: false, guilds: [], daily_limit: 20, signature: "", cli: [], keywords: ["@Zeno"] });
 });
 
 test("a reply passes only for a watched, spooled, human message, with a cited source", () => {
@@ -65,7 +65,7 @@ test("the daily limit counts automatic replies", () => {
 });
 
 test("every reply is signed, as small text, within Discord's 2000 characters", () => {
-  expect(signature({}, "claude-opus-5-5")).toBe("🤖 Zeno · Opus 5.5 acting for the maintainers");
+  expect(signature({}, "claude-opus-5-5")).toBe("🤖 Zeno, Opus 5.5 acting for the maintainers");
   expect(signature({ discord: { signature: "— NSH bot" } })).toBe("— NSH bot");
   expect(signature({ discord: { signature: "  " } }, "claude-sonnet-5-5")).toContain("Sonnet 5.5");
   expect(replyContent("hi", "sig")).toBe("hi\n-# sig");
@@ -85,7 +85,11 @@ test("only messages in watched channels, their threads and forum posts are kept;
   expect(classify(m({ type: 7 }), cfg, s)).toBeNull(); // member join
 });
 
-test("only messages containing a configured keyword (default @NSH, @huacnlee) or pinging the bot reach the spool", () => {
+test("only messages containing a configured keyword (default @Zeno) or pinging the bot reach the spool", () => {
+  const byDefault = { discord: { ...cfg.discord, keywords: undefined } };
+  const said = (content: string) => classify({ id: "1", guild_id: G, channel_id: CH, type: 0, author: { id: "u1", username: "ann" }, content } as any, byDefault, st({ self: BOT }));
+  expect(said("typed @zeno by hand")).not.toBeNull();
+  expect(said("typed @nsh by hand")).toBeNull();
   const s = st({ self: BOT, roles: { "77": "NSH", "78": "Mods" } });
   const m = (o: Record<string, unknown>) => ({ id: "1", guild_id: G, channel_id: CH, type: 0, author: { id: "u1", username: "ann" }, content: "q", ...o });
   expect(classify(m({}), cfg, s)).toBeNull();
@@ -153,7 +157,7 @@ beforeAll(() => {
   process.env.ZENO_DISCORD_BOT_TOKEN = "test-token";
   process.env.ZENO_MODEL = "claude-opus-5-5";
   mkdirSync(P("journal"), { recursive: true });
-  writeFileSync(P("settings.json"), JSON.stringify({ discord: { enabled: true, guilds: [{ id: G, name: "NSH", channels: [CH, FORUM] }], daily_limit: 5 } }));
+  writeFileSync(P("settings.json"), JSON.stringify({ discord: { enabled: true, guilds: [{ id: G, name: "NSH", channels: [CH, FORUM] }], daily_limit: 5, keywords: ["@NSH", "@huacnlee"] } }));
   stop = superviseDiscord("test-host", async (fn) => fn(), 60_000);
 });
 
@@ -197,7 +201,7 @@ test("Discord end to end: connected, watched messages → one standing task → 
   const live = JSON.parse(readFileSync(P("settings.json"), "utf8"));
   const id = await replyCmd(live, { channel: CH, message: q, text: "Use `Window.setTitle(...)`: https://nsh.dev/docs/window", evidence: "https://nsh.dev/docs/window" }, "test-host");
   expect(posted).toHaveLength(1);
-  expect(posted[0]!.body.content).toContain("-# 🤖 Zeno · Opus 5.5 acting for the maintainers");
+  expect(posted[0]!.body.content).toContain("-# 🤖 Zeno, Opus 5.5 acting for the maintainers");
   expect(posted[0]!.body.message_reference.message_id).toBe(q);
   expect(posted[0]!.body.allowed_mentions.parse).toEqual([]);
   expect(posted[0]!.body.flags).toBe(4); // SUPPRESS_EMBEDS: no link previews

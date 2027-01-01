@@ -1,6 +1,7 @@
 import "./test-isolation";
 // zeno core — shared files as the world (stigmergy; synced via the owner's Worker, backend/src/sync.ts), task queue, agent runner, journal, memory.
 import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
+import { CLAUDE_MODELS, claudeModel, type RunWith, validEffort, validModel } from "../cloud/src/models";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
 import { machineName } from "./machine";
@@ -9,6 +10,7 @@ import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
 import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
+import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -41,6 +43,9 @@ function merge(a: any, b: any): any {
 export const isEnglish = (): boolean => /^en/i.test(String(loadConfig().owner?.language ?? ""));
 export const L = (en: string, zh: string): string => (isEnglish() ? en : zh);
 
+/** What the app may change about a routine. Never `signal` or `requires`: a signal is a shell command. */
+export const ROUTINE_FIELDS = ["enabled", "every", "agent", "prompt", "title", "desc"];
+
 export function loadConfig(): Cfg {
   const read = (f: string) => (existsSync(P(f)) ? Bun.TOML.parse(readFileSync(P(f), "utf8")) : {});
   // zeno.toml = machine-local bootstrap (Worker url + machine token), outside DATA because DATA itself comes from the Worker
@@ -55,8 +60,13 @@ export function loadConfig(): Cfg {
     if (r.agent && !existsSync(P("agents", String(r.agent)))) r.agent = "lead"; // a fleet without that member
     cfg.routine.push(r);
   }
-  // routine tweaks from the UI: { routines: { <name>: { enabled, every } } }
-  for (const r of cfg.routine ?? []) Object.assign(r, ui.routines?.[r.name] ?? {});
+  // from the app: changes to these ({ routines: { <name>: { enabled, every, … } } }), and routines the owner wrote there
+  // (`custom`). One they switched on or wrote runs without asking again (autonomy.ts needsApproval).
+  const tweaks: Record<string, any> = ui.routines ?? {};
+  const pick = (t: any) => Object.fromEntries(ROUTINE_FIELDS.filter((k) => t?.[k] !== undefined && t[k] !== "").map((k) => [k, t[k]]));
+  for (const r of cfg.routine) { const t = tweaks[r.name]; if (t) Object.assign(r, pick(t), t.enabled === true ? { by_owner: true } : {}); }
+  for (const [name, t] of Object.entries(tweaks))
+    if (t?.custom === true && t.deleted !== true && t.prompt && !cfg.routine.some((r: any) => r.name === name)) cfg.routine.push({ name, agent: "lead", ...pick(t), custom: true, by_owner: true });
   cfg.notify ??= {};
   // the owner's own Cloudflare hub (hub cloud deploy) is the fixed address for clients and workers,
   // overriding any legacy LAN [server].url left in config.toml from initial setup unless pinned in config.local.toml
@@ -943,11 +953,28 @@ const TEMPLATE_GITHUB = "your-github";
 /** The Claude model Zeno runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Zeno
  *  update moves every install that did not pin a model; the template leaves it unset for that reason. */
 export const DEFAULT_CLAUDE_MODEL = "claude-opus-5-6";
+/** The chat assistant's model unless the owner picks one: it decides what every message means, and Haiku misread too many. */
+export const DEFAULT_ASSISTANT_MODEL = "claude-sonnet-5-6";
 
-/** "claude-opus-5-5" → "Opus 5.5"; other models by their id; none known → "AI agent". */
+/** What a run uses: the task's own choice (the owner asked for it), else its member's (Settings → Members), else the CLI's
+ *  own setting for everyone. A choice for the other CLI, or one the CLI would not take, is passed over. */
+export function runWith(cfg: Cfg, meta: Record<string, string | undefined>, cli: string): RunWith {
+  const own = cfg.clis?.members?.[meta.agent || "lead"]?.[cli] ?? {}, all = cfg.clis?.[cli] ?? {};
+  const asked = meta.ask_model && claudeModel(meta.ask_model) === (cli === "claude") ? meta.ask_model : undefined;
+  return { model: [asked, own.model, all.model].find(validModel), effort: [meta.ask_effort, own.effort, all.effort].find((e) => validEffort(cli, e)) };
+}
+
+/** `cfg` with that choice as the CLI's setting, for the one run it is made for. */
+export function runConfig(cfg: Cfg, meta: Record<string, string | undefined>, cli: string): Cfg {
+  const { model, effort } = runWith(cfg, meta, cli);
+  return { ...cfg, clis: { ...cfg.clis, [cli]: { ...cfg.clis?.[cli], model, effort } } };
+}
+
+/** "claude-opus-5-5" → "Opus 5.5"; an alias by its name; other models by their id; none known → "AI agent". */
 export function modelLabel(model?: string): string {
   const m = model?.trim().match(/^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?:-\d{8})?$/);
   if (m) return `${m[1][0].toUpperCase()}${m[1].slice(1)} ${m[2]}${m[3] ? `.${m[3]}` : ""}`;
+  if (CLAUDE_MODELS.includes(model?.trim() ?? "")) return `${model!.trim()[0].toUpperCase()}${model!.trim().slice(1)}`;
   return model?.trim() || "AI agent";
 }
 
@@ -955,13 +982,24 @@ export function modelLabel(model?: string): string {
 export function signature(agent: string, host: string, cfg: Cfg, model?: string) {
   const gh = (cfg.owner?.github ?? "").trim().replace(/^@/, "");
   const who = gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "its owner"; // no login → no mention at all
-  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}) · ${modelLabel(model)} acting for ${who}`;
+  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}), ${modelLabel(model)} acting for ${who}`;
 }
 
+/** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */
 export function agentName(agent: string): string {
   const p = P("agents", agent, "profile.md");
-  const m = existsSync(p) ? readFileSync(p, "utf8").match(/^Name:\s*(.+)$/m) : null;
-  return m ? m[1].trim() : agent;
+  return existsSync(p) ? describeMember(agent, readFileSync(p, "utf8"), !isEnglish()).name : memberLabel(agent, !isEnglish());
+}
+/** The names an app cannot know by itself: those the owner gave, and those of members that are not built in. */
+export function memberNames(): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (existsSync(P("agents"))) for (const d of readdirSync(P("agents"), { withFileTypes: true })) {
+    const p = P("agents", d.name, "profile.md");
+    if (!d.isDirectory() || !existsSync(p)) continue;
+    const m = describeMember(d.name, readFileSync(p, "utf8"), !isEnglish());
+    if (m.custom || !ROLES[d.name]) out[d.name] = m.name;
+  }
+  return out;
 }
 
 /** A prompt as a child's stdin, through a private file rather than a pipe. Bun writes a `Blob` stdin from the event

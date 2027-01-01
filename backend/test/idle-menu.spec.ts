@@ -5,7 +5,7 @@ import { DATA, P, list, readDoc, writeDoc } from "../src/core";
 import { maybeProposeNext } from "../src/cli";
 
 const dirs = ["tasks/inbox", "tasks/active", "decisions/open", "decisions/closed", "journal"];
-const cfg = { idle: { after_minutes: 20, cooldown_minutes: 180 } };
+const cfg = { idle: { enabled: true, after_minutes: 20, cooldown_minutes: 180 } };
 const now = Date.now();
 const ago = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
 const state = () => ({ idle_since: ago(60), last_menu: ago(30) });
@@ -131,7 +131,7 @@ test("work the owner asked for resets the streak; routine work does not", () => 
 test("max_open_cards silences the idle menu while that many cards are unanswered", () => {
   const clock = spyOn(Date, "now").mockReturnValue(now);
   try {
-    const capped = { idle: { after_minutes: 20, cooldown_minutes: 180, max_open_cards: 3 } };
+    const capped = { idle: { enabled: true, after_minutes: 20, cooldown_minutes: 180, max_open_cards: 3 } };
     menu("D-F0020", 600);
     menu("D-F0021", 600, "decision");
     maybeProposeNext(capped, "test", state());
@@ -143,4 +143,12 @@ test("max_open_cards silences the idle menu while that many cards are unanswered
     maybeProposeNext(cfg, "test", state());
     expect(tasks()).toHaveLength(1); // without the setting nothing changes
   } finally { clock.mockRestore(); }
+});
+
+test("it asks nothing unless the owner turned it on", () => {
+  for (const idle of [undefined, {}, { after_minutes: 1 }, { enabled: false }]) {
+    const state: Record<string, string> = { idle_since: new Date(Date.now() - 3600_000).toISOString() };
+    maybeProposeNext({ idle } as any, "h", state);
+    expect(state.last_menu).toBeUndefined();
+  }
 });

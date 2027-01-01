@@ -310,7 +310,7 @@ export function supervise(cfg: Cfg, host: string, t = Date.now(), readPrState = 
     maxAgeHours: s.max_age_hours ?? 3, maxWakes: s.max_wakes ?? 3, decision: decisionState,
   };
   const tasks: (Task & { path: string })[] = (["waiting", "blocked"] as const).flatMap((folder) =>
-    list(P("tasks", folder), /^T-.*\.md$/).map((path) => ({ path, folder, ...readDoc(path) }))).filter((x) => x.meta.id); // without an id: a stray note (core.ts collectNotes)
+    list(P("tasks", folder), /^T-.*\.md$/).map((path) => ({ path, folder, ...readDoc(path) }))).filter((x) => x.meta.id && !x.meta.paused); // without an id: a stray note (core.ts collectNotes); paused: the owner's to wake
   const verdicts: Verdict[] = [];
   const counts = { reroute: 0, resume: 0, requeue: 0, cards: 0, merged: 0, parked: 0 };
   let merged = 0;

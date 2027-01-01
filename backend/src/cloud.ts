@@ -7,8 +7,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Jwk, newVapidKeys } from "../cloud/src/push";
+import { isMediaPath } from "../cloud/src/uploads";
+import { askOf } from "../cloud/src/models";
 import { ipAllowed, normalizeAllowList, parseAllowList } from "../cloud/src/ipallow";
-import { type Cfg, CODE, L, P, _commitPush, _pull, hostName, journal, loadConfig, locked, HOME_DIR } from "./core";
+import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, loadConfig, locked, HOME_DIR } from "./core";
 import { updateChannel } from "./channels";
 import { briefFeedback } from "./briefing";
 import { writeHubToml } from "./sync";
@@ -30,7 +32,7 @@ async function call(cfg: Cfg, path: string, init: RequestInit = {}, timeoutMs = 
 
 /** One of the Worker's media files ("/media/<id>": the owner's uploaded images), as bytes. */
 export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | null> {
-  if (!/^\/media\/[\w.\-]+$/.test(path)) return null;
+  if (!isMediaPath(path)) return null;
   const r = await fetch(base(cfg) + path, { headers: { Authorization: `Bearer ${cfg.server?.token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
   return r?.ok ? new Uint8Array(await r.arrayBuffer()) : null;
 }
@@ -148,7 +150,7 @@ export function startCloudBridge(cfg: Cfg) {
       after = it.seq; saveCursor(); // before handling, so a restart mid-message doesn't replay it
       if (!fresh) return;
       appendEvent(e, { mirror: false }); // keep the local record (learning reads it); the cloud already has it
-      await handleOwnerMessage(e.text, e.ref, false, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel });
+      await handleOwnerMessage(e.text, e.ref, false, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true });
     } else if (it.type === "op" && it.op) {
       await applyOp(it.op);
     } else if (it.type === "cancel" && typeof it.id === "string") {
@@ -198,6 +200,10 @@ export function startCloudBridge(cfg: Cfg) {
       await dispatchPrAction(loadConfig(), it).catch((e) => console.error(`pr action: ${e}`));
       await pushPrs(true);
       await pushStatus(true);
+    } else if (it.type === "files") { // the owner edited a rule, a memory or a member
+      await pull({ force: true });
+      after = it.seq; saveCursor();
+      await pushState({});
     } else if (it.type === "settings") {
       await saveSettings(it.patch);
       after = it.seq; saveCursor();
@@ -375,7 +381,7 @@ export async function cloudDeploy(cfg: Cfg) {
   } else if (e.to && e.from) { // Cloudflare Email Routing: no SMTP, `from` is an address on a domain with Email Routing on
     secrets.HUB_OWNER_EMAIL = String(e.to);
     secrets.HUB_MAIL_FROM = String(e.from).match(/<([^>]+)>/)?.[1] ?? String(e.from);
-  } else console.log(L("Email is not configured, login codes cannot be sent: fill in [email] in the shared config.toml and run zeno cloud deploy again", "还没配置邮箱：登录验证码发不出去，在共享的 config.toml 里填 [email] 后重新运行 zeno cloud deploy"));
+  } else console.log(L("Sign a device in with zeno pair. To sign in by email as well, fill in [email] in the shared config.toml and run zeno cloud deploy again", "用 zeno pair 登录设备。想用邮箱登录的话，再填写共享 config.toml 的 [email]，重新运行 zeno cloud deploy"));
   if (cfg.owner?.language) secrets.HUB_LANG = String(cfg.owner.language);
   // Keep the deployed pair when another host takes over; local pairs are machine-specific.
   const existing = await $`${wr} secret list --name ${name}`.cwd(dir).env(env).quiet().nothrow();

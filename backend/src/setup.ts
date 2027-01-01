@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { join, win32 } from "node:path";
 import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost } from "./core";
 import { leaseHeld, registerAgent, unregisterAgent } from "./bench";
+import { pairOf } from "../../src/state/pair";
 import { machineName } from "./machine";
 import { sample } from "./resources";
 
@@ -26,20 +27,24 @@ function seedTemplates() {
   for (const d of STATE_DIRS) { mkdirSync(P(d), { recursive: true }); if (!readdirSync(P(d)).length) writeFileSync(P(d, ".gitkeep"), ""); }
 }
 
-/** Worker host: owner email login → POST /api/host/join → this machine's token. */
-async function joinViaLogin(url: string, host: string): Promise<string | null> {
+/** A machine that joins: the owner signs in here, with a pairing link (`zeno pair` on the first machine, or Settings on a device
+ *  that is signed in) or by email → POST /api/host/join → this machine's token. */
+export async function joinViaLogin(url: string, host: string, pairCode?: string, ask: (q: string) => string | null = prompt): Promise<string | null> {
   const post = async (path: string, body: unknown, auth?: string) => {
     const r = await fetch(url + path, { method: "POST", body: JSON.stringify(body), signal: AbortSignal.timeout(30_000),
       headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${auth}` } : {}) } }).catch(() => null);
     return { ok: !!r?.ok, status: r?.status ?? 0, json: (await r?.json().catch(() => ({}))) as any };
   };
-  const email = (prompt("owner email:") ?? "").trim();
-  if (!email) return null;
-  const s = await post("/api/auth/start", { email });
-  if (!s.ok) { console.error(`login failed (${s.status}): ${s.json?.error ?? ""}`); return null; }
-  const code = (prompt("code from the email:") ?? "").trim();
-  const totp = (prompt("6-digit code from the authenticator app:") ?? "").replace(/\s/g, "");
-  const v = await post("/api/auth/verify", { email, code, totp });
+  const answer = pairCode ?? (ask("pairing link or code (run zeno pair on your first computer), or the owner's email:") ?? "").trim();
+  if (!answer) return null;
+  let v: Awaited<ReturnType<typeof post>>;
+  if (answer.includes("@")) {
+    const s = await post("/api/auth/start", { email: answer });
+    if (!s.ok) { console.error(`login failed (${s.status}): ${s.json?.error ?? ""}`); return null; }
+    const code = (ask("code from the email:") ?? "").trim();
+    const totp = (ask("6-digit code from the authenticator app:") ?? "").replace(/\s/g, "");
+    v = await post("/api/auth/verify", { email: answer, code, totp });
+  } else v = await post("/api/auth/pair", { code: pairOf(answer)?.code ?? answer });
   if (!v.ok || !v.json?.session) { console.error(`verification failed (${v.status}): ${v.json?.error ?? ""}`); return null; }
   const j = await post("/api/host/join", { host }, v.json.session);
   await post("/api/auth/logout", {}, v.json.session); // the session was only needed to mint the machine token
@@ -58,9 +63,10 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
   const joined = readHubToml().cloud?.url;
   const primaryHere = existsSync(P("config.toml")) && new RegExp(`^\\s*primary\\s*=\\s*"${me}"`, "m").test(readFileSync(P("config.toml"), "utf8"));
   if (!opts.primary && !primaryHere) {
-    const url = (opts.worker || joined || (prompt("your zeno URL (e.g. https://zeno.example.com; set up the first machine with --primary):") ?? "")).trim().replace(/\/$/, "");
+    const given = (opts.worker || joined || (prompt("pairing link (run zeno pair on your first computer), or your Zeno address (set up the first computer with --primary):") ?? "")).trim();
+    const pair = pairOf(given), url = pair?.url ?? given.replace(/\/$/, "");
     if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 1; return; }
-    const token = opts.token ?? (url === joined ? readHubToml().server?.token : undefined) ?? await joinViaLogin(url, me);
+    const token = opts.token ?? (url === joined && !pair ? readHubToml().server?.token : undefined) ?? await joinViaLogin(url, me, pair?.code);
     if (!token) { process.exitCode = 1; return; }
     writeHubToml({ cloud: { url }, server: { token } });
     // The first pull mirrors all of the data and can take minutes: show it moving instead of a silent terminal.
@@ -94,6 +100,7 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     cfg = /^\[cloud\]/m.test(cfg) ? cfg.replace(/^\[cloud\][^\[]*/m, `${block}\n`) : `${cfg.trimEnd()}\n\n${block}`;
     writeFileSync(cfgPath, cfg);
   }
+  if (cfg.includes('"__LANGUAGE__"')) { cfg = cfg.replace('"__LANGUAGE__"', `"${/^zh/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en"}"`); writeFileSync(cfgPath, cfg); }
   if (cfg.includes('primary = "__PRIMARY__"')) {
     cfg = cfg.replace('primary = "__PRIMARY__"', `primary = "${me}"`)
       .replace('# url = "__URL__"', `url = "http://${me}:8787"`);

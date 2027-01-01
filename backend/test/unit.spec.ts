@@ -70,18 +70,18 @@ test("capability matching", () => {
 test("external signature links the Zeno name to its site", () => {
   const cfg = { owner: { github: "huacnlee" } } as Cfg;
   expect(signature("lead", "host", cfg)).toBe(
-    "🤖 [Zeno](https://zeno.eggfine.com) (lead) · AI agent acting for @huacnlee",
+    "🤖 [Zeno](https://zeno.eggfine.com) (lead), AI agent acting for @huacnlee",
   );
   expect(signature("lead", "host", cfg, "claude-opus-5-6")).toBe(
-    "🤖 [Zeno](https://zeno.eggfine.com) (lead) · Opus 5.6 acting for @huacnlee",
+    "🤖 [Zeno](https://zeno.eggfine.com) (lead), Opus 5.6 acting for @huacnlee",
   );
   mkdirSync(P("agents"), { recursive: true });
   // the prompt is where agents read it: the run's model has to reach it
-  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("(lead) · Opus 5.6 acting for @huacnlee");
+  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("(lead), Opus 5.6 acting for @huacnlee");
 });
 
 test("external signature never mentions the template's placeholder login", () => {
-  const tail = (github?: string) => signature("lead", "host", { owner: { github } } as Cfg).split(" · ")[1];
+  const tail = (github?: string) => signature("lead", "host", { owner: { github } } as Cfg).split("), ")[1];
   expect(tail("your-github")).toBe("AI agent acting for its owner");
   expect(tail(undefined)).toBe("AI agent acting for its owner");
   expect(tail("")).toBe("AI agent acting for its owner");
@@ -168,12 +168,16 @@ test("result parsing repairs a bare double quote inside a JSON string", () => {
   expect(parseResult(ok)).toMatchObject({ status: "done", summary: 'say "hi"', followups: [{ title: "x" }] });
 });
 
-test("owner image uploads: images only, 10 MB, attachments are the hub's own media", async () => {
-  const { uploadProblem, ownerAttachments, MAX_UPLOAD } = await import("../cloud/src/uploads");
-  expect(uploadProblem("image/png", 1000)).toBeNull();
-  expect(uploadProblem("image/svg+xml", 1000)?.status).toBe(415);
-  expect(uploadProblem("application/pdf", 1000)?.status).toBe(415);
-  expect(uploadProblem("image/jpeg", MAX_UPLOAD + 1)?.status).toBe(413);
+test("owner uploads: any type up to 25 MB, attachments are the hub's own media, names keep their language", async () => {
+  const { uploadProblem, ownerAttachments, MAX_UPLOAD, safeName, uploadId } = await import("../cloud/src/uploads");
+  expect(uploadProblem(1000)).toBeNull();
+  expect(uploadProblem(0)?.status).toBe(400);
+  expect(uploadProblem(MAX_UPLOAD + 1)?.status).toBe(413);
+  expect(safeName("报价单 (终稿).pdf")).toBe("报价单__终稿_.pdf");
+  expect(safeName("../../etc/passwd")).not.toContain("..");
+  expect(new TextEncoder().encode(safeName(`${"长".repeat(200)}.xlsx`)).length).toBeLessThan(200);
+  expect(safeName(`${"a".repeat(200)}.xlsx`)).toEndWith(".xlsx");
+  expect(ownerAttachments([`/media/${uploadId("报价单.pdf")}`])).not.toBeNull();
   expect(ownerAttachments(undefined)).toEqual([]);
   expect(ownerAttachments(["/media/1-a.png"])).toEqual(["/media/1-a.png"]);
   expect(ownerAttachments(["https://evil.example/x.png"])).toBeNull();
@@ -196,10 +200,10 @@ test("owner images are downloaded and named by absolute path in the task text", 
   expect(files).toEqual([join(root, "ev-1", "1-shot.png")]);
   expect([...readFileSync(files[0])]).toEqual([1, 2, 3]);
   const text = withAttachments("看这个报错", files, 1);
-  expect(text.startsWith("看这个报错\n\nAttached images")).toBe(true);
+  expect(text.startsWith("看这个报错\n\nAttached files")).toBe(true);
   expect(text).toContain(`- ${files[0]}`);
-  expect(text).toContain("1 more image(s) could not be downloaded");
-  expect(withAttachments("", files).split("\n")[0]).toBe("(see the attached images)");
+  expect(text).toContain("1 more file(s) could not be downloaded");
+  expect(withAttachments("", files).split("\n")[0]).toBe("(see the attached files)");
   expect(withAttachments("plain", [])).toBe("plain");
   rmSync(root, { recursive: true, force: true });
 });
@@ -1288,10 +1292,20 @@ test("readAll cuts a kept file at its end, so its opening rules stay, and skips 
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a long paste uploads as Markdown; other text types stay refused", async () => {
-  const { uploadProblem } = await import("../cloud/src/uploads");
-  expect(uploadProblem("text/markdown", 10)).toBeNull();
-  expect(uploadProblem("text/html", 10)?.status).toBe(415);
+test("the first lines of a text file go with the message; a binary file is only named", async () => {
+  const { mkdtempSync, rmSync, writeFileSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { withAttachments } = await import("../src/server");
+  const root = mkdtempSync(join(tmpdir(), "zeno-start-"));
+  const csv = join(root, "sales.csv"), zip = join(root, "a.zip"), cut = join(root, "long.log");
+  writeFileSync(csv, "month,total\n1月,300\n"); writeFileSync(zip, new Uint8Array([80, 75, 3, 4, 0, 0])); writeFileSync(cut, "x" + "中".repeat(5000)); // cut inside a character
+  const text = withAttachments("画个图", [csv, zip, cut]);
+  expect(text).toContain("--- start of sales.csv ---\nmonth,total\n1月,300");
+  expect(text).toContain(`- ${zip}`);
+  expect(text).not.toContain("start of a.zip");
+  expect(text).toContain("--- start of long.log ---\nx中中");
+  rmSync(root, { recursive: true, force: true });
 });
 
 test("pickTask: an exclusive task starts only on an idle host and, as the top candidate, drains a busy one", async () => {

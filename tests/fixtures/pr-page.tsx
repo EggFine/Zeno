@@ -25,7 +25,7 @@ function Fixture() {
       <PrsPage
         alone
         wide={false}
-        selectedId="longbridge/nsh#8625"
+        selectedId="acme/mobile#8625"
         onSelect={() => {}}
         onGone={() => gone.set(true)}
         bridge={{ prs, api, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
