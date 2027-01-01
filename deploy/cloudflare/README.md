@@ -44,3 +44,19 @@ for f in build.mjs package.json wrangler.jsonc .gitignore README.md; do curl -fs
 ```
 
 In `wrangler.jsonc`, set `"name"` back to the name the Worker has in the Cloudflare dashboard (`noop`, unless you chose another). Under another name the build fails or makes a second, empty Worker. Then commit and push.
+
+## Changing the address
+
+The first part of a `workers.dev` address is the Worker's name. To change it, for example from `noop` to `zeno`:
+
+1. In the Cloudflare dashboard, open the Worker's Settings, and change Name near the bottom of the page. It stays the same Worker, with its secrets and data. Never delete it or make a new one: the data is in this one. The old address stops working at once.
+2. On the primary, write the new address and name in `~/.zeno/data/config.toml`, then run `zeno restart --force`, which waits for running tasks. Your other machines still ask the old address: write the new one in `~/.zeno/zeno.toml` on each, and restart them too.
+
+   ```toml
+   [cloud]
+   url = "https://zeno.<you>.workers.dev"
+   name = "zeno"
+   ```
+
+3. If you used the Deploy to Cloudflare button, set the same `"name"` in `wrangler.jsonc` of your copy of this template and push it. A build stops when the names differ.
+4. Sign in again on your devices, at the new address: `zeno pair` prints a link for each.
