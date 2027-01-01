@@ -33,3 +33,14 @@ Or fill in `[email]` in the shared `config.toml` and run `zeno cloud deploy` on 
 ## Updates
 
 A new Zeno release does not reach this Worker by itself. To update, open the Worker in the Cloudflare dashboard and retry its latest build, or push any commit to your copy of this template. Or run `bunx wrangler login` once on the primary: it then redeploys the Worker on each Zeno update, as installs from `install.sh --primary` do.
+
+## Coming from Noop
+
+If you made Noop's Worker with its own Deploy to Cloudflare button, Cloudflare builds it from a repository in your GitHub account. Put Zeno's template there and keep the Worker's name, and the Worker is updated in place, with its address, secrets and data:
+
+```bash
+git clone https://github.com/<you>/<that repository> worker && cd worker
+for f in build.mjs package.json wrangler.jsonc .gitignore README.md; do curl -fsSLO "https://raw.githubusercontent.com/EggFine/Zeno/main/deploy/cloudflare/$f"; done
+```
+
+In `wrangler.jsonc`, set `"name"` back to the name the Worker has in the Cloudflare dashboard (`noop`, unless you chose another). Under another name the build fails or makes a second, empty Worker. Then commit and push.

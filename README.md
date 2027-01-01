@@ -246,7 +246,7 @@ The primary then sends one heartbeat a day with Zeno's build date, the OS family
 
 <br>
 
-Yes, before you install Zeno. Without `--apply` this only shows what it would do, and Noop's own folder is never changed:
+Yes, before you install Zeno, and on the primary first. Without `--apply` this only shows what it would do:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/EggFine/Zeno/main/scripts/migrate-from-noop.ts -o migrate-from-noop.ts
@@ -255,7 +255,9 @@ bun migrate-from-noop.ts          # look first
 bun migrate-from-noop.ts --apply
 ```
 
-Your Worker keeps its address and data: after installing Zeno on the primary, `zeno cloud deploy` updates it in place. Move every machine of the team, as one still on Noop keeps updating itself from Noop's repository. The Zeno app is a new app to your devices, so sign in once more.
+It turns `~/.noop` itself into `~/.zeno`, with the tasks' unfinished work and the tools your team built there, and changes every place that names the old folder: scripts, build folders, links, the team's rules and notes, and the settings of Claude Code and Codex. Nothing is copied, as that folder can be tens of gigabytes. For a way back, copy it first.
+
+Then install Zeno as above and bring your Worker up to date: `zeno cloud deploy` on the primary, or [these steps](deploy/cloudflare/README.md#coming-from-noop) if you made it with the Deploy to Cloudflare button. Its address and data stay. Move every machine of the team, as one still on Noop keeps updating itself from Noop's repository. The Zeno app is a new app to your devices, so sign in once more.
 
 </details>
 

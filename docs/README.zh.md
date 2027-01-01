@@ -246,7 +246,7 @@ url = "https://nsmetry.<你的子域>.workers.dev/api/events/batch"
 
 <br>
 
-能，在安装 Zeno 之前做。不加 `--apply` 时只显示会做什么，Noop 自己的文件夹始终不会改动：
+能，在安装 Zeno 之前做，先从主机开始。不加 `--apply` 时只显示会做什么：
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/EggFine/Zeno/main/scripts/migrate-from-noop.ts -o migrate-from-noop.ts
@@ -255,7 +255,9 @@ bun migrate-from-noop.ts          # 先看看
 bun migrate-from-noop.ts --apply
 ```
 
-Worker 的地址和数据都不变：在主机装好 Zeno 后，`zeno cloud deploy` 会原地更新它。团队里的每台电脑都要搬过来，留在 Noop 的那台会继续从 Noop 的仓库更新自己。对你的设备来说 Zeno 是一个新应用，需要重新登录一次。
+它把 `~/.noop` 直接变成 `~/.zeno`，没做完的活和团队装好的工具都跟着过去，再把所有写着旧路径的地方改过来：脚本、编译目录、链接、团队的规则和笔记，还有 Claude Code 和 Codex 的设置。这个文件夹可能有几十 GB，所以不会另存一份。想留退路，就先自己复制一份。
+
+然后照上面的步骤安装 Zeno，再更新 Worker：在主机上运行 `zeno cloud deploy`；如果当初是用“Deploy to Cloudflare”按钮部署的，按[这几步](../deploy/cloudflare/README.md#coming-from-noop)来。它的地址和数据都不变。团队里的每台电脑都要搬过来，留在 Noop 的那台会继续从 Noop 的仓库更新自己。对你的设备来说 Zeno 是一个新应用，需要重新登录一次。
 
 </details>
 
