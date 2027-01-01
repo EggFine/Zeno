@@ -3,6 +3,7 @@
 // gallery's), its shared UI layer (nsh-gallery-ui: palette, icons, tooltips, scroll bars), its
 // pages at the left, the conversation at the right; sized up for reading a chat all day (16 pt text, 40 pt controls).
 import { composerBeam } from "./src/ui/composer-beam";
+import { endsComposing } from "./src/ui/composing";
 import { L, lang, LANG_KEY, LANGS, plainFields } from "./src/state/i18n";
 import { followLang } from "./src/state/interface-locale";
 
@@ -2971,6 +2972,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   });
   const proposal = computed(() => openProposal(conversation(), props.id)?.id);
   let taskComposer: InputRef | undefined;
+  const typedText = endsComposing(text, () => taskComposer);
   /** The box holds an agreed step: sent, it is done rather than discussed. */
   const acting = signal(false);
   let wantsCaret = false;
@@ -3186,7 +3188,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
             onSelectionChange={({ start, end }) => (taskCaret = { start, end })}
             multiline
             value={text()}
-            onChange={({ value }) => text.set(value)}
+            onChange={({ value }) => { typedText(value); text.set(value); }}
             pasteBehavior="report"
             onPaste={(e) => files.paste(e, text(), taskCaret, (v, at) => {
               text.set(v);
@@ -8686,6 +8688,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const proposalSelection = new Map<string, Signal<Set<string>>>();
   let scroller: ListRef | undefined;
   let composer: InputRef | undefined;
+  const typedDraft = endsComposing(draft, () => composer);
 
   let count = 0;
   const toEnd = (animated = false) => setTimeout(() => scroller?.scrollToEnd({ animated }), 40);
@@ -9682,6 +9685,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   onSubmit={submit}
                   value={draft()}
                   onChange={({ value }) => {
+                    typedDraft(value);
                     draft.set(value);
                     if (untracked(speech) !== "off" && value !== dictated) stopDictation(true);
                   }}

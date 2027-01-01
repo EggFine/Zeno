@@ -10,6 +10,7 @@
 import type { InputRef, JSX, ViewStyle } from "nsh";
 import { signal, Text, View } from "nsh";
 import { Input as BaseInput, NumberInput as BaseNumberInput, OtpInput, type OtpInputRef, Switch as BaseSwitch } from "nsh/base";
+import { endsComposing } from "./composing";
 import { Icon, type IconName } from "./icons";
 import { hasLiquidGlass, liquidGlassButton, sendGlass } from "./glass";
 import { alpha, colors, fieldFocus, focusRing, isDark, motion, tints } from "./theme";
@@ -622,6 +623,8 @@ export function SearchField(props: {
 }): JSX.Element {
   const over = signal(false);
   const pill = () => !!props.pill;
+  let input: InputRef | undefined;
+  const typed = endsComposing(() => props.value, () => input);
   return (
     <View
       hoverStyle={{ borderColor: pill() ? colors.glassRim : alpha(colors.text, 0.28) }}
@@ -645,7 +648,7 @@ export function SearchField(props: {
     >
       <Icon name="search" size={touch ? 18 : 15} tint={colors.faint} />
       <BaseInput
-        ref={props.inputRef}
+        ref={(r) => { input = r; props.inputRef?.(r); }}
         testID={props.testID}
         autoFocus={props.autoFocus}
         value={props.value}
@@ -657,7 +660,7 @@ export function SearchField(props: {
         autoCapitalize="none"
         autoCorrect={false}
         class="placeholder:text-faint"
-        onChange={({ value }) => props.onChange(value)}
+        onChange={({ value }) => { typed(value); props.onChange(value); }}
         onSubmit={() => props.onSubmit()}
         style={{ flex: 1, alignSelf: "stretch", color: colors.text, fontSize: controlFont, backgroundColor: "transparent", borderWidth: 0 }}
       />

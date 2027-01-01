@@ -26,6 +26,7 @@ import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
+import { endsComposing } from "../ui/composing";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L, plainFields } from "../state/i18n";
@@ -425,6 +426,7 @@ export function PrsPage(props: {
 
   // Embedded PR Task Chat & persistent bottom composer state
   const composerText = signal("");
+  const typedText = endsComposing(composerText, () => composer);
   const composerFocused = signal(false);
   const composerHeight = signal(66);
   const composerSending = signal(false);
@@ -2038,7 +2040,7 @@ export function PrsPage(props: {
               value={composerText()}
               onFocus={() => composerFocused.set(true)}
               onBlur={() => composerFocused.set(false)}
-              onChange={({ value }) => setDraft(pr().id, value)}
+              onChange={({ value }) => { typedText(value); setDraft(pr().id, value); }}
               submitBehavior={touch ? "newline" : "submit"}
               onSubmit={() => void sendComposer(pr())}
               placeholder={
