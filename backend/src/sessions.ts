@@ -40,12 +40,44 @@ const SECRET = [
   /\bBearer\s+[\w.~+\/-]{16,}=*/g, /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s\/@]+@/gi,
   /((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\S+)/gi, /\b[0-9a-f]{32,}\b/gi,
 ];
+/** What a password, token or key is called, how it is linked to its value, and the value in any quotes. English names with
+ *  a colon are in SECRET. */
+const NAMED = /(密码|密碼|口令|暗号|密钥|密鑰|秘钥|秘鑰|令牌|验证码|驗證碼|passwords?|passwd|secret|token|(?:api|access|private)[ _-]?key)(["'`”」*]*[ \t]*(?:[:=：]\s*|(?:现在|現在|已经|就|改|换|換|设|設)*(?:是|为|為|成)[ \t]*[:：]?[ \t]*|\bis[ \t]+)?)("[^"\n]+"|'[^'\n]+'|`[^`\n]+`|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』|[!-~]+)/gi;
+/** Said to be read out or typed, so digits alone are one too. Of the other names digits may as well be a count ("token 是 12000"). */
+const PASSWORD = /密码|密碼|口令|暗号|验证码|驗證碼|passw/i;
+/** Not the secret itself: where it is kept, an empty value, how it is encoded ("sha256", "aes-256-gcm"). */
+const NOT_SECRET = /^(?:https?:\/\/|[~.]{0,2}\/\w|\$|\[REDACTED|(?:null|none|nil|undefined|true|false|empty|string|required|optional|here|not)\b|(?:base|sha|md|aes|rsa|ed|hs|rs|es|utf|argon|pbkdf|v)-?\d+(?:id|[-_][\w-]+)?$)/i;
+
+/** Whether what follows the name of a secret is that secret, and not the rest of a sentence ("密码是什么", "token 是 GitHub 的"). */
+function isSecret(name: string, link: string, value: string, rest: string): boolean {
+  const quoted = /^["'`“‘「『].+["'`”’」』]$/.test(value), v = quoted ? value.slice(1, -1) : value.replace(/[.,;!?)\]]+$/, "");
+  if (v.length < 4 || NOT_SECRET.test(v)) return false;
+  const colon = /[:=：]/.test(link), said = colon || /[是为為成]/.test(link);
+  if (colon || (said && quoted)) return true;
+  if (/^\d+$/.test(v)) return PASSWORD.test(name) && !/^\s*(?:[位个個年月日天次条條字秒]|分钟|小时|bit|byte)/i.test(rest) && !/^[-/年]\d/.test(rest);
+  // without a word between them, only a password is meant: "token gpt-5.6" is a count of them
+  if (/\d/.test(v) && /[a-z]/i.test(v)) return link.trim() ? v.length >= 6 : v.length >= 8 && !/^(?:secret|token|.*key)$/i.test(name);
+  return said && !/^[ \t]*[\p{L}\p{N}]/u.test(rest); // one plain word, and the sentence ends with it
+}
+
+/** Drop the value of every secret that is called by its name, and keep the name. */
+function redactNamed(s: string): string {
+  let out = "", at = 0;
+  NAMED.lastIndex = 0;
+  for (let m; (m = NAMED.exec(s));) {
+    const [all, name, link, value] = m, end = m.index + all.length;
+    if (isSecret(name, link, value, s.slice(end, end + 20))) { out += `${s.slice(at, m.index)}${name}${link}[REDACTED]`; at = end; }
+    else NAMED.lastIndex = m.index + name.length; // the next name may be within what looked like the value
+  }
+  return out + s.slice(at);
+}
+
 export function redact(s: string): string {
   let out = s.replace(/[\w.+-]{2000,}/g, "[REDACTED]"); // not prose, and the email and URL patterns go quadratic on it
   out = out.replace(/(\bhttps?:\/\/(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/login\?)([^\s"'`<>()[\]#*]+)/gi,
     (_url, endpoint, query) => endpoint + query.replace(/(^|&)(cli=)[^&]+?(?=&|[.,;:!?]{0,3}$)/gi, "$1$2[REDACTED]"));
   for (const re of SECRET) out = out.replace(re, (_m, g1) => (typeof g1 === "string" && /[:=：]\s*$/.test(g1) ? `${g1}[REDACTED]` : "[REDACTED]"));
-  return out.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[email]");
+  return redactNamed(out).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[email]");
 }
 
 // ---------------------------------------------------------------- filters

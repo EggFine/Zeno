@@ -60,6 +60,34 @@ test("ownerText: a pasted CLI login URL drops its challenge", () => {
   expect(redact("https://docs.example.test/guide?cli=install")).toBe("https://docs.example.test/guide?cli=install");
 });
 
+test("redact: a password, token or key called by its name in Chinese", () => {
+  const P = body(10);
+  for (const s of [`密码是 ${P}`, `密码是${P}，别外传`, `口令：${P}`, `密钥为 ${P}`, `密鑰為 ${P}`, `令牌 = ${P}`, `密码改成 ${P} 了`, `密码现在是「${P}」`, `账号 \`me\`，密码 \`${P}\``, `"密码": "${P}"`, `**密码**：${P}`,
+    `新密码：\n${P}`, `token 是 ${P}`, `API key 为 ${P}`, `the password is ${P}`]) {
+    expect(redact(s)).not.toContain(P);
+    expect(redact(s)).toContain("[REDACTED]");
+  }
+  expect(redact(`账号 me，密码是 ${P}，地址不变`)).toBe("账号 me，密码是 [REDACTED]，地址不变"); // the name and the rest stay
+  expect(redact("验证码是 482913")).toBe("验证码是 [REDACTED]");
+  expect(redact("密码123456")).toBe("密码[REDACTED]");
+  expect(redact("口令是「芝麻开门」")).toBe("口令是[REDACTED]");
+  expect(redact("密码是 letmein，别外传")).toBe("密码是 [REDACTED]，别外传");
+  expect(redact("token 密码是 letmein")).toBe("token 密码是 [REDACTED]");
+});
+
+test("redact: a sentence about passwords and keys stays as it is", () => {
+  for (const s of ["密码是什么？", "忘记密码怎么办", "密码错误了，再试一次", "密码是空的", "密码：怎么改？", "验证码：没收到", "验证码 6 位", "密钥 rotation 要自动", "密钥是 2048 位的", "密码是 sha256 加密的", "密码是 null",
+    "token 是 GitHub 的", "每天 token 是 200000", "token gpt-5.6-sol 用了多少", "密码 2026 年改过", "密码 2027-01-01 改过", "密钥在 ~/.ssh/id_ed25519", "密码是 https://example.com/a1b2c3d4 里那个", "the password is wrong"]) expect(redact(s)).toBe(s);
+});
+
+test("redact: a long run after the name of a secret stays fast", () => {
+  for (const s of ["密码 ".repeat(200_000), "密码是 " + "a!".repeat(200_000), "密码" + "就".repeat(200_000), "密码\"".repeat(100_000)]) {
+    const t0 = performance.now();
+    redact(s);
+    expect(performance.now() - t0).toBeLessThan(2000);
+  }
+});
+
 test("redact: ordinary text is left alone", () => {
   for (const s of ["see the FAQ.md section", "AQ. is short", "AWS regions", "https://github.com/o/r/pull/1", "AIza is a prefix"]) expect(redact(s)).toBe(s);
 });
