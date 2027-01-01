@@ -62,6 +62,14 @@ function Assert-Removed {
         }
     }
 }
+# Opens the installed Zeno, and runs a program of the installer, which has to close it.
+function Invoke-WithZenoOpen([string] $Program) {
+    $app = Start-Process -FilePath "$installed\Zeno.exe" -PassThru
+    Start-Sleep -Seconds 8
+    if ($app.HasExited) { throw "Zeno does not stay open (exit code $($app.ExitCode))." }
+    Invoke-Silently $Program
+    if (-not $app.HasExited) { throw 'Zeno still runs.' }
+}
 # A picture of the whole screen with the first page of Setup, in the light or the dark mode of Windows.
 function Save-Shot([string] $Name, [int] $Light, [string] $Language) {
     Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -107,16 +115,16 @@ try {
     Invoke-InstallScript
     Assert-Installed
 
+    Write-Host '== The installer over its own installation, with Zeno open'
+    Invoke-WithZenoOpen $Setup
+    Assert-Installed
+
     Write-Host '== The uninstaller, after an update of the app itself and with Zeno open'
     # nsh/updater renames what is in use, and brings files that the installer does not know.
     Move-Item -LiteralPath "$installed\Zeno.exe" -Destination "$installed\.nsh-updater-old-1-Zeno.exe"
     Copy-Item -LiteralPath "$package\Zeno.exe" -Destination "$installed\Zeno.exe"
     Set-Content -LiteralPath "$installed\nsh\of-the-new-version.txt" 'new'
-    $app = Start-Process -FilePath "$installed\Zeno.exe" -PassThru
-    Start-Sleep -Seconds 8
-    if ($app.HasExited) { Write-Warning "Zeno does not stay open here (exit code $($app.ExitCode)): closing it was not tried." }
-    Invoke-Silently "$installed\unins000.exe"
-    if (-not $app.HasExited) { throw 'Zeno still runs.' }
+    Invoke-WithZenoOpen "$installed\unins000.exe"
     Assert-Removed
 
     Write-Host '== A silent installation where there is no Zeno, and its removal'
