@@ -504,6 +504,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   let background = 0; // commands and sub-agents Claude left running in the background: each event carries the full list
   let resultText: string | undefined, resultError = false, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
+  // Claude's result is its last message alone: a result block is kept here while only ticks of the to-do list follow it
+  let reported = "";
   const usage = launch.usage = newUsage();
   const touch = () => {
     act.at = Date.now();
@@ -545,8 +547,12 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         if (c.type === "tool_use") {
           inFlight.set(c.id, c.name); act.step = toolStep(c.name, c.input); act.steps++;
           if (c.name === "TodoWrite" && !e.parent_tool_use_id) act.plan = planOf(c.input) ?? act.plan;
+          else reported = "";
         }
-        else if (c.type === "text" && !e.parent_tool_use_id) assistantText += c.text;
+        else if (c.type === "text" && !e.parent_tool_use_id) {
+          assistantText += c.text;
+          if (c.text.includes("```json") && resultIn(c.text)) reported = c.text;
+        }
       }
     } else if (e.type === "user") {
       for (const c of e.message?.content ?? []) if (c.type === "tool_result") inFlight.delete(c.tool_use_id);
@@ -636,9 +642,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
     else dropSession(tid);
   }
-  // Claude's result is its last message alone. One that ticks off its to-do list after the result block and then says "done"
-  // has still reported: take what it said before, or finished work counts as failed and runs again.
-  const response = resultText !== undefined && (resultError || hasResult(resultText) || !hasResult(assistantText)) ? resultText : assistantText;
+  // without the block the last message leaves out, finished work counts as failed and runs again
+  const response = resultText !== undefined && reported && !resultError && !resultIn(resultText) ? reported : resultText ?? assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
@@ -674,8 +679,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   return out + (code === 137 ? KILLED : "") + (code ? `\n[exit ${code}] ${err.slice(-2000)}` : "");
 }
 
-/** The last fenced result block in a text. */
-function fencedResult(out: string): Result | undefined {
+/** The last result in a text; undefined when it has none. */
+function resultIn(out: string): Result | undefined {
   const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]).reverse();
   for (const b of blocks) {
     for (const text of [b, repairJson(b)]) {
@@ -683,20 +688,13 @@ function fencedResult(out: string): Result | undefined {
       if (r) return r;
     }
   }
-}
-const hasResult = (out: string) => !!fencedResult(out);
-
-export function parseResult(out: string): Result {
-  const fenced = fencedResult(out);
-  if (fenced) return fenced;
   // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
   const bare = out.match(/\{[\s\S]*\}/);
-  if (bare) {
-    const r = parsed(bare[0]) ?? parsed(repairJson(bare[0]));
-    if (r) return r;
-  }
-  return { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
+  return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
 }
+
+export const parseResult = (out: string): Result =>
+  resultIn(out) ?? { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
 
 const RESULT_STATUSES = new Set<string>(["done", "needs_decision", "failed", "delegated", "waiting"]);
 

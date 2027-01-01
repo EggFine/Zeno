@@ -74,14 +74,19 @@ test("a Codex that does not know the setting is started without it: it would ref
   expect(started.args).not.toContain("tools.update_plan.enabled=true");
 }, 60_000);
 
-test("a result block said before the last tick of the list still counts; an error after it does not hide", async () => {
+test("a result block followed only by a tick of the list still counts, and nothing older does", async () => {
   const say = (text: string) => ({ type: "assistant", message: { content: [{ type: "text", text }] } });
-  const block = '```json\n{"status":"done","summary":"fixed it"}\n```';
-  const ends = (result: object) => fakeCli("claude", [write([["Fix it", "in_progress"]]), say(block), write([["Fix it", "completed"]]), { type: "result", num_turns: 3, ...result }]);
-  const calm = await planWhileRunning("claude", "T-0094", ends({ result: "All done." }), 1);
-  expect(parseResult(calm.out)).toMatchObject({ status: "done", summary: "fixed it" });
-  const error = await planWhileRunning("claude", "T-0095", ends({ result: "API Error: overloaded", is_error: true }), 1);
-  expect(error.out).toContain("API Error: overloaded");
+  const block = '```json\n{"status":"done","summary":"fixed it"}\n```', tick = write([["Fix it", "completed"]]);
+  const work = { type: "assistant", message: { content: [{ type: "tool_use", id: "b1", name: "Bash", input: { command: "git push" } }] } };
+  let n = 3;
+  const ends = async (after: unknown[], result: object) => {
+    const fake = fakeCli("claude", [write([["Fix it", "in_progress"]]), say(block), ...after, { type: "result", num_turns: 3, ...result }]);
+    return (await planWhileRunning("claude", `T-009${++n}`, fake, 1)).out;
+  };
+  expect(parseResult(await ends([tick], { result: "All done." }))).toMatchObject({ status: "done", summary: "fixed it" });
+  expect(parseResult(await ends([tick, work], { result: "The push was rejected." })).status).toBe("failed");
+  expect(parseResult(await ends([tick], { result: '{"status":"waiting","summary":"CI runs"}' }))).toMatchObject({ status: "waiting" });
+  expect(await ends([tick], { result: "API Error: overloaded", is_error: true })).toContain("API Error: overloaded");
 }, 60_000);
 
 test("a custom Codex command is neither asked nor changed", async () => {
