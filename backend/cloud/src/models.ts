@@ -31,14 +31,15 @@ export function runWithPatch(cli: string, v: unknown): RunWith {
   return { ...(x.model === "" || validModel(x.model) ? { model: x.model as string } : {}), ...(x.effort === "" || validEffort(cli, x.effort) ? { effort: x.effort as string } : {}) };
 }
 
-/** The assistant's choices as the app saves them. An app from before the others names a model alone, and means Claude's. */
+/** The assistant's choices as the app saves them. An app from before the others names a model alone, and means Claude's;
+ *  Claude's is saved there as well, or that app would go on showing the one before it. */
 export function assistantPatch(v: unknown): AssistantWith {
   const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>, out: Record<string, unknown> = {};
   if (Array.isArray(x.clis)) out.clis = cliOrder(x.clis);
   for (const cli of AGENT_CLIS) if (x[cli] !== undefined) out[cli] = runWithPatch(cli, x[cli]);
   const alone = runWithPatch("claude", x);
   if (Object.keys(alone).length) out.claude = { ...alone, ...(out.claude as RunWith | undefined) };
-  return out;
+  return { ...(out.claude as RunWith | undefined), ...out };
 }
 
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, where. */

@@ -69,10 +69,14 @@ export function OrderList(props: OrderListProps) {
   /** An order just made here, until it is saved. */
   const mine = signal<string[] | null>(null);
   let saves = 0;
-  const used = () => mine() ?? props.order;
+  /** The order while a row is held: what is saved elsewhere meanwhile must not move the rows under the finger. */
+  const frozen = signal<string[] | null>(null);
+  const used = () => frozen() ?? mine() ?? props.order;
   const rows = () => rowsOf(props.known, used());
   const open = signal("");
   const dragged = signal("");
+  /** The row held last: over the others until it has settled. */
+  const top = signal("");
   const heights = new Map<string, number>();
   const height = (id: string) => heights.get(id) ?? (id === LINE ? 30 : touch ? 62 : 52);
   const at = new Map<string, ReturnType<typeof createAnimatedValue>>();
@@ -116,6 +120,7 @@ export function OrderList(props: OrderListProps) {
     batch(() => {
       for (const row of now) shift(row).set(0);
       save(next);
+      frozen.set(null);
       dragged.set("");
     });
     if (!untracked(reduceMotion)) { shift(id).set(left); void shift(id).timing(0, { duration: duration.settle }); }
@@ -123,7 +128,7 @@ export function OrderList(props: OrderListProps) {
   const hold = (id: string, anywhere: boolean) => PanResponder.create({
     onStartShouldSetPanResponder: () => !anywhere,
     onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 4,
-    onPanResponderGrant: () => { if (untracked(dragged)) return; if (untracked(open) === id) open.set(""); would = [...untracked(used)]; dragged.set(id); },
+    onPanResponderGrant: () => { if (untracked(dragged)) return; if (untracked(open) === id) open.set(""); would = [...untracked(used)]; batch(() => { frozen.set(would); top.set(id); dragged.set(id); }); },
     onPanResponderMove: (_, g) => {
       if (untracked(dragged) !== id) return;
       shift(id).set(g.dy);
@@ -209,7 +214,7 @@ export function OrderList(props: OrderListProps) {
         {(id) => {
           const me = untracked(id);
           return (
-            <View onLayout={({ bounds }) => { heights.set(me, bounds.size.height); }} style={{ paddingVertical: me === LINE ? 0 : 3, zIndex: dragged() === me ? 2 : 0, transform: [{ translateY: shift(me) }] }}>
+            <View onLayout={({ bounds }) => { heights.set(me, bounds.size.height); }} style={{ paddingVertical: me === LINE ? 0 : 3, zIndex: top() === me ? 2 : 0, transform: [{ translateY: shift(me) }] }}>
               {me === LINE ? (
                 <Text testID={`${props.testID}-rest`} style={{ paddingTop: 10, paddingBottom: 4, paddingHorizontal: 4, fontSize: touch ? 12.5 : 11.5, lineHeight: 16, color: colors.muted }}>{props.rest}</Text>
               ) : me === NONE ? (

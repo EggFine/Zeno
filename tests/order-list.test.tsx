@@ -93,12 +93,14 @@ test("without dragging: a press puts one on, the cross takes it off, the arrow k
   await app.waitUntil(() => puts.length === 1);
   await app.press("id:ai-lead-add-codex");
   await app.waitUntil(() => puts.length === 2);
-  for (let i = 0; i < 80 && !app.find("id:ai-lead-grip-codex").focused; i++) await app.keyboard.press("Tab");
-  await app.keyboard.press("ArrowUp");
+  // Tab gets to the first grip, and a row keeps the focus as it moves
+  for (let i = 0; i < 80 && puts.length === 2; i++) { await app.keyboard.press("Tab"); await app.keyboard.press("ArrowDown"); }
   await app.waitUntil(() => puts.length === 3);
-  await app.press("id:ai-lead-remove-claude");
+  await app.keyboard.press("ArrowDown");
   await app.waitUntil(() => puts.length === 4);
-  expect(puts).toEqual([["claude", "agy"], ["claude", "agy", "codex"], ["claude", "codex", "agy"], ["codex", "agy"]].map(saved));
+  await app.press("id:ai-lead-remove-claude");
+  await app.waitUntil(() => puts.length === 5);
+  expect(puts).toEqual([["claude", "agy"], ["claude", "agy", "codex"], ["agy", "claude", "codex"], ["agy", "codex", "claude"], ["agy", "codex"]].map(saved));
   app.dispose();
 });
 

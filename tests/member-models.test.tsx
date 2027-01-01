@@ -222,4 +222,7 @@ test("saved choices lie over what the primary reported, whichever CLIs it knows"
   expect([runWithOf(v, EVERYONE, "agy"), runWithOf(v, "lead", "agy")]).toEqual([{ model: "gemini-4-neon" }, { effort: "max" }]);
   expect([runWithOf(v, ASSISTANT, "agy"), runWithOf(v, ASSISTANT, "claude")]).toEqual([{}, { model: "opus", effort: "high" }]);
   expect([runSummary(v, ASSISTANT), runSummary(v, "lead", "agy")]).toEqual(["", "gemini-4-neon, Maximum thinking"]);
+  // the order for everyone taken back: shown before the primary has reported again
+  const back = settingsShown({ ...newer({ clis: ["codex"], clis_auto: undefined, clis_usual: ["claude", "codex"], agents: [{ id: "lead", clis: ["codex"], follows: true, autonomy: "assisted", use: NONE }] }), current: { clis: { preference: [] } } });
+  expect([orderOf(back, EVERYONE), orderOf(back, "lead"), back.effective.clis_auto]).toEqual([["claude", "codex"], ["claude", "codex"], true]);
 });

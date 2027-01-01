@@ -6,7 +6,7 @@
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, defaultClis, failoverAllowed, hm, hostName, journal, setBeatAccounts, unshim, HOME_DIR } from "./core";
+import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, setBeatAccounts, teamClis, unshim, HOME_DIR } from "./core";
 import { notify } from "./notify";
 import { cachedSecrets, secretsLoaded, sharedSecrets } from "./secrets";
 import { serverNow } from "./sync";
@@ -533,7 +533,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
     if (st.told !== st.cooldown_until) {
       st.told = st.cooldown_until;
       const same = accounts(cfg, a.cli).filter((other) => key(other) !== key(a) && usable(other)).map((other) => `${other.cli}/${other.name}`);
-      const others = [...same, ...(cfg.clis?.preference ?? defaultClis()).filter((c: string) => c !== a.cli && Bun.which(c) && accounts(cfg, c).some(usable))];
+      const others = [...same, ...clisInUse(cfg).filter((c) => c !== a.cli && Bun.which(c) && accounts(cfg, c).some(usable))];
       const until = new Date(st.cooldown_until), loc = L("en-US", "zh-CN");
       // Include the date when the cooldown ends on a different day.
       const day = until.toDateString() === new Date().toDateString() ? "" : `${until.toLocaleDateString(loc, { month: "short", day: "numeric" })} `;
@@ -616,9 +616,11 @@ export async function reportNetworkBlock(cfg: Cfg, host: string) {
     `${host} 连不上模型 API：对方拒绝了这台机器的网络（VPN、代理或不支持的地区）。重新登录没用——请检查那台机器上的 VPN/代理，换一个受支持地区的节点。`), cfg, { kind: "notice" });
 }
 
+/** Every CLI some member may run on: the order for all, and the members' own. */
+const clisInUse = (cfg: Cfg): string[] => [...new Set([...teamClis(cfg), ...Object.values(cfg.clis?.agents ?? {}).flatMap(cliOrder)])];
+
 async function alertIfAllExhausted(cfg: Cfg) {
-  const clis: string[] = cfg.clis?.preference ?? defaultClis();
-  const installed = clis.filter((c) => Bun.which(c));
+  const installed = clisInUse(cfg).filter((c) => Bun.which(c));
   if (pickAccount(cfg, installed)) return;
   // every account switched off is the owner's own pause, not an outage to report
   const on = installed.flatMap((c) => accounts(cfg, c));

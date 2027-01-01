@@ -9,7 +9,7 @@ import { codexMessages } from "./codex-output";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { arch, homedir, platform, release } from "node:os";
 import { join } from "node:path";
-import { type Cfg, CODE, L, DATA, defaultClis, hostName, HOME_DIR, promptStdin, unshim } from "./core";
+import { type Cfg, CODE, L, DATA, hostName, HOME_DIR, promptStdin, teamClis, unshim } from "./core";
 import { shellBash } from "./shell";
 
 const STATE = join(HOME_DIR, "medic.json");
@@ -80,7 +80,7 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
   mkdirSync(LOGDIR, { recursive: true });
   writeFileSync(STATE, JSON.stringify(state));
 
-  const clis = defaultClis().filter((c) => Bun.which(c));
+  const clis = teamClis(cfg).filter((c) => Bun.which(c));
   if (!clis.length) { console.error("medic: none of claude, codex and agy is installed"); return null; }
   const { cli, env, args } = await signIn(cfg, clis);
   const prompt = PROMPT(problem, await context(), cfg.medic?.push === true);

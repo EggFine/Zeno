@@ -48,8 +48,9 @@ test("each on the list is tried in turn with its own model and thinking level", 
 test("the assistant's choices as the app saves them", () => {
   expect(assistantPatch({ clis: ["codex", "sh", "claude"] })).toEqual({ clis: ["codex", "claude"] });
   expect(assistantPatch({ codex: { model: "gpt-6-luna", effort: "minimal" }, agy: { effort: "minimal" } })).toEqual({ codex: { model: "gpt-6-luna", effort: "minimal" }, agy: {} });
-  expect(assistantPatch({ model: "opus", effort: "high" })).toEqual({ claude: { model: "opus", effort: "high" } }); // an app from before the list
-  expect(assistantPatch({ model: "opus", claude: { model: "" } })).toEqual({ claude: { model: "" } });
+  expect(assistantPatch({ model: "opus", effort: "high" })).toEqual({ model: "opus", effort: "high", claude: { model: "opus", effort: "high" } }); // an app from before the list
+  expect(assistantPatch({ claude: { model: "opus" } })).toEqual({ model: "opus", claude: { model: "opus" } }); // which reads Claude's there too
+  expect(assistantPatch({ model: "opus", claude: { model: "" } })).toEqual({ model: "", claude: { model: "" } });
   expect(assistantPatch({ codex: { model: "rm -rf /" }, sh: { model: "x" } })).toEqual({ codex: {} });
   expect(assistantPatch("codex")).toEqual({});
 });

@@ -52,6 +52,11 @@ test("a choice saved in the app is in force and shown, and can be taken back", a
     expect(own.assistant).toMatchObject({ clis: ["codex"], use: { claude: { model: "opus" }, codex: { effort: "high" } } });
     await saveSettings({ clis: { agents: { lead: [] } } }); // back to the one for all
     expect(settingsView().effective.agents.find((a) => a.id === "lead")).toMatchObject({ clis: ["codex", "agy"], follows: true });
+    expect((settingsView().current as any).clis.agents).toEqual({}); // an app from before that order lays what it finds here over the rest
+    await saveSettings({ assistant: { model: "sonnet" } }); // such an app changes the assistant's model, and finds its own choice again
+    expect([(settingsView().current as any).assistant.model, settingsView().effective.assistant.use.claude.model]).toEqual(["sonnet", "sonnet"]);
+    await saveSettings({ clis: { preference: [] } });
+    expect(settingsView().effective).toMatchObject({ clis: ["claude", "codex"], clis_auto: true, clis_usual: ["claude", "codex"] });
     expect(view.options.models).toMatchObject({ default: "Opus 5.6", assistant: "Sonnet 5.6" });
     await saveSettings({ clis: { members: { lead: { claude: { model: "" } } } } });
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: undefined, effort: "medium" });

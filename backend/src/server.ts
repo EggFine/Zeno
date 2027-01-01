@@ -398,15 +398,19 @@ function slackRules(v: any, full = false) {
 
 export function settingsView() {
   const cfg = loadConfig();
+  const current = existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {};
+  // a member back on the order for all keeps an empty list of its own: an app from before that order would show no AI at all
+  if (current.clis?.agents) current.clis.agents = Object.fromEntries(Object.entries(current.clis.agents).filter(([, v]) => !Array.isArray(v) || v.length));
   const agents = readdirSync(P("agents"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(P("agents", d.name, "profile.md"))).map((d) => d.name);
   return {
-    current: existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {},
+    current,
     effective: {
       agents: agents.map((a) => ({ id: a, ...agentRole(a), clis: allowedClis({ agent: a }, cfg), ...(cfg.clis?.agents?.[a]?.length ? {} : { follows: true }), autonomy: cfg.autonomy?.agents?.[a] ?? cfg.autonomy?.level ?? "onboarding",
         use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.members?.[a]?.[c])])) })),
       // the AI, model and thinking level of members with no choice of their own (`follows`), and of the chat assistant.
-      // `clis_auto`: nobody set that order, so the planner may take the one of them that suits a task
-      clis: allowedClis({ agent: "*" }, cfg), ...(cliOrder(cfg.clis?.preference).length ? {} : { clis_auto: true }),
+      // `clis_auto`: nobody set that order, so the planner may take the one of them that suits a task;
+      // `clis_usual`: what it is then
+      clis: allowedClis({ agent: "*" }, cfg), ...(cliOrder(cfg.clis?.preference).length ? {} : { clis_auto: true }), clis_usual: allowedClis({ agent: "*" }, { ...cfg, clis: { ...cfg.clis, preference: [] } }),
       use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
       assistant: assistantView(cfg),
       autonomy: cfg.autonomy?.level ?? "onboarding",

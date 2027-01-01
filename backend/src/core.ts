@@ -437,6 +437,9 @@ export function allowedClis(meta: Record<string, string>, cfg: Cfg): string[] {
 /** What work runs on when nobody chose (4. above). */
 export const defaultClis = () => (which("agy") && !which("claude") && !which("codex") ? ["agy"] : ["claude", "codex"]);
 
+/** What the team's own work runs on (planning, rulings, repairs): the order for every member, else what work runs on. */
+export const teamClis = (cfg: Cfg): string[] => { const own = cliOrder(cfg.clis?.preference); return own.length ? own : defaultClis(); };
+
 /** The order in Settings → Slack / Discord for the tasks that handle their messages (and Discord's digest), else [].
  *  Read from the settings by the task's source, not copied onto the task: a change also reaches one already waiting. */
 export function watchOrder(meta: Record<string, string>, cfg: Cfg): string[] {

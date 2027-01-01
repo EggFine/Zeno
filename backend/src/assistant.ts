@@ -73,7 +73,7 @@ export function assistantFor(cfg: Cfg, was?: Assistant | null): Assistant {
     return c.cli === "claude" ? new ClaudeModel(c.model, claude, timeout, c.effort) : c.cli === "agy" ? new AgyModel(c, timeout) : new CodexModel(c, timeout);
   });
   const label = (i: number) => `${list[i]!.cli}${list[i]!.model ? `/${list[i]!.model}` : ""}`;
-  return { key, clis: list.map((c) => c.cli), warm: (system) => { if (here) models[0]!.warm?.(system); }, cool: () => models[0]!.cool?.(),
+  return { key, clis: list.map((c) => c.cli), warm: (system) => { if (here) models[0]!.warm?.(system); }, cool: () => { for (const m of models) m.cool?.(); },
     model: new FallbackModel(models, (from, err) => console.error(`chat brain: ${label(from)} failed (${err}); trying the next one`)) };
 }
 

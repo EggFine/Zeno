@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readIf, unshim, readTail, recentJournal, signature,
-  promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL, defaultClis,
+  promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL, cliOrder, teamClis,
 } from "./core";
 import { agyDenied, approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
@@ -763,9 +763,11 @@ function repairJson(json: string): string {
   return out;
 }
 
-/** The models that route each owner message, fastest first: a choice made within seconds, not a judgement.
- * `[router] cli/model` in config.toml puts one first; the others are fallbacks when its CLI is missing or fails. */
-const ROUTERS = [{ cli: "claude", model: "claude-haiku-5-5" }, { cli: "codex", model: "gpt-6-luna" }];
+/** The models that route each owner message: a choice made within seconds, not a judgement. They are tried in the order
+ * for every member; `[router] cli/model` in config.toml puts one first, unless that order leaves it out. */
+const ROUTERS: Record<string, string> = { claude: "claude-haiku-5-5", codex: "gpt-6-luna" };
+/** Whether the owner's order for every member, where there is one, has this CLI on it. */
+const onTeam = (cfg: Cfg, cli: string) => !cliOrder(cfg.clis?.preference).length || teamClis(cfg).includes(cli);
 
 /** A question to Antigravity with no tools but its answer: the command, and what goes to its stdin. */
 const agyAsk = (prompt: string, model: string): { cmd: string[]; input: string } => ({ cmd: [...AGY_STREAM, ...agyModelArgs(model), "--settings", AGY_ANSWER_ONLY], input: agyUserMessage(prompt) });
@@ -775,13 +777,12 @@ const agyAsk = (prompt: string, model: string): { cmd: string[]; input: string }
  * `onFail` sees each failed attempt's output: the planner runs every tick, often while no task can start, so a network
  *  the model API refuses has to be reported from here too or a whole outage passes without a word (2026-12-27: 30 hours). */
 export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail?: (output: string) => void): Promise<any> {
-  const own = AGENT_CLIS.includes(cfg.router?.cli) ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
-  const routers = [...ROUTERS, ...(defaultClis().includes("agy") ? [{ cli: "agy", model: "" }] : [])]; // the only CLI here
+  const own = AGENT_CLIS.includes(cfg.router?.cli) && onTeam(cfg, cfg.router.cli) ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
   let log = "";
   let result: any = null;
-  for (const r of [...own, ...routers.filter((x) => x.cli !== own[0]?.cli)]) {
+  for (const r of [...own, ...teamClis(cfg).filter((cli) => cli !== own[0]?.cli).map((cli) => ({ cli, model: "" }))]) {
     if (!Bun.which(r.cli)) continue;
-    const model = r.model || (ROUTERS.find((x) => x.cli === r.cli)?.model ?? "");
+    const model = r.model || (ROUTERS[r.cli] ?? "");
     result = await onAccounts(cfg, r.cli, async (a) => {
       const env = accountEnv(a);
       const agy = r.cli === "agy" ? agyAsk(prompt, model) : undefined;
@@ -811,23 +812,24 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
 /** One-shot structured call (used by the judge). It runs on the CLI's usable accounts in order, like a task: the bare
  * default login stayed on a cooldown that tasks failed over from (claude/default → claude/api), so every judge call
  * returned nothing and each card reached the owner as a judge "error" (D-J0079 onward, 2026-11-27). When every account
- * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling.
+ * of the configured CLI fails or hits quota, it falls back to another installed CLI rather than dropping the ruling; only
+ * one on the owner's order for every member, where there is one.
  * `fixed` is the part that every call repeats, given the rules.md to put in it (see `rulesPart`); it is kept in the
  * provider's cache where the CLI can do that (prompt-cache.ts), and stands in front of `prompt` otherwise. */
 export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (rules: string) => string): Promise<any> {
-  const primary = AGENT_CLIS.includes(cfg.judge?.cli) ? String(cfg.judge.cli) : "claude";
-  const clis = [...new Set([primary, ...defaultClis()])].filter((c) => Bun.which(c)); // none: no ruling, and the card goes to the owner
+  const set = AGENT_CLIS.includes(cfg.judge?.cli) ? String(cfg.judge.cli) : "claude";
+  const clis = [...new Set([...(onTeam(cfg, set) ? [set] : []), ...teamClis(cfg)])].filter((c) => Bun.which(c)); // none: no ruling, and the card goes to the owner
   let log = "";
   let result: any = null;
   for (const cli of clis) {
     result = await onAccounts(cfg, cli, async (a) => {
       const env = accountEnv(a);
-      const model = cli === primary && cfg.judge?.model ? cfg.judge.model : DEFAULT_CLAUDE_MODEL;
+      const model = cli === set && cfg.judge?.model ? cfg.judge.model : DEFAULT_CLAUDE_MODEL;
       const rules = fixed && cli === "claude" && await takesFixedPart() ? ownRules(env) : undefined;
       const flags = rules === undefined ? undefined : fixedArgs(fixed!(rules), rules);
       const settings = { ...flags?.settings, ...claudeAuthSettings(env) };
       const text = flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`;
-      const agy = cli === "agy" ? agyAsk(text, cli === primary ? String(cfg.judge?.model ?? "") : "") : undefined;
+      const agy = cli === "agy" ? agyAsk(text, cli === set ? String(cfg.judge?.model ?? "") : "") : undefined;
       const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
         : ["codex", "exec", "--skip-git-repo-check", "-"];

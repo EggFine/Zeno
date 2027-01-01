@@ -386,7 +386,7 @@ export type SettingsView = {
     agents: { id: string; name?: string; custom?: string; title?: string; about?: string; clis: string[]; /** It has no order of its own and goes by the one for all. */ follows?: boolean; autonomy: Autonomy; use?: Record<string, RunWith> }[];
     /** The CLIs members without an order of their own run on, first choice first (absent on an older primary), and whether
      *  nobody set that yet: the team then picks one of them by the task. */
-    clis?: string[]; clis_auto?: boolean;
+    clis?: string[]; clis_auto?: boolean; /** What `clis` is while nobody set it. */ clis_usual?: string[];
     /** The model and thinking level of members with no choice of their own, by CLI. */
     use?: Record<string, RunWith>;
     /** The chat assistant's CLIs in the order they are tried, and its choice for each; an older primary has only Claude for
@@ -520,7 +520,9 @@ export function settingsShown(v: SettingsView): SettingsView {
     slack?: Partial<SlackRules>;
     discord?: Partial<DiscordRules>;
   };
-  const e = v.effective, all = current.clis?.preference?.length ? current.clis.preference : e.clis;
+  const e = v.effective, order = current.clis?.preference;
+  // an empty one saved: back to what it is while nobody set it
+  const all = order?.length ? order : order ? e.clis_usual ?? e.clis : e.clis;
   /** A member's order: its own, or (none, or an empty one saved) the one for all. An older primary knows no such thing. */
   const orderShown = (a: SettingsView["effective"]["agents"][number]) => {
     const own = current.clis?.agents?.[a.id] ?? (a.follows ? [] : a.clis);
@@ -537,7 +539,7 @@ export function settingsShown(v: SettingsView): SettingsView {
   const state = e.slack && typeof saved.enabled === "boolean" && saved.enabled !== e.slack.rules.enabled
     ? (saved.enabled ? "connecting" : "off") : e.slack?.state;
   return { ...v, effective: { ...e,
-    ...(e.clis ? { clis: all, clis_auto: e.clis_auto && !current.clis?.preference?.length } : {}),
+    ...(e.clis ? { clis: all, clis_auto: order ? !order.length : e.clis_auto } : {}),
     agents: e.agents.map((a) => ({ ...a, ...orderShown(a), autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy,
       ...(a.use ? { use: useShown(a.use, current.clis?.members?.[a.id]) } : {}) })),
     ...(e.use ? { use: useShown(e.use, current.clis) } : {}),

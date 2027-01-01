@@ -3957,22 +3957,21 @@ describe("commands", () => {
       };
       for (const id of ["slack", "discord"]) {
         const app = await start(id);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
-        await app.press(`id:${id}-agent-menu`);
-        await app.waitFor(`id:${id}-agent-default >> text:Now Claude only, set in Members`);
-        await app.waitFor(`id:${id}-agent-codex >> text:Only Codex`);
-        await app.waitFor(`id:${id}-agent-codex,claude >> text:Codex first, then Claude on failure or when out of quota`);
-        await app.press(`id:${id}-agent-codex,claude`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Codex → Claude`);
-        // the closing menu still covers its button
-        await app.waitUntil(() => !app.shows(`id:${id}-agent-default`));
+        // an empty list follows the lead
+        await app.waitFor(`id:ai-${id}-none >> text:Same as Lead: Claude only`);
+        await app.press(`id:ai-${id}-add-codex`);
+        await app.waitUntil(() => puts.length === 1);
+        expect(puts.pop()).toEqual({ [id]: { cli: ["codex"] } });
+        expect(app.count(`id:ai-${id}-none`)).toBe(0);
+        await app.press(`id:ai-${id}-add-claude`);
+        await app.waitUntil(() => puts.length === 1);
         expect(puts.pop()).toEqual({ [id]: { cli: ["codex", "claude"] } });
+        expect(app.texts(`id:ai-${id}-place-claude`)).toEqual(["2"]);
         // the other one keeps its own
         expect(current[id === "slack" ? "discord" : "slack"].cli).toEqual(id === "slack" ? undefined : []);
-        await app.press(`id:${id}-agent-menu`);
-        await app.press(`id:${id}-agent-default`);
-        await app.waitFor(`id:${id}-agent-menu >> text:Same as Lead`);
-        expect(puts.pop()).toEqual({ [id]: { cli: [] } });
+        // all of them off: back to the lead's
+        for (const cli of ["codex", "claude"]) { await app.press(`id:ai-${id}-remove-${cli}`); await app.waitUntil(() => puts.length === 1); expect(puts.pop()).toEqual({ [id]: { cli: cli === "codex" ? ["claude"] : [] } }); }
+        await app.waitFor(`id:ai-${id}-none >> text:Same as Lead: Claude only`);
       }
       // before the setting existed, a primary with `cli` in settings.json reported (and had saved) one name
       for (const old of [{}, { cli: "codex" }, { cli: "auto" }]) {
