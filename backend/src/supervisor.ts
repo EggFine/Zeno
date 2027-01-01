@@ -153,13 +153,13 @@ export function cardFor(cause: string, items: { id: string; title: string; reaso
   const lines = items.map((i) => L(`- ${i.id} ${i.title} (${i.reasons.join("; ")})`, `- ${i.id} ${i.title}（${i.reasons.join("；")}）`)).join("\n");
   const platformCause = cause.startsWith("platform:") || cause.startsWith("host:");
   const options = platformCause ? [
-    L("A: Drop these native checks, record the unverified gap in the PR/task and finish the rest — the tasks end today and the gap is visible", "A: 放弃这些原生验证，在 PR/任务里记录未验证的缺口，其余部分收尾 — 任务今天结束，验证缺口公开可见"),
-    L("B: Wait for the environment (the tasks continue once you unlock or log in to that machine) — they stay parked, no more reminders", "B: 等环境恢复（你解锁/登录那台机器后任务自动继续） — 任务继续挂起，不再提醒"),
-    L("C: Cancel these tasks — no checks and no further follow-up", "C: 取消这些任务 — 不做验证也不再跟进"),
+    L("A: Skip checks — drop these native checks, record the unverified gap in the PR/task and finish the rest; the tasks end today and the gap is visible", "A: 放弃这些验证 — 不做这些原生验证，在 PR/任务里记录未验证的缺口，其余部分收尾；任务今天结束，验证缺口公开可见"),
+    L("B: Keep waiting — for the environment: the tasks continue once you unlock or log in to that machine; they stay parked, no more reminders", "B: 等环境恢复 — 你解锁/登录那台机器后任务自动继续；在那之前继续挂起，不再提醒"),
+    L("C: Cancel tasks — cancel these tasks; no checks and no further follow-up", "C: 取消这些任务 — 不做验证也不再跟进"),
   ] : [
-    L("A: Let each task's agent decide: finish what it can, record the state of the rest and end — nothing stays parked", "A: 由各任务的 agent 自行判断：能收尾就收尾，跑不完的记录现状后结束 — 不再挂起"),
-    L("B: Wait one more round, then treat anything unfinished as A — at most a few more hours", "B: 再等一轮，之后仍未完成就按 A 处理 — 最多再等几个小时"),
-    L("C: Cancel these tasks — no further follow-up", "C: 取消这些任务 — 不再跟进"),
+    L("A: Wrap them up — each task's agent decides: finish what it can, record the state of the rest and end; nothing stays parked", "A: 让它们收尾 — 由各任务的 agent 自行判断：能收尾就收尾，跑不完的记录现状后结束；不再挂起"),
+    L("B: One more round — wait one more round, then treat anything unfinished as A; at most a few more hours", "B: 再等一轮 — 之后仍未完成就按 A 处理；最多再等几个小时"),
+    L("C: Cancel tasks — cancel these tasks; no further follow-up", "C: 取消这些任务 — 不再跟进"),
   ];
   return {
     question: L(`${CAUSE_LABEL(cause)}: what to do with ${items.length} task(s)?`, `${CAUSE_LABEL(cause)}，${items.length} 个任务怎么办？`).slice(0, 60),

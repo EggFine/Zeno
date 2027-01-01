@@ -90,7 +90,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     channels.push({ slug: "website", name: L("Website", "网站改版"), goal: L("Launch the new website by Friday", "周五前上线新网站"), created: iso(60 * 50), archived: false });
     cards.push(
       { id: "D-0041", kind: "decision", question: L("Merge PR #42 (flaky login test fix)?", "合并 PR #42（登录测试修复）吗？"), held: true, task: "T-0116", open: true,
-        options: [L("A: Merge it", "A: 合并"), L("B: Wait for another review", "B: 等再审一次"), L("C: Close it", "C: 关闭")] },
+        options: [L("A: Merge it — squash and merge #42; the next release has it", "A: 合并 — 把 #42 合并进 main，随下一版发布"), L("B: Review again — a second reviewer reads it first, about 20 minutes", "B: 再审一次 — 换一位评审再看一遍，约 20 分钟"), L("C: Close it — close #42 without merging; the login test stays flaky", "C: 关闭 — 不合并，关掉 #42，登录测试仍会时好时坏")] },
       { id: "P-0007", kind: "proposals", question: L("Routine suggestions", "例行任务建议"), held: false, open: true,
         options: [L("1 Check broken links on the website every day", "1 每天检查网站死链"), L("2 Post a Friday summary of finished work", "2 每周五总结完成的工作"), "all", "none"] },
     );

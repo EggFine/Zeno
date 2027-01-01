@@ -294,6 +294,7 @@ import {
   type TaskInfo,
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
+import { columns, nameOf, unmarked } from "./src/state/options";
 import { type McpServer, mcpServers, mcpProblem, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
 import { pairOf } from "./src/state/pair";
 import { DEMO_CODE, DEMO_EMAIL, DEMO_TOKEN, DEMO_TOTP, DEMO_URL, hubFetch, isDemo, openSocket, type Socket } from "./src/state/demo";
@@ -1985,8 +1986,8 @@ function choseText(o: Outgoing, e?: HubEvent, bare = false): string {
   if (!o.card) return firstLine(o.text.replace(/^[DLP]-[A-Z]?\d{4} /, ""));
   const { choice, ref } = o.card;
   if (choice === IGNORE) return L("Left to the team", "交给团队定");
-  const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "";
-  if (words && words !== choice) return bare ? words : L(`Chose “${words}”`, `已选 ${words}`);
+  const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "", name = unmarked(nameOf(words).name || words); // one line: its name, where it has one
+  if (words && words !== choice) return bare ? name : L(`Chose “${name}”`, `已选 ${name}`);
   return answerText(`${ref} ${choice}`);
 }
 
@@ -3741,16 +3742,23 @@ function taskMenu(hub: Hub, id: string, was = ""): JSX.Element {
 
 const stepText = (plan: { state: string }[]) => { const at = plan.filter((p) => p.state !== "todo").length; return L(`Step ${at} of ${plan.length}`, `第 ${at} 步，共 ${plan.length} 步`); };
 
-/** One choice of a decision, the whole width of its card. The one the team recommends is filled. */
-function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: string; testID: string; onPress: () => void }) {
+/** One choice of a decision, the whole width of its card: its short name, and under it all of what it does. The one the team recommends is filled.
+ *  `named`: a choice of this card has a name, so those without one are set like the names if they are as short. */
+function ChoiceRow(props: { letter: string; text: string; named: boolean; main: boolean; note?: string; testID: string; onPress: () => void }) {
   const ink = () => (props.main ? colors.onAccent : colors.text);
+  const said = () => { const o = nameOf(props.text); return o.name ? { name: props.note ? unmarked(o.name) : o.name, rest: o.rest } : { name: props.text, rest: "" }; };
+  // beside two lines the letter and the note stand on the name's line
+  const side = () => ({ lineHeight: 22, ...(said().rest ? { alignSelf: "flex-start" as const } : {}) });
   return (
-    <View role="button" testID={props.testID} accessibilityLabel={[props.letter, props.text, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
+    <View role="button" testID={props.testID} accessibilityLabel={[props.letter, said().name, said().rest, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
       hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
       style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background, ...eases("transform", duration.settle) }}>
-      <If when={props.letter}><Text style={{ fontSize: textSize.body, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
-      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 22, color: ink() }}>{props.text}</Text>
-      <If when={props.note}><Text style={{ fontSize: textSize.note, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
+      <If when={props.letter}><Text style={{ fontSize: textSize.body, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted, ...side() }}>{props.letter}</Text></If>
+      <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+        <Text style={{ fontSize: textSize.body, lineHeight: 22, fontWeight: said().rest || (props.named && columns(props.text) <= 40) ? "600" : "400", color: ink() }}>{said().name}</Text>
+        <If when={said().rest}><Text style={{ fontSize: textSize.note, lineHeight: 20, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{said().rest}</Text></If>
+      </View>
+      <If when={props.note}><Text style={{ fontSize: textSize.note, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted, ...side() }}>{props.note}</Text></If>
     </View>
   );
 }
@@ -3776,7 +3784,7 @@ function FocusCard(props: {
   const body = list ? "" : login ? text : text.slice(text.indexOf(first) + first.length).trim();
   const rec = e ? recommended(e) : null;
   const choices = e && !list ? choicesOf(e).slice(0, 12) : [];
-  const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c);
+  const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c), named = choices.some((c) => nameOf(words(c)).name);
   const quiet = (testID: string, label: string, press: () => void) => <Button testID={props.left ? undefined : testID} variant="ghost" size="sm" label={label} onPress={here(press)} />;
   return (
     <View style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12 }}>
@@ -3803,7 +3811,7 @@ function FocusCard(props: {
       <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => onAnswer(ref, code)} /></If>
       <If when={choices.length}>
         <View style={{ gap: 8 }}>
-          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => onAnswer(ref, c())} />}</Each>
+          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} named={named} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => onAnswer(ref, c())} />}</Each>
         </View>
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>

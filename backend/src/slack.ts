@@ -17,7 +17,7 @@
 
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { type Cfg, HOME_DIR, isPrimary, journal, loadConfig, newTask, now, P, readDoc, signed, writeDoc } from "./core";
+import { type Cfg, HOME_DIR, L, isPrimary, journal, loadConfig, newTask, now, P, readDoc, signed, writeDoc } from "./core";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 
 export type SlackEvent = { channel: string; ts: string; thread: string; user: string; dm: boolean; mention: boolean; self: boolean; text: string };
@@ -243,7 +243,7 @@ For each thread decide:
 - Nothing to do (FYI, chatter, already answered by the owner) → skip it.
 - Answerable from facts you checked (state of a PR, issue, release, task, CI run; where a document is) or covered by an owner precedent in decisions/closed or memory, with no commitment on the owner's behalf → \`zeno slack reply --channel <c> --thread <t> --kind fact|precedent --evidence "<link or D-/T- id you checked>" --text "<reply in the thread's language>"\`.
 - Only the owner can act and you have no reply worth sending for them (your recommendation would be "do not reply") → no card: a card whose best option is to do nothing is only noise. Say it in one line of the summary that starts with "需要老板处理：" (that wording makes sure it is delivered): who asks, what they need, by when.
-- Anything else (approval, opinion, date, money, access, people, anything you are unsure about) → return needs_decision for the most important one: who asked, link, what they need, the facts you checked, your analysis. Options "A: <drafted reply>" (recommended), "B: <alternative>" if real, "C: 不回复，我自己处理". When resumed with the answer, send it with \`zeno slack reply --channel <c> --thread <t> --decision <D-id> --text "<chosen reply or the owner's wording>"\`; for C send nothing.
+- Anything else (approval, opinion, date, money, access, people, anything you are unsure about) → return needs_decision for the most important one: who asked, link, what they need, the facts you checked, your analysis. Options "A: ${L("Zeno sends it", "由 Zeno 发送")} — <drafted reply>" (recommended), "B: <name> — <alternative>" if real, "C: 不回复 — 我自己处理". When resumed with the answer, send it with \`zeno slack reply --channel <c> --thread <t> --decision <D-id> --text "<chosen reply without its name, or the owner's wording>"\`; for C send nothing.
 
 When the owner tells you in the chat to reply to someone (an "Owner follow-up" on this task), send it like any other reply; a person in the owner's Slack contacts can also get it with \`zeno slack send --to <name> --text "…"\`. Refused because the owner already replied there → one card, and after the answer \`zeno slack reply … --decision <D-id>\` sends it: ${CARD_FORM}.
 

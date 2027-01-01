@@ -909,7 +909,7 @@ describe("channel", () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [{ ...prDecision, ts: ts(59) }]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("text:/D-H0002/");
     expect(app.shows("id:gh-chip-nsh-747")).toBe(false);
-    expect(app.shows("text:/squash 合并 nsh#747 — 进入发布/")).toBe(true);
+    expect(app.shows("text:/^squash 合并 nsh#747$/") && app.shows("text:/^进入发布$/")).toBe(true);
     expect(app.shows("text:/github\\.com\\/acme\\/nsh/")).toBe(false);
     await app.press("id:focus-links >> text:nsh #747"); // the title takes no links: they are under it
     expect(app.openedUrls()).toEqual(["https://github.com/acme/nsh/issues/747"]);

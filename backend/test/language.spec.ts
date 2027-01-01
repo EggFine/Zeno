@@ -6,6 +6,7 @@ import { cardFor } from "../src/supervisor";
 import { buildPrompt, fixedPrompt } from "../src/runner";
 import { systemPrompt } from "../src/brain";
 import { L as workerL, setLang } from "../cloud/src/i18n";
+import { optionButtons } from "../../src/state/options";
 
 mkdirSync(P("agents"), { recursive: true });
 const HAN = /\p{Script=Han}/u;
@@ -24,6 +25,7 @@ test("language = en gives English prompts and cards", () => {
     const card = cardFor(cause, [{ id: "T-1", title: "x", reasons: ["r"] }]);
     expect(JSON.stringify(card)).not.toMatch(HAN);
     expect(card.question).toContain("what to do with 1 task");
+    expect(optionButtons(card.options).length).toBe(3); // each has a name a button can hold
   }
   const prompt = buildPrompt({ id: "T-1", title: "x", agent: "lead" }, "b", loadConfig());
   expect(prompt).toContain("(English unless the owner writes otherwise)");
