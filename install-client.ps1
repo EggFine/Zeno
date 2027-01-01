@@ -27,6 +27,9 @@ try {
   # A running app locks its files.
   Get-Process -Name Zeno -ErrorAction SilentlyContinue | Where-Object { $_.Path -like "$Dir\*" } | Stop-Process -Force
   Start-Sleep -Milliseconds 500
+  # The uninstaller of zeno-windows-x86_64-setup.exe stays, or Settings > Apps could not remove Zeno anymore.
+  $Uninstaller = Get-ChildItem -Path $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^unins\d{3}\.(exe|dat|msg)$' }
+  if ($Uninstaller) { $Uninstaller | Copy-Item -Destination $Exe.Directory.FullName }
   if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
   New-Item -ItemType Directory -Force -Path (Split-Path $Dir) | Out-Null
   Move-Item -Path $Exe.Directory.FullName -Destination $Dir
@@ -36,6 +39,12 @@ try {
   $Link.TargetPath = Join-Path $Dir "Zeno.exe"
   $Link.WorkingDirectory = $Dir
   $Link.Save()
+
+  $Entry = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\com.eggfine.zeno_is1"
+  if ($Uninstaller -and (Test-Path $Entry)) {
+    $Version = (Get-Content -Raw (Join-Path $Dir "nsh\app.json") | ConvertFrom-Json).version
+    Set-ItemProperty -Path $Entry -Name DisplayVersion -Value $Version
+  }
 
   Write-Host "Installed $Dir"
   Write-Host ""

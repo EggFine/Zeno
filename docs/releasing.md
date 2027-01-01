@@ -35,6 +35,10 @@ To make the keys of a fork of your own: `nsh keygen root`, `nsh keygen release`,
    yet, but its files can be tried, with `ZENO_CLIENT_BASE_URL=https://github.com/EggFine/Zeno/releases/download/vX.Y.Z`.
 4. `gh release edit vX.Y.Z --prerelease=false --latest` lets everyone have it.
 
+The release carries `zeno-windows-x86_64-setup.exe` too, the installer for Windows that `installer/` makes. It is not signed, so
+Windows warns about an unknown publisher before it runs. The in-app updates never use it. To put the installer into a release that
+was published without it, run `gh workflow run installer.yml -f tag=vX.Y.Z -f upload=true`: that changes what everyone can download.
+
 Machines do not wait for a release: they follow `main`, and take a commit only when the whole test suite passes on them.
 
 ## Trying the packaging
