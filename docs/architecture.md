@@ -127,6 +127,6 @@ Auth: the machine token (hosts) or an owner session (clients), from a one-time p
 
 - The lead agent owns every task and decides how much process it needs; other roles are spawned as parallel sub-agents.
 - Hard gates (`backend/src/gates.ts`) are enforced through Claude Code's `--disallowedTools`, not model judgment: merge, approve, release, publish, force-push, pushing to main, repo/secret admin, GitHub REST loops. Running one requires an owner decision, which unlocks the approvable gates (merge, approve, release, publish, push) for that task only; repo deletion, secrets, `rm -rf /` or `~` and `[gates] extra` stay blocked.
-- Anything posted outside Zeno carries the agent's signature (`src/state/signature.ts`, shared with the app's preview): Zeno's own line in the team's language, with the icon on GitHub (`website/public/signature.png`), or the owner's text (`[owner] signature`, Settings → How it works).
+- Anything posted outside Zeno carries the agent's signature (`src/state/signature.ts`, shared with the app's preview): Zeno's own line in the team's language, with the icon on GitHub (`website/public/signature.png`, `signature-dark.png` on dark pages), or the owner's text (`[owner] signature`, Settings → How it works).
 - A machine that starts none of the queued work says why in its heartbeat (`stall`), and the app shows it (`src/state/queue.ts`). It costs no request of its own.
 - Failures are retried; tooling problems go to the medic; the owner is told only about failures of work they asked for, in one plain sentence.

@@ -5,13 +5,18 @@
  *  `mark` is `zeno` with its icon, where text holds pictures: for Zeno's own line alone, an owner's text goes out as it was written. */
 export type SignedBy = { zeno: string; mark?: string; owner: string; agent?: string; model?: string };
 
-/** Zeno's icon for a `mark` on GitHub: `website/public/signature.png`, with its white tile, so one picture does for light and dark,
- *  and with the space before the name, which would be underlined as text. Comments already posted load it from there: never move or
- *  remove that file. No double quotes in it: a shell takes them out of what an agent posts with `--body "…"`. The address has to
- *  have quotes, though, or the app's Markdown shows the tag as text. */
-export const SIGNATURE_ICON = "<img src='https://zeno.eggfine.com/signature.png' width=20 height=16 align=absmiddle alt>";
+/** `website/public/signature.png`, a black ring, and `signature-dark.png`, a white one. Comments already posted load them from there:
+ *  never move or remove those files. */
+const PICTURE = "https://zeno.eggfine.com/signature";
+/** Zeno's icon for a `mark` on GitHub, in the page's appearance. The black ring is on a white tile, for a mail reader that is dark and
+ *  knows no `<picture>`; the space before the name is in the picture, as it would be underlined as text. Keep the space in `media`:
+ *  without it GitHub shows the system's appearance to a reader who chose the other one there. No double quotes: a shell takes them
+ *  out of what an agent posts with `--body "…"`. The addresses have to have quotes, though, or the app's Markdown shows the tag as text. */
+export const SIGNATURE_ICON = `<picture><source media='(prefers-color-scheme: dark)' srcset='${PICTURE}-dark.png'><img src='${PICTURE}.png' width=20 height=16 align=absmiddle alt></picture>`;
 /** A text from GitHub for a place that shows no pictures, such as a commit message. */
-export const withoutIcon = (text: string): string => text.replace(/<img\b[^<>]*\bzeno\.eggfine\.com\/signature\.png[^<>]*>/g, "");
+export const withoutIcon = (text: string): string => text.replace(/<picture><source\b[^<>]*><img\b(?=[^<>]*\bzeno\.eggfine\.com\/signature\.png)[^<>]*><\/picture>/g, "");
+/** The address to load an image of a document from in the app, whose Markdown leaves a `<source>` out: the icon has one for dark. */
+export const pictureFor = (src: string, dark: boolean): string => (dark && src === `${PICTURE}.png` ? `${PICTURE}-dark.png` : src);
 
 /** What a text of the owner's own may hold, filled in for each message. */
 export const SIGNATURE_PARTS = ["{zeno}", "{owner}", "{agent}", "{model}"] as const;

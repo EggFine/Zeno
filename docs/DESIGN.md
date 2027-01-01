@@ -149,8 +149,8 @@ legible. When a change here and the code disagree, fix one of them in the same c
   source: pure white and near-black (`#0f1011`), with no shadow, shading or border.
 - Dark appearance: a white ring. Light appearance: a black one. In the tray the white line is about twice as wide as in the
   icon, or it closes up.
-- In the line under GitHub comments it is the tray's ring on a white tile (`assets/icon/signature.svg`): one picture has to do for both
-  appearances there.
+- In the line under GitHub comments it is the tray's ring: a white one on dark pages (`assets/icon/signature-dark.svg`), else a black one
+  on a white tile (`signature.svg`), which shows on a light page as the ring alone and can still be read where a dark mail reader takes it.
 - It heads the column of pages at 28 pt, centred over the icons. On macOS the window's own buttons are above it.
 
 ## Composer

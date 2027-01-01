@@ -68,7 +68,7 @@ test("capability matching", () => {
   expect(matches({ host: "mbp" }, caps)).toBe(false);
 });
 
-const ICON_LINK = "[<img src='https://zeno.eggfine.com/signature.png' width=20 height=16 align=absmiddle alt>Zeno](https://zeno.eggfine.com)";
+const ICON_LINK = "[<picture><source media='(prefers-color-scheme: dark)' srcset='https://zeno.eggfine.com/signature-dark.png'><img src='https://zeno.eggfine.com/signature.png' width=20 height=16 align=absmiddle alt></picture>Zeno](https://zeno.eggfine.com)";
 test("the signature links Zeno to its site, names the owner and the model, and is written in the team's language", () => {
   const cfg = { owner: { github: "octocat", language: "en" } } as Cfg, zh = { owner: { github: "octocat", language: "zh" } } as Cfg;
   expect(signature("lead", cfg)).toBe(`Done by ${ICON_LINK}, @octocat's AI team`);
@@ -78,9 +78,9 @@ test("the signature links Zeno to its site, names the owner and the model, and i
   expect(signature("lead", cfg, "claude-opus-5-6", false)).toBe("Done by [Zeno](https://zeno.eggfine.com), @octocat's AI team (Opus 5.6)");
   // a shell leaves it as it is, and a commit message has none of it
   expect(Bun.spawnSync([shellBash(), "-c", `printf %s "${ICON_LINK}"`]).stdout.toString()).toBe(ICON_LINK);
-  expect([withoutIcon(`a ${ICON_LINK}`), withoutIcon('<img src="https://zeno.eggfine.com/signature.png" alt="">b <img src=https://x.y/z.png>')]).toEqual(["a [Zeno](https://zeno.eggfine.com)", "b <img src=https://x.y/z.png>"]);
-  // the site has the picture, and everything posted so far loads it from that address
-  expect(existsSync(join(import.meta.dir, "../../website/public", ICON_LINK.match(/eggfine\.com\/([\w.]+)'/)![1]!))).toBe(true);
+  expect([withoutIcon(`a ${ICON_LINK}`), withoutIcon(`${ICON_LINK.replaceAll("'", '"')} <picture><source srcset=d.png><img src=https://x.y/z.png></picture>`)]).toEqual(["a [Zeno](https://zeno.eggfine.com)", "[Zeno](https://zeno.eggfine.com) <picture><source srcset=d.png><img src=https://x.y/z.png></picture>"]);
+  // the site has both pictures, and everything posted so far loads them from those addresses
+  expect([...ICON_LINK.matchAll(/eggfine\.com\/([\w.-]+)'/g)].map(([, file]) => [file, existsSync(join(import.meta.dir, "../../website/public", file!))])).toEqual([["signature-dark.png", true], ["signature.png", true]]);
   expect(`${signature("lead", cfg, "claude-opus-5-6")}${signature("lead", zh, "claude-opus-5-6")}`).not.toContain("·");
   mkdirSync(P("agents"), { recursive: true });
   // the prompt is where agents read it: the run's model has to reach it

@@ -4,9 +4,10 @@ import { effect, Image, openUrl, signal, Text, untracked, Video, View } from "ns
 import type { TextViewDocument, TextViewImage } from "nsh/base";
 import { L } from "../state/i18n";
 import { loadable, mediaOf } from "../state/markdown-media";
+import { pictureFor } from "../state/signature";
 import { Icon } from "./icons";
 import { type MediaItem, MediaMenu, openMedia, viewerOpen } from "./media-viewer";
-import { alpha, colors, radius } from "./theme";
+import { alpha, colors, isDark, radius } from "./theme";
 
 /** Opens the viewer on `src`, to page through every image and video of `doc`. */
 function openIn(doc: TextViewDocument, src: string, from?: ViewRef, at?: number) {
@@ -39,7 +40,7 @@ export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; d
   const icon = () => typeof props.image.height === "number" && props.image.height <= 24;
   const zoom = () => openIn(props.doc(), props.image.src, box);
   const picture = () => (
-    <Image src={props.image.src} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => gone.set(true)} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
+    <Image src={pictureFor(props.image.src, isDark())} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => gone.set(true)} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
   );
   return (
     <If when={!gone()} else={<Text style={{ color: colors.muted }}>{props.image.alt ?? ""}</Text>}>
