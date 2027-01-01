@@ -3,7 +3,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { type Model, dataActs, reopenTask } from "../src/brain";
 import { type Talk, createDiscussions, discuss, discussContext, discussedPr, generalDiscussion, isGeneral, isPlain, openDiscussion, parseTalk, recordDiscussion, SECRET_FILES, taskFile } from "../src/discuss";
-import { P, list, readDoc, writeDoc } from "../src/core";
+import { P, list, readDoc, turnsByKey, writeDoc } from "../src/core";
 import { feed, handleOwnerMessage, setOwnerTask, taskView } from "../src/server";
 import { localStore } from "../src/brain";
 import { discussionNote, discussionsOf, parseTaskBody, splitDiscussions, taskHistory, taskInfo, writeOp } from "../cloud/src/tools";
@@ -144,9 +144,10 @@ test("the model sees the task, what was said, the PR and the message once; a que
 });
 
 describe("the daemon's turns", () => {
-  const daemon = (answer: (text: string) => Talk | Promise<Talk>, followUp = "title", undecided = 5000) => {
+  const daemon = (answer: (text: string) => Talk | Promise<Talk>, followUp = "title", undecided = 5000, chatMs = 0) => {
     const did: string[] = [], jobs: Promise<unknown>[] = [];
-    const d = createDiscussions({ host: "pc", chat: async (t, said) => { did.push(`chat ${said.reply}: ${t}${said.now ? " now" : ""}`); }, followUp: async (id, t, now) => { did.push(`follow ${id}: ${t}${now ? " now" : ""}`); return followUp; },
+    const turns = turnsByKey(), inOrder = <T,>(work: () => Promise<T>) => turns("chat", work); // one at a time, as in the daemon
+    const d = createDiscussions({ host: "pc", inOrder, chat: (t, said) => inOrder(async () => { await Bun.sleep(chatMs); did.push(`chat ${said.reply}: ${t}${said.now ? " now" : ""}`); }), followUp: async (id, t, now) => { did.push(`follow ${id}: ${t}${now ? " now" : ""}`); return followUp; },
       newTask: async (t, id) => { did.push(`new from ${id}: ${t}`); return "T-9999"; }, unanswered: async (t) => { did.push(`lead: ${t}`); return { note: "handed on" }; },
       track: (p) => { jobs.push(p); return p; }, think: async (_id, t) => answer(t), prFacts: async () => "facts", undecidedMs: () => undecided });
     return { d, did, settled: async () => { await Promise.all(jobs); } };
@@ -256,6 +257,22 @@ describe("the daemon's turns", () => {
       verdicts.get("use port 8080")!({ mode: "work", text: "" }); // late: it went already
       await Bun.sleep(5);
       expect(did.length).toBe(4);
+    }
+  });
+
+  test("an agreed step keeps its place among orders, controls and other steps, also while an earlier one is being handled", async () => {
+    const order = async (id: string, answer: () => Talk | Promise<Talk>, ...texts: string[]) => {
+      task(id, "active", { claimed_by: "pc" });
+      const { d, did } = daemon(answer, "title", 5000, 10);
+      const all = [];
+      for (const t of texts) { all.push(d.onTask(t, { reply: id, thread: true, act: t.startsWith("step") })); await Bun.sleep(2); }
+      await Promise.all(all);
+      return did.map((l) => l.replace(/^\w+ T-\d+: /, ""));
+    };
+    const open = () => new Promise<Talk>(() => {}), work = (): Talk => ({ mode: "work", text: "" });
+    for (const texts of [["use 8080", "step one", "step two"], ["use 8080", "pause", "step one"], ["use 8080", "step one", "pause"]]) {
+      expect(await order("T-9728", open, ...texts)).toEqual(texts);
+      expect(await order("T-9729", work, ...texts)).toEqual(texts);
     }
   });
 

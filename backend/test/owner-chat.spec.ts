@@ -6,6 +6,7 @@ import type { Model } from "../src/brain";
 import { ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
+import { applyOp, setApplyOp } from "../src/server";
 
 beforeAll(() => { for (const d of ["journal", "tasks/inbox"]) mkdirSync(P(d), { recursive: true }); });
 afterEach(() => { for (const d of ["inbox", "active", "done"]) for (const f of list(P("tasks", d))) rmSync(f, { force: true }); });
@@ -57,4 +58,12 @@ test("a write over MCP beside a page's message makes its own task, and the page'
   await page;
   expect(inbox().map((t) => [t.meta.title, t.meta.source])).toEqual([["Write the changelog", "owner@mcp"]]);
   expect(readDoc(P("tasks", "active", "T-9802.md")).body.split("> Use the new column").length).toBe(2);
+});
+
+test("making one changes nothing for the rest of the process until the daemon has it listen", async () => {
+  setApplyOp(async () => "the one before");
+  try {
+    ownerChat({}, "pc", { model: brain(() => "") });
+    expect(await applyOp({ tool: "list_tasks" })).toBe("the one before");
+  } finally { setApplyOp(async () => null); }
 });

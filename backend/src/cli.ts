@@ -1748,6 +1748,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   talks = createDiscussions({
     host, track,
     chat: (text, o) => inTurn("chat", () => chatTurn(text, o)),
+    inOrder: (work) => inTurn("chat", work),
     followUp: (tid, text, now) => appendFollowUp(tid, text, true, now, true),
     newTask: async (text, tid, channel) => (await createOwnerTask({ title: titleOf(text) }, { ...messageOf(text, { reply: tid, thread: true, channel }), card: undefined })).id, // its discussion says which task it became
     // as the chat brain's own failure: in its turn, with the message itself, so it is kept whole and goes where it was written
