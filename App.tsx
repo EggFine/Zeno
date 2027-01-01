@@ -9228,7 +9228,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     replaceUnsent(cardOf({ text: v, ref: r }));
     composerSent.add(id);
     send(v, r, id, files, false, who);
+    letGo();
   }
+  /** The card the owner turned to is answered: should it come back by itself, it is not one they turned to. */
+  const letGo = () => { if (chosen() && !queue().some((w) => w.ref === chosen())) chosen.set(null); };
 
   // Images the owner attaches: pasted, dropped on the window, or picked.
   const files = createAttachments();
@@ -9355,7 +9358,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     clearNotification(ref);
     replaceUnsent(ref);
     const sent = send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c, open: waiting(untracked(hub.status)).some((d) => d.id === ref) });
-    chosen.set(null); // should it come back by itself, it is not one the owner turned to
+    letGo();
     return sent;
   };
   /** A card that has only just taken another's place on Today takes no answer yet: the press was meant for the one before it. */
