@@ -1659,3 +1659,13 @@ test("a TodoWrite list becomes the run's plan, the step in progress named by its
   expect(planOf({})).toBeNull();
   expect(planOf({ todos: [{ content: "x".repeat(300), status: "pending" }] })![0].text.length).toBe(120);
 });
+
+test("Codex's plan reads the same: the first step that is not done is the one in progress", async () => {
+  const { codexTodos } = await import("../src/codex-output");
+  const event = (...done: boolean[]) => ({ type: "item.updated", item: { id: "item_2", type: "todo_list", items: done.map((completed, i) => ({ text: `Step ${i + 1}`, completed })) } });
+  const states = (...done: boolean[]) => planOf(codexTodos(event(...done)))!.map((p) => p.state);
+  expect(states(true, false, false)).toEqual(["done", "active", "todo"]);
+  expect(states(true, true)).toEqual(["done", "done"]);
+  expect(planOf(codexTodos(event()))).toBeNull();
+  for (const e of [null, {}, { type: "item.completed", item: { type: "agent_message", text: "hi" } }, { item: { type: "todo_list" } }]) expect(codexTodos(e)).toBeUndefined();
+});

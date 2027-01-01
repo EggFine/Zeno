@@ -7,7 +7,7 @@ import { accountSpent, quietLimitMinutes, stallCheck, suspendedMs } from "./stal
 import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { codexMessage, codexTurnError } from "./codex-output";
+import { codexMessage, codexTodos, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -140,6 +140,9 @@ ${rulesPart(rules, inSystem)}
 
 # Fleet roster (for follow-up routing)
 ${rosterLine()}
+
+# Progress
+The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run, also when you go on with a task: 3 to 8 items that cover the work up to the result, or 2 for a tiny task. Mark an item as in progress when you start it and as completed as soon as it is done, and change the list when the plan changes. Mark the last one before your final reply: nothing comes after the result block. A checkpoint-only run keeps no list. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
 
 # What leaves the hub
 What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
@@ -384,8 +387,25 @@ export const stopped = new Set<string>();
 export type TaskStop = "steer" | "pause" | "move" | "cancel" | "finish";
 export function stopRun(id: string) { stopped.add(id); agentProcs.get(id)?.kill("SIGTERM"); }
 
-/** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
-/** A TodoWrite call's list as the run's plan; null when it carries none. Long items are cut so the heartbeat stays small. */
+/** The to-do list of a run, which the app shows as the task's progress bar (`planOf`), has to be asked for. Claude Code
+ *  leaves it out for every model after Opus 4.7, Sonnet 4.6 and Haiku 4.5; its second variable picks TodoWrite, which sends
+ *  the whole list in each call, over the Task tools, which change one item at a time. For Codex see `codexPlanArgs`. */
+const TODO_ENV = { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" };
+
+/** The flags that give Codex its plan tool, which is off unless asked for. Codex refuses to start with a `-c` it does not
+ *  know, so the installed one is asked first, each time (some 50 ms): it can be updated or replaced between two runs. */
+async function codexPlanArgs(env: Record<string, string>): Promise<string[]> {
+  const flags = ["-c", "tools.update_plan.enabled=true"];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const proc = Bun.spawn(unshim(["codex", "features", "list", ...flags]), { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: { ...process.env, ...env } });
+    const code = await Promise.race([proc.exited, new Promise<null>((done) => { timer = setTimeout(() => { proc.kill(); done(null); }, 15_000); })]);
+    return code === 0 ? flags : [];
+  } catch { return []; } finally { clearTimeout(timer); }
+}
+
+/** A to-do list (a TodoWrite call's input, `codexTodos`) as the run's plan; null when it carries none. Long items are cut
+ *  so the heartbeat stays small. */
 export function planOf(input: any): PlanItem[] | null {
   const todos = Array.isArray(input?.todos) ? input.todos : null;
   if (!todos?.length) return null;
@@ -397,6 +417,7 @@ export function planOf(input: any): PlanItem[] | null {
   });
 }
 
+/** One line saying what a tool call does ("gh pr checks 814 -R longbridge/nsh", "读 src/cli.ts"), for "最近在做". */
 function toolStep(name: string, input: any): string {
   const i = input ?? {};
   const v = i.description || i.command || i.CommandLine || i.file_path || i.path || i.Path || i.TargetFile || i.pattern || i.Pattern || i.url || i.Url || i.query || i.Query || i.prompt || i.Prompt || "";
@@ -455,7 +476,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
   const launch: Launch = typeof start === "string" ? { prompt: start } : start;
   const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
-  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(launch.args ?? [])],
+  const plan = cli === "codex" && !Array.isArray(cfg.clis?.codex?.command) ? await codexPlanArgs({ ...mcp.env, ...extraEnv }) : [];
+  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...plan, ...(launch.args ?? [])],
     { ...launch.settings, ...(cli === "claude" ? claudeAuthSettings(extraEnv) : {}) });
   const timeoutMs = (cfg.clis?.timeout_minutes ?? 60) * 60_000;
   const dir = cwd.replace(/^~/, homedir());
@@ -468,7 +490,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
     // ZENO_MODEL: the run's model, for signatures the agent's commands add (`zeno slack reply`)
-    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
+    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...(cli === "claude" ? TODO_ENV : {}), ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
   });
   input.done();
   if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true }); } catch {} });
@@ -489,6 +511,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   let spent = false; // stopped here because the account hit its limit while a background command kept Claude open
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
+  // Claude's result is its last message alone: a result block is kept here while only ticks of the to-do list follow it
+  let reported = "";
   const usage = launch.usage = newUsage();
   const touch = () => {
     act.at = Date.now();
@@ -525,6 +549,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (codexJson) {
       const text = codexMessage(e);
       if (text !== undefined) assistantText += text + "\n\n";
+      act.plan = planOf(codexTodos(e)) ?? act.plan;
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);
@@ -539,12 +564,17 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         if (c.type === "tool_use") {
           inFlight.set(c.id, c.name); act.step = toolStep(c.name, c.input); act.steps++;
           if (c.name === "TodoWrite" && !e.parent_tool_use_id) act.plan = planOf(c.input) ?? act.plan;
+          else reported = "";
         }
-        else if (c.type === "text" && !e.parent_tool_use_id) assistantText += c.text;
+        else if (c.type === "text" && !e.parent_tool_use_id) {
+          assistantText += c.text;
+          if (c.text.includes("```json") && resultIn(c.text)) reported = c.text;
+        }
       }
     } else if (e.type === "user") {
       for (const c of e.message?.content ?? []) if (c.type === "tool_result") inFlight.delete(c.tool_use_id);
     } else if (e.type === "result") {
+      if (e.is_error) reported = "";
       // a background task finishing starts another turn with its own result, so keep every turn's text: the real report
       // may be followed by "that notification changes nothing"
       const text = typeof e.result === "string" ? e.result : "";
@@ -635,7 +665,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
     else dropSession(tid);
   }
-  const response = resultText ?? assistantText;
+  // without the block the last message leaves out, finished work counts as failed and runs again
+  const response = resultText !== undefined && reported && !resultIn(resultText) ? reported : resultText ?? assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
@@ -672,7 +703,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   return out + (code === 137 ? KILLED : "") + (code ? `\n[exit ${code}] ${err.slice(-2000)}` : "");
 }
 
-export function parseResult(out: string): Result {
+/** The last result in a text; undefined when it has none. */
+function resultIn(out: string): Result | undefined {
   const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]).reverse();
   for (const b of blocks) {
     for (const text of [b, repairJson(b)]) {
@@ -682,12 +714,11 @@ export function parseResult(out: string): Result {
   }
   // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
   const bare = out.match(/\{[\s\S]*\}/);
-  if (bare) {
-    const r = parsed(bare[0]) ?? parsed(repairJson(bare[0]));
-    if (r) return r;
-  }
-  return { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
+  return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
 }
+
+export const parseResult = (out: string): Result =>
+  resultIn(out) ?? { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
 
 const RESULT_STATUSES = new Set<string>(["done", "needs_decision", "failed", "delegated", "waiting"]);
 
