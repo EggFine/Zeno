@@ -970,9 +970,11 @@ async function ownerUpdate(c: Cfg, host: string) {
     void drainAndExit("self-update", host);
     return;
   }
-  const now7 = (Bun.spawnSync(["git", "-C", CODE, "rev-parse", "--short", "HEAD"], { stdout: "pipe" }).stdout.toString().trim()) || before;
-  const stale = now7 !== before; // the code moved but this process could not take it (failing tests, git error)
-  if (isCloudDeployHost(c, host) && c.cloud?.url) {
+  const rev = (at: string) => Bun.spawnSync(["git", "-C", CODE, "rev-parse", "-q", "--verify", at], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+  const head = rev("HEAD"), newest = rev("@{u}") || rev("origin/main"), now7 = head.slice(0, 7) || before;
+  const refused = !!newest && newest !== head; // it failed its tests and was taken back, or git could not move to it
+  const stale = refused || now7 !== before;
+  if (!refused && isCloudDeployHost(c, host) && c.cloud?.url) {
     await report("deploying", L("Redeploying", "重新发布线上"));
     const cloud = await import("./cloud");
     const err = await cloud.cloudDeploy(c).then((u) => (u ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
