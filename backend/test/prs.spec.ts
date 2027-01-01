@@ -312,7 +312,7 @@ describe("sorting, filtering & excerpt", () => {
     expect(filterPrs(ordered, { filter: "ready" }).map((x) => x.number)).toEqual([10]);
     expect(filterPrs(ordered, { filter: "conflicts" }).map((x) => x.number)).toEqual([11]);
     expect(filterPrs(ordered, { filter: "changes" }).map((x) => x.number)).toEqual([12]);
-    expect(prCounts(ordered)).toMatchObject({ total: 4, ready: 1, conflicts: 1, changes: 1 });
+    expect(prCounts(ordered)).toMatchObject({ total: 4, ready: 0, testing: 1, conflicts: 1, changes: 1 }); // listed with the ready ones, but not called ready
 
     // every Request Changes has one list, whatever else holds it, the longest wait first, and is not up for review as well
     const asked = (submittedAt: string, oid: string) => ({ latestOpinionatedReviews: { nodes: [{ state: "CHANGES_REQUESTED", submittedAt, author: { login: "huacnlee" }, commit: { oid } }] } });
