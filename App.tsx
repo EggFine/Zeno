@@ -703,16 +703,16 @@ function createHub(cfg: Config) {
 
   /** How far the files of messages not sent yet have come: a retry goes on from there. */
   const uploaded = new WeakMap<Attachment, { url: string; parts: number }>();
-  /** A request sent again when it got lost on the way or the server stumbled, for a minute and a half at most. */
-  async function persist(go: () => ReturnType<typeof hubFetch>) {
-    const until = Date.now() + 90_000;
+  /** A request sent again when it got lost on the way or the server stumbled: up to four times, none later than a minute after the first. */
+  async function persist<R extends { status: number }>(go: () => Promise<R>): Promise<R> {
+    const until = Date.now() + 60_000;
     for (let wait = 1000; ; wait *= 3) {
-      const last = wait > 9000;
+      const last = () => disposed || wait > 9000 || Date.now() + wait > until;
       try {
         const r = await go();
-        if (r.status < 500 || last || Date.now() > until) return r;
+        if (r.status < 500 || last()) return r;
       } catch (e) {
-        if (disposed || last || Date.now() > until) throw e;
+        if (last()) throw e;
       }
       await new Promise((done) => setTimeout(done, wait));
     }
@@ -720,28 +720,38 @@ function createHub(cfg: Config) {
   /** Uploads one file the owner attaches; resolves with its media path ("/media/…"). */
   async function upload(a: Attachment): Promise<string> {
     const size = a.file.size, count = Math.ceil(size / ATTACH_PART_BYTES);
-    const post = (path: string, body: Blob | FormData, type?: string) =>
-      hubFetch(`${cfg.url}/api/uploads${path}`, { method: "POST", headers: { Authorization: headers.Authorization, ...(type ? { "Content-Type": type } : {}) }, body });
-    const taken = async (r: Awaited<ReturnType<typeof hubFetch>>) => {
+    const post = async (path: string, body: Blob | FormData, type?: string) => {
+      const r = await hubFetch(`${cfg.url}/api/uploads${path}`, { method: "POST", headers: { Authorization: headers.Authorization, ...(type ? { "Content-Type": type } : {}) }, body });
+      return { status: r.status, url: r.ok ? ((await r.json()) as { url: string }).url : "" }; // an answer cut off is a lost one
+    };
+    const taken = (r: { status: number; url: string }) => {
       if (r.status === 401) conn.set("unauthorized");
       if (r.status === 409) uploaded.delete(a); // the server no longer has its beginning
-      if (!r.ok) throw new Error(L(`Couldn’t upload ${a.name} (${r.status})`, `${a.name} 上传失败（${r.status}）`));
-      return ((await r.json()) as { url: string }).url;
+      if (!r.url) throw new Error(L(`Couldn’t upload ${a.name} (${r.status})`, `${a.name} 上传失败（${r.status}）`));
+      return r.url;
     };
     const lost = () => { throw new Error(L(`${a.name} didn’t get through: the connection is too slow or was cut`, `${a.name} 没传上去，网络太慢或断开了`)); };
     let { url, parts } = uploaded.get(a) ?? { url: "", parts: 0 };
     // In one request a picture has a minute to get through and is lost whole when the connection breaks, so on a poor one no retry ever helped.
-    for (; count > 1 && parts < count; parts++) {
+    // Each request takes more of them while they go fast, and one again after a failure.
+    for (let many = 1; count > 1 && parts < count; ) {
       const at = parts * ATTACH_PART_BYTES, from = parts ? `id=${encodeURIComponent(url.slice(7))}` : `name=${encodeURIComponent(a.name)}&type=${encodeURIComponent(a.type)}`;
-      const r = await persist(() => post(`/part?n=${parts}&of=${count}&${from}`, a.file.slice(at, at + ATTACH_PART_BYTES), "application/octet-stream")).catch(lost);
-      if (r.status === 404 && !parts) break; // a server from before this takes it whole
-      url = await taken(r);
-      uploaded.set(a, { url, parts: parts + 1 });
+      let sent = 0, started = 0;
+      const r = await persist(() => {
+        if (sent) many = 1;
+        sent = Math.min(many, count - parts); started = Date.now();
+        return post(`/part?n=${parts}&of=${count}&${from}`, a.file.slice(at, at + sent * ATTACH_PART_BYTES), "application/octet-stream");
+      }).catch(lost);
+      if (r.status === 404) { uploaded.delete(a); url = ""; break; } // a server from before this takes it whole
+      url = taken(r);
+      parts += sent;
+      uploaded.set(a, { url, parts });
+      if (Date.now() - started < 4000) many = Math.min(many * 2, 16);
     }
     if (url) return url;
     const fd = new FormData();
     fd.append("file", a.file, a.name);
-    url = await taken(await post("", fd).catch(lost));
+    url = taken(await post("", fd).catch(lost));
     uploaded.set(a, { url, parts: count });
     return url;
   }
@@ -756,7 +766,7 @@ function createHub(cfg: Config) {
     }).catch(() => { throw new Error(L("Can’t reach the server", "连不上服务器")); });
     if (r.status === 401) conn.set("unauthorized");
     if (!r.ok) {
-      for (const f of files) uploaded.delete(f); // it may be the files it does not find: a retry sends them anew
+      if (r.status === 400) for (const f of files) uploaded.delete(f); // it may be the files it does not find: a retry sends them anew
       throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
     }
     const ev = (await r.json()) as HubEvent;

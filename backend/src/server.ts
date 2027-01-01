@@ -13,7 +13,7 @@
 //   POST /api/media (multipart file)      → { url }   (workers upload screenshots/recordings here)
 //   GET  /media/<file>                    → attachment
 //   GET  /api/files/list?prefix=  · GET /api/files/read?path=   → read-only rules & memory (same shape as the Worker)
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
@@ -951,15 +951,15 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         await Bun.write(join(MEDIA, name), bytes);
         return json({ url: `/media/${name}` });
       }
-      if (url.pathname === "/api/uploads/part" && req.method === "POST") { // the same in parts, in order; the last one may come again when its answer got lost
+      if (url.pathname === "/api/uploads/part" && req.method === "POST") { // the same in parts, in order; one may come again when its answer got lost
         const bytes = new Uint8Array(await req.arrayBuffer());
         const part = uploadPart(url.searchParams, bytes.length);
         if ("error" in part) return json({ error: part.error }, part.status);
         mkdirSync(MEDIA, { recursive: true });
-        const file = join(MEDIA, part.id), at = part.n * UPLOAD_PART, had = part.n && existsSync(file) ? statSync(file).size : 0;
-        if (part.n && (had < at || had > at + UPLOAD_PART)) return json({ error: "upload not found" }, 409);
-        if (had > at) truncateSync(file, at);
-        appendFileSync(file, bytes);
+        const file = join(MEDIA, part.id), at = part.n * UPLOAD_PART;
+        if (at && (!existsSync(file) || statSync(file).size < at)) return json({ error: "upload not found" }, 409);
+        const fd = openSync(file, at ? "r+" : "w");
+        try { for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done, at + done); } finally { closeSync(fd); }
         return json({ url: `/media/${part.id}` });
       }
       if (url.pathname === "/api/events" && req.method === "POST") return json(appendEvent(await req.json() as Event));

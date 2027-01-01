@@ -8,16 +8,18 @@ export const MAX_ATTACHMENTS = 10;
  *  the part that was cut off is sent again. */
 export const UPLOAD_PART = 128 * 1024;
 
-/** One part of a file, from its request (?n=&of=, then &name=&type= with the first, &id= with the others): which one it is
- *  and the id it is stored under, or why it is refused. Every part but the last is full, so `n` says where it belongs and
- *  `of` keeps the whole under MAX_UPLOAD. */
-export function uploadPart(q: URLSearchParams, size: number): { id: string; n: number; of: number } | { error: string; status: number } {
+/** The parts of a file in one request (?n=&of=, then &name=&type= with the first, &id= with the others): which one they
+ *  start with and the id they are stored under, or why they are refused. On a good connection a request carries several.
+ *  Every part but the last is full, so `n` says where the bytes belong, whenever they come, and `of` keeps the whole under
+ *  MAX_UPLOAD. */
+export function uploadPart(q: URLSearchParams, size: number): { id: string; n: number } | { error: string; status: number } {
   const whole = (k: string) => (/^\d{1,4}$/.test(q.get(k) ?? "") ? Number(q.get(k)) : NaN);
   const n = whole("n"), of = whole("of"), id = n === 0 ? uploadId(q.get("name") ?? "") : q.get("id") ?? "";
   if (!(of >= 1) || !(n < of) || !/^\d{13}-[0-9a-f]{8}-/.test(id) || !isMediaPath(`/media/${id}`)) return { error: "bad part", status: 400 };
   if (of * UPLOAD_PART >= MAX_UPLOAD + UPLOAD_PART) return uploadProblem(MAX_UPLOAD + 1)!;
-  if (n < of - 1 ? size !== UPLOAD_PART : !size || size > UPLOAD_PART) return { error: "bad part size", status: 400 };
-  return { id, n, of };
+  const end = n + Math.ceil(size / UPLOAD_PART);
+  if (!size || end > of || (end < of && size % UPLOAD_PART)) return { error: "bad part size", status: 400 };
+  return { id, n };
 }
 
 /** The image's real type from its first bytes. Phone clients often send no type, "image/jpg" or

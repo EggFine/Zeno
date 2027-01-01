@@ -26,7 +26,7 @@ import { AGENT_CLIS, type Ask, askOf } from "./models";
 import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
 import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
-import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadPart, uploadProblem } from "./uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, UPLOAD_PART, uploadId, uploadPart, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
 import { loginCodeMail, mimeBody } from "./codemail";
 import { EmailMessage } from "cloudflare:email";
@@ -973,15 +973,16 @@ export class Hub extends DurableObject<Env> {
         this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n, type, bytes.slice(i, i + CHUNK));
       return json({ url: `/media/${id}` });
     }
-    if (p === "/api/uploads/part" && m === "POST") { // the same in parts, in order; the last one may come again when its answer got lost
+    if (p === "/api/uploads/part" && m === "POST") { // the same in parts, in order; one may come again when its answer got lost
       const bytes = new Uint8Array(await req.arrayBuffer());
       const part = uploadPart(url.searchParams, bytes.length);
       if ("error" in part) return json({ error: part.error }, part.status);
       const { id, n } = part;
-      const last = n ? (this.sql.exec("SELECT MAX(n) AS n FROM media WHERE id = ?", id).one().n as number | null) : null;
-      if (n && (last === null || n > last + 1 || n < last)) return json({ error: "upload not found" }, 409);
-      const type = n ? "" : sniffImage(bytes.subarray(0, 16), url.searchParams.get("type") ?? ""); // the first row's counts
-      this.sql.exec("INSERT OR REPLACE INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n, type, bytes);
+      if (n && !this.sql.exec("SELECT 1 FROM media WHERE id = ? AND n = ?", id, n - 1).toArray().length) return json({ error: "upload not found" }, 409);
+      for (let i = 0; i * UPLOAD_PART < bytes.length; i++) {
+        const type = n + i ? "" : sniffImage(bytes.subarray(0, 16), url.searchParams.get("type") ?? ""); // the first row's counts
+        this.sql.exec("INSERT OR REPLACE INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n + i, type, bytes.slice(i * UPLOAD_PART, (i + 1) * UPLOAD_PART));
+      }
       return json({ url: `/media/${id}` });
     }
 

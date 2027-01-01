@@ -33,7 +33,7 @@ picture.set([0xff, 0xd8, 0xff]);
 const part = (n: number) => picture.slice(n * UPLOAD_PART, (n + 1) * UPLOAD_PART);
 
 for (const [where, open] of [["the cloud", cloud], ["the local server", local]] as const)
-  test(`${where} puts a file together from its parts, and takes the last one again`, async () => {
+  test(`${where} puts a file together from its parts, and takes one again`, async () => {
     const { call, stop } = open(), made: string[] = [];
     try {
       const first = await call("/api/uploads/part?n=0&of=3&name=10490.jpg&type=application/octet-stream", part(0));
@@ -42,11 +42,15 @@ for (const [where, open] of [["the cloud", cloud], ["the local server", local]] 
       made.push(url);
       expect(url).toMatch(/^\/media\/\d{13}-[0-9a-f]{8}-10490\.jpg$/);
       expect((await call(`/api/uploads/part?n=2&of=3&id=${id}`, part(2))).status).toBe(409); // one is missing in between
-      for (const n of [1, 1, 2, 2]) expect(await (await call(`/api/uploads/part?n=${n}&of=3&id=${id}`, part(n))).json()).toEqual({ url });
-      expect((await call(`/api/uploads/part?n=1&of=3&id=${id}`, part(1))).status).toBe(409); // long past
+      for (const n of [1, 1, 2, 2, 1]) expect(await (await call(`/api/uploads/part?n=${n}&of=3&id=${id}`, part(n))).json()).toEqual({ url }); // a late one changes nothing
       const back = await call(url);
       expect(back.headers.get("content-type")).toBe("image/jpeg");
       expect(Buffer.compare(Buffer.from(await back.arrayBuffer()), Buffer.from(picture))).toBe(0);
+      const { url: whole } = (await (await call("/api/uploads/part?n=0&of=3&name=a.jpg", picture)).json()) as { url: string }; // all in one request
+      made.push(whole);
+      expect((await call(`/api/uploads/part?n=1&of=3&id=${encodeURIComponent(whole.slice(7))}`, picture.slice(UPLOAD_PART))).status).toBe(200);
+      const same = await call(whole);
+      expect([same.headers.get("content-type"), Buffer.compare(Buffer.from(await same.arrayBuffer()), Buffer.from(picture))]).toEqual(["image/jpeg", 0]);
       expect((await call("/api/uploads/part?n=1&of=3&id=1798803690986-523a70f0-gone.jpg", part(1))).status).toBe(409);
     } finally { stop(); for (const u of made) rmSync(join(MEDIA, u.slice(7)), { force: true }); }
   });
@@ -61,5 +65,6 @@ test("a part says where it belongs, and no file gets past the limit", () => {
   expect(ask(`n=1&of=2&${id}`, 10)).toBe(1);
   expect(ask(`n=1&of=2&${id}`, 0)).toBe(400);
   expect(ask(`n=1&of=2&${id}`, UPLOAD_PART + 1)).toBe(400);
+  expect([ask(`n=1&of=4&${id}`, UPLOAD_PART * 2), ask(`n=1&of=4&${id}`, UPLOAD_PART * 2 + 1), ask(`n=1&of=3&${id}`, UPLOAD_PART * 2 + 1), ask(`n=1&of=4&${id}`, UPLOAD_PART * 2 - 1)]).toEqual([1, 1, 400, 400]);
   for (const q of ["n=2&of=2", "n=-1&of=2", "n=1", "n=1&of=2&id=../../x", "n=1&of=2&id=1798803690986-523a70f0-../x", "n=1&of=2&id=1798820402777-report.md"]) expect(ask(q)).toBe(400);
 });
