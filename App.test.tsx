@@ -1720,6 +1720,17 @@ describe("images", () => {
     expect(app.shows("id:prs-list-column")).toBe(false);
   });
 
+  test("on the owner's bubble, which is light where the app is dark, the icon of Zeno's signature is the black one", async () => {
+    const said = { id: "o1", ts: ts(8), from: "owner", kind: "owner", text: `By [${SIGNATURE_ICON.replace(" alt>", " alt=icon>")}Zeno](https://zeno.eggfine.com)` };
+    const app = await open("./App.tsx", { ...desk, storage: { ...desk.storage, "hub.theme": "dark" }, network: { ...hub([], [said]) } });
+    const icon = SIGNATURE_ICON.match(/ src='([^']+)'/)![1]!;
+    await app.waitUntil(() => app.texts().some((t: string) => t.includes("Zeno") && t.startsWith("By ")));
+    await app.failImages(icon.replace(".png", "-dark.png"));
+    expect(app.shows("text:icon")).toBe(false);
+    await app.failImages(icon);
+    await app.waitUntil(() => app.shows("text:icon"));
+  });
+
   test("merging a pull request that Zeno signed keeps the tag of its icon out of the commit message", async () => {
     const line = (icon: string) => `What it does.\n\nDone by [${icon}Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)`;
     const prs = (await createDemoHub({ pace: 0 }).handle("GET", "/api/prs")).data as PrSnapshot;

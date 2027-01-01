@@ -80,8 +80,11 @@ test("the signature links Zeno to its site, names the owner and the model, and i
   expect(Bun.spawnSync([shellBash(), "-c", `printf %s "${ICON_LINK}"`]).stdout.toString()).toBe(ICON_LINK);
   expect([withoutIcon(`a ${ICON_LINK}`), withoutIcon(`${ICON_LINK.replaceAll("'", '"')} <picture><source srcset=d.png><img src=https://x.y/z.png></picture>`)]).toEqual(["a [Zeno](https://zeno.eggfine.com)", "[Zeno](https://zeno.eggfine.com) <picture><source srcset=d.png><img src=https://x.y/z.png></picture>"]);
   // a comment that is cut for the app's list has all of the tag or none of it
-  const long = `Good.\n\nDone by ${ICON_LINK}`, end = long.indexOf("</picture>") + "</picture>".length;
-  expect([30, end - 1, end, long.length, 5].map((max) => cutText(long, max))).toEqual(["Good.\n\nDone by ", "Good.\n\nDone by ", long.slice(0, end), long, "Good."]);
+  const long = `Good.\n\nDone by ${ICON_LINK}`, start = long.indexOf("[<"), end = long.indexOf("</picture>") + "</picture>".length;
+  for (let max = 0; max <= long.length; max++) expect(cutText(long, max)).toBe(max > start + 1 && max < end ? long.slice(0, start) : long.slice(0, max));
+  // and one about the tag loses nothing else
+  const about = `The \`<picture>\` tag needs an \`<img>\`. ${"x".repeat(3000)}`;
+  expect(cutText(about, 2000)).toBe(about.slice(0, 2000));
   // the site has both pictures, and everything posted so far loads them from those addresses
   expect([...ICON_LINK.matchAll(/eggfine\.com\/([\w.-]+)'/g)].map(([, file]) => [file, existsSync(join(import.meta.dir, "../../website/public", file!))])).toEqual([["signature-dark.png", true], ["signature.png", true]]);
   expect(`${signature("lead", cfg, "claude-opus-5-6")}${signature("lead", zh, "claude-opus-5-6")}`).not.toContain("·");
