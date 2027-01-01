@@ -1,6 +1,6 @@
 // Runs before every test file: point the hub at a throwaway home/data dir so no test can touch a real ~/.zeno or ~/.agent-hub.
 import { setDefaultTimeout } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -17,19 +17,24 @@ import { join } from "node:path";
 // A test that runs a child with Bun.spawnSync gives the child no shorter `timeout` of its own: at the test's timeout bun
 // kills the child and prints "timed out after", which self-update retries later. The child's own timeout only shows as
 // a failed exit code, and that refused 3a901c3 as broken code on a machine that was merely slow.
+// Every file also starts with an empty home and data folder, as it does when it runs alone. Bun runs the files in the order
+// the disk lists them, which differs from machine to machine, and they share one process: what one file left behind failed
+// another in some orders, and a machine on which that happens refuses every update (2027-01-01, twice in a day).
+// Bun loads a file when its turn comes, after the tests of the one before it.
+const W = mkdtempSync(join(tmpdir(), "hub-test-"));
+const fresh = () => { for (const dir of ["home", "data"]) try { rmSync(join(W, dir), { recursive: true, force: true, maxRetries: 3 }); } catch {} }; // Windows keeps a file that is still open
 const DEFAULT_TIMEOUT = 60_000;
 setDefaultTimeout(DEFAULT_TIMEOUT);
 Bun.plugin({
   name: "zeno-test-timeout",
   setup(build) {
-    build.onLoad({ filter: /\.(test|spec)\.[jt]sx?$/ }, async ({ path }) => ({
+    build.onLoad({ filter: /\.(test|spec)\.[jt]sx?$/ }, async ({ path }) => (fresh(), {
       contents: `import { setDefaultTimeout as __zenoTimeout } from "bun:test"; __zenoTimeout(${DEFAULT_TIMEOUT}); ${await Bun.file(path).text()}`,
       loader: path.endsWith("x") ? "tsx" : path.endsWith(".ts") ? "ts" : "js",
     }));
   },
 });
 
-const W = mkdtempSync(join(tmpdir(), "hub-test-"));
 process.env.ZENO_HOME = join(W, "home");
 process.env.HUB_DATA = join(W, "data");
 process.env.HUB_SYNC = "local";
