@@ -129,15 +129,16 @@ test("a phone turned keeps the tab and the search in it, also where it is wide e
 test("a phone turned keeps the reader's place in the conversation, and the message being written", async () => {
   const events = Array.from({ length: 60 }, (_, i) => ({ id: `e${i}`, ts: new Date(Date.now() - (60 - i) * 60_000).toISOString(), from: "lead@studio", kind: "notice", text: `Message ${i}\n\nwith a second line` }));
   const app = await open("../App.tsx", { ...PHONE, platform: "android", storage: SIGNED_IN, network: server([], events) });
+  const seen = () => (app.texts("id:timeline").join(" ").match(/Message \d+/g) ?? []).map((m) => Number(m.slice(8)));
+  await app.waitFor("id:page-chat-open");
   await app.press("id:page-chat-open"); await app.wait(900);
-  const seen = () => app.texts("id:timeline").join(" ").match(/Message \d+/g)!.map((m) => Number(m.slice(8)));
-  expect(seen()).toContain(59);
+  await app.waitUntil(() => seen().includes(59));
   await app.type("id:composer", "half a");
   await app.scroll("id:timeline", -3000); await app.wait(600);
-  await app.waitUntil(() => !seen().includes(59));
+  await app.waitUntil(() => seen().length > 0 && !seen().includes(59));
   const before = seen();
   await app.setViewport(915, 412); await app.wait(900);
-  await app.waitUntil(() => !seen().includes(59));
+  await app.waitUntil(() => seen().length > 0 && !seen().includes(59));
   expect([app.count("id:tabs"), app.value("id:composer"), seen().some((n) => before.includes(n))]).toEqual([0, "half a", true]);
   app.dispose();
 });
