@@ -52,9 +52,10 @@ header { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, v
 .brand-mark { width: 1.5rem; height: 1.5rem; flex: none; }
 nav { display: flex; align-items: center; gap: .25rem; margin-inline-end: -.625rem; font-size: .9375rem; }
 .nav-link { padding: .5rem .75rem; border-radius: 99rem; color: var(--text); text-decoration: none; }
-.nav-link:hover, #theme-toggle:hover { color: var(--ink); background: var(--panel); }
-#theme-toggle { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text); }
-#theme-toggle svg { width: 1.25rem; height: 1.25rem; transition: rotate .4s cubic-bezier(.2, .8, .2, 1); }
+.nav-link:hover, .nav-icon:hover, .nav-link[aria-current] { color: var(--ink); background: var(--panel); }
+.nav-icon { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; padding: 0; border: 0; border-radius: 50%; background: none; color: var(--text); }
+.nav-icon svg { width: 1.25rem; height: 1.25rem; }
+#theme-toggle svg { transition: rotate .4s cubic-bezier(.2, .8, .2, 1); }
 #theme-toggle[aria-pressed='true'] svg { rotate: 180deg; }
 
 /* Hero */
@@ -241,6 +242,41 @@ footer a:hover { color: var(--ink); }
 .prose code { font-family: var(--mono); font-size: .9em; }
 .updated { color: var(--muted); font-size: .9375rem; }
 
+/* Documentation: the list of sections beside the text, or folded above it on a narrow screen */
+.docs { display: grid; grid-template-columns: 13rem minmax(0, 47rem); gap: 5rem; }
+.docs-toc { display: block; position: sticky; top: 4rem; align-self: start; max-height: calc(100vh - 4rem); overflow-y: auto; margin: 0; padding-block: clamp(2.5rem, 6.5vw, 5.5rem) 2rem; font-size: .9375rem; }
+.docs-toc p { color: var(--muted); font-size: .8125rem; }
+.docs-toc ul { display: grid; gap: .125rem; margin-top: .5rem; }
+.docs-toc a { display: block; margin-inline-start: -.75rem; padding: .375rem .75rem; border-radius: .75rem; color: var(--text); text-decoration: none; }
+.docs-toc a:hover { background: var(--panel); color: var(--ink); }
+.docs-contents { display: none; margin-top: 1.5rem; border-radius: 1.25rem; background: var(--panel); }
+.docs-contents summary { display: flex; align-items: center; justify-content: space-between; padding: .875rem 1.25rem; border-radius: 1.25rem; color: var(--ink); font-weight: 500; list-style: none; cursor: pointer; }
+.docs-contents summary::-webkit-details-marker { display: none; }
+.docs-contents summary::after { content: ''; width: .5rem; height: .5rem; margin-inline-end: .25rem; border: solid currentColor; border-width: 0 1.5px 1.5px 0; translate: 0 -.125rem; rotate: 45deg; }
+.docs-contents[open] summary::after { translate: 0 .125rem; rotate: 225deg; }
+.prose .docs-contents ul { margin: 0; padding: 0 1.25rem .75rem; }
+.prose .docs-contents li { margin: 0; padding: 0; }
+.prose .docs-contents li::before { content: none; }
+.docs-contents a { display: block; padding-block: .5rem; text-decoration: none; }
+.docs .prose { width: auto; max-width: none; margin: 0; }
+.docs h2 { margin-top: 4rem; font-size: clamp(1.625rem, 1.3rem + 1.2vw, 2rem); }
+.docs .command-row { margin-top: 1rem; }
+.docs .command-label { margin: 0 0 .5rem; }
+.docs .command-block { align-items: flex-start; background: var(--panel); }
+.docs pre { font-size: .8125rem; }
+.docs .command-block.output { padding: .75rem 1.25rem; }
+.docs .command-block.output pre { color: var(--text); }
+.docs-steps { counter-reset: step; }
+.prose .docs-steps > li { margin-top: 2.25rem; padding-inline-start: 3rem; counter-increment: step; }
+.prose .docs-steps > li::before { content: counter(step); top: -.125rem; display: grid; place-items: center; width: 2rem; height: 2rem; border-radius: 50%; background: var(--ink); color: var(--bg); font-size: .9375rem; font-weight: 600; line-height: 1; }
+.docs .button { margin-top: .25rem; }
+.docs-problems { margin-top: 1.5rem; }
+.docs-problems > div + div { margin-top: 1.75rem; }
+.docs-problems dd { margin-top: .375rem; }
+.docs code { overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+.docs code span { white-space: nowrap; }
+.docs :is(p, li, dd) > code { padding: .125em .375em; border-radius: .375rem; background: var(--panel); color: var(--ink); font-size: .875em; }
+
 @media (max-width: 60rem) {
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); gap: 2rem; }
   .steps, .facts { grid-template-columns: 1fr 1fr; gap: 2.5rem; }
@@ -250,12 +286,21 @@ footer a:hover { color: var(--ink); }
   .app-talk { display: none; }
   footer > .shell { grid-template-columns: 1fr; }
   .credit { text-align: start; }
+  .docs { grid-template-columns: minmax(0, 1fr); }
+  .docs-toc { display: none; }
+  .docs-contents { display: block; }
+  .docs .prose { max-width: 47rem; }
 }
 @media (max-width: 44rem) {
   body { font-size: 1rem; }
   .shell { width: calc(100% - 2.5rem); }
   .nav-section { display: none; }
   .nav-row { min-height: 3.5rem; }
+  nav { gap: .125rem; }
+  .nav-link { padding-inline: .625rem; }
+  .prose .docs-steps > li { padding-inline-start: 0; }
+  .docs-steps h3 { padding: .125rem 0 .125rem 2.75rem; }
+  .docs h2 { margin-top: 3rem; }
   .hero { grid-template-columns: 1fr; padding-block: 1.25rem 1.5rem; }
   .hero-mark, .download-for { display: none; }
   h1 { font-size: 2.5rem; }

@@ -1,0 +1,14 @@
+---
+// A command with the system it is for and a button that copies it. `output` shows what a command prints, without the button.
+import { copy } from '../lib/copy';
+interface Props { id?: string; language: 'en' | 'zh-CN'; label?: string; text: string; output?: boolean }
+const { id, language, label, text, output = false } = Astro.props;
+const t = copy[language];
+---
+<div class="command-row">
+  {label && <p class="command-label">{label}</p>}
+  <div class:list={['command-block', { output }]}>
+    <pre id={id && `command-${id}`}><code>{text}</code></pre>
+    {!output && <button type="button" class="copy-button" data-copy={`command-${id}`} data-copied={t.copied} data-error={t.copyFailed}>{t.copy}</button>}
+  </div>
+</div>

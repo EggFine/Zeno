@@ -22,7 +22,7 @@
 
 一支住在你自己电脑里的 AI 团队：活它们干，只有该你拍板的事才来找你
 
-**[安装](#安装)** &emsp; [官网](https://zeno.eggfine.com) &emsp; [功能](#功能) &emsp; [客户端](#客户端) &emsp; [常见问题](#常见问题) &emsp; [反馈](https://github.com/EggFine/Zeno/issues/new) &emsp; [捐赠](https://zeno.eggfine.com/zh-CN/donate/)
+**[安装](#安装)** &emsp; [官网](https://zeno.eggfine.com) &emsp; [文档](https://zeno.eggfine.com/zh-CN/docs/) &emsp; [功能](#功能) &emsp; [客户端](#客户端) &emsp; [常见问题](#常见问题) &emsp; [反馈](https://github.com/EggFine/Zeno/issues/new) &emsp; [捐赠](https://zeno.eggfine.com/zh-CN/donate/)
 
 </div>
 
@@ -104,7 +104,7 @@
 
 ## 安装
 
-需要一台常开的电脑，上面装好 **Claude Code** 或 **Codex**，再加一个免费的 **Cloudflare** 账号。这台电脑就是主机：
+需要一台常开的电脑，上面装好 **Claude Code** 或 **Codex**，再加一个免费的 **Cloudflare** 账号。每一步怎么做，见[部署文档](https://zeno.eggfine.com/zh-CN/docs/)。简单说，先在这台电脑上用 `bunx wrangler login` 登录 Cloudflare（需要 [Bun](https://bun.sh)），再把它装成主机：
 
 ```bash
 # macOS 或 Linux
@@ -116,9 +116,8 @@ curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary
 & ([scriptblock]::Create((irm https://zeno.eggfine.com/install.ps1))) --primary
 ```
 
-1. 按提示登录 Cloudflare，只需要一次。
-2. 最后会显示一个配对链接。在手机上打开，或者粘贴到应用里，这台设备就登录好了，不用先设置邮箱和验证器。
-3. 说一件想做的事。
+1. 最后会显示一个配对链接。在手机上打开，或者粘贴到应用里，这台设备就登录好了，不用先设置邮箱和验证器。
+2. 说一件想做的事。
 
 链接十分钟内有效，只能用一次。要再加设备，运行 `zeno pair`，或者在已登录的设备上打开「设置 > 账号」。
 

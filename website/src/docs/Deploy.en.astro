@@ -1,0 +1,131 @@
+---
+// How to deploy Zeno, in English. Deploy.zh-CN.astro says the same in Chinese: change both, and keep the section ids.
+// The steps are those of install.sh, install.ps1, backend/src/setup.ts, backend/src/cloud.ts and deploy/cloudflare.
+import Command from '../layouts/Command.astro';
+const language = 'en';
+const repo = 'https://github.com/EggFine/Zeno';
+const site = new URL(import.meta.env.BASE_URL, Astro.site).href.replace(/\/$/, '');
+const base = import.meta.env.BASE_URL.replace(/\/$/, '');
+---
+<section>
+  <h2 id="parts">What you deploy</h2>
+  <ul>
+    <li><strong>A Worker</strong> in your own Cloudflare account. It keeps the team’s shared data and serves the web app. The free plan is enough.</li>
+    <li><strong>The primary</strong>, one computer that stays on. It runs agents, starts routines and answers the chat.</li>
+    <li><strong>More computers and devices</strong>, if you like. Computers help while they are on. Phones and browsers sign in at your Worker’s address.</li>
+  </ul>
+  <p>Your computers only make outgoing connections to the Worker, so none of them has to open a port.</p>
+</section>
+
+<section>
+  <h2 id="before">Before you start</h2>
+  <ul>
+    <li><strong>A computer that stays on</strong>, with macOS, Linux or Windows. On a Mac, work in a terminal on its own desktop, not over SSH, and keep it logged in and awake: closing the lid pauses the team.</li>
+    <li><strong>Git.</strong> On Windows, install <a href="https://git-scm.com/downloads/win">Git for Windows</a>. On macOS, run <code>xcode-select <span>--install</span></code>. Linux also needs <code>curl</code> and <code>unzip</code>.</li>
+    <li><strong><a href="https://code.claude.com/docs/en/setup">Claude Code</a> or <a href="https://developers.openai.com/codex/cli">Codex</a></strong>, installed and signed in on that computer, in the user account that will run Zeno. One of them is enough.</li>
+    <li><strong><a href="https://cli.github.com">GitHub CLI</a></strong>, signed in with <code>gh auth login</code>, if the team is to work on pull requests and issues.</li>
+    <li><strong>A Cloudflare account.</strong> A free one will do.</li>
+  </ul>
+  <p>There are two ways to deploy. Most people want the <a href="#terminal">terminal</a>: the primary deploys the Worker and keeps it up to date. With the <a href="#button">Deploy to Cloudflare button</a> the primary needs no Cloudflare login, but updating the Worker is up to you.</p>
+  <p>Coming from Noop? <a href={`${repo}#faq`}>Bring your data over</a> before you install Zeno.</p>
+</section>
+
+<section>
+  <h2 id="terminal">Deploy from the terminal</h2>
+  <ol class="docs-steps">
+    <li>
+      <h3>Log in to Cloudflare</h3>
+      <p>The installer uses this login to deploy the Worker. It takes <a href="https://bun.sh">Bun</a>, which Zeno runs on anyway.</p>
+      <Command language={language} id="login-unix" label="macOS / Linux" text={`curl -fsSL https://bun.sh/install | bash\nexport PATH="$HOME/.bun/bin:$PATH"\nbunx wrangler login`} />
+      <Command language={language} id="login-windows" label="Windows (PowerShell)" text={`powershell -c "irm bun.sh/install.ps1 | iex"\n$env:Path += ";$HOME\\.bun\\bin"\nbunx wrangler login`} />
+      <p>Your browser opens: allow the access there. If the computer has no browser, run <code>bunx wrangler login <span>--device</span></code> and confirm on another device.</p>
+    </li>
+    <li>
+      <h3>Install the primary</h3>
+      <Command language={language} id="primary-unix" label="macOS / Linux" text={`curl -fsSL ${site}/install.sh | bash -s -- --primary`} />
+      <Command language={language} id="primary-windows" label="Windows (PowerShell)" text={`& ([scriptblock]::Create((irm ${site}/install.ps1))) --primary`} />
+      <p>This puts Zeno into <code>~/.zeno</code>, deploys a Worker named <code>zeno</code> and sets up a background service that starts by itself.</p>
+      <p>If your Cloudflare account has never had a Worker, you are asked to register a <code>workers.dev</code> subdomain. The name you pick becomes part of your address: <code>https://zeno.&lt;you&gt;.workers.dev</code>.</p>
+    </li>
+    <li>
+      <h3>Sign in on a device</h3>
+      <p>At the end the installer prints a link like this one:</p>
+      <Command language={language} output text={`Open this link on the device to sign in (once, within 10 minutes):\n\nhttps://zeno.<you>.workers.dev/#pair=AB12CD34`} />
+      <p>Open it on your phone or computer, or paste it into the app. No email or authenticator is needed. For the next device, run <code>zeno pair</code> on the primary.</p>
+    </li>
+    <li>
+      <h3>Check that it runs</h3>
+      <p>Open a new terminal on the primary:</p>
+      <Command language={language} id="status" text="zeno status" />
+      <p>The line <code>service</code> should say <code>running</code>, and <code>server</code> should say <code>connected</code>. Now tell your team what you want done.</p>
+    </li>
+  </ol>
+</section>
+
+<section>
+  <h2 id="button">Deploy with the button</h2>
+  <p>Cloudflare builds the Worker for you from a small template, in the browser. Then you connect the primary to it.</p>
+  <ol class="docs-steps">
+    <li>
+      <h3>Deploy the Worker</h3>
+      <p><a class="button primary" href={`https://deploy.workers.cloudflare.com/?url=${repo}/tree/main/deploy/cloudflare`} target="_blank" rel="noopener">Deploy to Cloudflare</a></p>
+      <p>Cloudflare copies the template to a new repository in your GitHub account and asks for two values:</p>
+      <ul>
+        <li><code>HUB_TOKEN</code>: a long random string, for example the output of <code>openssl rand -hex 32</code>. Your computers connect with it, so keep it, and keep it secret.</li>
+        <li><code>HUB_OWNER_EMAIL</code>: your email address, the only one that may sign in by email.</li>
+      </ul>
+    </li>
+    <li>
+      <h3>Connect the primary</h3>
+      <p>Copy the Worker’s address from the Cloudflare dashboard. Then run this on the computer that stays on, with your own address and token:</p>
+      <Command language={language} id="connect-unix" label="macOS / Linux" text={`curl -fsSL ${site}/install.sh | bash -s -- --primary https://zeno.<you>.workers.dev --token <HUB_TOKEN>`} />
+      <Command language={language} id="connect-windows" label="Windows (PowerShell)" text={`& ([scriptblock]::Create((irm ${site}/install.ps1))) --primary https://zeno.<you>.workers.dev --token <HUB_TOKEN>`} />
+    </li>
+    <li>
+      <h3>Sign in and check</h3>
+      <p>The installer prints a sign-in link here too. Go on as in <a href="#terminal">steps 3 and 4 above</a>.</p>
+    </li>
+    <li>
+      <h3>Let the primary look after the Worker (optional)</h3>
+      <p>A Worker made with the button cannot send push notifications yet, and does not update itself. Log in and deploy once on the primary, and it does both from then on:</p>
+      <Command language={language} id="adopt" text={`bunx wrangler login\nzeno cloud deploy`} />
+    </li>
+  </ol>
+</section>
+
+<section>
+  <h2 id="computers">Add more computers</h2>
+  <p>Each one needs Git and an agent that is signed in, as the primary does, but no Cloudflare login. First make a link on the primary:</p>
+  <Command language={language} id="pair" text="zeno pair" />
+  <p>Then run the installer on the new computer, and paste the link when it asks for it:</p>
+  <Command language={language} id="more-unix" label="macOS / Linux" text={`curl -fsSL ${site}/install.sh | bash`} />
+  <Command language={language} id="more-windows" label="Windows (PowerShell)" text={`irm ${site}/install.ps1 | iex`} />
+  <p>A link signs in one computer or device, and making a new one cancels the last. Add them one after another.</p>
+  <p>For a computer that other people use too, set up a <a href={`${repo}/blob/main/docs/guest-workers.md`}>guest worker</a> instead. It never gets your team’s data or keys.</p>
+</section>
+
+<section>
+  <h2 id="devices">Open it on your devices</h2>
+  <p>Your Zeno address works in any browser. The apps for macOS, Windows, Linux, Android and iOS are on the <a href={`${base}/`}>home page</a>. A new device signs in with a link from <code>zeno pair</code>, or from Settings, Account on a device that is already signed in.</p>
+</section>
+
+<section>
+  <h2 id="updates">Updates</h2>
+  <p>Every computer looks for a new version on its own, tests it, and goes back to the old one if a test fails. It restarts once running tasks are finished. The primary also updates the Worker, as long as it is logged in to Cloudflare. To update right away:</p>
+  <Command language={language} id="update" text="zeno update" />
+  <p>If you used the button and did not do its last step, update the Worker yourself: open it in the Cloudflare dashboard and retry its latest build.</p>
+  <p>To stop Zeno on a computer, run <code>zeno stop</code>. It lets running tasks finish first. <code>zeno start</code> brings it back.</p>
+</section>
+
+<section>
+  <h2 id="problems">When something goes wrong</h2>
+  <dl class="docs-problems">
+    <div><dt>“Log in to your own Cloudflare account first”</dt><dd>The Worker was not deployed, as you were not logged in. Run <code>bunx wrangler login</code>, run the installer again, and then <code>zeno restart <span>--force</span></code>.</dd></div>
+    <div><dt>“zeno: command not found”</dt><dd>Open a new terminal. On macOS and Linux, <code>~/.local/bin</code> has to be in your PATH: add <code>export PATH="$HOME/.local/bin:$PATH"</code> to <code>~/.zshrc</code> or <code>~/.bashrc</code>.</dd></div>
+    <div><dt>Your login has more than one Cloudflare account</dt><dd><code>bunx wrangler whoami</code> lists them with their IDs. Before you run the installer, choose one with <code>export CLOUDFLARE_ACCOUNT_ID=&lt;id&gt;</code>, or <code>$env:CLOUDFLARE_ACCOUNT_ID = "&lt;id&gt;"</code> in PowerShell. Zeno remembers it.</dd></div>
+    <div><dt>“could not sync from …”</dt><dd>The address is wrong, or the token is not the <code>HUB_TOKEN</code> you gave Cloudflare. Run the command again with the right ones.</dd></div>
+    <div><dt>The sign-in link no longer works</dt><dd>It is good for one device and ten minutes. Run <code>zeno pair</code> on the primary for a new one.</dd></div>
+    <div><dt>The team stops when nobody is at the computer</dt><dd>It is asleep or logged out. Keep a laptop’s lid open. On a Linux machine that should never sleep, run <code>sudo systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target</code>.</dd></div>
+    <div><dt>Something else</dt><dd>The installer writes to <code>~/.zeno/install.log</code>. The service writes to <code>~/.zeno/data/logs/daemon.log</code>, and on Linux to <code>journalctl --user -u zeno</code>. <code>zeno doctor</code> checks the tools Zeno uses, and <code>zeno fix "what is wrong"</code> has an agent look into it. If that does not help, <a href={`${repo}/issues`}>open an issue</a>.</dd></div>
+  </dl>
+</section>
