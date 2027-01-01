@@ -2617,7 +2617,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   /** A running task's steps come with the status, not with the history. */
   const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
-  const on = computed(() => props.on());
+  const on = computed(() => props.on()), first = firstRead(() => total() === null && !error());
   let read = untracked(total) !== null;
   let carried = !untracked(error) && (read || untracked(loading)); // over a turn of the phone: the tasks just shown, or on their way: nothing to read
   effect(() => {
@@ -2665,7 +2665,9 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
           </Text>
         </If>
         <If when={!searched() && total() === 0 && !loading()}><Text style={{ fontSize: 14, color: colors.faint }}>{L("No tasks yet", "还没有任务")}</Text></If>
-        <If when={loading() && total() === null && !error()}><View style={{ marginTop: 8 }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} boxed rows={6} /></View></If>
+        <View style={{ gap: 12 }}>
+        <If when={first.places() && (loading() || total() !== null)}><View style={{ marginTop: 8, ...first.left() }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} boxed rows={6} /></View></If>
+        <If when={tasks().length}><View style={{ gap: 12, opacity: first.content }}>
         <Each of={groupByDay(tasks(), (t) => t.updated ?? "")} key={(g) => g.key}>
           {(g) => (
         <View>
@@ -2704,6 +2706,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
             <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${total()! - tasks().length} left)`, `加载更多（还有 ${total()! - tasks().length} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
           </View>
         </If>
+        </View></If>
+        </View>
       </View>
     </Scroll>
   );
@@ -8632,6 +8636,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     thinkingTick();
     return merge(settleThinking(hub.events(), Date.now()).filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
   });
+  const opening = firstRead(() => !hub.loaded(), true);
+  const bottom = fading(() => !atEnd() && shown().length > 0 && { fresh: unseen() });
+  const lost = fading(() => { const c = hub.conn(); return (c === "offline" || c === "unauthorized") && c; });
   /** What did not get through. An answer among it has settled nothing: its card waits again. */
   const unsent = computed(() => outbox().filter((o) => o.state === "failed"));
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
@@ -9503,7 +9510,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 // Ends typing, so J / K / R and the digits act on the decision pressed. The web does this by itself.
                 if (platform.os !== "android" && platform.os !== "web" && focused()) composer?.blur();
               }}
-              style={{ flex: 1 }}
+              style={{ flex: 1, opacity: opening.content }}
               scrollEventThrottle={100}
               keyboardShouldPersistTaps="handled"
               onScroll={(ev) => {

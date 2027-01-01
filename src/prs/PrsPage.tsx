@@ -549,6 +549,8 @@ export function PrsPage(props: {
     }
   });
 
+  /** The list's first read: no pull request is known yet, not from this device either. */
+  const first = firstRead(() => !snap().updatedAt && !snap().items.length, true);
   const repoItems = computed(() => {
     const r = activeRepo();
     return r ? snap().items.filter((p) => p.repo === r) : snap().items;
@@ -1337,7 +1339,7 @@ export function PrsPage(props: {
         estimatedItemSize={74}
         fadingEdgeLength={16}
         contentStyle={{ paddingTop: 2, paddingBottom: footRoom(24) }}
-        style={{ flex: 1 }}
+        style={{ flex: 1, opacity: first.content }}
         empty={() => {
           const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();
           return (
@@ -1366,7 +1368,7 @@ export function PrsPage(props: {
         {(item) => prRow(item)}
       </List>
       }>
-        <Scroll testID="prs-list" horizontal fadingEdgeLength={16} style={{ flexGrow: 0 }}>
+        <Scroll testID="prs-list" horizontal fadingEdgeLength={16} style={{ flexGrow: 0, opacity: first.content }}>
           <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8, paddingHorizontal: 32, paddingBottom: 14 }}>
             <Each of={filtered()} key={(pr) => pr.id}>{(pr) => prCard(pr)}</Each>
           </View>
