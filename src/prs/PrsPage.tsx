@@ -2748,7 +2748,7 @@ export function PrsPage(props: {
                     <EvidenceRow
                       icon="message-square"
                       iconTint={colors.warn}
-                      title={L("Open decision card", "关联等你决定的事")}
+                      title={L("Open decision card", "打开等你决定的事")}
                       trailing={pr().decisionId}
                       onPress={() => b.onOpenDecision(pr().decisionId!)}
                     />

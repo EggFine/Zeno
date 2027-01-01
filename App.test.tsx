@@ -364,7 +364,7 @@ describe("login", () => {
     await app.press("id:menu-language");
     await app.press("id:menu-lang-zh");
     expect(app.storage()["hub.lang"]).toBe("zh");
-    await app.waitFor("和团队说话");
+    await app.waitFor("会话");
     await app.waitFor("负责人");
     expect(app.shows("Lead")).toBe(false);
     await app.press("id:user-menu");
@@ -1148,7 +1148,7 @@ describe("channel", () => {
     const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:today");
     await app.press("id:machine-linux-box");
-    await app.waitFor("Machine linux-box");
+    await app.waitFor("Computer linux-box");
     await app.waitFor("Running");
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
@@ -1309,7 +1309,7 @@ describe("channel", () => {
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, recent: [nohost, ...status.recent] } } },
     });
     await app.waitFor("id:today-queued");
-    await app.waitFor("Waiting for Windows machine");
+    await app.waitFor("Waiting for Windows computer");
     await app.press("id:queued-T-0097");
     await app.waitFor("id:task-nohost");
     expect(app.shows("id:cancel-task")).toBe(true);
@@ -1385,15 +1385,15 @@ describe("channel", () => {
     await app.press("id:settings-tab-version");
     await app.waitFor("id:version-linux-box");
     await app.waitFor("id:primary-linux-box");
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Cancel" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Cancel" : null));
     await app.press("id:update-fleet");
     await app.waitUntil(() => app.dialogs().length === 1);
     expect(updates).toBe(0);
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Update" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Update" : null));
     await app.press("id:update-fleet");
     await app.waitUntil(() => updates === 1);
     // busy at once, before any machine reports: a second click sends nothing
-    await app.waitFor("Asking every machine to update…");
+    await app.waitFor("Asking every computer to update…");
     expect(app.shows("Updating…")).toBe(true);
     const pressed = await app.press("id:update-fleet").then(() => "pressed", (e: Error) => e.message);
     expect(pressed).toContain("is disabled");
@@ -1420,7 +1420,7 @@ describe("channel", () => {
     // the click shows at once: the subscription reads Pinned, the other Use waits for the machine
     await app.waitFor("id:auth-badge-claude-default");
     expect(app.shows("Pinned")).toBe(true);
-    expect(app.shows("Switching… the machine picks it up with its next sync.")).toBe(true);
+    expect(app.shows("Switching… the computer picks it up with its next sync.")).toBe(true);
     const again = await app.press("id:auth-use-claude-api").then(() => "pressed", (e: Error) => e.message);
     expect(again).toContain("is disabled");
     // the machine took the pin, but the pinned login cannot run: say so instead of looking idle
@@ -1440,7 +1440,7 @@ describe("channel", () => {
     await taken.waitFor("id:auth-stuck-claude");
     expect(taken.shows("id:auth-badge-claude-default")).toBe(true);
     expect(taken.shows("id:auth-use-claude-api")).toBe(true);
-    expect(taken.shows("Switching… the machine picks it up with its next sync.")).toBe(false);
+    expect(taken.shows("Switching… the computer picks it up with its next sync.")).toBe(false);
   });
 
   test("a failed update request says so and lets the owner try again", async () => {
@@ -1452,7 +1452,7 @@ describe("channel", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-version");
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Update" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Update" : null));
     await app.press("id:update-fleet");
     await app.waitFor("id:update-fleet-error");
     expect(app.shows("Couldn't start the update: the server answered 503. Try again.")).toBe(true);
@@ -2475,7 +2475,7 @@ describe("team settings", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-parallel");
-    await app.waitFor("text:Machine priority");
+    await app.waitFor("text:Computer priority");
     await app.waitFor("id:primary-mini"); // the primary is marked, the other machine is not
     expect(app.count("id:primary-box")).toBe(0);
     await app.press("id:priority-mini-inc");
@@ -2500,7 +2500,7 @@ describe("team settings", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-parallel");
-    await app.waitFor("text:Machine tags");
+    await app.waitFor("text:Computer tags");
     await app.waitFor("id:tags-row-mini");
     await app.type("id:tags-mini", "Android, windows-vm");
     expect(puts).toEqual([]); // typing stays a draft
@@ -3309,7 +3309,7 @@ describe("rules and memory", () => {
     await app.press("id:user-menu");
     await app.press("id:menu-memory");
     await app.waitFor("id:rules-policies");
-    for (const t of ["Rules", "My preferences", "Agents", "Precedents", "fleet", "projects/app", "owner", "dev profile", "dev memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
+    for (const t of ["Rules", "My preferences", "Members", "Precedents", "fleet", "projects/app", "About you", "dev’s profile", "dev’s memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
     expect(app.shows("text:notes")).toBe(false);
     await app.press("id:rule-policies/fleet.md");
     await app.waitFor("全队规则");
@@ -3408,7 +3408,7 @@ describe("commands", () => {
     expect(app.value("id:composer")).toBe("");
     expect(app.shows("id:commands")).toBe(false);
 
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Update" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Update" : null));
     await app.type("id:composer", "/Update");
     await app.press("id:command-builtin:update-fleet");
     await app.waitUntil(() => updates.n === 1);
@@ -3765,9 +3765,9 @@ describe("commands", () => {
       expect(app.count("id:account-agy.default")).toBe(shown ? 1 : 0);
       if (st === signedIn) expect(app.count("id:account-status-agy.default-active")).toBe(1);
       if (shown) {
-        expect(app.shows("text:Antigravity, each machine's own sign-in, priority 0")).toBe(true);
+        expect(app.shows("text:Antigravity, each computer's own sign-in, priority 0")).toBe(true);
         await app.press("id:account-agy.default");
-        await app.waitFor("text:Antigravity signs in on each machine with agy login; nothing to paste here.");
+        await app.waitFor("text:Antigravity signs in on each computer with agy login; nothing to paste here.");
         await app.clear("id:account-priority"); await app.type("id:account-priority", "2");
         await app.press("id:account-save");
         await app.waitUntil(() => puts.length === 1);
@@ -4221,7 +4221,7 @@ test("Menu can mark all unread main chat messages as read", async () => {
   } });
   await app.waitFor("id:today");
   await app.press("id:machine-linux-box");
-  await app.waitFor("Machine linux-box");
+  await app.waitFor("Computer linux-box");
   later.push({ id: "main-new", ts: ts(59.5), from: "agent", kind: "notice", text: "Main chat result" });
   await app.press("id:user-menu");
   await app.waitUntil(() => app.enabled("id:mark-all-read"), { timeout: 10000 });

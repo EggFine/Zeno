@@ -751,12 +751,12 @@ export function groupRules(lists: Record<string, DataFile[]>, roleName: (id: str
   const agents = md("agents/")
     .map((f) => f.path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i))
     .filter((m): m is RegExpMatchArray => !!m)
-    .map((m) => ({ path: m[0], title: m[2].toLowerCase() === "profile" ? L(`${roleName(m[1]!)}’s profile`, `${roleName(m[1]!)}的档案`) : L(`${roleName(m[1]!)}’s memory`, `${roleName(m[1]!)}的记忆`), detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
-  const memory = md("memory/").map((f) => plain(f, fileTitle(f.path.slice("memory/".length).replace(/\.md$/i, ""))));
+    .map((m) => ({ path: m[0], title: ruleTitle(m[0], roleName), detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
+  const memory = md("memory/").map((f) => plain(f, ruleTitle(f.path)));
   const newest = (a: DataFile, b: DataFile) => ((b.updated ?? "") < (a.updated ?? "") ? -1 : (b.updated ?? "") > (a.updated ?? "") ? 1 : a.path < b.path ? 1 : -1);
   const decisions = [...md("decisions/closed/")].sort(newest).map((f) => plain(f));
   return [
-    { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, fileTitle(f.path.slice("policies/".length).replace(/\.md$/i, "")))), older: [] },
+    { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, ruleTitle(f.path))), older: [] },
     { key: "memory", title: L("My preferences", "我的偏好"), hint: L("Your preferences, principles and lessons the team has noted. Archives hold superseded entries.", "团队记下的你的偏好、原则和教训。归档里是被替换的旧条目。"), items: memory.filter((it) => !isArchived(it.path)), older: memory.filter((it) => isArchived(it.path)) },
     { key: "agents", title: L("Members", "成员"), hint: L("Each member's profile and memory.", "每个成员的档案和记忆。"), items: agents, older: [] },
     { key: "decisions", title: L("Precedents", "以前的决定"), hint: L("Settled decisions, newest first; similar questions follow them.", "已经定下来的事，最新的在前，以后同类的事照着做。"), items: decisions.slice(0, RECENT_PRECEDENTS), older: decisions.slice(RECENT_PRECEDENTS) },
@@ -767,12 +767,19 @@ export function groupRules(lists: Record<string, DataFile[]>, roleName: (id: str
 export const stripFrontMatter = (s: string) => s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 
 /** What the files the team starts with are about, for a reader; one it added later goes by its own name. */
-export const fileTitle = (stem: string): string => ({
-  gates: L("What to ask you first", "哪些事先问你"), autonomy: L("What to ask you first", "哪些事先问你"), review: L("How changes are reviewed", "怎么评审改动"), verification: L("How results are checked", "怎么检查结果"),
-  orchestration: L("How work is split", "怎么分工"), experiments: L("How new things are tried", "怎么试新东西"),
-  preferences: L("Your preferences", "你的偏好"), taste: L("Your taste", "你的喜好"), principles: L("How you decide", "你怎么做决定"), owner: L("About you", "关于你"), focus: L("What matters now", "现在的重点"),
-  projects: L("Your projects", "你的各个项目"), lessons: L("Lessons learned", "学到的教训"),
-} as Record<string, string>)[stem] ?? stem;
+export const FILE_TITLES = (): Record<string, string> => ({
+  "policies/gates": L("What to ask you first", "哪些事先问你"), "policies/autonomy": L("What to ask you first", "哪些事先问你"), "policies/review": L("How changes are reviewed", "怎么评审改动"), "policies/verification": L("How results are checked", "怎么检查结果"),
+  "policies/orchestration": L("How work is split", "怎么分工"), "policies/experiments": L("How new things are tried", "怎么试新东西"), "memory/experiments": L("What is being tried", "正在试的新东西"),
+  "memory/preferences": L("Your preferences", "你的偏好"), "memory/taste": L("Your taste", "你的喜好"), "memory/principles": L("How you decide", "你怎么做决定"), "memory/owner": L("About you", "关于你"), "memory/focus": L("What matters now", "现在的重点"),
+  "memory/projects": L("Your projects", "你的各个项目"), "memory/lessons": L("Lessons learned", "学到的教训"),
+});
+/** A file of the rules or the memory, by what it is about: in the list, over the page, and on the way back to it. */
+export function ruleTitle(path: string, roleName: (id: string) => string = (id) => id): string {
+  const own = path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i);
+  if (own) return own[2]!.toLowerCase() === "profile" ? L(`${roleName(own[1]!)}’s profile`, `${roleName(own[1]!)}的档案`) : L(`${roleName(own[1]!)}’s memory`, `${roleName(own[1]!)}的记忆`);
+  const name = path.replace(/\.md$/i, "");
+  return FILE_TITLES()[name] ?? name.replace(/^(?:policies|memory|decisions\/closed)\//, "");
+}
 
 /** A task's hard requirement as words: "os:windows" → "Windows 机器". */
 export function needsLabel(needs = ""): string {
