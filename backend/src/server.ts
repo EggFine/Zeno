@@ -78,6 +78,8 @@ export type Event = {
   act?: boolean;
   /** An answer is being prepared; the event with the same `re` replaces it. */
   thinking?: boolean;
+  /** The message `re` could not be handled: the app offers to send it again. */
+  failed?: boolean;
 };
 
 export const MEDIA = join(DATA, "..", "media");
@@ -144,22 +146,22 @@ export function appendEvent(e: Omit<Event, "id" | "ts"> & Partial<Pick<Event, "i
   return ev;
 }
 
+/** The feed's days, oldest first. Only its own files: a codex run may write here (`zeno notify`), and as long as it works its
+ *  sandbox keeps empty `.git`, `.agents`, `.codex` and `.aws` folders in every folder it may write to. Read as a day, one of
+ *  them failed every message the owner sent meanwhile (2027-01-01). */
+const feedDays = (): string[] => (existsSync(FEED_DIR) ? readdirSync(FEED_DIR).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort() : []);
+/** One day's events. A line cut short (a crash, a full disk) is one event lost, not a feed nobody can read. */
+const eventsOf = (day: string): Event[] => readFileSync(join(FEED_DIR, day), "utf8").split("\n").flatMap((l) => { try { return l ? [JSON.parse(l) as Event] : []; } catch { return []; } });
+
 export function feed(since?: string, limit = 300): Event[] {
-  if (!existsSync(FEED_DIR)) return [];
-  const files = readdirSync(FEED_DIR).sort().slice(-7);
-  const evs = files.flatMap((f) => readFileSync(join(FEED_DIR, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Event));
-  return evs.filter((e) => !since || e.ts > since).slice(-limit);
+  return feedDays().slice(-7).flatMap(eventsOf).filter((e) => !since || e.ts > since).slice(-limit);
 }
 
 /** Every message the local feed still has, newest first. */
 function* said(before = ""): Generator<{ at: string; event: Event }> {
-  if (!existsSync(FEED_DIR)) return;
-  for (const f of readdirSync(FEED_DIR).filter((x) => x.endsWith(".jsonl")).sort().reverse()) {
+  for (const f of feedDays().reverse()) {
     if (before && f.slice(0, 10) > before.slice(0, 10) && f > `${before.slice(0, 10)}~`) continue;
-    for (const line of readFileSync(join(FEED_DIR, f), "utf8").split("\n").filter(Boolean).reverse()) {
-      const event = JSON.parse(line) as Event;
-      if (!before || event.ts < before) yield { at: event.ts, event };
-    }
+    for (const event of eventsOf(f).reverse()) if (!before || event.ts < before) yield { at: event.ts, event };
   }
 }
 
@@ -736,6 +738,19 @@ export async function handleOwnerMessage(
   }
 }
 
+/** Nothing came of an owner's message: they are told where they wrote it, and its wait ends there (`re`, its event). */
+export function sayUnhandled(err: unknown, m: { ref?: string; thread?: boolean; channel?: string; re?: string }) {
+  console.error(`owner message${m.ref ? ` (${m.ref})` : ""}: ${err}`);
+  appendEvent({ from: "hub", kind: "notice", assistant: true, failed: true, ...m,
+    text: L("Something went wrong while handling this message, so nothing may have come of it. Please send it again.", "处理这条消息时出了错，可能没有生效，请再发一次。") });
+}
+
+/** `handleOwnerMessage` for a message that just came in: it ends in something the owner sees, whatever fails on the way. Until
+ *  then a failure was only in the daemon's log, and the page went on waiting for an answer that would never come. */
+export const ownerSaid = (text: string, reply_to?: string, att: Parameters<typeof handleOwnerMessage>[3] = {}): Promise<void> =>
+  handleOwnerMessage(text, reply_to, false, att).catch((err) => sayUnhandled(err, {
+    ...(/^T-/.test(reply_to ?? "") ? { ref: reply_to, ...(att.thread ? { thread: true } : {}) } : {}), ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { re: att.key } : {}) }));
+
 /** The card was answered already and `text` is more than that answer again (a bare letter, the same words, 忽略):
  *  the owner is saying something new, which must reach the brain instead of being ignored as a duplicate answer. */
 export function wordsToAnsweredCard(id: string, text: string): boolean {
@@ -967,9 +982,9 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
         const thread = inThread === true && /^T-/.test(reply_to ?? "");
         const ev = appendEvent({ from: "owner", kind: "owner", text, ref: reply_to, ...(client_id ? { client_id: client_id as string } : {}), ...(files.length ? { attachments: files } : {}), ...(thread ? { thread } : {}), ...(thread && inAct === true ? { act: true } : {}), ...(channel ? { channel } : {}) });
-        const handled = handleOwnerMessage(text, reply_to, false, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act });
+        const handled = ownerSaid(text, reply_to, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act });
         // a discussion answers in its own time: the message itself is in at once
-        if (thread) void handled.catch((e) => console.error(`discussion: ${e}`)); else await handled;
+        if (!thread) await handled;
         return json(ev);
       }
       return json({ error: "not found" }, 404);

@@ -17,7 +17,7 @@ import { type Assistant, assistantFor, assistantOrder, claudeCommand, runs } fro
 import { ClaudeModel, FallbackModel, type Model, isAck, localStamp } from "./brain";
 import { type Cfg, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, HOME_DIR, L, P, _commitPush, _pull, journal, list, loadConfig, locked, nextId, now, readDoc, turnsByKey, writeDoc } from "./core";
 import { type PrTalk, prForDiscussion } from "./prs";
-import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed, picturesIn } from "./server";
+import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed, picturesIn, sayUnhandled } from "./server";
 import { discussionNote, GENERAL, splitDiscussions } from "../cloud/src/tools";
 import { localCheckout } from "./workspaces";
 import type { Ask } from "../cloud/src/models";
@@ -352,7 +352,7 @@ export function createDiscussions(o: {
           const went = await o.unanswered(text, err, said);
           appendEvent({ ...base, assistant: undefined, kind: "system", text: went.note, ...(went.id ? { ref: went.id } : {}) });
         }
-      })).catch((e) => console.error(`discuss ${tid}: ${e}`));
+      })).catch((e) => sayUnhandled(e, { ref: tid, re, ...(said.thread ? { thread: true } : {}), ...(said.channel ? { channel: said.channel } : {}) }));
       return tid;
     },
 
@@ -368,7 +368,7 @@ export function createDiscussions(o: {
         return made;
       });
       const ev = appendEvent({ from: "owner", kind: "owner", ref: tid, thread: true, text: pr.note });
-      void track(onTask(pr.note, { reply: tid, thread: true, id: ev.id, sentAt: ev.ts })).catch((e) => console.error(`discuss ${tid}: ${e}`));
+      void track(onTask(pr.note, { reply: tid, thread: true, id: ev.id, sentAt: ev.ts })).catch((e) => sayUnhandled(e, { ref: tid, thread: true, re: ev.id }));
       return tid;
     },
   };

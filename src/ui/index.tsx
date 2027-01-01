@@ -1,5 +1,5 @@
 import type { JSX, ViewStyle } from "nsh";
-import { effect, Text, token, View } from "nsh";
+import { cleanup, effect, signal, Text, token, View } from "nsh";
 import { reduceMotion } from "nsh";
 import { type AnimatedValue, createAnimatedValue } from "nsh";
 import { platform } from "nsh";
@@ -7,6 +7,7 @@ import { keymap } from "nsh";
 import { Button as BaseButton, Sheet as BaseSheet, Switch } from "nsh/base";
 import { safeArea } from "nsh";
 import { L } from "../state/i18n";
+import { Button } from "./controls";
 import { Icon, type IconName } from "./icons";
 import { createPresence, type PopupSide } from "./popup";
 import { alpha, colors, finish, focusRing, hovered, isDark, mono, motion, radius, tints, toneColor, toneTint, type Tone } from "./theme";
@@ -355,6 +356,34 @@ export function ThinkingDots(props: { size?: number; testID?: string }) {
   return (
     <View testID={props.testID ?? "thinking-dots"} role="status" accessibilityLabel={L("Thinking", "思考中")} style={{ flexDirection: "row", alignItems: "center", gap: dot * 0.75, height: 22 }}>
       {[0, 1, 2].map((i) => { const v = breath(i); return <View style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: colors.text, opacity: v, transform: [{ scale: v.interpolate({ inputRange: [0.25, 1], outputRange: [0.8, 1] }) }] }} />; })}
+    </View>
+  );
+}
+
+/** Beside the dots once an answer takes longer: how long it has been, so that a slow one is not taken for a lost one. */
+export function WaitedFor(props: { since: string }) {
+  const now = signal(Date.now());
+  const clock = setInterval(() => now.set(Date.now()), 1000);
+  cleanup(() => clearInterval(clock));
+  const s = () => Math.floor((now() - Date.parse(props.since)) / 1000);
+  return (
+    <If when={s() >= 10}>
+      <Text testID="waited" style={{ fontSize: 13, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+        {s() < 60 ? L(`Still working on it, ${s()} s`, `还在处理，已等 ${s()} 秒`) : L(`Still working on it, ${Math.floor(s() / 60)} min ${s() % 60} s`, `还在处理，已等 ${Math.floor(s() / 60)} 分 ${s() % 60} 秒`)}
+      </Text>
+    </If>
+  );
+}
+
+/** In the place of the dots when nothing came of a message. `told`: the hub said so itself, right above. Without `onRetry` (it
+ *  came with files, which only the owner can attach again) it asks for it in words. */
+export function Unanswered(props: { told: boolean; onRetry?: () => void }) {
+  return (
+    <View testID="unanswered" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10, paddingVertical: 6 }}>
+      <If when={!props.told}>
+        <Text style={{ fontSize: 15, lineHeight: 23, color: colors.muted }}>{props.onRetry ? L("No answer came.", "这条没有等到回复。") : L("No answer came. Please send it again.", "这条没有等到回复，请再发一次。")}</Text>
+      </If>
+      <If when={props.onRetry}>{(retry) => <Button testID="unanswered-retry" size="sm" variant="secondary" label={L("Send again", "再发一次")} onPress={() => retry()()} />}</If>
     </View>
   );
 }

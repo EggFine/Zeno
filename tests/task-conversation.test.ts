@@ -1,5 +1,5 @@
 import { describe, expect, test } from "nsh/test";
-import { awaitingAnswer, openProposal, settleThinking } from "../src/state/discuss";
+import { awaitingAnswer, openProposal, settleThinking, unanswered } from "../src/state/discuss";
 import { sentAt, taskConversation, type TaskInfo, type HubEvent } from "../src/state/hub";
 
 test("task request, intervening results and follow-ups share chronological order", () => {
@@ -61,6 +61,20 @@ describe("waiting for an answer", () => {
     // asked in the main chat: the task's file brings the question back under another id than the answer names
     const task: TaskInfo = { id: "T-1", title: "", agent: "lead", discussions: [{ ts: at(9), question: "why?", answer: "ok" }] };
     expect(awaitingAnswer(taskConversation(task, [reply("main-chat-event", 9, { thread: undefined })]), now)).toBe(undefined);
+  });
+
+  test("is over when the hub could not handle it or no answer came in time, until another message or an answer", () => {
+    const late = now + 6 * 60_000, lost = reply("a", 1, { failed: true });
+    expect(unanswered([ask("a", 0)], now)).toBe(undefined); // still on its way
+    expect(unanswered([ask("a", 0)], late)).toMatchObject({ event: { id: "a" }, failed: false });
+    expect(unanswered([ask("a", 0)], now + 25 * 3600_000)).toBe(undefined); // history
+    expect(awaitingAnswer([ask("a", 0), lost], now)).toBe(undefined);
+    expect(unanswered([ask("a", 0), lost], now)).toMatchObject({ event: { id: "a" }, failed: true });
+    expect(unanswered([ask("a", 0), lost, ask("b", 5)], now)).toBe(undefined); // sent again
+    expect(unanswered([ask("a", 0), lost, reply("a", 9)], now)).toBe(undefined);
+    expect(unanswered([ask("a", 0), reply(undefined, 9)], late)).toBe(undefined);
+    expect(unanswered([ask("a", 0), { ...ask("card", 9), text: "D-0062 A" }], late)?.event.id).toBe("a"); // answering a card is no answer to the question
+    expect(unanswered([{ ...ask("a", 0), id: "local:1" }], late)).toBe(undefined); // not sent yet
   });
 
   test("a proposed step can be taken until the owner says something else", () => {

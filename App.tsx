@@ -66,7 +66,7 @@ type MenuButtonProps = { testID?: string; accessibilityLabel?: string; title?: s
 const MenuButton = (nshBase as { MenuButton?: (props: MenuButtonProps) => JSX.Element }).MenuButton;
 import { createSettingsToast, SettingsToast } from "./src/settings/settings-toast";
 import { agentDisplayName } from "./src/state/avatars";
-import { ANSWER_MS, awaitingAnswer, openProposal, settleThinking } from "./src/state/discuss";
+import { ANSWER_MS, awaitingAnswer, openProposal, settleThinking, unanswered } from "./src/state/discuss";
 import { queueReason, type QueueReason, setupMissing } from "./src/state/queue";
 import { searchWords } from "./src/state/chat-search";
 import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
@@ -112,6 +112,8 @@ import {
   scrollbarTheme,
   Spinner,
   ThinkingDots,
+  Unanswered,
+  WaitedFor,
   toastGlassSurface,
   tints,
   Tooltip,
@@ -2109,7 +2111,7 @@ function Message(props: {
   onAct?: () => ((proposal: string) => void) | undefined;
 }) {
   const e = props.event;
-  if (e.thinking) return <ThinkingRow />;
+  if (e.thinking) return <ThinkingRow since={e.ts} />;
   const ask = isAsk(e);
   /** In the main chat: a message about a task can be talked over there, in its own conversation. */
   const onDiscuss = () => (!ask && props.taskRef && /^T-/.test(e.ref ?? "") ? () => discussTask(e.ref!) : undefined);
@@ -2224,14 +2226,14 @@ function LoginCode(props: { id: string; onSubmit: (code: string) => void }) {
   );
 }
 
-/** Zeno preparing an answer: its name as on the answer that takes this place, and breathing dots. */
-function ThinkingRow() {
+/** Zeno preparing an answer: its name as on the answer that takes this place, breathing dots, and after a while how long it has been. */
+function ThinkingRow(props: { since: string }) {
   return (
     <View testID="thinking" style={{ paddingVertical: 10, gap: 4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 22 }}>
         <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{displayName("hub")}</Text>
       </View>
-      <ThinkingDots />
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><ThinkingDots /><WaitedFor since={props.since} /></View>
     </View>
   );
 }
@@ -2395,7 +2397,7 @@ type TaskActs = { busy: boolean; finish: () => void; cancel: () => void };
 const CHANNEL_HEAD = 52;
 const TASK_HEAD = 72;
 const AT_TASK_END = 24;
-type TaskRow = Row | { key: string; head: true } | { key: string; section: true } | { key: string; thinking: true } | { key: string; activity: true };
+type TaskRow = Row | { key: string; head: true } | { key: string; section: true } | { key: string; thinking: true } | { key: string; unanswered: true } | { key: string; activity: true };
 
 /** One channel: its goal (editable), archive, and the tasks and cards that belong to it, newest first. */
 /** A channel's head above its conversation: name and purpose together, actions out of the way. The conversation itself is the main chat's. */
@@ -2969,6 +2971,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
     cleanup(() => clearTimeout(t));
   });
+  const lost = computed(() => { clockTick(); return unanswered(conversation(), Date.now(), props.id); });
+  const waiting = (): TaskRow[] => (waitingFor() ? [{ key: "thinking", thinking: true }] : lost() ? [{ key: `unanswered:${lost()!.event.id}`, unanswered: true }] : []);
   const proposal = computed(() => openProposal(conversation(), props.id)?.id);
   let taskComposer: InputRef | undefined;
   /** The box holds an agreed step: sent, it is done rather than discussed. */
@@ -3002,14 +3006,18 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     const v = text().trim();
     const sent = files.list(), act = acting();
     if (!v && !sent.length) return;
+    text.set("");
+    files.note.set(null);
+    files.list.set([]);
+    await deliver(v, sent, act);
+  }
+  /** Says `v` here, from the box or once more. */
+  async function deliver(v: string, sent: Attachment[], act: boolean) {
     // reads as sent at once; only a failure brings the words back to the box, with the reason
     const id = `local:${++said}`;
     saying.update((l) => [...l, { id, ts: sentAt(untracked(conversation)), from: "owner", kind: "owner", ref: props.id, thread: true, ...(act ? { act } : {}), text: v, ...(sent.length ? { attachments: sent.map((f) => f.preview) } : {}) }]);
-    text.set("");
     hint.set("");
     note.set("");
-    files.note.set(null);
-    files.list.set([]);
     // what the owner just said is at the end of the page: go there, as the main chat does
     setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40);
     try {
@@ -3050,7 +3058,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   cleanup(() => props.onActions?.(null));
   // Top-aligned so the Task Header always sits cleanly at the top of the page (never sinking into empty space);
   // long conversations (> 8 items) still open at the latest message so the owner sees recent progress immediately.
-  const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(props.beside() ? [] : [...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline(), ...(waitingFor() ? [{ key: "thinking", thinking: true as const }] : [])]), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
+  const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(props.beside() ? [] : [...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline(), ...waiting()]), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
   const rowCount = computed(() => list().length);
   effect(() => { const n = rowCount(); if (!untracked(props.beside) && n > 8 && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40); });
   const taskRow = (row: TaskRow): JSX.Element => {
@@ -3112,7 +3120,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
       </View>
     );
-    if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow /></View>;
+    if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow since={waitingFor()?.ts ?? ""} /></View>;
+    if ("unanswered" in row) return <View style={{ marginTop: 6 }}><Unanswered told={!!lost()?.failed} onRetry={lost()?.event.attachments?.length ? undefined : () => { const e = untracked(lost)?.event; if (e) void deliver(e.text, [], !!e.act); }} /></View>;
     if ("section" in row) return <View style={{ marginTop: 18 }}><SectionHead testID="task-talk-head" label={L("Conversation", "对话")} /></View>;
     if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: 13, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
     const e = row.event;
@@ -3206,7 +3215,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   );
   /** The task's own conversation in the column beside its page. */
   let talkList: ListRef | undefined;
-  const talkRows = computed((): TaskRow[] => [...timeline(), ...(waitingFor() ? [{ key: "thinking", thinking: true as const }] : [])]);
+  const talkRows = computed((): TaskRow[] => [...timeline(), ...waiting()]);
   effect(() => { talkRows().length; if (untracked(props.beside)) setTimeout(() => talkList?.scrollToEnd({ animated: false }), 40); });
   const talkPane = () => (
     <View testID="task-talk" style={{ flex: 1, minWidth: 0 }}>

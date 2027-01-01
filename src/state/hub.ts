@@ -36,6 +36,8 @@ export type HubEvent = {
   act?: boolean;
   /** An answer is being prepared; the event with the same `re` replaces it. */
   thinking?: boolean;
+  /** The message `re` could not be handled: it can be sent again. */
+  failed?: boolean;
 };
 
 export type HostInfo = {

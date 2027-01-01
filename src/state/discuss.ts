@@ -6,14 +6,27 @@ export const ANSWER_MS = 5 * 60_000;
 
 const said = (events: HubEvent[], ref?: string) => events.filter((e) => !ref || e.ref === ref);
 
+/** After a day a message without an answer is history, not something to send again. */
+const STALE_MS = 24 * 3600_000;
+
+const asked = (e: HubEvent) => e.from === "owner" && !!e.thread && !/^\s*[DLP]-[A-Z]?\d{4}\b/.test(e.text) && // a card's answer gets none
+  !e.id.startsWith("talk:"); // from the task's file (hub.ts), which keeps a question only with its answer
+/** An answer names the message it is for; one from an older hub only comes after it. */
+const answered = (all: HubEvent[], e: HubEvent) => all.some((x) => !x.failed && (x.re === e.id || (x.from !== "owner" && !x.re && x.ts > e.ts)));
+const failed = (all: HubEvent[], e: HubEvent) => all.some((x) => !!x.failed && x.re === e.id);
+
 /** The owner's newest message in a task's (or PR's) conversation that is still being answered. */
 export function awaitingAnswer(events: HubEvent[], now: number, ref?: string): HubEvent | undefined {
   const all = said(events, ref);
-  return all.findLast((e) => e.from === "owner" && !!e.thread && !/^\s*[DLP]-[A-Z]?\d{4}\b/.test(e.text) && // a card's answer gets none
-    !e.id.startsWith("talk:") && // from the task's file (hub.ts), which keeps a question only with its answer
-    now - Date.parse(e.ts) < ANSWER_MS &&
-    // an answer names the message it is for; one from an older hub only comes after it
-    !all.some((x) => x.re === e.id || (x.from !== "owner" && !x.re && x.ts > e.ts)));
+  return all.findLast((e) => asked(e) && now - Date.parse(e.ts) < ANSWER_MS && !answered(all, e) && !failed(all, e));
+}
+
+/** The owner's last message there when nothing came of it: the hub could not handle it, or no answer came in time. */
+export function unanswered(events: HubEvent[], now: number, ref?: string): { event: HubEvent; failed: boolean } | undefined {
+  const all = said(events, ref), event = all.findLast(asked), age = event ? now - Date.parse(event.ts) : 0;
+  if (!event || event.id.startsWith("local") || age >= STALE_MS || answered(all, event)) return undefined;
+  const told = failed(all, event);
+  return told || age >= ANSWER_MS ? { event, failed: told } : undefined;
 }
 
 /** The answer whose proposed step can still be taken: the newest one, until the owner says something else. */

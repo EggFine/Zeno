@@ -24,7 +24,7 @@ import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
-import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
+import { ANSWER_MS, awaitingAnswer, openProposal, unanswered } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -71,7 +71,9 @@ import {
   ThinkingDots,
   tints,
   touch,
+  Unanswered,
   usesFormSheet,
+  WaitedFor,
 } from "../ui";
 import { cleanTitle, createPrMerge, fieldBox, fieldHint, markPrAction, mergeLabel, prActionOn, prActionOnLabel, prHeld, PrMergeDialog, prPending, sendPrAction, tellPrOp } from "./merge";
 
@@ -728,6 +730,12 @@ export function PrsPage(props: {
     if (!text || untracked(composerSending)) return;
     const act = untracked(acting);
     setDraft(pr.id, "");
+    await sendWords(pr, text, act);
+  }
+
+  /** Says `text` there, from the box or once more. */
+  async function sendWords(pr: PrItem, text: string, act: boolean) {
+    if (untracked(composerSending)) return;
     composerSending.set(true);
     feedback.set(null);
     if (!untracked(talkAside)) detailTab.set("chat");
@@ -1482,9 +1490,10 @@ export function PrsPage(props: {
       const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
       cleanup(() => clearTimeout(t));
     });
+    const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now()); });
     const proposal = computed(() => openProposal(chatMessages())?.id);
     // the dots and the answer that takes their place stay above the composer; read further up, the page stays there
-    const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${proposal()}`);
+    const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${lost()?.event.id}:${proposal()}`);
     effect(() => {
       chatEnd();
       // the sizes are still those from before the new message
@@ -1986,8 +1995,11 @@ export function PrsPage(props: {
               <If when={waitingFor()}>
                 <View testID="pr-thinking" style={{ gap: 4, paddingVertical: 2 }}>
                   <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{nameOf("hub")}</Text>
-                  <ThinkingDots />
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><ThinkingDots /><WaitedFor since={waitingFor()?.ts ?? ""} /></View>
                 </View>
+              </If>
+              <If when={!waitingFor() && lost()}>
+                <Unanswered told={!!lost()?.failed} onRetry={lost()?.event.attachments?.length ? undefined : () => { const e = untracked(lost)?.event; if (e) void sendWords(pr(), e.text, !!e.act); }} />
               </If>
 
               <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
