@@ -9388,6 +9388,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (top) return top.appCloses ? top.close : undefined;
     if (slash() != null) return undefined;
     if (replyTo()) return () => replyTo.set(null);
+    if (askOpen() && onChannel()) return () => askOpen.set(false);
     if (touch && focused()) return () => composer?.blur();
     if (touch && nav.routes().length > 1) return () => nav.pop();
   };
@@ -9395,6 +9396,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const run = cancel();
     if (run) cleanup(keymap.bind("escape", run, { when: "always" }));
   });
+
+  /** The press that just began is on the message box. */
+  let onBox = false;
+  /** One beside it folds the send options away, what was picked kept; not one on a list of choices open over them. */
+  const pressed = () => {
+    if (!untracked(askOpen) || untracked(layers).length) return;
+    onBox = false;
+    setTimeout(() => { if (!onBox) askOpen.set(false); }, 0);
+  };
 
   /** The channel: the timeline and the composer. */
   const channelPage = () => (
@@ -9627,6 +9637,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               </If>
               <View
                 testID="composer-box"
+                onTouchStartCapture={() => { onBox = true; }}
                 style={{
                   flexDirection: "column",
                   alignItems: "stretch",
@@ -10050,6 +10061,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   return (
     <View
       testID="drop-window"
+      onTouchStartCapture={pressed}
       onFileDragEnter={(e?: { uris?: string[] }) => dropping.set(e?.uris ?? [])}
       onFileDragLeave={() => dropping.set(null)}
       onFileDrop={({ uris }) => {
