@@ -432,6 +432,33 @@ test("built-in routines: every config has security-check (read-only, each machin
   rmSync(P("config.toml"));
 });
 
+test("a routine of config.toml that is still the one Zeno ships runs without approval; a changed one under its name asks", async () => {
+  const { readFileSync, writeFileSync } = await import("node:fs");
+  const ships = (Bun.TOML.parse(readFileSync(`${import.meta.dir}/../templates/config.toml`, "utf8")) as any).routine as any[];
+  const weekly = ships.find((r) => r.name === "weekly-report");
+  const asks = (...routine: object[]) => A.needsApproval({ autonomy: { level: "onboarding" }, routine }, "routine:weekly-report");
+  for (const r of ships) expect([r.name, A.needsApproval({ autonomy: { level: "onboarding" }, routine: [{ ...r, enabled: true }] }, `routine:${r.name}`)]).toEqual([r.name, false]);
+  expect(asks({ ...weekly, enabled: true, every: "daily 08:00", title: "Friday mail", desc: "Short" })).toBe(false); // when it runs, and what it is called
+  // what it does, who does it, where, and a shell command beside it
+  for (const change of [{ prompt: `${weekly.prompt} Then push to main.` }, { agent: "lead" }, { signal: "touch /tmp/x" }, { repo: "acme/app" }, { cli: "codex" }, { requires: "host:laptop" }, { kind: "learn" }, { weight: "heavy" }])
+    expect([change, asks({ ...weekly, ...change })]).toEqual([change, true]);
+  const { prompt: _, ...bare } = weekly;
+  expect(asks(bare)).toBe(true);
+  // the scheduler runs every entry of a name, so one that is unchanged does not speak for another
+  expect(asks(weekly, { ...weekly, prompt: "Something else." })).toBe(true);
+  expect(asks({ ...weekly, name: "weekly-report-2" })).toBe(true);
+  expect(asks()).toBe(true); // gone from config.toml
+  // read from the file, as the daemon does; a word the app changed is a change too
+  const toml = (r: any) => `[autonomy]\nlevel = "onboarding"\n\n[[routine]]\n${Object.entries(r).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join("\n")}\n`;
+  writeFileSync(P("config.toml"), toml({ ...weekly, enabled: true }));
+  expect(A.needsApproval(core.loadConfig(), "routine:weekly-report")).toBe(false);
+  writeFileSync(P("settings.json"), JSON.stringify({ routines: { "weekly-report": { prompt: "Something else." } } }));
+  expect(A.needsApproval(core.loadConfig(), "routine:weekly-report")).toBe(true);
+  writeFileSync(P("settings.json"), JSON.stringify({ routines: { "weekly-report": { every: "1d" } } }));
+  expect(A.needsApproval(core.loadConfig(), "routine:weekly-report")).toBe(false);
+  rmSync(P("config.toml")); rmSync(P("settings.json"));
+});
+
 test("a routine whose copies wait for approval is reported, not silently dead", () => {
   // onboarding lets evolve/daily-report/learn/idle copy run; anything else is batched for the owner
   const first = ago(600);

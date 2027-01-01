@@ -50,7 +50,7 @@ test("the app gets every routine with a member and a schedule, as text: the 1.0.
 test("routines that come with Zeno are off until the owner turns them on, and then need no approval", async () => {
   const on = () => settingsView().effective.routines.filter((r: any) => r.enabled).map((r: any) => r.name);
   expect(on()).toEqual(["sweep"]); // one of the owner's own config.toml keeps running
-  expect(needsApproval(loadConfig(), "routine:usage-report")).toBe(true);
+  expect(needsApproval(loadConfig(), "routine:sweep")).toBe(true);
   await saveSettings({ routines: { "security-check": { enabled: true }, "daily-report": { enabled: true, prompt: "Five lines.", signal: "rm -rf /", requires: "gpu" } } });
   expect(on()).toEqual(["daily-report", "sweep", "security-check"]);
   const cfg = loadConfig(), daily = cfg.routine.find((r: any) => r.name === "daily-report");

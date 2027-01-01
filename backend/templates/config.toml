@@ -153,7 +153,9 @@ extra = []                            # more Claude Code tool patterns to hard-b
 
 # ------------------------------------------------------------------ routines (signal → task generators)
 # All off: the owner turns on what they want (Settings → Routines), where they can also change these and write their own.
-# every: "15m" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM"
+# Turned on as they are here, they run without approval; one whose text, member or anything but the schedule was changed in this
+# file is asked about each time ([autonomy] level = "onboarding").
+# every: "15m" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM", by the clock of the primary computer
 # skip_while_decision_open = true: while a previous copy of this routine waits on an unanswered decision, do not start
 # new copies (each would only repeat the same report); the parked copy resumes when the owner answers.
 # More examples (PR review, CI, uptime, nightly builds): backend/presets/routines.toml in the Zeno code.

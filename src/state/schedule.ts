@@ -34,3 +34,59 @@ export function parseEvery(every: string): Schedule {
   return { kind: "interval", every: every.trim() === "hourly" ? "1h" : every.trim() };
 }
 export const formatEvery = (s: Schedule): string => (s.kind === "interval" ? s.every : s.kind === "weekly" ? `weekly ${s.day} ${s.at}` : `${s.kind} ${s.at}`);
+
+/** Whether the scheduler starts a routine now, by the clock of the computer this runs on.
+ *  every: "15m" | "2h" | "1d" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM" */
+export function due(every: string, last: string | undefined, t = new Date()): boolean {
+  const parts = every.trim().split(/\s+/);
+  const lastT = last ? new Date(last) : null;
+  const mins = intervalMinutes(every);
+  if (mins !== undefined) return !lastT || +t - +lastT >= mins * 60_000;
+  if (!validEvery(every)) return false;
+  const [h, m] = parts.at(-1)!.split(":").map(Number) as [number, number];
+  // Most recent slot at or before t, stepping back over days the schedule excludes.
+  // A machine asleep at 19:00 used to skip that day's routine entirely: `target` was
+  // allowed to move forward with the clock, so the next tick (say 03:00) saw today's
+  // 19:00 still in the future and returned false for the whole day. Catch up instead.
+  let target = new Date(t); target.setHours(h, m, 0, 0);
+  // by the calendar, not by 24 hours: the day the clocks change has 23 or 25, which made a run that was done look missed
+  const dayBefore = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate() - 1, h, m);
+  if (t < target) target = dayBefore(target);
+  const onSchedule = (d: Date) => {
+    if (parts[0] === "weekdays") return d.getDay() !== 0 && d.getDay() !== 6;
+    if (parts[0] === "weekly") return ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"][d.getDay()] === parts[1]!.toUpperCase().slice(0, 3);
+    return true;
+  };
+  for (let i = 0; i < 7 && !onSchedule(target); i++) target = dayBefore(target);
+  if (!lastT) return +t - +target < 60 * 60_000; // first run ever: only fire near the scheduled time
+  return lastT < target;
+}
+
+/** When `due` says yes next: `t` itself when it does already. Asked of `due`, so what the app shows is what the scheduler does. */
+export function nextRun(every: string, last: string | undefined, t = new Date()): Date | undefined {
+  if (!validEvery(every)) return;
+  if (due(every, last, t)) return t;
+  const mins = intervalMinutes(every);
+  if (mins !== undefined) { const at = new Date(Date.parse(last!) + mins * 60_000); return Number.isNaN(+at) ? undefined : at; }
+  const [h, m] = every.trim().split(/\s+/).at(-1)!.split(":").map(Number) as [number, number];
+  for (let i = 0; i < 8; i++) {
+    const at = new Date(t.getFullYear(), t.getMonth(), t.getDate() + i, h, m);
+    if (at > t && due(every, last, at)) return at;
+  }
+}
+
+/** Minutes a computer's clock is ahead of UTC now. */
+export const utcOffset = (t = new Date()): number => 0 - t.getTimezoneOffset();
+/** "UTC", "UTC+8", "UTC-3:30". */
+export const zoneName = (offset: number): string => {
+  const a = Math.abs(offset), m = a % 60;
+  return offset ? `UTC${offset > 0 ? "+" : "-"}${Math.floor(a / 60)}${m ? `:${String(m).padStart(2, "0")}` : ""}` : "UTC";
+};
+/** A clock time of one place as another reads it, and how many days later (1) or earlier (-1) it is there. */
+export function clockIn(at: string, from: number, to: number): { at: string; days: number } {
+  const [h, m] = at.split(":").map(Number) as [number, number], all = h * 60 + m + to - from, mins = ((all % 1440) + 1440) % 1440;
+  return { at: `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`, days: Math.floor(all / 1440) };
+}
+
+/** Why nothing was started when a routine's time came. */
+export type RoutineSkip = "nothing-new" | "still-running" | "your-answer" | "no-computer" | "discord-off";

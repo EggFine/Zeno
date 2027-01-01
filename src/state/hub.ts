@@ -3,6 +3,7 @@ import type { Stall } from "./queue";
 import type { QuotaWindow } from "./quota";
 import { L, plainFields } from "./i18n";
 import { isWaiting } from "./badge";
+import { clockIn, parseEvery, type RoutineSkip, type Schedule, utcOffset, validClock, WEEKDAYS, zoneName } from "./schedule";
 
 export type Kind = "notice" | "decision" | "menu" | "proposals" | "login" | "owner" | "system";
 
@@ -422,6 +423,8 @@ export type SettingsView = {
     assistant?: RunWith & { clis?: string[]; use?: Record<string, RunWith> };
     autonomy: Autonomy;
     routines: Routine[];
+    /** Minutes the primary's clock is ahead of UTC: routines run by that clock. Servers up to 1.0.1 leave it out. */
+    utc_offset?: number;
     /** The language the team writes in, and how it works; absent on an older primary. */
     language?: "en" | "zh";
     /** The owner's own text under what Zeno posts ("" = Zeno's own line), and the owner as GitHub mentions them; absent on an older primary. */
@@ -445,8 +448,9 @@ export type SettingsView = {
 };
 
 /** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own.
- *  `agent` is empty where there is no member to pick (learning, the usage report); servers up to 1.0.0 leave it out. */
-export type Routine = { name: string; title?: string; desc?: string; every: string; agent?: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
+ *  `agent` is empty where there is no member to pick (learning, the usage report); servers up to 1.0.0 leave it out.
+ *  `last` and `next`: when its time came last and comes next, from the scheduler; `skipped`: why nothing was started last time. */
+export type Routine = { name: string; title?: string; desc?: string; every: string; agent?: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string; last?: string; next?: string; skipped?: RoutineSkip };
 /** A ready-made member the team does not have yet. */
 export type MemberPreset = { id: string; name: string; about?: string; text: string };
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, for which repository and where. */
@@ -507,6 +511,40 @@ export function everyLabel(every: string): string {
   }
   return e;
 }
+/** The same where the reader's clock may differ from the one it runs by: "Daily 01:00 UTC". */
+export const scheduleLabel = (every: string, offset: number | undefined, here = utcOffset()): string =>
+  everyLabel(every) + (offset !== undefined && offset !== here && parseEvery(every).kind !== "interval" ? ` ${zoneName(offset)}` : "");
+/** What a clock time being set comes to on this device, "" when that is the same: "By UTC, so Tue 07:00 on this device". */
+export function scheduleHere(s: Schedule, offset: number | undefined, here = utcOffset()): string {
+  if (s.kind === "interval" || offset === undefined || offset === here || !validClock(s.at)) return "";
+  const { at, days } = clockIn(s.at, offset, here), zone = zoneName(offset);
+  if (s.kind === "weekly") {
+    const [en, zh] = DAYS[WEEKDAYS[(WEEKDAYS.indexOf(s.day as (typeof WEEKDAYS)[number]) + days + 7) % 7]!]!;
+    return L(`By ${zone}, so ${en} ${at} on this device`, `按 ${zone} 算，也就是你这里的周${zh} ${at}`);
+  }
+  const moved = s.kind === "weekdays" && days !== 0;
+  return L(`By ${zone}, so ${at}${moved ? (days > 0 ? " the day after" : " the day before") : ""} on this device`, `按 ${zone} 算，也就是你这里${moved ? (days > 0 ? "后一天" : "前一天") : ""}的 ${at}`);
+}
+
+const SKIPPED: Record<RoutineSkip, () => string> = {
+  "nothing-new": () => L("nothing new", "没有新内容"),
+  "still-running": () => L("the run before was not finished", "前一次还没做完"),
+  "your-answer": () => L("it waits for your answer", "在等你回答"),
+  "no-computer": () => L("no computer can run it", "没有电脑能运行"),
+  "discord-off": () => L("Discord is off", "Discord 没打开"),
+};
+/** When a routine runs next and ran last, by this device's clock: "Next tomorrow 09:00", "Last today 09:00". What nobody knows is left out. */
+export function routineTimes(r: Routine, now = new Date()): string[] {
+  const day = (n: number) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + n, 12).toISOString());
+  const at = (iso: string) => {
+    const k = dayKey(iso), ahead = [2, 3, 4, 5, 6].some((n) => day(n) === k) ? DAYS[WEEKDAYS[(new Date(iso).getDay() + 6) % 7]!]! : undefined;
+    const near = k === day(0) ? L("today", "今天") : k === day(1) ? L("tomorrow", "明天") : k === day(-1) ? L("yesterday", "昨天") : ahead && L(ahead[0], `周${ahead[1]}`);
+    return near ? `${near} ${timeOf(iso)}` : dateTimeOf(iso, now);
+  };
+  const last = r.last ? L(`Last ${at(r.last)}`, `上次 ${at(r.last)}`) + (r.skipped && SKIPPED[r.skipped] ? L(", ", "，") + SKIPPED[r.skipped]() : "") : "";
+  const next = !r.enabled || !r.next ? "" : Date.parse(r.next) <= +now ? L("Due now", "到时间了") : L(`Next ${at(r.next)}`, `下次 ${at(r.next)}`);
+  return [next, last].filter(Boolean);
+}
 export const intervalsWith = (every: string) => (INTERVALS.includes(every) ? INTERVALS : [...INTERVALS, every]);
 
 /** The rules the primary reported, with the saved ones over them. A primary from before the app had the agent order
@@ -520,7 +558,9 @@ function routinesShown(list: Routine[], saved: Record<string, Partial<Routine> &
   const over = (t: Partial<Routine>) => Object.fromEntries(Object.entries(t).filter(([k, x]) => x !== "" && x !== undefined && k !== "deleted"));
   const mine = Object.entries(saved).filter(([name, t]) => t.custom && t.prompt && !list.some((r) => r.name === name))
     .map(([name, t]) => ({ name, agent: "lead", every: "1d", enabled: true, ...over(t) }) as Routine);
-  return [...list.map((r) => ({ ...r, ...over(saved[r.name] ?? {}) })), ...mine].filter((r) => !saved[r.name]?.deleted);
+  // the next run the primary reported is of the schedule it knew
+  const retimed = (r: Routine, now: Routine) => (now.every !== r.every || now.enabled !== r.enabled ? { ...now, next: undefined } : now);
+  return [...list.map((r) => retimed(r, { ...r, ...over(saved[r.name] ?? {}) })), ...mine].filter((r) => !saved[r.name]?.deleted);
 }
 
 /** A choice per CLI with what was saved over it. An older primary says nothing of a CLI it does not know. */
