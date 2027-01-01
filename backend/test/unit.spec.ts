@@ -1206,7 +1206,7 @@ test("runsCheckHere: the host that parked a wait runs its check; the primary run
   for (const wait_check of ["test -f /home/me/.zeno/tmp/T-1/done", "test -f /var/folders/ab/T/done", "cd ~/.zeno/work && test -f a", "cat /tmp/a > /tmp/b; grep -q x /tmp/b", "date >> /tmp/log; grep -q x /tmp/log"])
     expect([wait_check, runsCheckHere({ host_caps: "host:mbp", wait_check }, "lb", true, "linux")]).toEqual([wait_check, false]);
   // a file it writes itself and a URL are on every host: the primary answers while the other one sleeps
-  for (const wait_check of ["gh pr view 1 -R o/r > /tmp/s; grep -q MERGED /tmp/s", "curl -s https://a.b/x -o /tmp/s && grep -q ok /tmp/s", "curl -sf https://a.b/tmp/x", "test -f ~/.zeno/workspaces"])
+  for (const wait_check of ["gh pr view 1 -R o/r > /tmp/s; grep -q MERGED /tmp/s", "curl -s https://a.b/x -o /tmp/s && grep -q ok /tmp/s", "curl -fsSLo /tmp/s https://a.b/x && grep -q ok /tmp/s", "rm -f /tmp/s; gh pr view 1 >> /tmp/s; grep -q MERGED /tmp/s", "curl -sf https://a.b/tmp/x", "test -f ~/.zeno/workspaces"])
     expect([wait_check, runsCheckHere({ host_caps: "host:mbp", wait_check }, "lb", true, "linux")]).toEqual([wait_check, true]);
   const drive = { host_caps: "os:windows,host:win", wait_check: "python C:/Users/me/idlecheck.py" };
   expect(runsCheckHere(drive, "win", false, "windows")).toBe(true);

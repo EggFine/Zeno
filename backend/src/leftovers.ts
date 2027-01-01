@@ -35,10 +35,11 @@ async function listProcs(): Promise<Proc[]> {
 export const taskClosed = (id: string): boolean => ["done", "failed", "rejected"].some((st) => existsSync(P("tasks", st, `${id}.md`)));
 
 /** Servers one task starts and others then use, with all that runs under them (another task's tmux window): they stop by
- *  themselves or are stopped by whoever is done with them. So are installed Mac apps, which `open` starts with the mark. */
+ *  themselves or are stopped by whoever is done with them. So are installed Mac apps, which `open`
+ *  starts with the mark, but not the tools inside Xcode. */
 const SHARED = new RegExp([
-  /^(?:\S*\/)?(?:adb|emulator|qemu-system-\S+|netsimd|sccache|ccache|tmux(?:: server)?|screen|SCREEN|zellij|dockerd?|containerd|buildkitd|podman|watchman|ssh-agent|gpg-agent|dbus-daemon)(?: |$)/,
-  /^ssh: \S.* \[mux\]/, /^\/(?:System\/)?Applications\//, /\bGradleDaemon\b/, /\bKotlinCompileDaemon\b/,
+  /^(?:\S*\/)?(?:adb|emulator|qemu-system-\S+|netsimd|sccache(?= [A-Z_]+=|$)|tmux(?:: server)?|screen|SCREEN|zellij|dockerd|containerd|buildkitd|watchman|ssh-agent|gpg-agent|dbus-daemon)(?: |$)/,
+  /^ssh: \S.* \[mux\]/, /^\/(?:System\/)?Applications\/(?!.*\.app\/Contents\/Developer\/)/, /\bGradleDaemon\b/, /\bKotlinCompileDaemon\b/,
 ].map((r) => r.source).join("|"));
 
 /** What closed tasks left behind. macOS hides the environment of its own programs (/bin/bash), so an unmarked process in

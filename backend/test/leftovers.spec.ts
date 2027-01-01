@@ -48,8 +48,9 @@ test("what other tasks share stays, with all that runs under it", () => {
   ];
   expect(leftovers(shared, () => true, 100)).toEqual([]);
   // names that only look alike, and an app the task built
-  const own = [p(30, "node tmux-tests.js"), p(31, "/w/target/debug/My.app/Contents/MacOS/My"), p(32, "ssh host sleep 999"), p(33, "bun screen.ts")];
-  expect(leftovers(own, () => true, 100).map((x) => x.pid)).toEqual([30, 31, 32, 33]);
+  const own = [p(30, "node tmux-tests.js"), p(31, "/w/target/debug/My.app/Contents/MacOS/My"), p(32, "ssh host sleep 999"), p(33, "bun screen.ts"),
+    p(34, "/Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -scheme A"), p(35, "docker logs -f web"), p(36, "/usr/local/bin/sccache rustc --crate-name a HOME=/h")];
+  expect(leftovers(own, () => true, 100).map((x) => x.pid)).toEqual([30, 31, 32, 33, 34, 35, 36]);
 });
 
 const gone = async (pid: number) => { for (let i = 0; i < 100 && alive(pid); i++) await Bun.sleep(50); return !alive(pid); };
