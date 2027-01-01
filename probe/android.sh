@@ -1,49 +1,76 @@
 #!/bin/bash
-# Opens pages from the tabs and goes back, the system's animations slowed down, and records the screen.
+# Drives the installed app with the system's own touch input and says which tab is selected after each step.
 mkdir -p shots; exec > >(tee shots/log.txt) 2>&1
 P=com.eggfine.zeno
-dump() { for _ in 1 2 3 4; do timeout 25 adb shell uiautomator dump /sdcard/d.xml > /dev/null 2>&1 && adb exec-out cat /sdcard/d.xml > shots/d.xml && [ -s shots/d.xml ] && return; sleep 1; done; echo "no dump"; }
+dump() { for _ in 1 2 3 4 5 6; do timeout 25 adb shell uiautomator dump /sdcard/d.xml > /dev/null 2>&1 && adb exec-out cat /sdcard/d.xml > shots/d.xml && [ -s shots/d.xml ] && return; sleep 1; done; echo "no dump"; }
 find_() { python3 - "$1" <<'PY'
 import re,sys
 s=open('shots/d.xml',encoding='utf8').read()
 for m in re.finditer(r'<node [^>]*>',s):
     n=m.group(0); g=lambda k:(re.search(k+r'="([^"]*)"',n) or [0,''])[1]
-    if g('resource-id').split('/')[-1]==sys.argv[1] or g('text')==sys.argv[1] or g('content-desc')==sys.argv[1]:
-        a=list(map(int,re.findall(r'\d+',g('bounds')))); print((a[0]+a[2])//2,(a[1]+a[3])//2); break
+    if g('resource-id').split('/')[-1]==sys.argv[1] or g('text')==sys.argv[1]:
+        a=list(map(int,re.findall(r'\d+',g('bounds')))); print((a[0]+a[2])//2,(a[1]+a[3])//2,g('selected')); break
 PY
 }
-at() { dump; find_ "$1"; }
-tap() { local p; p=$(at "$1"); [ -n "$p" ] || { echo "MISSING $1"; return 1; }; adb shell input tap $p; }
+tap() { dump; local at; at=$(find_ "$1"); [ -n "$at" ] || { echo "MISSING $1"; return 1; }; adb shell input tap ${at% *}; }
+tab() { dump; local on=none t at; for t in today chat tasks team; do at=$(find_ page-$t-open); case "$at" in *true) on=$t;; "") on="no-tabs";; esac; done; echo "$on"; }
 shot() { adb exec-out screencap -p > "shots/$1.png"; }
-speed() { for k in window_animation_scale transition_animation_scale animator_duration_scale; do adb shell settings put global $k $1; done; }
-down() { for _ in 1 2 3 4 5 6; do adb shell input swipe 540 1700 540 500 120; done; sleep 1; }
+check() { local got; got=$(tab); [ "$got" = "$2" ] && echo "ok   $1: $got" || { echo "FAIL $1: $got, not $2"; shot "fail-$(echo "$1" | tr ' ' -)"; FAILED=1; }; }
+left() { adb shell input swipe 850 ${1:-1100} 250 ${1:-1100} ${2:-180}; sleep 1.2; }
+right() { adb shell input swipe 250 ${1:-1100} 850 ${1:-1100} ${2:-180}; sleep 1.2; }
+record() { adb shell screenrecord --bit-rate 8000000 --time-limit "$2" /sdcard/$1.mp4 & REC=$!; sleep 1.5; }
+saved() { wait $REC; adb pull /sdcard/$1.mp4 shots/$1.mp4 > /dev/null; }
 
-speed 1
+adb shell settings put global window_animation_scale 1; adb shell settings put global transition_animation_scale 1; adb shell settings put global animator_duration_scale 1
 adb shell cmd overlay enable com.android.internal.systemui.navbar.gestural
 adb shell settings put system screen_off_timeout 1800000
 adb install -r out/Zeno.apk
 adb shell cmd locale set-app-locales $P --locales zh-CN
-adb shell monkey -p $P -c android.intent.category.LAUNCHER 1 > /dev/null; sleep 10
+adb shell monkey -p $P -c android.intent.category.LAUNCHER 1 > /dev/null; sleep 12
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS 2>/dev/null
+shot 00-login
 # the sign-in page opens the keyboard over the demo button: put it away first
-adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent 4; sleep 2; }; shot 00-login
-tap try-demo; sleep 7; dump; [ -n "$(find_ page-today-open)" ] || { adb shell input keyevent 4; sleep 2; }
-shot 01-today
-# an open and a back, each slowed eight times, in one recording
-M=$(at doing-T-0116); [ -n "$M" ] || M=$(at today-search); S=$(at page-team-open); echo "opens at $M"
-speed 8
-adb shell screenrecord --bit-rate 12000000 --time-limit 24 /sdcard/open.mp4 & REC=$!; sleep 2
-adb shell input tap $M; sleep 7; adb shell input keyevent 4; sleep 7
-wait $REC; adb pull /sdcard/open.mp4 shots/open.mp4 > /dev/null
-speed 1; sleep 1; shot 02-back
-# the foot of each page opened
-for id in today-search today-prs today-reports machine-studio; do
-  dump; p=$(find_ $id); [ -n "$p" ] || { adb shell input swipe 540 1600 540 500 200; sleep 1; p=$(at $id); }
-  [ -n "$p" ] || { echo "MISSING $id"; continue; }
-  adb shell input tap $p; sleep 2; down; shot "foot-$id"; adb shell input keyevent 4; sleep 1.5
-done
-tap page-team-open; sleep 1.5; tap settings-section-claude; sleep 2; down; shot foot-settings; adb shell input keyevent 4; sleep 1.5
-tap page-tasks-open; sleep 2; shot 03-tasks; adb shell input tap 400 900; sleep 2.5; down; shot foot-task; adb shell input keyevent 4; sleep 1.5
-tap page-chat-open; sleep 1.5; tap composer; sleep 2.5; shot 04-keyboard; adb shell input keyevent 4; sleep 1.5; shot 05-keyboard-gone
-adb logcat -d | grep -i -E "$P|nsh" | grep -i -E "error|exception|fatal" | tail -10
-echo done
+adb shell dumpsys input_method | grep -q "mInputShown=true" && { adb shell input keyevent 4; sleep 2; }; shot 00-login-2
+tap try-demo; sleep 8; shot 01-today
+dump; find_ page-today-open || { adb shell input keyevent 4; sleep 2; shot 01b; }
+check "start" today
+
+record swipe 25
+left; left; left; right; right; right
+saved swipe
+check "three left, three right" today
+left; check "left once" chat; shot 02-chat
+left; check "left twice" tasks; shot 03-tasks
+left; check "left three times" team; shot 04-team
+left; check "left at the last" team
+right; check "right once" tasks
+right; right; check "right to the first" today
+right; check "right at the first" today
+
+# half way, the finger still down
+adb shell input motionevent DOWN 900 1100; for x in 820 740 660 580 500 440; do adb shell input motionevent MOVE $x 1100; done; sleep .6; shot 05-held
+adb shell input motionevent MOVE 860 1100; adb shell input motionevent MOVE 880 1100; adb shell input motionevent UP 880 1100; sleep 1; check "dragged and taken back" today
+
+record bar 14
+tap page-team-open; sleep 2; tap page-today-open; sleep 2; tap page-chat-open
+saved bar; check "picked in the bar" chat
+
+for t in today chat team; do tap page-$t-open; sleep 1.2; adb shell input swipe 540 1500 560 500 250; sleep 1; adb shell input swipe 540 700 520 1600 250; sleep 1; check "up and down on $t" $t; done
+
+tap page-chat-open; sleep 1; tap composer; sleep 2; adb shell input text hello; sleep 1; shot 06-keyboard; dump; echo "composer with the keyboard up at $(find_ composer); $(adb shell dumpsys window InputMethod | grep -m1 -o "frame=\[[^ ]*")"
+left 700; sleep 1; check "swiped with the keyboard up" tasks; shot 07-after-keyboard
+right 700; check "and back" chat; dump; grep -q 'text="hello"' shots/d.xml && echo "ok   the draft is kept" || echo "FAIL the draft"
+adb shell input swipe 850 900 250 900 60; adb shell input swipe 850 900 250 900 60; sleep 2; check "two quick flicks" team; shot 08-flicks
+adb shell input swipe 250 900 850 900 60; tap page-today-open; sleep 2; check "a tab picked after a flick" today; shot 09-after
+
+tap page-tasks-open; sleep 3; dump; grep -o 'resource-id="[^"]*"' shots/d.xml | sort -u | tr '\n' ' '; echo
+record task 16
+adb shell input tap 400 900; sleep 2.5; shot 10-task
+left; sleep .5; shot 11-task-swiped
+adb shell input swipe 3 1200 700 1200 250
+saved task; sleep 1; shot 12-back; check "a task opened, and back from the edge" tasks
+adb shell input swipe 3 1200 700 1200 250; sleep 2; echo "after the edge gesture on a tab: $(adb shell dumpsys activity activities | grep -m1 -o 'topResumedActivity=.*')"
+adb logcat -d | grep -i -E "$P|nsh" | grep -i -E "error|exception|fatal" | tail -20
+which ffmpeg > /dev/null || sudo apt-get install -y -qq ffmpeg > /dev/null 2>&1
+for v in swipe bar task; do [ -f shots/$v.mp4 ] && ffmpeg -loglevel error -i shots/$v.mp4 -vf "fps=15,scale=180:-1,tile=12x6" shots/$v-%02d.png; done
+echo "done, failed=${FAILED:-0}"; exit ${FAILED:-0}

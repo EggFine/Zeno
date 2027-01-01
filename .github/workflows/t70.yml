@@ -1,27 +1,21 @@
-# Temporary: a page opened and closed on an Android emulator and an iOS simulator, before and after. Removed before review.
-name: t76
+# Temporary: the tabs on an Android emulator and an iOS simulator. Removed before this is reviewed.
+name: t70
 on:
   push:
-    branches: [agent/T-0076-tab-bar]
+    branches: [agent/T-0070-swipe-tabs]
 permissions:
   contents: read
-env:
-  BEFORE: 4505600
 jobs:
   apk:
     runs-on: ubuntu-24.04
-    strategy: { matrix: { at: [before, after] } }
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - if: matrix.at == 'before'
-        run: git checkout $BEFORE -- App.tsx src
       - uses: ./.github/actions/setup-nsh
         with: { ref: v0.12.0, target: android }
       - run: rustup target add x86_64-linux-android
       - run: nsh package --target android --abi x86_64 -o out && ls -l out
       - uses: actions/upload-artifact@v4
-        with: { name: "apk-${{ matrix.at }}", path: out/Zeno.apk }
+        with: { name: apk, path: out/*.apk }
   emulator:
     needs: apk
     runs-on: ubuntu-latest
@@ -29,14 +23,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { at: before, api: 34, target: default }
-          - { at: after, api: 34, target: default }
-          - { at: after, api: 36, target: google_apis }
-    timeout-minutes: 25
+          - { api: 34, target: default }
+          - { api: 36, target: google_apis }
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: "apk-${{ matrix.at }}", path: out }
+        with: { name: apk, path: out }
       - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
@@ -52,28 +45,19 @@ jobs:
           emulator-boot-timeout: 400
           disable-animations: false
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
-          script: timeout 600 bash probe/android.sh
+          script: timeout 900 bash probe/android.sh
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "shots-${{ matrix.at }}-${{ matrix.api }}", path: shots }
+        with: { name: "shots-${{ matrix.api }}", path: shots }
   ios:
     runs-on: xcode-27
-    strategy: { fail-fast: false, matrix: { at: [before, after] } }
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 0 }
-      - if: matrix.at == 'before'
-        run: git checkout $BEFORE -- App.tsx src
       - uses: ./.github/actions/setup-nsh
         with: { ref: v0.12.0, target: ios }
       - run: rustup target add aarch64-apple-ios-sim
-      - run: |
-          mkdir -p shots && cp probe/ios.tsx tests/t76-ios.test.tsx
-          ( until xcrun simctl list devices booted | grep -q Booted; do sleep 1; done
-            exec xcrun simctl io booted recordVideo --codec h264 --force shots/ios.mp4 ) > shots/record.log 2>&1 & REC=$!
-          nsh test --target ios tests/t76-ios.test.tsx; code=$?
-          kill -INT $REC; sleep 4; exit $code
+      - run: mkdir -p shots && cp probe/ios.tsx tests/t70-ios.test.tsx && nsh test --target ios tests/t70-ios.test.tsx
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "shots-${{ matrix.at }}-ios", path: shots }
+        with: { name: shots-ios, path: shots }
