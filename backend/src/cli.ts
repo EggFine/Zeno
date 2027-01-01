@@ -17,6 +17,7 @@ import { amendDecision, closeDecision, commitWithdrawal, IGNORE, ignoreDecision,
 import { notify, openDecisionIds, pollReplies } from "./notify";
 import { type Brief, briefFor } from "./briefing";
 import { startScopes } from "./scope";
+import { describeLeftovers, reapLeftovers, taskClosed, taskMarkEnv } from "./leftovers";
 import { reapTaskTmp, taskTmpEnv } from "./tasktmp";
 import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, type Launch, parseResult, quickAsk, runAgent, type RunLimits, runLimits, startModel, startTask } from "./runner";
 import { maybeCompactMemory, writeRules } from "./rules";
@@ -314,7 +315,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       if (next === "over") return;
       if (next === "again") { hop--; continue; }
     }
-    out = await runAgent(cli, launch, cwd, workCfg, log, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+    out = await runAgent(cli, launch, cwd, workCfg, log, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ...taskMarkEnv(meta.id), ZENO_AGENT: agent });
     countTokens(launch);
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while it ran
     // stopped with its result already out: the result counts, and a follow-up runs it again below
@@ -356,7 +357,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
           hardAt: new Date(hardAt).toISOString(),
         };
         const checkpointLaunch = await start(checkpointBody, checkpointCfg, checkpointLimits, true);
-        const checkpointOut = await runAgent(cli, checkpointLaunch, cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+        const checkpointOut = await runAgent(cli, checkpointLaunch, cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ...taskMarkEnv(meta.id), ZENO_AGENT: agent });
         countTokens(checkpointLaunch);
         if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; }
         const checkpoint = parseResult(checkpointOut);
@@ -1109,11 +1110,27 @@ const runStarted = new Map<string, string>();
 const waitChecks = new Map<string, { cmd: string; next: number; n: number }>();
 /** The host that parked a wait (it ran there), from the host_caps it recorded. */
 export const waitHost = (meta: Record<string, string | undefined>) => (meta.host_caps ?? "").split(",").find((c) => c.startsWith("host:"))?.slice(5);
+/** Whether a check reads files that only the host that parked the wait has: its work and temp folders are never synced. A
+ * file the check writes itself before it reads it, and a URL with such a path, are no reason. */
+export function readsLocalFiles(check = ""): boolean {
+  const PATH = /(?:[^\s'"|;&<>()=]*\/)?\.(?:zeno|agent-hub)\/(?:work|tmp)(?![\w.-])[^\s'"|;&<>()]*|\$\{?TMPDIR\b\}?[^\s'"|;&<>()]*|(?:\/private)?(?:\/tmp|\/var\/folders)\/[^\s'"|;&<>()]*/g;
+  const text = check.replace(/\bhttps?:\/\/[^\s'"|;&<>()]+/gi, "");
+  const written = new Set<string>();
+  for (const m of text.matchAll(PATH)) {
+    if (written.has(m[0])) continue;
+    if (!/(?:(?<!>)>\|?|\btee|\s-[a-zA-Z]*[oO]|--output[ =])\s*["']?$/.test(text.slice(0, m.index))) return true;
+    written.add(m[0]);
+  }
+  return false;
+}
 /** Which host runs a wait's check: the host that parked it always does (its local paths, Xcode, files only exist there);
- * the primary runs every other check it can run itself. A non-primary host marks its finished waits wait_ready for the primary. */
+ * the primary runs every other check it can run itself, except one that names another host's work or temp folder: those
+ * are never synced, and a missing script or log exits like a changed check (`python gone.py` is 2).
+ * A non-primary host marks its finished waits wait_ready for the primary. */
 export function runsCheckHere(meta: Record<string, string | undefined>, host?: string, primary = true, primaryOs = process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux"): boolean {
   const owner = waitHost(meta);
   if (host && owner === host) return true;
+  if (host && owner && readsLocalFiles(meta.wait_check)) return false;
   return primary && !checkUnrunnable(meta.wait_check, primaryOs);
 }
 /** Non-primary hosts hand a finished wait to the primary through the synced task file. */
@@ -1344,7 +1361,11 @@ export async function tick(cfg: Cfg, background = false) {
     .filter((m) => m.claimed_by === host && m.repo).map((m) => resolve(m.repo.replace(/^~/, homedir()))));
   await ensureDisk(cfg, host, busyRepos, (t) => notify(t, cfg));
   const open = openTaskIds();
-  void reapTaskTmp((id) => open.has(id) || runningIds.has(id)); // a run being parked is in no folder for a moment
+  const inUse = (id: string) => open.has(id) || runningIds.has(id); // a run being parked is in no folder for a moment
+  void reapTaskTmp(inUse);
+  void reapLeftovers((id) => !inUse(id) && taskClosed(id)).then((ended) => {
+    if (ended.length) journal(host, `🧹 ended ${ended.length} process${ended.length > 1 ? "es" : ""} that closed tasks left running (${describeLeftovers(ended)})`);
+  });
   // shared Claude keys decide which accounts the picker sees; a 15-minute-old set is fine for picking (processTask
   // refreshes it before running), so an idle tick costs no extra request
   const queuedNow = list(P("tasks", "inbox"), /^T-.*\.md$/).length;

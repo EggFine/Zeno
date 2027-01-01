@@ -380,16 +380,18 @@ describe("channel", () => {
     await app.wait(300);
     await app.scroll("id:timeline", -2500);
     await app.waitFor("label:Back to bottom");
-    const onScreen = () => app.texts().filter((t) => t.startsWith("Read message"));
-    const before = onScreen();
+    // one row's place, not the list of rows: it goes on mounting rows above the view for a moment after the scroll
+    const rows = app.texts().filter((t) => t.startsWith("Read message"));
+    const row = `text:${rows[Math.floor(rows.length / 2)]}`;
+    const before = app.layout(row)!.y;
     await app.type("id:composer", "顺带一句");
     await app.keyboard.press("mod+enter");
     // it says so at once, as the bubble does, not after the hold for Undo and the hub's answer
     await app.waitFor("id:send-status >> text:Sent", { timeout: 1000 });
     expect(posts.length).toBe(0);
     expect(app.shows("label:Back to bottom")).toBe(true); // still reading where it was
-    expect(app.shows("text:/new messages/")).toBe(false); // the owner's own message is not news to them
-    expect(onScreen().filter((t) => !before.includes(t))).toEqual([]);
+    expect(app.shows("text:/new messages?/")).toBe(false); // the owner's own message is not news to them
+    expect(app.layout(row)!.y).toBe(before);
     await app.waitUntil(() => !app.shows("id:send-status"), { timeout: 4000 });
     // a second one, sent while the first one's status still shows, gets its own and that one goes away too
     for (const text of ["再来一句", "还有一句"]) {
@@ -455,20 +457,20 @@ describe("channel", () => {
     await app.scroll("id:timeline", platform === "ios" ? -40 : -240);
     await app.waitFor("Back to bottom");
     arrive("Below the fold");
-    await app.waitFor("1 new messages", { timeout: 10000 });
+    await app.waitFor("1 new message", { timeout: 10000 });
     await app.wait(300); // following would reach the end, and the end clears the count
-    expect(app.shows("1 new messages")).toBe(true);
+    expect(app.shows("1 new message")).toBe(true);
 
     // Further up, what is on screen does not change.
     await app.scroll("id:timeline", -1500);
-    const onScreen = () => app.texts().filter((t) => t.startsWith("Tail message"));
-    const before = onScreen();
-    expect(before.length).toBeGreaterThan(0);
+    // one row's place, not the list of rows: it goes on mounting rows above the view for a moment after the scroll
+    const rows = app.texts().filter((t) => t.startsWith("Tail message"));
+    const row = `text:${rows[Math.floor(rows.length / 2)]}`;
+    const before = app.layout(row)!.y;
     arrive("Further below");
     await app.waitFor("2 new messages", { timeout: 10000 });
     await app.wait(300);
-    // Rows mounted around the viewport come and go; none from nearer the end may appear.
-    expect(onScreen().filter((t) => !before.includes(t))).toEqual([]);
+    expect(app.layout(row)!.y).toBe(before);
 
     // Back at the end, new messages show by themselves.
     await app.press("label:Back to bottom");

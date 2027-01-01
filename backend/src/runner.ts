@@ -3,7 +3,7 @@ import { leaseHeld, registerAgent, unregisterAgent } from "./bench";
 import { prioritized } from "./priority";
 import { scoped } from "./scope";
 import { usesTaskTmp } from "./tasktmp";
-import { quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
+import { accountSpent, quietLimitMinutes, stallCheck, suspendedMs } from "./stall";
 import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -480,6 +480,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   const act = { at: Date.now(), step: undefined as string | undefined, steps: 0, model: startModel(cli, cmd, extraEnv.CODEX_HOME), plan: undefined as PlanItem[] | undefined };
   const inFlight = new Map<string, string>(); // tool_use id → tool name, until its result comes back
   let background = 0; // commands and sub-agents Claude left running in the background: each event carries the full list
+  let spent = false; // stopped here because the account hit its limit while a background command kept Claude open
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
   const usage = launch.usage = newUsage();
@@ -488,6 +489,16 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (tid) agentActivity.set(tid, { at: new Date(act.at).toISOString(), step: act.step, steps: act.steps, model: act.model, plan: act.plan });
   };
   touch();
+  const readers: { cancel(): Promise<unknown> }[] = [];
+  /** End the run. On Windows a kill reaches one process only, and what it started keeps running and holds the pipes, so
+   *  the run would wait for it: end the whole tree, then stop reading (Git Bash's children are not all in that tree). */
+  const stop = () => {
+    if (process.platform !== "win32") { proc.kill(); return; }
+    setTimeout(() => { proc.kill(); for (const r of readers) void r.cancel().catch(() => {}); }, 2000);
+    try {
+      if (proc.exitCode === null) Bun.spawn(["taskkill", "/PID", String(proc.pid), "/T", "/F"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", windowsHide: true });
+    } catch { proc.kill(); }
+  };
   const onLine = (line: string) => {
     let e: any;
     try { e = JSON.parse(line); } catch { return line; }
@@ -532,6 +543,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       // may be followed by "that notification changes nothing"
       const text = typeof e.result === "string" ? e.result : "";
       resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      // do not sit out the background command: the caller moves the task to the next account
+      if (background > 0 && accountSpent(e)) { spent = true; stop(); }
     }
     return line;
   };
@@ -543,9 +556,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   logPart(`$ ${cmd.join(" ")}\n\n`, false);
   const read = async (stream: ReadableStream<Uint8Array>, lines: boolean, log = false) => {
     const dec = new TextDecoder();
+    const reader = stream.getReader();
+    readers.push(reader);
     let all = "", buf = "";
-    for await (const chunk of stream) {
-      const t = dec.decode(chunk, { stream: true });
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const t = dec.decode(value, { stream: true });
       if (lines) {
         buf += t;
         const parts = buf.split("\n");
@@ -574,7 +591,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     discountSleep(); // on wake this timer can fire before the watch below notices the sleep
     const left = startedAt + timeoutMs + pausedMs - Date.now(), held = leaseHeld()?.paused.includes(proc.pid);
     if (held || left > 1000) { timer = setTimeout(expire, held ? Math.max(left, 30_000) : left); return; }
-    timedOut = true; proc.kill();
+    timedOut = true; stop();
   };
   timer = setTimeout(expire, timeoutMs);
   // a run that has gone quiet: no output at all, and nothing slow in flight (a sub-agent may work quietly for long)
@@ -597,7 +614,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     const limit = quietLimitMinutes(cfg.clis, background);
     const quiet = stallCheck(sleepState, Date.now(), 30_000, limit * 60_000);
     act.at = sleepState.lastActivity;
-    if (!slow && quiet) { stalled = limit; proc.kill(); }
+    if (!slow && quiet) { stalled = limit; stop(); }
   }, 30_000);
   const [raw, err] = await Promise.all([read(proc.stdout, json, true), read(proc.stderr, false)]);
   const code = await proc.exited;
@@ -645,6 +662,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     writeFileSync(logFile, `${first}\n\n[retried after ${why}]\n${readFileSync(logFile, "utf8")}`); // keep both attempts
     return again;
   }
+  if (spent) return out; // our own stop: the limit message is the whole story
   return out + (code === 137 ? KILLED : "") + (code ? `\n[exit ${code}] ${err.slice(-2000)}` : "");
 }
 
