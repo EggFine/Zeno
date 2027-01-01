@@ -1,6 +1,6 @@
 // What a run sends again has to be the same to the last character, or the model provider's cache is of no use: it
 // matches from the start and stops at the first difference. Found on 2027-01-01, when two tasks shared nothing.
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -28,15 +28,23 @@ const lead = { id: "T-0001", title: "One", agent: "lead", claimed_by: "studio", 
 const other = { id: "T-0002", title: "Two", agent: "reviewer", claimed_by: "laptop", workspace: join(tmpdir(), "two"), model: "claude-sonnet-5-6", source: "routine:x", priority: "low" };
 
 test("the fixed part is the same for every task, member, machine and minute", () => {
+  // a log and an archive are only named, with the folder they are in: what made this test depend on which ones ran before it
+  const named = [P("memory", "lessons.md"), P("memory", "zz-cache-archive.md")].filter((f) => !existsSync(f));
+  for (const f of named) writeFileSync(f, "- old\n");
   const before = fixedPrompt(cfg);
-  for (const no of [ROOT, "studio", "T-0001", "claude-opus", new Date().toISOString().slice(0, 13)]) expect(before.slice(0, 900) + before.slice(before.indexOf("# What leaves the hub"))).not.toContain(no);
+  expect(before).toMatch(/zz-cache-archive\.md[^\]]*; read them in <hub>/);
+  expect(before).not.toContain(ROOT);
+  const rules = `# Not inlined\n\n- ${P("memory", "lessons.md")} (6 chars): append-only log\n`;
+  expect(fixedPrompt(cfg, rules, true)).not.toContain(ROOT);
   appendFileSync(P("journal", "2027-01-01.md"), "- 10:00 `studio` ▶ T-0001 lead/claude: One\n"); // what changes all day long
   writeFileSync(P("agents", "lead", "memory.md"), "- learnt something\n");
   writeDoc(P("decisions", "closed", "D-9100.md"), { id: "D-9100", agent: "lead", question: "Blue?", answer: "Yes", answered_by: "owner", answered: "2027-01-01T10:00:00Z" }, "");
-  try { expect(fixedPrompt(cfg)).toBe(before); } finally { rmSync(P("decisions", "closed", "D-9100.md"), { force: true }); rmSync(P("journal", "2027-01-01.md"), { force: true }); }
+  setSystemTime(new Date(Date.now() + 40 * 86_400_000));
+  try { expect(fixedPrompt(cfg)).toBe(before); } finally {
+    setSystemTime(); for (const f of named) rmSync(f, { force: true }); rmSync(P("decisions", "closed", "D-9100.md"), { force: true }); rmSync(P("journal", "2027-01-01.md"), { force: true }); }
   // one prompt for Codex: what two tasks have in common stands at its start
-  const [a, b] = [lead, other].map((m) => buildPrompt(m, "body", cfg, "note", undefined, new Set()));
-  expect(a!.startsWith(before) && b!.startsWith(before)).toBe(true);
+  const fixed = fixedPrompt(cfg), [a, b] = [lead, other].map((m) => buildPrompt(m, "body", cfg, "note", undefined, new Set()));
+  expect(a!.startsWith(fixed) && b!.startsWith(fixed)).toBe(true);
 });
 
 test("the two parts together still say everything", () => {

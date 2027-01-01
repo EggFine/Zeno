@@ -66,7 +66,8 @@ echo
 
 export ZENO_HOME="$HOME_DIR"
 # interactive: pairing link (joining) or Cloudflare login (--primary); the questions read the terminal, not the piped script
-if [ -r /dev/tty ]; then "$APP/bin/zeno" init "$@" </dev/tty; else "$APP/bin/zeno" init "$@"; fi
+# opened to see whether it is there: without a terminal (ssh with a command, a server's setup script) it exists, looks readable, and fails
+if { : </dev/tty; } 2>/dev/null; then "$APP/bin/zeno" init "$@" </dev/tty; else "$APP/bin/zeno" init "$@" </dev/null; fi # not the piped script, which a question would eat
 step "background service"; run "$APP/bin/zeno" install; ok
 echo
 "$APP/bin/zeno" status --brief || true
