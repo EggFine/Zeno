@@ -51,8 +51,9 @@ export function TaskLine(props: TaskLineProps) {
   const says = () => (props.quiet || props.state === "done" || !props.state ? "" : taskStates()[props.state]?.[0] ?? "");
   /** Two lines: the title, and under it what there is to say. */
   const under = () => narrow() && !!(says() || props.note);
+  // beside a long title it keeps a third of the line, so what waits or failed always says so
   const note = () => (
-    <Text testID={props.noteTestID} style={{ ...(narrow() ? {} : { flexGrow: 1, flexShrink: 1, flexBasis: 0 }), minWidth: 0, fontSize: textSize.note, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>
+    <Text testID={props.noteTestID} style={{ ...(narrow() ? { minWidth: 0 } : { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: says() || props.note ? "34%" : 0 }), fontSize: textSize.note, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>
       <If when={says()}><Text style={{ color: taskStates()[props.state ?? ""]?.[1] ?? colors.muted }}>{says()}</Text></If>
       {[says() && props.note ? L(", ", "，") : "", props.note ?? ""].join("")}
     </Text>

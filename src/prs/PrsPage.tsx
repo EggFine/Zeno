@@ -23,7 +23,7 @@ import { layers } from "../state/layers";
 import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
-import { displayName, taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
+import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
@@ -2213,6 +2213,7 @@ export function PrsPage(props: {
         </FormDialog>
         <FormDialog
           testID="pr-override-dialog"
+          half
           open={overrideOpen()}
           onClose={() => overrideOpen.set(false)}
           cancelTestID="pr-override-cancel"
@@ -2726,7 +2727,7 @@ export function PrsPage(props: {
                         testID={`pr-linked-task-${t().id}`}
                         state={t().state}
                         title={t().title}
-                        subtitle={[t().state === "done" ? "" : taskStates()[t().state]?.[0], t().summary ? cleanProse(t().summary!) : displayName(t().agent)].filter(Boolean).join(L(", ", "，"))}
+                        subtitle={[t().state === "done" ? "" : taskStates()[t().state]?.[0], t().summary ? cleanProse(t().summary!) : b.nameOf?.(t().agent ?? "") ?? t().agent].filter(Boolean).join(L(", ", "，"))}
                         trailing={t().id}
                         onPress={() => b.onOpenTask(t().id)}
                       />

@@ -3430,7 +3430,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const stat = (label: string, value: string, pct: number, tone: "up" | "warn" | "danger", testID: string) => (
     <View testID={testID} style={{ flex: 1, minWidth: 0, gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 14 }}>
       <Text style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{label}</Text>
-      <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>{value}</Text>
+      <Text style={{ fontSize: props.wide ? textSize.body : textSize.note, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], numberOfLines: 2 }}>{value}</Text>
       <Meter pct={pct} tone={tone} />
     </View>
   );
@@ -3447,8 +3447,8 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const diskUsed = () => 100 - (h()!.stats?.diskFreePct ?? 100);
   const toneOf = (pct: number): "up" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 70 ? "warn" : "up");
   /** A task on this machine: the look it has on every page, in a row of the card. */
-  const row = (id: string, first: boolean, body: JSX.Element) => (
-    <SettingsItem first={first} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", minHeight: size.row, cursor: "pointer" }}>{body}</SettingsItem>
+  const row = (id: string, title: string, first: () => boolean, body: JSX.Element) => (
+    <SettingsItem first={first()} label={title} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", minHeight: size.row, cursor: "pointer" }}>{body}</SettingsItem>
   );
   const none = (text: string) => <SettingsItem first><Text style={{ fontSize: controlFont, color: colors.faint }}>{text}</Text></SettingsItem>;
   /** The AI tools without an account of their own: the others are named by their accounts, once. */
@@ -3543,14 +3543,14 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           <SettingsGroup title={L("Running", "进行中")} testID="machine-running">
             <If when={h()!.running?.length} else={none(L("Nothing right now", "现在没有任务"))}>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
-                {(t, i) => row(t().id, i() === 0, <TaskCard title={t().title} time={since(t().started)} plan={t().activity?.plan} note={[displayName(t().agent), t().activity?.model, activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，"))} />)}
+                {(t, i) => row(t().id, t().title, () => i() === 0, <TaskCard title={t().title} time={since(t().started)} plan={t().activity?.plan} note={[displayName(t().agent), t().activity?.model, activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，"))} />)}
               </Each>
             </If>
           </SettingsGroup>
           <SettingsGroup title={L("Recent", "最近")} testID="machine-recent">
             <If when={h()!.recent?.length} else={none(L("No finished tasks yet", "还没有完成的任务"))}>
               <Each of={h()!.recent ?? []} key={(t) => t.id}>
-                {(t, i) => row(t().id, i() === 0, <TaskLine state={t().state} title={t().title} time={t().finished ? ago(t().finished) : ""} />)}
+                {(t, i) => row(t().id, t().title, () => i() === 0, <TaskLine state={t().state} title={t().title} time={t().finished ? ago(t().finished) : ""} />)}
               </Each>
             </If>
           </SettingsGroup>
@@ -5424,8 +5424,8 @@ function createSettings(hub: Hub) {
   };
   // the command being added in 常用指令 (kept here: the settings page may be laid out again while typing)
   /** The command editor: `editing` is undefined when closed, "" for a new command, else the name being edited. */
-  /** `left`: a new command closed before it was added, there again when the dialog opens for a new one. */
-  const commandDraft = { name: signal(""), text: signal(""), editing: signal<string | undefined>(undefined), note: signal(""), left: signal<{ name: string; text: string } | null>(null) };
+  /** `left`: what was typed in a dialog closed without Save or Cancel, there again when it opens for the same one (`of`; "": a new one). */
+  const commandDraft = { name: signal(""), text: signal(""), editing: signal<string | undefined>(undefined), note: signal(""), left: signal<{ of: string; name: string; text: string } | null>(null) };
   /** The section the wide settings page shows (its list picks it). */
   const tab = signal<SettingsTab>("notify");
   /** The MCP server editor: `editing` as for commands. */
@@ -6047,7 +6047,7 @@ function CommandRows(props: { settings: Settings }) {
   const saved = () => savedCommands(view());
   const { name, text, editing, note, left } = props.settings.commandDraft;
   const open = (c?: Command) => {
-    const from = c ?? left();
+    const from = left()?.of === (c?.name ?? "") ? left()! : c;
     name.set(from?.name ?? ""); text.set(from?.text ?? ""); note.set("");
     editing.set(c?.name ?? "");
   };
@@ -6089,7 +6089,8 @@ function useCommandEditor(settings: Settings) {
   const { name, text, editing, note, left } = settings.commandDraft;
   const isNew = () => editing() === "";
   const close = (done = false) => {
-    if (isNew()) left.set(done || !(name().trim() || text().trim()) ? null : { name: name(), text: text() });
+    const of = editing() ?? "", was = savedCommands(view()).find((c) => c.name === of);
+    left.set(done || (name() === (was?.name ?? "") && text() === (was?.text ?? "")) ? null : { of, name: name(), text: text() });
     editing.set(undefined);
   };
   const others = () => savedCommands(view()).filter((c) => c.name !== editing());
@@ -6111,7 +6112,7 @@ function useCommandEditor(settings: Settings) {
   const remove = async () => {
     const n = editing();
     if (!(await confirmLoss(L(`Delete “/${n}”?`, `删除「/${n}」？`), L("The message it sends is deleted with it.", "它要发的那段话会一起删除。")))) return;
-    close();
+    close(true);
     await save({ commands: savedCommands(view()).filter((c) => c.name !== n) }, { text: L("Deleted", "已删除") });
   };
   return { name, text, editing, note, isNew, close, clean, ok, submit, remove };
@@ -6125,6 +6126,7 @@ function CommandEditor(props: { settings: Settings }) {
       testID="command-editor"
       open={ed.editing() !== undefined}
       onClose={() => ed.close()}
+      onCancel={() => ed.close(true)}
       width={540}
       title={ed.isNew() ? L("New command", "新建指令") : L("Edit command", "编辑指令")}
       subtitle={ed.isNew() ? L("A message you send often, one / away in the message box.", "常发的一段话，在输入框里输入 / 即可选用。") : `/${ed.editing()}`}

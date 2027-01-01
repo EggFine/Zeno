@@ -126,12 +126,13 @@ export function SettingsTile(props: { icon: IconName; size?: number }) {
 }
 
 /** One item of a `SettingsGroup`: inset hairline above all but `first`, compact Nex row height, translucent hover. */
-export function SettingsItem(props: { first?: boolean; testID?: string; style?: ViewStyle; onPress?: () => void; children: JSX.Element }) {
+export function SettingsItem(props: { first?: boolean; /** What a press does, for a screen reader, where the words in it do not say it. */ label?: string; testID?: string; style?: ViewStyle; onPress?: () => void; children: JSX.Element }) {
   return (
     <View
       testID={props.testID}
       onPress={props.onPress}
       role={props.onPress ? "button" : undefined}
+      accessibilityLabel={props.label}
       hoverStyle={props.onPress ? { backgroundColor: colors.glassHover } : undefined}
       activeStyle={props.onPress ? { backgroundColor: colors.glassPressed } : undefined}
       style={{
