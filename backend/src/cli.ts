@@ -5,6 +5,7 @@ import { usageHeartbeat } from "./telemetry";
 import { type Ask, cliOf } from "../cloud/src/models";
 import { LICENSES } from "../../src/state/licenses";
 import { intervalMinutes, validEvery } from "../../src/state/schedule";
+import { gateEnv, outsideGate } from "./gate";
 import { guestCmd } from "./guest";
 import { $ } from "bun";
 import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdirSync } from "node:fs";
@@ -1150,7 +1151,8 @@ function markWaitsReady(ids: Set<string>) {
 export async function runWaitCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
   // Non-login: the service already carries the user's PATH, and sourcing their profile can cost seconds (conda, etc.).
   const proc = Bun.spawn([shellBash(), "-c", cmd], { stdout: "ignore", stderr: "ignore", cwd: homedir(),
-    env: { ...process.env, ...(id ? taskTmpEnv(id) : {}) } }); // `$TMPDIR` means what it meant to the agent that wrote the check
+    // `$TMPDIR` means what it meant to the agent that wrote the check, and the check is read-only, so never behind an approval
+    env: { ...process.env, ...(id ? taskTmpEnv(id) : {}), ...gateEnv(loadConfig()) } });
   const timer = setTimeout(() => proc.kill(), timeoutMs);
   const code = await proc.exited;
   clearTimeout(timer);
@@ -2316,8 +2318,19 @@ async function main() {
   }
 }
 
+/** What Zeno does for an agent (`zeno pr merge`, `zeno push`) it checks itself, so its own gh and git go past the gate of
+ *  that run (gate.ts): started again, as Bun gives a child the environment this process began with. What `zeno bench`
+ *  and `zeno visual` start is the agent's own. */
+async function leaveGate() {
+  if (!process.env.ZENO_GATE || ["bench", "visual"].includes(Bun.argv[2] ?? "")) return;
+  const p = Bun.spawn([process.execPath, ...process.argv.slice(1)], { stdin: "inherit", stdout: "inherit", stderr: "inherit", env: outsideGate() });
+  for (const s of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(s, () => p.kill(s));
+  process.exit(await p.exited);
+}
+
 /** Run the command line this process was started with. */
 export async function run() {
+  await leaveGate();
   try { await main(); } catch (e) {
     const cmd = Bun.argv[2] ?? "";
     console.error(e);

@@ -186,7 +186,7 @@ Zeno is free. What the agents use counts toward your own Claude or ChatGPT plan,
 
 Read and change files in your work folders, run commands, create branches and open pull requests. Merging, releasing, changing a repository's settings, force-pushing and pushing to main need your OK. Deleting a repository, touching its secrets or wiping your home folder is never allowed.
 
-With Claude Code and Antigravity these limits are enforced before a command runs. Codex has only its instructions to go by. Settings, How it works lists them all, and takes commands of your own to forbid.
+Whichever AI is at work, a blocked command is stopped before it runs: a small program on your computer checks it, which uses no tokens. It catches slips and roundabout ways of writing a command, not an agent that sets out to get past it. Settings, How it works lists them all, and takes commands of your own to forbid.
 
 </details>
 

@@ -66,7 +66,7 @@ Three old server paths stay as stubs, because installed copies use them (`backen
 | `backend/src/assistant.ts`, `backend/src/brain.ts` | the chat assistant: which CLI and model it runs on, and what it does with a message |
 | `backend/src/prompt-cache.ts` | what keeps a run's repeated input in the model provider's cache: see "What a run sends" |
 | `backend/src/decisions.ts`, `backend/src/autonomy.ts` | the judge, proposals, graduated autonomy |
-| `backend/src/gates.ts`, `backend/src/github.ts` | hard gates, GitHub quota etiquette |
+| `backend/src/gates.ts`, `gate.ts`, `gate-check.ts`, `github.ts` | hard gates and the programs that enforce them, GitHub quota etiquette |
 | `backend/src/review.ts` | `zeno pr review`: review, ledger entry and label from one form; lists what an approval lacks, recorded only. `zeno pr carry`: keeps a ✅ when only the default branch was merged in since |
 | `backend/src/accounts.ts` | multiple AI accounts, quota cooldown, remote login links |
 | `backend/src/resources.ts` | resource governor and disk cleanup |
@@ -118,7 +118,7 @@ its own model and thinking level. In the settings these are `clis.agents.<member
 | | Claude Code | Codex | Antigravity (`agy`) |
 |---|---|---|---|
 | Used without being chosen | yes | yes, after Claude | no; only where it is the one CLI on the machine |
-| Hard gates (`gates.ts`) | `--disallowedTools` | instructions only | `permissions.deny` in the run's `--settings` |
+| Hard gates (`gates.ts`) | `gate.ts`, and `--disallowedTools` | `gate.ts` | `gate.ts`, and `permissions.deny` in the run's `--settings` |
 | Progress list | TodoWrite | | `zeno plan …`, read from its event stream |
 | Shared MCP servers | private file, `--mcp-config` | `-c` and the environment | private workspace folder, `--add-dir` |
 | Login from the app | link, then a code | link and device code | link, then a code (`agy login --no-browser`) |
@@ -153,7 +153,9 @@ Auth: the machine token (hosts) or an owner session (clients), from a one-time p
 ## Agents and safety
 
 - The lead agent owns every task and decides how much process it needs; other roles are spawned as parallel sub-agents.
-- Hard gates (`backend/src/gates.ts`) are enforced through Claude Code's `--disallowedTools`, not model judgment: merge, approve, release, publish, force-push, pushing to main, repo/secret admin, GitHub REST loops. Running one requires an owner decision, which unlocks the approvable gates (merge, approve, release, publish, push) for that task only; repo deletion, secrets, `rm -rf /` or `~` and `[gates] extra` stay blocked.
+- Hard gates (`backend/src/gates.ts`) are enforced in code, not by model judgment: merge, approve, release, publish, force-push, pushing to main, repo/secret admin, GitHub REST loops. Running one requires an owner decision, which unlocks the approvable gates (merge, approve, release, publish, push) for that task only; repo deletion, secrets, `rm -rf /` or `~` and `[gates] extra` stay blocked.
+- The gate itself (`backend/src/gate.ts`, `gate-check.ts`) is the same for every CLI. A run finds a folder of `~/.zeno/gate/` first on its PATH, with a small program for each command on the list (`gh`, `git`, `npm`, `cargo`, `bun`, `rm` and the owner's own). It checks the arguments the command really gets, so `bash -c`, `gh -R a/b pr merge` and scripts make no difference, then runs the real one. `gh api` calls that merge, release or write to main count as the command they replace. A push is judged by a pre-push hook that sees where it ends up (a tag counts as a release), and that goes on to the repository's own hook; a remote on the same disk is a test's and stays free. The run's shells put the folder back in front after their startup files (`BASH_ENV`, `ZDOTDIR`, `CLAUDE_ENV_FILE`). Claude Code's `--disallowedTools` and Antigravity's `permissions.deny` still refuse what they see in the command line before that.
+- What the gate does not stop: an agent that sets out to get past it (a PATH of its own, `env -i`, another copy of `gh`, GitHub's API with the login's token), `npm` on Windows, where it is a script, an approving review, which a review task is told to post, and, for Codex, the `gh api` loops and `pkill`, which its sandbox keeps to its own processes. Zeno's own commands (`zeno pr merge`, `zeno push`) go past it, as they check for themselves.
 - Anything posted outside Zeno carries the agent's signature (`src/state/signature.ts`, shared with the app's preview): Zeno's own line in the team's language, with the icon on GitHub (`website/public/signature.png`, `signature-dark.png` on dark pages), or the owner's text (`[owner] signature`, Settings → How it works).
 - A machine that starts none of the queued work says why in its heartbeat (`stall`), and the app shows it (`src/state/queue.ts`). It costs no request of its own.
 - Failures are retried; tooling problems go to the medic; the owner is told only about failures of work they asked for, in one plain sentence.
