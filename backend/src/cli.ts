@@ -664,6 +664,8 @@ export function handleReplies(cfg: Cfg, host: string): Promise<void> {
   });
 }
 let replying: Promise<void> = Promise.resolve();
+/** Messages whose words went through the chat a second time: a third would only end here again. */
+const handedOn = new Set<string>();
 
 async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof pendingInbound>) {
   const open = openDecisionIds();
@@ -682,7 +684,9 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
   const answer = async (r: (typeof replies)[number] & { message?: string; channel?: string }) => {
     /** What came of it. Given in words in the chat, it is the answer to that message, where that was written. */
     const say = (text: string) => { told = true; return notify(text, cfg, { ...(r.message ? { answers: r.message } : {}), ...(r.channel ? { channel: r.channel } : {}) }); };
-    const asMessage = (text: string) => { told = true; return handleOwnerMessage(text, undefined, true, { ...(r.message ? { key: r.message } : {}), ...(r.channel ? { channel: r.channel } : {}) }); };
+    /** What the owner wrote goes through the chat again: whole, as the answer may be one letter the assistant took from it. Once only. */
+    const own = (r.message && feed("", 5000).find((e) => e.id === r.message)?.text.trim()) || r.answer, again = !!r.message && handedOn.has(r.message);
+    const asMessage = async (text: string) => { if (again) return; if (r.message) handedOn.add(r.message); told = true; await handleOwnerMessage(text, undefined, true, { ...(r.message ? { key: r.message } : {}), ...(r.channel ? { channel: r.channel } : {}) }); };
     let told = false;
     if (r.id.startsWith("P-")) {
       if (resolveProposals(r.id, r.answer, `owner(${r.source})`)) {
@@ -700,7 +704,7 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
       if (tid) {
         journal(host, `${r.id} owner correction: ${r.answer}`);
         await say(L(`Updated ${r.id} (${tid}) with your correction, the earlier choice no longer applies`, `已按你的纠正更新 ${r.id}（${tid}），之前的选择作废`));
-      } else await asMessage(r.answer);
+      } else await asMessage(r.message ? `${own}\n\n(${r.id} is settled and its task takes no more changes: what is new in this is work of its own.)` : r.answer);
       return told;
     }
     if (open.has(r.id) && r.answer.trim() === IGNORE && await settle(r.id, () => ignoreDecision(r.id, `owner(${r.source})`), `🙈 ${r.id} owner ignored it`)) {
@@ -710,7 +714,7 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
     } else if (wordsToAnsweredCard(r.id, r.answer) && !/^override\b/i.test(r.answer)) {
       // words to a card answered in the meantime (or from another channel): a new message about it, not a duplicate answer
       journal(host, L(`↩️ ${r.id} was already answered; the owner's words went to the chat assistant`, `↩️ ${r.id} 已经答过；这段话交给聊天助手处理`));
-      await asMessage(`${r.id} ${r.answer}`);
+      await asMessage(`${r.id} ${wordsToAnsweredCard(r.id, own) ? own : r.answer}`);
     } else if (r.id.startsWith("D-") && existsSync(P("decisions", "closed", `${r.id}.md`)) && !/^override\b/i.test(r.answer)) {
       const closed = readDoc(P("decisions", "closed", `${r.id}.md`)).meta;
       if (closed.withdrawn) { // the answer crossed the withdrawal (or an older app still offers the options): say it was not used
@@ -726,8 +730,10 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
     return told;
   };
   for (const r of replies as (Parameters<typeof answer>[0])[])
-    if (!await answer(r) && r.message) // a second copy, or a card that is gone: the app waits for the answer to their words
-      await notify(L(`Nothing was changed: ${r.id} was settled already.`, `没有改动：${r.id} 之前已经定了。`), cfg, { quiet: true, answers: r.message, ...(r.channel ? { channel: r.channel } : {}) });
+    if (!await answer(r) && r.message) { // a second copy (or this one again, after a restart), or a card that is gone: the app waits for the answer to their words
+      const closed = P("decisions", "closed", `${r.id}.md`), was = existsSync(closed) ? String(readDoc(closed).meta.answer ?? "").trim() : "";
+      await notify(was && was === r.answer.trim() ? L(`${r.id} is settled: ${was}`, `${r.id} 已经定为：${was}`) : L(`Nothing was changed: ${r.id} was settled already.`, `没有改动：${r.id} 之前已经定了。`), cfg, { quiet: true, answers: r.message, ...(r.channel ? { channel: r.channel } : {}) });
+    }
 }
 
 /** Another host requeued tasks whose runs are still alive here (it judged this host offline): put each claim back as it

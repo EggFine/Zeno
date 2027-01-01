@@ -179,8 +179,8 @@ export function newestLines(lines: string[], max: number): string[] {
 
 /** What the owner and Zeno said to each other is remembered for a day, up to `chars` in all. */
 const TALK = { hours: 24, chars: 16_000, line: 4000 };
-/** The team's own messages in between: a few, and short but for the newest, which "this" mostly means. The hub's status lines
- *  ("Got D-0001") take none of their places. */
+/** The team's own messages in between: a few, and short but for the newest, which "this" mostly means. The hub's lines
+ *  ("Got D-0001", the usage report) take none of their places. */
 const REPORTS = { hours: 6, count: 10, hub: 4, whole: 3, line: 700, short: 200 };
 const fileName = (path: string) => basename(path).replace(/^\d+-(?:[0-9a-f]{8}-)?/, ""); // stored with the time and a key before it
 /** The owner's files by their names: "this picture" means one of them. */
@@ -197,7 +197,7 @@ export function recentChat(text = "", opts: { channel?: string; task?: string; i
   const rest = evs.filter((e) => !talk(e) && e.ts > ago(REPORTS.hours)), ofHub = (e: Event) => /^hub\b/.test(e.from);
   const team = rest.filter((e) => !ofHub(e)).slice(-REPORTS.count), whole = new Set(team.slice(-REPORTS.whole));
   const line = (e: Event) => {
-    const most = talk(e) ? TALK.line : whole.has(e) ? REPORTS.line : REPORTS.short, text = e.text ?? "", t = text.length > most ? `${text.slice(0, most)}…` : text;
+    const most = talk(e) ? TALK.line : whole.has(e) || ofHub(e) ? REPORTS.line : REPORTS.short, text = e.text ?? "", t = text.length > most ? `${text.slice(0, most)}…` : text;
     return `[${hm(e.ts)}] ${e.from}${e.ref ? ` (${e.ref})` : ""}: ${[t.trim().replace(/\n+/g, " ⏎ "), filesOf(e)].filter(Boolean).join(" ")}`;
   };
   const said = evs.filter(talk), kept = new Set([...said.slice(said.length - newestLines(said.map(line), TALK.chars).length), ...team, ...rest.filter(ofHub).slice(-REPORTS.hub)]);

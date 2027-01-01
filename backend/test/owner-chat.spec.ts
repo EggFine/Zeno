@@ -7,7 +7,7 @@ import { awaitingReply } from "../../src/state/discuss";
 import { handleReplies, ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
-import { appendEvent, applyOp, feed, setApplyOp } from "../src/server";
+import { answerFromChat, appendEvent, applyOp, feed, setApplyOp, setOwnerTask } from "../src/server";
 
 beforeAll(() => { for (const d of ["journal", "tasks/inbox"]) mkdirSync(P(d), { recursive: true }); });
 afterEach(() => { for (const d of ["inbox", "active", "done"]) for (const f of list(P("tasks", d))) rmSync(f, { force: true }); });
@@ -158,4 +158,49 @@ test("one message that makes a task and opens a discussion: the app waits for wh
     await until(() => feed("", 5000).some((e) => e.re === id && !e.thinking));
     expect(waits(id)).toBe(false);
   }
+});
+
+test("words about a settled card whose task takes no more changes go on whole, once", async () => {
+  mkdirSync(P("decisions/closed"), { recursive: true });
+  writeDoc(P("decisions", "closed", "D-9821.md"), { id: "D-9821", task: "T-9821", answer: "B" }, "ctx"); // its task is gone
+  const seen: string[] = [];
+  const say = async (text: string, second: string) => {
+    seen.length = 0;
+    const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => { seen.push(t.split("message:\n").at(-1)!); return seen.length === 1 ? turn("answer_decision", { id: "D-9821", answer: "A" }) : second; }) });
+    setOwnerTask(chat.onMessage);
+    const { id } = appendEvent({ from: "owner", kind: "owner", text });
+    await chat.onMessage(text, { id });
+    for (let i = 0; i < 4; i++) await handleReplies({}, "pc");
+    return id;
+  };
+  const text = "take the first port after all, and keep the old host name";
+  const id = await say(text, turn("create_task", { title: "Use the first port" }));
+  expect(seen.length).toBe(2);
+  expect(seen[1]).toStartWith(text);
+  expect(inbox().map((t) => [t.meta.title, t.body.includes(`> ${text}`)])).toEqual([["Use the first port", true]]);
+  expect(answersTo(id)).toEqual(["card Use the first port"]);
+  // an assistant that takes it for the card's answer again is not asked for ever, and the owner hears that nothing came of it
+  const stuck = await say("the first port, really", turn("answer_decision", { id: "D-9821", answer: "A" }));
+  expect(seen.length).toBe(2);
+  expect(answersTo(stuck)).toEqual([expect.stringMatching(/^(Nothing was changed|没有改动)/)]);
+});
+
+test("words to a card that was answered meanwhile go on as they were written", async () => {
+  writeDoc(P("decisions", "closed", "D-9822.md"), { id: "D-9822", task: "T-9822", answer: "B" }, "ctx");
+  const seen: string[] = [], text = "port 90 is fine, but rename the host first";
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => { seen.push(t.split("message:\n").at(-1)!); return '{"calls":[],"reply":"Right."}'; }) });
+  setOwnerTask(chat.onMessage);
+  const { id } = appendEvent({ from: "owner", kind: "owner", text });
+  answerFromChat("D-9822", "B, rename", false, { message: id });
+  await handleReplies({}, "pc");
+  expect(seen).toEqual([text]);
+  expect(answersTo(id)).toEqual(["Right."]);
+});
+
+test("an answer handed in again after a restart is not called unchanged", async () => {
+  writeDoc(P("decisions", "closed", "D-9823.md"), { id: "D-9823", task: "T-9823", answer: "A" }, "ctx"); // settled just before it
+  const { id } = appendEvent({ from: "owner", kind: "owner", text: "the first" });
+  answerFromChat("D-9823", "A", false, { message: id });
+  await handleReplies({}, "pc");
+  expect(answersTo(id)).toEqual([expect.stringMatching(/^D-9823 (is settled: |已经定为：)A$/)]);
 });
