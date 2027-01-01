@@ -7,7 +7,9 @@ import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, setBeatAccounts, teamClis, unshim, HOME_DIR } from "./core";
+import type { QuotaWindow } from "../../src/state/quota";
 import { notify } from "./notify";
+import { askQuota, keepQuota, keptQuotas, quotaDue, quotaOf } from "./quota";
 import { cachedSecrets, secretsLoaded, sharedSecrets } from "./secrets";
 import { serverNow } from "./sync";
 
@@ -837,13 +839,35 @@ export function codexSignedIn(a: Account, env: Record<string, string | undefined
 export const signedOut = (a: Account) => !!a.default && !a.shared && a.auth !== "api" && !(a.cli === "codex" ? codexSignedIn(a) : a.cli === "agy" ? agySignedIn() : claudeSignedIn(a));
 
 export type AccountInfo = { cli: string; name: string; label?: string; priority?: number; auth: "oauth" | "api"; mode: AuthMode; identity?: string; active?: boolean;
-  state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string };
+  state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string; quota?: QuotaWindow[] };
+
+/** Whose sign-in an account runs with, to tell whether a reading of its quota is still about the same one. */
+const loginOf = (a: Account) => `${sharedKeyId(a)} ${accountIdentity(a) ?? ""}`;
+
+let asking = false;
+/** Ask the CLIs how much of each subscription is used (quota.ts), one after the other, those that are due. */
+export async function refreshQuotas(cfg: Cfg, ask = askQuota): Promise<void> {
+  if (asking) return;
+  asking = true;
+  try {
+    for (const cli of AGENT_CLIS.filter((c) => Bun.which(c))) for (const a of allAccounts(cfg, cli)) {
+      if (!enabled(a, cfg) || a.auth === "api" || usesGateway(a) || load().accounts[key(a)]?.needs_login || signedOut(a)) continue;
+      const login = loginOf(a);
+      if (!quotaDue(keptQuotas()[key(a)], login)) continue;
+      const before = credStamp(a);
+      keepQuota(key(a), login, await ask(cli, accountEnv(a)).catch(() => []));
+      // The CLI may have renewed its login file to answer. That is not the owner signing in again: a parked account stays parked.
+      const after = credStamp(a), s = load(), st = s.accounts[key(a)];
+      if (after > before && st?.cred !== undefined && st.cred >= before) { st.cred = after; save(s); }
+    }
+  } finally { asking = false; }
+}
 
 /** Structured account states for this machine (its heartbeat → the app's machine page): every account, which
  *  mode the owner pinned, and which one the next run uses. */
 export function accountsInfo(cfg: Cfg): AccountInfo[] {
   const s = load();
-  const modes = authModes();
+  const modes = authModes(), quotas = keptQuotas();
   return AGENT_CLIS.filter((c) => Bun.which(c)).flatMap((c) => {
     const mode = authMode(cfg, c, modes);
     const using = accounts(cfg, c).find(usable);
@@ -851,8 +875,10 @@ export function accountsInfo(cfg: Cfg): AccountInfo[] {
       const st = s.accounts[key(a)] ?? {};
       const cool = !!st.cooldown_until && Date.parse(st.cooldown_until) > Date.now();
       const pref = accountPrefs(cfg)[prefKey(a)];
-      return { cli: a.cli, name: a.name, label: pref?.label || undefined, priority: pref?.priority, auth: a.auth ?? (usesGateway(a) ? "api" : "oauth"), mode, identity: accountIdentity(a),
-        active: !!using && key(using) === key(a), state: !enabled(a, cfg) ? "off" : st.needs_login || signedOut(a) ? "login" : cool ? "cooldown" : "ok", until: cool ? st.cooldown_until : undefined };
+      const auth = a.auth ?? (usesGateway(a) ? "api" : "oauth"), state = !enabled(a, cfg) ? "off" : st.needs_login || signedOut(a) ? "login" : cool ? "cooldown" : "ok";
+      return { cli: a.cli, name: a.name, label: pref?.label || undefined, priority: pref?.priority, auth, mode, identity: accountIdentity(a),
+        active: !!using && key(using) === key(a), state, until: cool ? st.cooldown_until : undefined,
+        quota: auth === "api" || state === "off" || state === "login" ? undefined : quotaOf(quotas[key(a)], loginOf(a)) };
     });
   });
 }
