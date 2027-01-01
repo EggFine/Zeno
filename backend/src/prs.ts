@@ -29,6 +29,7 @@ import type {
 } from "../../src/state/prs";
 import { coversPrAction, prExcerpt, prLedgerRejection, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
 import { parseTaskBody } from "../cloud/src/tools";
+import { cutText } from "../../src/state/signature";
 import { type Cfg, L, P, _commitPush, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
 import { agentMergeRepos } from "./merge";
 import {
@@ -494,7 +495,7 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
     const body = String(r.body ?? "").trim();
     const state = String(r.state ?? "");
     if (!body && state !== "APPROVED" && state !== "CHANGES_REQUESTED") continue;
-    candidates.push({ author: String(r.author?.login ?? ""), state, body: body.slice(0, 1200), at: String(r.submittedAt ?? "") });
+    candidates.push({ author: String(r.author?.login ?? ""), state, body: cutText(body, 1200), at: String(r.submittedAt ?? "") });
   }
   for (const c of node.comments?.nodes ?? []) {
     const body = String(c?.body ?? "").trim();
@@ -502,7 +503,7 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
     // Include Zeno verdict comments (start with ✅ / ❌ / 💡)
     if (/^[✅❌💡]/.test(body)) {
       const state = body.startsWith("✅") ? "APPROVED_COMMENT" : body.startsWith("❌") ? "CHANGES_REQUESTED_COMMENT" : "DECISION_COMMENT";
-      candidates.push({ author: String(c.author?.login ?? ""), state, body: body.slice(0, 1200), at: String(c.createdAt ?? "") });
+      candidates.push({ author: String(c.author?.login ?? ""), state, body: cutText(body, 1200), at: String(c.createdAt ?? "") });
     }
   }
   candidates.sort((a, b) => b.at.localeCompare(a.at));
@@ -531,7 +532,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       author: String(r.author?.login ?? "unknown"),
       ...(r.author?.avatarUrl ? { avatarUrl: String(r.author.avatarUrl) } : {}),
       state,
-      body: body.slice(0, 2000),
+      body: cutText(body, 2000),
       at: String(r.submittedAt ?? ""),
     });
   }
@@ -546,7 +547,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       author: String(c.author?.login ?? "unknown"),
       ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
       ...(state ? { state } : {}),
-      body: body.slice(0, 2000),
+      body: cutText(body, 2000),
       at: String(c.createdAt ?? ""),
     });
   }
@@ -561,7 +562,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
         author: String(c.author?.login ?? "unknown"),
         ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
         path: c.path ? String(c.path) : undefined,
-        body: body.slice(0, 1500),
+        body: cutText(body, 1500),
         at: String(c.createdAt ?? ""),
       });
     }

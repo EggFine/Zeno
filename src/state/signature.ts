@@ -15,6 +15,12 @@ const PICTURE = "https://zeno.eggfine.com/signature";
 export const SIGNATURE_ICON = `<picture><source media='(prefers-color-scheme: dark)' srcset='${PICTURE}-dark.png'><img src='${PICTURE}.png' width=20 height=16 align=absmiddle alt></picture>`;
 /** A text from GitHub for a place that shows no pictures, such as a commit message. */
 export const withoutIcon = (text: string): string => text.replace(/<picture><source\b[^<>]*><img\b(?=[^<>]*\bzeno\.eggfine\.com\/signature\.png)[^<>]*><\/picture>/g, "");
+/** At most `max` characters of a text from GitHub, without a half of the icon's tag at the end, which would show as text. */
+export function cutText(text: string, max: number): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max), at = cut.lastIndexOf("<picture>");
+  return at < 0 || cut.includes("</picture>", at) ? cut : cut.slice(0, at).replace(/\[$/, "");
+}
 /** The address to load an image of a document from in the app, whose Markdown leaves a `<source>` out: the icon has one for dark. */
 export const pictureFor = (src: string, dark: boolean): string => (dark && src === `${PICTURE}.png` ? `${PICTURE}-dark.png` : src);
 

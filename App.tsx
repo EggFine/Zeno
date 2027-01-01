@@ -1114,7 +1114,7 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
         document={doc()}
         selectable
         classes={props.classes}
-        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} doc={doc} />}
+        renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} ink={props.ink} doc={doc} />}
         onLinkPress={({ url }) => {
           const task = taskTagId(url);
           if (task) taskLink(task);

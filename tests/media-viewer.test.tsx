@@ -109,3 +109,18 @@ test("a video plays in the text and goes on full size", async () => {
   await app.waitFor("id:image-viewer", { state: "gone" });
   expect(app.shows("id:markdown-video-play")).toBe(true);
 });
+
+test("the icon of Zeno's signature is the white one on a dark page, and one that did not load does not take the other with it", async () => {
+  const app = await open("./fixtures/markdown-media.tsx", { width: 1000, height: 800, platform: "macos", colorScheme: "light" });
+  const icon = "https://zeno.eggfine.com/signature", gone = () => app.shows("text:icon");
+  await app.waitFor("text:layers 0");
+  await app.failImages(`${icon}-dark.png`);
+  expect(gone()).toBe(false);
+  await app.setColorScheme("dark");
+  await app.failImages(`${icon}-dark.png`);
+  await app.waitUntil(gone);
+  await app.setColorScheme("light");
+  await app.waitUntil(() => !gone());
+  await app.failImages(`${icon}.png`);
+  await app.waitUntil(gone);
+});

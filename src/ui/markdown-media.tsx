@@ -16,12 +16,15 @@ function openIn(doc: TextViewDocument, src: string, from?: ViewRef, at?: number)
   void (start < 0 ? openMedia([{ src }], 0, from) : openMedia(items, start, from));
 }
 
-/** An image of the document: as wide as it asks to be or is, at most the text's width. In a link (`linked`) a press is the link's. */
-export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; doc: () => TextViewDocument }) {
+/** An image of the document: as wide as it asks to be or is, at most the text's width. In a link (`linked`) a press is the link's.
+ *  `ink`: on the owner's bubble, which is light where the app is dark. */
+export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; ink?: boolean; doc: () => TextViewDocument }) {
   let box: ViewRef | undefined;
   const natural = signal<{ width: number; height: number } | null>(null);
+  const shown = () => pictureFor(props.image.src, isDark() !== !!props.ink);
+  const failed = signal("");
   // a source no image loads from shows its alt text, as one that failed does
-  const gone = signal(untracked(() => !loadable(props.image.src)));
+  const gone = () => !loadable(props.image.src) || failed() === shown();
   effect(() => {
     const src = props.image.src;
     if (!untracked(gone)) void Image.getSize(src).then((s) => natural.set({ width: s.width, height: s.height }), () => {}); // `onError` says that it failed
@@ -40,7 +43,7 @@ export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; d
   const icon = () => typeof props.image.height === "number" && props.image.height <= 24;
   const zoom = () => openIn(props.doc(), props.image.src, box);
   const picture = () => (
-    <Image src={pictureFor(props.image.src, isDark())} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => gone.set(true)} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
+    <Image src={shown()} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => failed.set(shown())} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
   );
   return (
     <If when={!gone()} else={<Text style={{ color: colors.muted }}>{props.image.alt ?? ""}</Text>}>

@@ -3,6 +3,7 @@ import { mount, Text, View } from "nsh";
 import { TextView } from "nsh/base";
 import { parseHubMarkdown } from "../../src/state/markdown";
 import { layers } from "../../src/state/layers";
+import { SIGNATURE_ICON } from "../../src/state/signature";
 import { VIDEO } from "../../src/state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../../src/ui/markdown-media";
 import { MediaViewer } from "../../src/ui/media-viewer";
@@ -17,7 +18,9 @@ const TEXT = `| Before | After |
 
 ${CLIP}
 
-[![linked](${BLUE})](https://example.com)`;
+[![linked](${BLUE})](https://example.com)
+
+By [${SIGNATURE_ICON.replace(" alt>", " alt=icon>")}Zeno](https://zeno.eggfine.com)`;
 
 function App() {
   const doc = () => parseHubMarkdown(TEXT, true);
