@@ -798,7 +798,10 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       }
       if (url.pathname === "/api/feed") return json({ events: feed(url.searchParams.get("since") ?? undefined) });
       if (url.pathname === "/api/feed/search") return json(searchStep(said(url.searchParams.get("before") ?? ""), url.searchParams.get("q") ?? ""));
-      if (url.pathname === "/api/status") return json(status());
+      if (url.pathname === "/api/status") {
+        const account = String(loadConfig().email?.to ?? "").split(",")[0].trim();
+        return json({ ...status(), ...(account ? { account } : {}) });
+      }
       if (url.pathname === "/api/prs" && req.method === "GET") return json(getPrSnapshot());
       if (url.pathname === "/api/prs/refresh" && req.method === "POST") {
         const b = (await req.json().catch(() => ({}))) as { force?: boolean; repo?: string };

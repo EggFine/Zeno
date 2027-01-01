@@ -129,6 +129,8 @@ export type Status = {
   /** Names an app cannot know: those the owner gave, and those of members that are not built in. */
   names?: Record<string, string>;
   channels_revision?: string;
+  /** The email this device is signed in with. Only in the answer to GET /api/status, not in what the hub pushes. */
+  account?: string;
   tasks: Record<"proposed" | "inbox" | "active" | "blocked" | "failed" | "done", number>;
   active: TaskInfo[];
   recent?: TaskInfo[];
