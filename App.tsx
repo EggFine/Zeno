@@ -4637,8 +4637,8 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <If when={st.view()?.effective.signature}>{(g) => (
             <Wrap title={L("Signature", "尾部标注")}>
               <SignatureEditor testID="signature" settings={st} draft={st.drafts.signature} saved={() => g().text} sample={L("Thanks, the fix is in #477.", "谢谢，已在 #477 修复。")}
-                by={() => ({ zeno: "Zeno", owner: g().owner })} save={(text) => st.save(patches.signature(text))}
-                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。")} />
+                by={() => ({ zeno: "Zeno", mark: `${MARK_AT}Zeno`, owner: g().owner })} save={(text) => st.save(patches.signature(text))}
+                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language. The icon shows on GitHub, with the default line.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。图标只在 GitHub 上、用默认标注时显示。")} />
             </Wrap>
           )}</If>
           <Wrap title={L("Each run", "每次运行")}>
@@ -5144,6 +5144,9 @@ const confirmSignature = async (): Promise<boolean> => (await showAlert({
   ],
 })).action === "edit";
 
+/** Where the preview of a signature draws the mark. */
+const MARK_AT = "\u0000";
+
 /** The line under what Zeno posts: how it reads under a message, and a field to change it, with a word first where it is Zeno's own. */
 function SignatureEditor(props: {
   testID: string; settings: Settings; draft: Signal<string | undefined>; saved: () => string;
@@ -5155,6 +5158,8 @@ function SignatureEditor(props: {
   const zh = () => (props.settings.view()?.effective.language ?? lang()) !== "en";
   const inUse = () => props.saved().trim() || props.shared?.().trim() || "";
   const line = (text: string) => signatureLine(text, { agent: agentDisplayName("lead", zh()), model: "Opus 5.6", ...props.by() }, zh());
+  // around the mark: one part where the line has none
+  const parts = () => line(props.draft() ?? inUse()).split(MARK_AT);
   const start = async () => {
     if (!untracked(inUse) && !(await confirmSignature())) return;
     props.draft.set(untracked(inUse) || signatureTemplate(untracked(zh)));
@@ -5164,7 +5169,11 @@ function SignatureEditor(props: {
     <View style={{ gap: 12, paddingHorizontal: touch ? 16 : 14, paddingVertical: 12 }}>
       <View testID={`${props.testID}-preview`} style={{ gap: 4, paddingLeft: 12, borderLeftWidth: 3, borderColor: colors.border }}>
         <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
-        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>{line(props.draft() ?? inUse())}</Text>
+        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>
+          {parts()[0]}
+          <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", marginRight: 3 }}><Mark size={touch ? 14 : 13} /></View></If>
+          {parts()[1] ?? ""}
+        </Text>
       </View>
       <If when={props.draft() !== undefined} else={
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>

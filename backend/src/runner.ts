@@ -153,6 +153,7 @@ ${RESULT_SPEC()}`.replaceAll(ROOT, "<hub>");
 export function taskPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
   skills = new Set<string>(), again = false): string {
   const agent = meta.agent || "lead";
+  const line = signature(agent, cfg, meta.model), plain = signature(agent, cfg, meta.model, false);
   const shared = `You are **${agentName(agent)}**, ${fleetOf(cfg)} on host \`${meta.claimed_by || "?"}\`. The hub folder is ${ROOT}.
 ${again ? `
 You have worked on this task before, in this conversation. This message is the task as it stands now, with what was said and what happened since, and takes the place of the earlier one. What you did above still stands: go on from there, look again only at what others may have changed meanwhile (CI, reviews, commits, answers), and don't redo the rest.
@@ -165,7 +166,9 @@ ${readTail(P("agents", agent, "memory.md"), 8000) || "(empty)"}
 
 # External signature (MANDATORY)
 Anything you post outside the hub — GitHub PR/issue/review comments, PR descriptions, Slack, Discord, email, OKR entries — must end with this exact line, after a blank line:
-${signature(agent, cfg, meta.model)}
+${line}${line === plain ? "" : `
+Its picture shows on GitHub only. Everywhere else (Slack, Discord, email, OKR entries) the line is:
+${plain}`}
 Git commits you create must carry the trailer:  Agent: ${agent}
 Outside the hub you are Zeno: never use your agent name (${agentName(agent)}) or any other agent's name in GitHub text, commits or messages.
 

@@ -30,7 +30,7 @@ async function start(o: { lang?: "en" | "zh"; text?: string; old?: boolean; size
 for (const [lang, line, keep, change, title] of [["en", EN, "Not now", "Continue", "Change the default line?"], ["zh", ZH, "先不换", "继续修改", "要换掉默认标注吗？"]] as const) {
   test(`${lang}: Zeno's line shows as it goes out; a change is asked about once, and starts from that line`, async () => {
     const { app, puts, said, press } = await start({ lang });
-    expect(app.texts("id:signature-line")[0]).toBe(line);
+    expect([app.texts("id:signature-line")[0], app.count("id:signature-mark")]).toEqual([line, 1]);
     press(keep);
     await app.press("id:signature-edit");
     await app.waitUntil(() => said.length === 1);
@@ -57,7 +57,8 @@ test("one's own line fills in its blanks as it is typed; it is changed again wit
   await app.press("id:signature-edit"); await app.waitFor("id:signature");
   await app.clear("id:signature");
   await app.type("id:signature", "— {zeno} for {owner}, {model}");
-  expect(app.texts("id:signature-line")[0]).toBe("— Zeno for @octocat, Opus 5.6");
+  // it goes out as it is written, without Zeno's icon
+  expect([app.texts("id:signature-line")[0], app.count("id:signature-mark")]).toEqual(["— Zeno for @octocat, Opus 5.6", 0]);
   await app.press("id:signature-save");
   await app.waitUntil(() => puts.length === 1);
   expect(puts[0]).toEqual({ owner: { signature: "— {zeno} for {owner}, {model}" } });
@@ -96,5 +97,7 @@ test("the line says that an AI wrote it whatever is known, and never holds a mid
     expect([/AI/.test(line), line.includes("·"), /[{}]|\(\)|（）|undefined/.test(line)]).toEqual([true, false, false]);
   }
   expect(signatureLine("{zeno} {owner} {agent} {model} {other}", { zeno: "Zeno", owner: "" }, false)).toBe("Zeno its owner Zeno AI {other}");
+  const by = { zeno: "Zeno", mark: "*Zeno", owner: "@octocat" };
+  expect([signatureLine("", by, false), signatureLine("", by, true), signatureLine("By {zeno}", by, false)]).toEqual(["Done by *Zeno, @octocat's AI team", "由 @octocat 的 AI 团队 *Zeno 完成", "By Zeno"]);
   expect(cleanSignature(undefined)).toBe("");
 });

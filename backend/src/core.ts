@@ -1001,13 +1001,18 @@ export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
   const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
   return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
 }
-/** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30). */
-export const signature = (agent: string, cfg: Cfg, model?: string): string => signed(cfg, { zeno: ZENO_LINK, owner: ownerLogin(cfg), agent, model });
+/** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30).
+ *  Zeno's own has the icon; `icon: false` leaves it out, for mail and other places that would show the tag. */
+export const signature = (agent: string, cfg: Cfg, model?: string, icon = true): string =>
+  signed(cfg, { zeno: ZENO_LINK, ...(icon ? { mark: ZENO_MARK } : {}), owner: ownerLogin(cfg), agent, model });
 const ZENO_LINK = "[Zeno](https://zeno.eggfine.com)";
-/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link. */
+/** `website/public/signature.png`: it has its white tile, so one picture does for light and dark, and the space before the name
+ *  in it, which would be underlined as text. Comments already posted load it from there: never move or remove that file. */
+const ZENO_MARK = `[<img src="https://zeno.eggfine.com/signature.png" width="20" height="16" align="absmiddle" alt="">Zeno](https://zeno.eggfine.com)`;
+/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link, with or without the icon. */
 export function isSigned(text: string, line: string): boolean {
   const last = text.trimEnd().split("\n").at(-1)!.trim();
-  return last === line || last.includes(ZENO_LINK);
+  return last === line || last.includes(ZENO_LINK) || last.includes(ZENO_MARK);
 }
 
 /** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */

@@ -1,8 +1,9 @@
 // The line under what Zeno posts for its owner: GitHub comments, pull requests and mail, and its replies in Slack and Discord.
 // Both sides write it from here, so what Settings previews is what goes out. No UI, no I/O; `zh` is the team's language.
 
-/** Who signs, as the place it is posted to writes them: `zeno` a link where links work, `owner` a mention, "" when not known. */
-export type SignedBy = { zeno: string; owner: string; agent?: string; model?: string };
+/** Who signs, as the place it is posted to writes them: `zeno` a link where links work, `owner` a mention, "" when not known.
+ *  `mark` is `zeno` with its icon, where text holds pictures: for Zeno's own line alone, an owner's text goes out as it was written. */
+export type SignedBy = { zeno: string; mark?: string; owner: string; agent?: string; model?: string };
 
 /** What a text of the owner's own may hold, filled in for each message. */
 export const SIGNATURE_PARTS = ["{zeno}", "{owner}", "{agent}", "{model}"] as const;
@@ -24,13 +25,14 @@ export function cleanSignature(v: unknown): string {
 /** Zeno's own line, plain words for readers who never heard of Zeno: an AI did this, whose it is, and which model. The last two are
  *  left out when they are not known. The member is not named: to a stranger "Lead" reads as a person's job. */
 function ownLine(by: SignedBy, zh: boolean): string {
+  const zeno = by.mark ?? by.zeno;
   if (zh) {
     // a Latin name stands apart from the Chinese around it
     const owner = /^[\x21-\x7e]/.test(by.owner) ? ` ${by.owner} ` : by.owner;
-    return `由${owner ? `${owner}的` : ""} AI 团队 ${by.zeno} 完成${by.model ? `（${by.model}）` : ""}`;
+    return `由${owner ? `${owner}的` : ""} AI 团队 ${zeno} 完成${by.model ? `（${by.model}）` : ""}`;
   }
   const team = by.owner ? `${by.owner}${/s$/i.test(by.owner) ? "'" : "'s"} AI team` : "an AI team";
-  return `Done by ${by.zeno}, ${team}${by.model ? ` (${by.model})` : ""}`;
+  return `Done by ${zeno}, ${team}${by.model ? ` (${by.model})` : ""}`;
 }
 
 /** The line for one message: the owner's `text` with its blanks filled, or Zeno's own where there is none. */

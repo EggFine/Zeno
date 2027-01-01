@@ -196,9 +196,9 @@ Zeno 免费。成员干活用的是你自己的 Claude、ChatGPT 套餐额度或
 
 <br>
 
-> 由 @你 的 AI 团队 [Zeno](https://zeno.eggfine.com) 完成（Opus 5.6）
+> 由 @你 的 AI 团队 [<img src="../website/public/signature.png" width="20" height="16" align="absmiddle" alt="">Zeno](https://zeno.eggfine.com) 完成（Opus 5.6）
 
-它告诉别人这段内容出自 AI，用的是哪个模型。它跟随团队用的语言，也可以在「设置 > 工作方式」里换成你自己的。
+它告诉别人这段内容出自 AI，用的是哪个模型。它跟随团队用的语言，也可以在「设置 > 工作方式」里换成你自己的。图标只在能显示图片的 GitHub 上出现；你自己写的标注会原样发出。
 
 </details>
 

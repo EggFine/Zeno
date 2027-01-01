@@ -15,7 +15,7 @@ The site is built for https://zeno.eggfine.com. Set `SITE_URL` for another addre
 
 `.github/workflows/website.yml` builds and tests pull requests and `main`; Cloudflare deploys (below). The site is separate from `web/`, the page each owner's own Worker serves.
 
-`public/install.sh`, `install.ps1`, `install-client.sh` and `install-client.ps1` are symlinks to the repository's installers, so the published installers always match `main`. `public/icon.png` is rendered from `assets/icon/icon.png`, and the ring in `src/layouts/Mark.astro` holds the paths of `assets/icon/icon.svg` and `tray.svg`. `public/og.png` (link previews) is a picture of the hero, and `public/screenshot.png` (the Linux package, `nsh.json`) is the app's Today page: retake them when those change. `public/donate-*` are the author's own payment codes, the ones of HyperGO's site, shown by `src/layouts/Donate.astro`.
+`public/install.sh`, `install.ps1`, `install-client.sh` and `install-client.ps1` are symlinks to the repository's installers, so the published installers always match `main`. `public/icon.png` is rendered from `assets/icon/icon.png`, and the ring in `src/layouts/Mark.astro` holds the paths of `assets/icon/icon.svg` and `tray.svg`. `public/signature.png` is the icon in the line under what Zeno posts on GitHub, drawn from `assets/icon/signature.svg` at four times its size: every comment posted so far loads it from `/signature.png`, so never move or remove it. `public/og.png` (link previews) is a picture of the hero, and `public/screenshot.png` (the Linux package, `nsh.json`) is the app's Today page: retake them when those change. `public/donate-*` are the author's own payment codes, the ones of HyperGO's site, shown by `src/layouts/Donate.astro`.
 
 ## Cloudflare
 

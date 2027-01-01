@@ -35,13 +35,15 @@ export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; d
     const { width: w, height: h } = props.image;
     return w ?? (typeof h === "number" ? h * ratio() : natural()?.width ?? 0);
   };
+  /** An icon in a line of text, like the one of Zeno's signature: in the middle of the line, and not rounded into a dot. */
+  const icon = () => typeof props.image.height === "number" && props.image.height <= 24;
   const zoom = () => openIn(props.doc(), props.image.src, box);
   const picture = () => (
-    <Image src={props.image.src} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => gone.set(true)} style={{ width: "100%", aspectRatio: ratio(), borderRadius: 8, objectFit: "contain" }} />
+    <Image src={props.image.src} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => gone.set(true)} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
   );
   return (
     <If when={!gone()} else={<Text style={{ color: colors.muted }}>{props.image.alt ?? ""}</Text>}>
-      <View ref={(r: ViewRef) => { box = r; }} style={{ width: width(), maxWidth: "100%" }}>
+      <View ref={(r: ViewRef) => { box = r; }} style={{ width: width(), maxWidth: "100%", ...(icon() ? { verticalAlign: "middle" } : {}) }}>
         <MediaMenu src={props.image.src} onZoom={props.linked ? undefined : zoom}>
           <If when={!props.linked} else={picture()}>
             <View testID="markdown-image" role="button" accessibilityLabel={props.image.alt || L("View full size", "查看大图")} onPress={zoom} style={{ cursor: "zoom-in" }}>
