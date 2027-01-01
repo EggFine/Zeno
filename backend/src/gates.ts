@@ -104,7 +104,7 @@ export function toAgyDenyRule(rule: string, platform = process.platform): string
   const prefix = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
   if (!prefix) return "command(*)";
   const fixed = prefix.trimEnd();
-  const partialToken = prefix === fixed && (wildcard !== -1 || fixed.endsWith("/"));
+  const partialToken = prefix === fixed && (wildcard !== -1 || /[/~]$/.test(fixed)); // "~" is also "~/" and what is in it
   // Agy's Windows matcher checks the full command line, including any arguments.
   if (platform === "win32") {
     const command = escRegex(fixed).replace(/\s+/g, "\\s+");
@@ -125,7 +125,7 @@ function agyPushGates(platform: string): string[] {
     // Quoted paths, remotes, and refspecs may contain spaces in the raw Windows command line.
     const word = String.raw`("[^"]*"|'[^']*'|[^\s"']+)`;
     const quoted = (pattern: string) => `(${pattern}|"${pattern}"|'${pattern}')`;
-    const start = `git(\\s+-C\\s+${word})*\\s+push`;
+    const start = `git(\\s+-[^\\s"']*("[^"]*"|'[^']*')?(\\s+${word})?)*\\s+push`; // git's own options, some with a value
     const tail = `(\\s+${word})*`;
     return [
       `command(regex:${start}${tail}\\s+${quoted(flag)}${tail})`,
@@ -136,9 +136,10 @@ function agyPushGates(platform: string): string[] {
   // POSIX regex rules match a prefix one token at a time. Check each possible position;
   // deny pushes whose argument count exceeds the generated rules.
   const maxArgs = 12;
-  const maxDirectories = 3;
+  const maxOptions = 4;
   const blockedArg = `(${flag}|${destination})`;
-  const starts = Array.from({ length: maxDirectories + 1 }, (_, i) => `git${" -C .*".repeat(i)} push`);
+  // git's own options stand before "push", some with a value of their own ("-C dir", "-c a=b", "--no-pager")
+  const starts = ["git push", ...Array.from({ length: maxOptions * 2 }, (_, i) => `git -.*${" .*".repeat(i)} push`)];
   return [
     ...starts.flatMap((start) => [
       `command(regex:${start} ${flag})`,
@@ -146,7 +147,7 @@ function agyPushGates(platform: string): string[] {
         `command(regex:${start}${" .*".repeat(i + 1)} ${blockedArg})`),
       `command(regex:${start}${" .*".repeat(maxArgs + 1)})`,
     ]),
-    `command(regex:git${" -C .*".repeat(maxDirectories)} -C)`,
+    `command(regex:git${" -[Cc] .*".repeat(maxOptions)} -[Cc])`,
   ];
 }
 

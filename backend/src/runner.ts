@@ -13,7 +13,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readIf, unshim, readTail, recentJournal, signature,
-  promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL,
+  promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL, defaultClis,
 } from "./core";
 import { agyDenied, approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
@@ -776,9 +776,10 @@ const agyAsk = (prompt: string, model: string): { cmd: string[]; input: string }
  *  the model API refuses has to be reported from here too or a whole outage passes without a word (2026-12-27: 30 hours). */
 export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail?: (output: string) => void): Promise<any> {
   const own = AGENT_CLIS.includes(cfg.router?.cli) ? [{ cli: String(cfg.router.cli), model: String(cfg.router.model ?? "") }] : [];
+  const routers = [...ROUTERS, ...(defaultClis().includes("agy") ? [{ cli: "agy", model: "" }] : [])]; // the only CLI here
   let log = "";
   let result: any = null;
-  for (const r of [...own, ...ROUTERS.filter((x) => x.cli !== own[0]?.cli)]) {
+  for (const r of [...own, ...routers.filter((x) => x.cli !== own[0]?.cli)]) {
     if (!Bun.which(r.cli)) continue;
     const model = r.model || (ROUTERS.find((x) => x.cli === r.cli)?.model ?? "");
     result = await onAccounts(cfg, r.cli, async (a) => {
@@ -815,8 +816,7 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
  * provider's cache where the CLI can do that (prompt-cache.ts), and stands in front of `prompt` otherwise. */
 export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (rules: string) => string): Promise<any> {
   const primary = AGENT_CLIS.includes(cfg.judge?.cli) ? String(cfg.judge.cli) : "claude";
-  const fallbacks = ["claude", "codex"].filter((c) => c !== primary && Bun.which(c));
-  const clis = Bun.which(primary) || !fallbacks.length ? [primary, ...fallbacks] : fallbacks;
+  const clis = [...new Set([primary, ...defaultClis()])].filter((c) => Bun.which(c)); // none: no ruling, and the card goes to the owner
   let log = "";
   let result: any = null;
   for (const cli of clis) {
@@ -827,7 +827,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       const flags = rules === undefined ? undefined : fixedArgs(fixed!(rules), rules);
       const settings = { ...flags?.settings, ...claudeAuthSettings(env) };
       const text = flags || !fixed ? prompt : `${unmentionSkills(fixed(""), codexSkillNames(P()))}\n\n${prompt}`;
-      const agy = cli === "agy" ? agyAsk(text, String(cfg.judge?.model ?? "")) : undefined;
+      const agy = cli === "agy" ? agyAsk(text, cli === primary ? String(cfg.judge?.model ?? "") : "") : undefined;
       const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
         : ["codex", "exec", "--skip-git-repo-check", "-"];

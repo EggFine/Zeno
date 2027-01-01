@@ -1362,13 +1362,6 @@ export async function tick(cfg: Cfg, background = false) {
     const s = sample(cfg);
     const max = allowedParallel(s, cfg, running, settling(runStarted.values()));
     if (running >= max) { why = "resources"; stall = `${L("resources", "资源")}: ${running} running, ${max} allowed (mem free ${s.memFreePct}%, disk ${s.diskFreeGB}GB, load ${s.load1}/${s.cores}${s.ownerActive ? L(", owner at this Mac", "，老板正在用这台机器") : ""})`; break; }
-    // Antigravity counts for the tasks that may use it: a signed-in one must not keep this loop claiming what it puts back
-    if (!pickAccount(cfg, defaultClis().filter((c) => Bun.which(c))) && !(Bun.which("agy") && pickAccount(cfg, ["agy"]) && list(P("tasks", "inbox"), /^T-.*\.md$/).some((p) => taskAccount(cfg, readDoc(p).meta)))) { why = "account"; stall = L("no usable AI account", "没有可用的 AI 账号"); break; }
-    if ((await githubStarved(cfg)).starved && list(P("tasks", "inbox"), /^T-.*\.md$/).every((p) => GH_HEAVY.has(readDoc(p).meta.agent))) { why = "github"; stall = L("GitHub quota too low for these agents", "GitHub 配额过低，跑不了这些 agent"); break; }
-    const excl = running > 0 ? exclusiveRunning(host, runningIds) : null;
-    if (excl) { why = "exclusive"; stall = L(`exclusive task ${excl} running`, `独占任务 ${excl} 运行中`); break; }
-    const lease = leaseHeld();
-    if (lease) { why = "bench"; stall = L(`a benchmark is measuring (pid ${lease.pid})`, `基准测量进行中（pid ${lease.pid}）`); break; }
     // the account check depends only on the task's CLIs and member policy: ask once per kind, not per queued task
     // (on macOS a parked subscription's check starts a `security` process)
     const startable = new Map<string, boolean>();
@@ -1377,6 +1370,14 @@ export async function tick(cfg: Cfg, background = false) {
       if (!startable.has(k)) startable.set(k, !!taskAccount(cfg, m));
       return startable.get(k)!;
     };
+    // Antigravity counts for the tasks that may use it: a signed-in one must not keep this loop claiming what it puts back
+    const forAgy = () => !!Bun.which("agy") && !!pickAccount(cfg, ["agy"]) && list(P("tasks", "inbox"), /^T-.*\.md$/).some((p) => { const m = readDoc(p).meta; return allowedClis(m, cfg).includes("agy") && canStart(m); });
+    if (!pickAccount(cfg, defaultClis().filter((c) => Bun.which(c))) && !forAgy()) { why = "account"; stall = L("no usable AI account", "没有可用的 AI 账号"); break; }
+    if ((await githubStarved(cfg)).starved && list(P("tasks", "inbox"), /^T-.*\.md$/).every((p) => GH_HEAVY.has(readDoc(p).meta.agent))) { why = "github"; stall = L("GitHub quota too low for these agents", "GitHub 配额过低，跑不了这些 agent"); break; }
+    const excl = running > 0 ? exclusiveRunning(host, runningIds) : null;
+    if (excl) { why = "exclusive"; stall = L(`exclusive task ${excl} running`, `独占任务 ${excl} 运行中`); break; }
+    const lease = leaseHeld();
+    if (lease) { why = "bench"; stall = L(`a benchmark is measuring (pid ${lease.pid})`, `基准测量进行中（pid ${lease.pid}）`); break; }
     const benchBusy = updating || (running > 0 && benchTasks(host, runningIds).length >= benchSlots(cfg));
     // a task still running here can be queued again by a host that thinks this one is offline: never start it twice
     // An excluded exclusive task waits until the tasks started after it finish; its claim just failed anyway.
@@ -1689,7 +1690,7 @@ async function daemon(cfg: Cfg) {
   // Looked up per message, so a choice made in the app applies to the next one.
   let assistant: Assistant | null = null;
   const assistantModel = () => (assistant = assistantFor(loadConfig(), assistant));
-  if (isPrimary(cfg, host) && Bun.which(assistantModel().cli)) assistantModel().warm(systemPrompt());
+  if (isPrimary(cfg, host)) assistantModel().warm(systemPrompt());
   if (isPrimary(cfg, host)) startServer(cfg, async (text, { reply, answered, sentAt, thread, channel, ask, now: atOnce }) => {
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;

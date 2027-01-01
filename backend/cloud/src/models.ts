@@ -29,11 +29,12 @@ export function runWithPatch(cli: string, v: unknown): RunWith {
 }
 
 /** The assistant's choice as the app saves it. Its model and thinking level belong to one CLI, so a switch to another one
- *  (`was`: the one saved so far) drops both unless the same save names new ones. */
+ *  (`was`: the one saved so far) drops both unless the same save names new ones. An app from before the choice names a
+ *  model alone, and means the CLI that runs it. */
 export function assistantPatch(v: unknown, was?: unknown): AssistantWith {
   const named = (x: unknown) => { const c = (x as AssistantWith | undefined)?.cli; return AGENT_CLIS.includes(c as string) ? c : undefined; };
-  const old = named(was) ?? "claude", cli = named(v) ?? old;
-  return { ...(named(v) ? { cli } : {}), ...(cli !== old ? { model: "", effort: "" } : {}), ...runWithPatch(cli, v) };
+  const old = named(was) ?? "claude", model = runWithPatch("", v).model, cli = named(v) ?? cliOf(model) ?? old;
+  return { ...(named(v) || cli !== old ? { cli } : {}), ...(cli !== old ? { model: "", effort: "" } : {}), ...runWithPatch(cli, v) };
 }
 
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, where. */

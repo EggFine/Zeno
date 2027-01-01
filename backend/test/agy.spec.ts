@@ -7,7 +7,7 @@ import {
 } from "../src/agy-output";
 import { agyDenied, toAgyDenyRule } from "../src/gates";
 import { cliCommand, mcpLaunch, parseResult, runAgent, type Launch } from "../src/runner";
-import { allAccounts, accountEnv, agySignedIn, classify, failoverAccount, loginArgv, loginHint, loginSpawn } from "../src/accounts";
+import { allAccounts, accountEnv, agySignedIn, classifyFor, failoverAccount, loginArgv, loginHint, loginSpawn } from "../src/accounts";
 import { AGENT_CLIS, HOME_DIR, P, allowedClis, cliName, failoverAllowed } from "../src/core";
 import { addUsage, newUsage } from "../src/prompt-cache";
 
@@ -19,6 +19,7 @@ test("toAgyDenyRule and agyDenied enforce hard gates and relax approvable gates 
   expect(translate("Bash(gh pr merge:*)")).toBe("command(gh pr merge)");
   expect(translate("Bash(gh api repos/:*)")).toBe("command(regex:gh api repos/.*)");
   expect(translate("Bash(rm -rf /:*)")).toBe("command(regex:rm -rf /.*)");
+  expect(translate("Bash(rm -rf ~:*)")).toBe("command(regex:rm -rf ~.*)");
   expect(translate("Bash(git push * main)")).toBe("command(git push)");
   expect(translate("Bash(git -C * push * main)")).toBe("command(git -C)");
   expect(translate("Bash(curl https://example.test/* --output *)")).toBe("command(regex:curl https://example\\.test/.*)");
@@ -81,6 +82,8 @@ test("agy push gates deny protected destinations and allow ordinary Git commands
     "git push origin refs/heads/*:refs/heads/*",
     `git push origin${" --verbose".repeat(10)} master`,
     `git push origin${" --verbose".repeat(11)} agent/fix`,
+    "git -C project -c a=b push origin main", "git -C project --no-pager push origin main", "git --no-pager push --force origin agent/fix",
+    "git -c a=b -c c=d -C project --no-pager push origin HEAD:main", "git --git-dir=x --work-tree y push origin main",
   ]) {
     expect([push, denies(push)]).toEqual([push, true]);
     expect([push, denies(push, true)]).toEqual([push, false]);
@@ -93,9 +96,11 @@ test("agy push gates deny protected destinations and allow ordinary Git commands
     "git -C project push origin agent/fix", "git push origin main-docs",
     "git push origin HEAD:refs/heads/agent/main",
     `git push origin${" --verbose".repeat(10)} agent/fix`,
+    "git -C project -c a=b push origin agent/fix", "git --no-pager log -n 5 -S foo -G bar -p", "rm -rf build",
   ]) {
     expect([command, denies(command)]).toEqual([command, false]);
   }
+  for (const command of ["rm -rf ~", "rm -rf ~/", "rm -rf ~/work", "rm -rf /home"]) expect([command, denies(command), denies(command, true)]).toEqual([command, true, true]);
 });
 
 test("agy push gates match full command lines on Windows", () => {
@@ -109,10 +114,12 @@ test("agy push gates match full command lines on Windows", () => {
     'git -C "C:/my project" push origin "HEAD:refs/heads/master"',
     "git push origin agent/fix HEAD:master", "git -C project push origin --mirror",
     "git push origin +agent/fix", "git push origin agent/fix --force-with-lease",
+    "git -C project -c a=b push origin main", 'git --git-dir="C:/my project/.git" --no-pager push origin main',
   ]) {
     expect([push, denies(push)]).toEqual([push, true]);
     expect([push, denies(push, true)]).toEqual([push, false]);
   }
+  expect(denies("git -C project --no-pager push origin agent/fix")).toBe(false);
   expect(denies("zeno push")).toBe(false);
   expect(denies("git status")).toBe(false);
   expect(denies("git -C project status --short")).toBe(false);
@@ -143,8 +150,13 @@ test("agy stream-json: parses init, tool steps, text deltas, result, and failure
   expect(JSON.parse(agySettingsJson(["command(gh pr merge)"])).permissions.deny).toEqual(["command(gh pr merge)"]);
 });
 
-test("agy failures: a region refusal is a network block, a missing sign-in is auth, a quota is quota", () => {
-  expect(classify(agyMessages(RESULT_REGION))).toBeNull();
+test("agy failures: a refused region and a missing sign-in are auth, a quota is quota", () => {
+  const agy = { cli: "agy", name: "default", dir: "", default: true } as any, claude = { ...agy, cli: "claude", auth: "subscription" };
+  const classify = (out: string) => classifyFor(agy, out);
+  // another maker's CLI may still work from here: the task moves on to it
+  expect(classify(agyMessages(RESULT_REGION))).toBe("auth");
+  // what another tool says in a task's output is no sign-in of Claude's
+  for (const out of ["npm publish failed: authentication required", "You are not signed in to Vercel", "authentication failed or timed out"]) expect(classifyFor(claude, out)).toBeNull();
   expect(classify("Error: No valid authentication found (none). Starting login...")).toBe("auth");
   // what 1.6.7 says without a sign-in: in its result, and on stderr
   expect(classify(agyMessages('{"event":"result","result":{"status":"ERROR","response":"","error":"authentication failed or timed out"}}'))).toBe("auth");

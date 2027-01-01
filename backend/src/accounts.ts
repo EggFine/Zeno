@@ -403,14 +403,16 @@ export function accountEnv(a: Account): Record<string, string> {
 const QUOTA = /usage limit|rate[ -]?limit|limit reached|quota|credit balance is too low|no credits remaining|insufficient credits|purchase more credits|out of credits|\b402\b|add credits to continue|payment is past due|too many requests|\b429\b|overloaded|hit your .*limit|try again (at|in)(?! (?:a|a few|some) (?:moments?|bit|while|seconds?|minutes?)\b)/i;
 // "login reached its time limit" is Claude Code's wording for a subscription login that expired and cannot be renewed.
 // Unrecognised, it is not an auth failure: the account is never parked and chat never fails over to the next account.
-const AUTH = /not logged in|please run \/login|invalid api key|authentication[_ ]error|\b401\b|oauth (token|session) (has )?expired|login reached its time limit|login required|unauthorized|codex login|no valid authentication found|please sign in|not signed in|authentication required|authentication failed or timed out/i;
+const AUTH = /not logged in|please run \/login|invalid api key|authentication[_ ]error|\b401\b|oauth (token|session) (has )?expired|login reached its time limit|login required|unauthorized|codex login|no valid authentication found|please sign in|matches no signed-in account/i;
+/** Antigravity's words for it, looked for in its own runs only: a task's output may say the same of npm or Vercel. */
+const AGY_AUTH = /not signed in|authentication required|authentication failed or timed out/i;
 
 export type Failure = "quota" | "auth" | null;
 
 /** The model API's edge refusing this machine's egress IP: a VPN, proxy or hosting network, or an unsupported
  *  region. It is not an account problem — "signing in again won't change this" — so it must never park the
  *  account behind a login link, and the medic cannot repair it either: only the owner's network can. */
-const NETWORK = /blocked before it reached [^.\n]*API|the reply came from a network proxy, not Anthropic|network this request came from isn't allowed|supported-countries|not eligible for Antigravity|not currently available in your location|a web page, not an API reply[^\n]*?(?:Unable to load site|using a VPN)|Unable to load site[^\n]*?using a VPN/i;
+const NETWORK = /blocked before it reached [^.\n]*API|the reply came from a network proxy, not Anthropic|network this request came from isn't allowed|supported-countries|not currently available in your location|a web page, not an API reply[^\n]*?(?:Unable to load site|using a VPN)|Unable to load site[^\n]*?using a VPN/i;
 
 export function networkBlocked(output: string): boolean {
   return NETWORK.test(output.slice(-4000));
@@ -431,10 +433,15 @@ export function gatewayRefused(output: string): boolean {
   return /API Error: 403 Forbidden[ \t]*(?=["\\\r\n]|$)/.test(tail) && !NETWORK.test(tail);
 }
 
+/** Google turning down the account or the region. Signing in again does not change it, and it says nothing of the CLIs of
+ *  other makers: park this one and fail over, unlike a network that Anthropic or OpenAI refuses (`NETWORK`). */
+const agyRefused = (a: Account, output: string) => a.cli === "agy" && (networkBlocked(output) || /not eligible for Antigravity/i.test(output.slice(-4000)));
+
 /** `classify` for a run on a known account. A gateway that refuses this machine says nothing about the other accounts,
  *  which do not go through it: park this one and fail over. Unrecognised, the run woke the medic and used up the task's
  *  attempts while working subscriptions sat idle (T-J1006). On a direct login the same 403 stays unclassified. */
 export function classifyFor(a: Account, output: string): Failure {
+  if (agyRefused(a, output) || (a.cli === "agy" && AGY_AUTH.test(output.slice(-4000)))) return "auth";
   return classify(output) ?? (gatewayRefused(output) && usesGateway(a) ? "auth" : null);
 }
 
@@ -509,7 +516,8 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
   st.last_error = output.slice(-300);
   st.cred = credStamp(a, kind === "auth");
   st.key = sharedKeyId(a);
-  const gateway = kind === "auth" && usesGateway(a);
+  const turnedDown = kind === "auth" && agyRefused(a, output);
+  const gateway = kind === "auth" && !turnedDown && usesGateway(a);
   // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings, AI accounts helps.
   const sharedToken = kind === "auth" && !gateway && !!st.key;
   if (kind === "quota") {
@@ -528,8 +536,20 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
         others.length
           ? L(`This machine can use ${others.join(", ")} where the member's CLI settings allow it.`, `本机的其他可用选项为 ${others.join("、")}，任务仍按角色配置分配。`)
           : L("No other configured account is available on this machine.", "本机配置的其他账号当前均不可用。"),
-        L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)].join("\n"),
+        // Antigravity does not show that its account changed: it is used again at the time above
+        ...(a.cli === "agy" ? [] : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
         cfg, { kind: "notice" });
+    }
+  } else if (turnedDown) {
+    st.needs_login = false;
+    st.cooldown_until = new Date(Date.now() + 60 * 60_000).toISOString();
+    st.limited_at = serverNow().toISOString();
+    const day = new Date().toISOString().slice(0, 10);
+    if (st.told !== `refused:${day}`) {
+      st.told = `refused:${day}`;
+      journal(host, `${key(a)} refused for this Google account or region → cooldown 1h`);
+      void notify(L(`Antigravity (${host}): Google does not offer it for this account or in this machine's region. Signing in again does not help. Tasks go to the other accounts their member may use; those with Antigravity only wait.`,
+        `Antigravity（${host}）：Google 不向这个账号或这台机器所在的地区提供服务，重新登录没有用。任务暂时交给成员可用的其他账号，只选了 Antigravity 的任务会先等着。`), cfg, { kind: "notice" });
     }
   } else if (gateway) {
     // Gateway/API-key auth has no OAuth login to refresh. Retrying `claude setup-token` / `codex login --device-auth`

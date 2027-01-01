@@ -1,7 +1,8 @@
 // What the chat assistant (brain.ts) runs on: Claude Code, Codex or Antigravity, with the model and thinking level chosen in
 // Settings → Members → Chat assistant (`[assistant]`). Each answers from the conversation alone: no tools of its own, no
 // project files. Claude and Antigravity keep a process waiting for the next message; Codex starts one per answer.
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { accountEnv, accounts, signedOut } from "./accounts";
 import { AGY_ANSWER_ONLY, AGY_STREAM, agyEffortInstead, agyError, agyModelArgs, agyResult, agyUserMessage } from "./agy-output";
@@ -10,15 +11,17 @@ import { codexMessage, codexTurnError } from "./codex-output";
 import { type Cfg, AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, promptStdin, unshim } from "./core";
 import { type AssistantWith, cliOf, runWithPatch, validModel } from "../cloud/src/models";
 
-const installed = (cli: string) => !!Bun.which(cli);
+/** Claude Code's command: `[router] cli` may name a wrapper of it. */
+const claudeCommand = (cfg: Cfg) => (cfg.router?.cli && !AGENT_CLIS.includes(cfg.router.cli) ? String(cfg.router.cli) : "claude");
+const installedFor = (cfg: Cfg) => (cli: string) => !!Bun.which(cli === "claude" ? claudeCommand(cfg) : cli);
 type Choice = { cli: string; model: string; effort: string };
 
 /** The CLI the assistant runs on: the one chosen, else the first that is installed. */
-export function assistantCli(cfg: Cfg, has = installed): string {
+export function assistantCli(cfg: Cfg, has = installedFor(cfg)): string {
   const own = cfg.assistant ?? {}, router = cfg.router ?? {};
   if (AGENT_CLIS.includes(own.cli)) return own.cli;
   if (validModel(own.model)) return cliOf(own.model)!;
-  return [router.cli, validModel(router.model) ? cliOf(router.model) : undefined, ...AGENT_CLIS].find((c) => AGENT_CLIS.includes(c) && has(c)) ?? "claude";
+  return [claudeCommand(cfg) !== "claude" ? "claude" : router.cli, validModel(router.model) ? cliOf(router.model) : undefined, ...AGENT_CLIS].find((c) => AGENT_CLIS.includes(c) && has(c)) ?? "claude";
 }
 
 /** What the app shows as chosen. */
@@ -30,9 +33,9 @@ export function assistantView(cfg: Cfg): AssistantWith {
 /** Who answers a message, in order: what the owner chose, then whoever else could, so that a CLI that is stuck or out of
  *  quota does not leave the owner without an answer. `[router] fallback` names those (model names); without it they are a
  *  small Claude model and Codex, where somebody signed in to them. */
-export function assistantChoices(cfg: Cfg, has = installed, ready = (cli: string) => has(cli) && accounts(cfg, cli).some((a) => !signedOut(a))): Choice[] {
+export function assistantChoices(cfg: Cfg, has = installedFor(cfg), ready = (cli: string) => has(cli) && accounts(cfg, cli).some((a) => !signedOut(a))): Choice[] {
   const cli = assistantCli(cfg, has), own = runWithPatch(cli, cfg.assistant), router = cfg.router ?? {};
-  const first: Choice = { cli, model: own.model || (cliOf(router.model) === cli ? String(router.model) : cli === "claude" ? DEFAULT_ASSISTANT_MODEL : ""),
+  const first: Choice = { cli, model: own.model || (router.model && (cliOf(router.model) === cli || (cli === "claude" && claudeCommand(cfg) !== "claude")) ? String(router.model) : cli === "claude" ? DEFAULT_ASSISTANT_MODEL : ""),
     // Codex's own setting is made for long work: a chat answer does not wait for it
     effort: own.effort || (cli === "codex" ? "low" : "") };
   const named = Array.isArray(router.fallback) ? router.fallback.filter(validModel).map((model: string) => ({ cli: cliOf(model)!, model, effort: "" })).filter((c: Choice) => has(c.cli)) : undefined;
@@ -49,11 +52,11 @@ export function assistantFor(cfg: Cfg, was?: Assistant | null): Assistant {
   const key = JSON.stringify([list, timeout]);
   if (was?.key === key) return was;
   was?.cool();
-  const claude = cfg.router?.cli && !AGENT_CLIS.includes(cfg.router.cli) ? String(cfg.router.cli) : "claude"; // a Claude Code under another name
+  const claude = claudeCommand(cfg), here = installedFor(cfg)(list[0]!.cli);
   const models = list.map((c): Model & { warm?(system: string): void; cool?(): void } =>
     c.cli === "claude" ? new ClaudeModel(c.model, claude, timeout, c.effort) : c.cli === "agy" ? new AgyModel(c, timeout) : new CodexModel(c, timeout));
   const label = (i: number) => `${list[i]!.cli}${list[i]!.model ? `/${list[i]!.model}` : ""}`;
-  return { key, cli: list[0]!.cli, warm: (system) => models[0]!.warm?.(system), cool: () => models[0]!.cool?.(),
+  return { key, cli: list[0]!.cli, warm: (system) => { if (here) models[0]!.warm?.(system); }, cool: () => models[0]!.cool?.(),
     model: new FallbackModel(models, (from, err) => console.error(`chat brain: ${label(from)} failed (${err}); trying the next one`)) };
 }
 
@@ -89,7 +92,7 @@ export class CodexModel implements Model {
           talk += `\n\n# Message\n${text}`;
           const ask = async (lean: boolean): Promise<string> => {
             const input = promptStdin(talk);
-            const run = proc = Bun.spawn(unshim(codexChatCommand(this.with_, pics, lean)), { cwd: dir, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...accountEnv(a) } });
+            const run = proc = Bun.spawn(unshim(codexChatCommand(this.with_, pics, lean, lean ? codexMcpOff(accountEnv(a).CODEX_HOME) : [])), { cwd: dir, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...accountEnv(a) } });
             input.done();
             const err = tail(run.stderr as ReadableStream<Uint8Array>);
             const out = await new Response(run.stdout as ReadableStream<Uint8Array>).text();
@@ -110,12 +113,20 @@ export class CodexModel implements Model {
   }
 }
 
+/** The flags that leave out the MCP servers of the owner's own Codex, which would start for every message. */
+export function codexMcpOff(home = process.env.CODEX_HOME ?? join(homedir(), ".codex")): string[] {
+  try {
+    const servers = (Bun.TOML.parse(readFileSync(join(home, "config.toml"), "utf8")) as any).mcp_servers;
+    return Object.keys(servers ?? {}).filter((n) => /^[\w-]+$/.test(n)).flatMap((n) => ["-c", `mcp_servers.${n}.enabled=false`]);
+  } catch { return []; }
+}
+
 /** `lean` leaves out what an answer does not need: the shell, the web, apps, and a saved session, which the apprentice would
  *  take for the owner's own work. The pictures stand before another flag, as Codex takes every word after `-i` for one. */
-export function codexChatCommand(c: Pick<Choice, "model" | "effort">, pictures: string[] = [], lean = true): string[] {
+export function codexChatCommand(c: Pick<Choice, "model" | "effort">, pictures: string[] = [], lean = true, more: string[] = []): string[] {
   return ["codex", "exec", ...pictures.flatMap((p) => ["-i", p]), "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'approval_policy="never"',
     ...(lean ? ["--ephemeral", "--web-search", "disabled", "--no-subagents", ...["shell_tool", "apps", "plugins", "browser_use", "computer_use"].flatMap((f) => ["--disable", f])] : []),
-    ...(c.model ? ["-m", c.model] : []), ...(c.effort ? ["-c", `model_reasoning_effort="${c.effort}"`] : []), "-"];
+    ...(c.model ? ["-m", c.model] : []), ...(c.effort ? ["-c", `model_reasoning_effort="${c.effort}"`] : []), ...more, "-"];
 }
 
 const AGY_AGENT = "zeno-chat";
