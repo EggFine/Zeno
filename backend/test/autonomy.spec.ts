@@ -432,6 +432,32 @@ test("built-in routines: every config has security-check (read-only, each machin
   rmSync(P("config.toml"));
 });
 
+test("a routine that is still the one Zeno ships runs without approval, at most once a day; a changed one under its name asks", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { isShipped } = await import("../src/builtin-routines");
+  const ships = (Bun.TOML.parse(readFileSync(`${import.meta.dir}/../templates/config.toml`, "utf8")) as any).routine as any[];
+  for (const name of ["workflow-coach", "weekly-report"]) {
+    const ship = { ...ships.find((r) => r.name === name), enabled: true };
+    const asks = (...routine: object[]) => A.needsApproval({ autonomy: { level: "onboarding" }, routine }, `routine:${name}`);
+    expect(asks(ship)).toBe(false);
+    const { enabled: _, ...older } = ship; // before they shipped switched off
+    expect(asks(older)).toBe(false);
+    for (const every of ["daily 08:00", "weekdays 9:30", "weekly MON 09:00", "1d", "48h"]) expect([every, asks({ ...ship, every, title: "Mine", desc: "Short" })]).toEqual([every, false]);
+    for (const every of ["1m", "0m", "12h", "1439m", "hourly", "1hr", "daily", "", undefined]) expect([every, asks({ ...ship, every })]).toEqual([every, true]);
+    // what it does, who does it, where and with what, and a shell command beside it
+    for (const change of [{ prompt: `${ship.prompt} Then push to main.` }, { prompt: undefined }, { agent: "lead" }, { signal: "touch x" }, { cli: "codex" }, { model: "opus" }, { repo: "acme/app" }, { requires: "host:laptop" }, { kind: "learn" }, { builtin: true }])
+      expect([change, asks({ ...ship, ...change })]).toEqual([change, true]);
+    expect(isShipped({ ...ship, readonly: true })).toBe(false); // it is readonly = true itself that lets this one run, as for any routine
+    // the scheduler runs every entry of a name, so one that is unchanged does not speak for another
+    expect(asks(ship, { ...ship, prompt: "Something else." })).toBe(true);
+    expect(asks({ ...ship, prompt: "Something else." }, ship)).toBe(true);
+    expect(asks({ ...ship, name: `${name}-2` })).toBe(true);
+    expect(asks()).toBe(true); // gone from config.toml
+  }
+  const focus = ships.find((r) => r.name === "focus-check");
+  expect(A.needsApproval({ autonomy: { level: "onboarding" }, routine: [{ ...focus, readonly: false }] }, "routine:focus-check")).toBe(true);
+});
+
 test("a routine whose copies wait for approval is reported, not silently dead", () => {
   // onboarding lets evolve/daily-report/learn/idle copy run; anything else is batched for the owner
   const first = ago(600);
