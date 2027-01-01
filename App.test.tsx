@@ -3640,6 +3640,35 @@ describe("commands", () => {
     expect(app.count("id:account-enabled-gw")).toBe(0);
   });
 
+  test("Antigravity has a row among the AI accounts once a machine or the primary knows it", async () => {
+    const settings = (efforts: Record<string, readonly string[]>, current = {}) => ({ body: { current, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2 }, options: { clis: [], autonomy: [], models: { claude: ["opus"], efforts, default: "Opus 5.6", assistant: "Sonnet 5.6" } } } });
+    const old = { claude: ["low"], codex: ["low"] }, signedIn = { ...status, hosts: [{ ...status.hosts[0], accounts: [{ cli: "agy", name: "default", auth: "oauth", mode: "auto", state: "ok", active: true }] }] };
+    for (const [efforts, st, shown] of [[old, status, false], [old, signedIn, true], [{ ...old, agy: ["low"] }, status, true]] as const) {
+      const puts: any[] = [];
+      const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
+        ...server([], [], { n: 0 }),
+        [`GET ${URL}/api/status`]: { body: st }, [`GET ${URL}/api/secrets`]: { body: { secrets: [] } },
+        [`GET ${URL}/api/settings`]: settings(efforts),
+        [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { puts.push(JSON.parse(r.body!)); return settings(efforts, puts.at(-1)); },
+      } });
+      await app.waitFor("id:user-menu"); await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-claude");
+      await app.waitFor("id:account-codex.default");
+      if (shown) await app.waitFor("id:account-agy.default");
+      expect(app.count("id:account-agy.default")).toBe(shown ? 1 : 0);
+      if (st === signedIn) expect(app.count("id:account-status-agy.default-active")).toBe(1);
+      if (shown) {
+        expect(app.shows("text:Antigravity, each machine's own sign-in, priority 0")).toBe(true);
+        await app.press("id:account-agy.default");
+        await app.waitFor("text:Antigravity signs in on each machine with agy login; nothing to paste here.");
+        await app.clear("id:account-priority"); await app.type("id:account-priority", "2");
+        await app.press("id:account-save");
+        await app.waitUntil(() => puts.length === 1);
+        expect(puts).toEqual([{ claude_accounts: { "agy.default": { label: "", priority: 2 } } }]);
+      }
+      app.dispose();
+    }
+  });
+
   test("an account's cooldown names the machines cooling and drops one already over", async () => {
     const posts: { text: string; reply_to?: string }[] = [], puts: any[] = [], updates = { n: 0 };
     const keys = [{ name: "CLAUDE_ACCOUNT_GW_API_KEY", updated: "2026-12-01T00:00:00Z" }, { name: "CLAUDE_ACCOUNT_OLD_API_KEY", updated: "2026-12-01T00:00:00Z" }];

@@ -9,14 +9,14 @@ const ORDER: Stall[] = ["account", "clis", "github", "resources", "owner", "woke
 /** What is wrong, and the place in the app that helps, when there is one. */
 export type QueueReason = { text: string; fix?: "accounts" };
 
-const isAgent = (c: string) => c === "claude" || c === "codex";
+const isAgent = (c: string) => c === "claude" || c === "codex" || c === "agy";
 export const agentAccounts = (hosts: HostInfo[]) => hosts.flatMap((h) => h.accounts ?? []).filter((a) => isAgent(a.cli) && a.state !== "off");
 
 /** Why no machine has an AI account to work with: none there, a sign-in missing, or a limit that passes by itself. */
 function accountReason(hosts: HostInfo[], zh: boolean, clock: (iso: string) => string): QueueReason {
   const t = (en: string, cn: string) => (zh ? cn : en), all = agentAccounts(hosts);
   if (!hosts.some((h) => (h.clis ?? []).some(isAgent)))
-    return { text: t("No computer that is online has Claude Code or Codex. Install one of them there and work starts.", "在线的电脑都没有安装 Claude Code 或 Codex。装好其中一个就会开始。") };
+    return { text: t("No computer that is online has Claude Code, Codex or Antigravity. Install one of them there and work starts.", "在线的电脑都没有安装 Claude Code、Codex 或 Antigravity。装好其中一个就会开始。") };
   const until = all.filter((a) => a.state === "cooldown" && a.until).map((a) => a.until!).sort()[0];
   if (until) return { text: t(`The AI accounts are out of quota. Work goes on around ${clock(until)}.`, `AI 账号的额度用完了，约 ${clock(until)} 恢复后继续。`), fix: "accounts" };
   if (all.some((a) => a.state === "login")) return { text: t("The AI account needs to sign in. Work starts once it has.", "AI 账号需要登录，登录后就会开始。"), fix: "accounts" };

@@ -650,7 +650,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         language: L("en", "zh") as "en" | "zh",
         signature: { text: "", owner: L("@you", "@你") },
         work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [], update: { auto: true }, medic: { enabled: true, push: false } },
-        use: { claude: {}, codex: {} },
+        use: { claude: {}, codex: {}, agy: {} },
         assistant: {},
         routines: [
           { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true },
@@ -669,8 +669,9 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           rules: { enabled: true, guilds: [{ id: "1100000000000000001", name: L("Acme Community", "Acme 社区"), channels: ["2200000000000000001"] }], daily_limit: 20, signature: "", keywords: ["@Acme"], cli: ["codex", "claude"] },
         },
       },
-      options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
-        models: { claude: ["fable", "opus", "sonnet", "haiku"], efforts: { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh", "max"] }, default: "Opus 5.6", assistant: "Sonnet 5.6" } },
+      options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"], ["agy", "claude"], ["claude", "agy"], ["agy", "codex"], ["codex", "agy"], ["agy"]], autonomy: ["onboarding", "assisted", "autonomous"],
+        models: { claude: ["fable", "opus", "sonnet", "haiku"], efforts: { claude: ["low", "medium", "high", "xhigh", "max"], codex: ["minimal", "low", "medium", "high", "xhigh", "max"], agy: ["low", "medium", "high", "xhigh", "max"] },
+          default: "Opus 5.6", assistant: "Sonnet 5.6", assistant_clis: ["claude", "codex", "agy"] } },
     };
 
     // yesterday and today in the main chat

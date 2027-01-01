@@ -180,6 +180,7 @@ import {
   isHubLine,
   ASSISTANT,
   EVERYONE,
+  assistantCli,
   claudeModelOf,
   effortLabel,
   modelName,
@@ -214,6 +215,7 @@ import {
   autonomyLabel,
   cliKey,
   cliLabel,
+  cliName,
   intervalsWith,
   activityLine,
   everyLabel,
@@ -2947,7 +2949,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
             <Indicator status={TONE[t()!.state ?? ""] ?? "idle"} />
             <Text testID="task-state" style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.muted }}>
-              {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? t()!.cli ?? ""), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
+              {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? cliName(t()!.cli ?? "")), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
                 t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}, finished ${clock(t()!.finished!)}`, `用时 ${since(t()!.started, t()!.finished)}，${clock(t()!.finished!)} 结束`) : "",
                 Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(L(", ", "，"))}
             </Text>
@@ -3149,7 +3151,7 @@ function Meter(props: { pct: number; tone?: "up" | "warn" | "danger" }) {
 const ACCOUNT_STATE = (): Record<string, [string, "neutral" | "warn" | "danger"]> => ({ ok: [L("Available", "可用"), "neutral"], cooldown: [L("Cooling down", "冷却中"), "warn"], login: [L("Sign-in needed", "需要登录"), "danger"], off: [L("Paused", "已暂停"), "neutral"] });
 /** An account's name as Settings → AI accounts shows it: the owner's label, else the built-in name. */
 const accountTitle = (a: { cli: string; name: string; label?: string }) => a.label || (a.name !== "default" && a.name !== "api" ? a.name
-  : a.cli === "claude" ? (a.name === "api" ? "claude-api" : "claude") : a.cli);
+  : a.cli === "claude" && a.name === "api" ? "claude-api" : cliName(a.cli).toLowerCase());
 
 const ago = (iso?: string) => { const s = since(iso); return s === L("just now", "刚刚") || !s ? s : L(`${s} ago`, `${s}前`); };
 
@@ -3225,7 +3227,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
             <View style={{ gap: 8 }}>
               <If when={h()!.clis?.length}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                  <Each of={h()!.clis ?? []}>{(c) => <Badge label={c()} />}</Each>
+                  <Each of={h()!.clis ?? []}>{(c) => <Badge label={cliName(c())} />}</Each>
                 </View>
               </If>
               <Each of={clisWithAccounts()} key={(c) => c}>
@@ -3242,7 +3244,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                   return (
                     <View testID={`auth-${c()}`} style={{ gap: 6, marginTop: 4 }}>
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: colors.text }}>{c() === "claude" ? "Claude" : c() === "codex" ? "Codex" : c()}</Text>
+                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
                         <If when={list().length > 1}>
                           <Button size="sm" variant={mode() === "auto" ? "secondary" : "ghost"} disabled={mode() === "auto"}
                             label={mode() === "auto" ? L("Auto switching", "自动切换中") : L("Switch automatically", "改回自动切换")}
@@ -3339,7 +3341,7 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
   const online = () => (status()?.hosts ?? []).map((h) => h.host).join(L(", ", "、"));
   const steps = () => [
     { id: "machine", done: L(`Online: ${online()}`, `在线：${online()}`), label: L("A computer that stays on", "一台常开的电脑"), hint: L("Turn on the computer Zeno is installed on. Just installed? It shows up within two minutes.", "打开装了 Zeno 的电脑。刚装好的话，两分钟内会出现。") },
-    { id: "cli", done: L("Found", "已找到"), label: L("Claude Code or Codex on it", "电脑上有 Claude Code 或 Codex"), hint: L("Install one of them on that computer. Zeno finds it by itself.", "在那台电脑上安装其中一个，Zeno 会自己找到它。"),
+    { id: "cli", done: L("Found", "已找到"), label: L("Claude Code, Codex or Antigravity on it", "电脑上有 Claude Code、Codex 或 Antigravity"), hint: L("Install one of them on that computer. Zeno finds it by itself.", "在那台电脑上安装其中一个，Zeno 会自己找到它。"),
       act: { label: L("How to install", "怎么安装"), run: () => void openUrl("https://claude.com/claude-code") } },
     { id: "account", done: L("Ready", "可以用了"), label: L("An AI account", "一个 AI 账号"), hint: L("Add a subscription token or an API key once; every computer uses it.", "填一次订阅令牌或 API key，所有电脑共用。"),
       act: { label: L("Add an account", "添加账号"), run: props.onAccounts } },
@@ -4224,12 +4226,9 @@ const AUTONOMY_DETAIL = (): Record<string, string> => ({
   assisted: L("Handles routine work, asks you about important things", "常规的事自己做，重要的先问你"),
   autonomous: L("Decides on its own, asks only about high-risk things", "自己拿主意，只有高风险的事才问你"),
 });
-const cliDetail = (c: string[]) => {
-  const name = (x: string) => cliLabel([x]).replace(/^仅\s*|\s*only$/i, "");
-  return c.length === 1
-    ? L(`Only ${name(c[0]!)}`, `只用 ${name(c[0]!)}`)
-    : L(`${name(c[0]!)} first, then ${name(c[1]!)} on failure or when out of quota`, `先用 ${name(c[0]!)}，失败或额度用尽时换 ${name(c[1]!)}`);
-};
+const cliDetail = (c: string[]) => c.length === 1
+  ? L(`Only ${cliName(c[0]!)}`, `只用 ${cliName(c[0]!)}`)
+  : L(`${cliName(c[0]!)} first, then ${cliName(c[1]!)} on failure or when out of quota`, `先用 ${cliName(c[0]!)}，失败或额度用尽时换 ${cliName(c[1]!)}`);
 
 /** The two entries above the members: the chat assistant, and what members without a choice of their own use. */
 const SHARED_MEMBERS = (): Record<string, { name: string; about: string }> => ({
@@ -4238,8 +4237,9 @@ const SHARED_MEMBERS = (): Record<string, { name: string; about: string }> => ({
 });
 const memberName = (id: string) => SHARED_MEMBERS()[id]?.name ?? displayName(id);
 
-/** The choices of `who`, one list for the wide page's menus and the phone's radio rows. */
-type MemberChoice = { key: string; label: string; hint?: string; value: string; selected: string; options: DropdownOption[]; pick: (id: string) => void };
+/** The choices of `who`, one list for the wide page's menus and the phone's radio rows. `modelOf`: the CLI whose model is
+ *  typed in a field above this one. */
+type MemberChoice = { key: string; modelOf?: string; label: string; hint?: string; value: string; selected: string; options: DropdownOption[]; pick: (id: string) => void };
 function memberChoices(st: Settings, who: string): MemberChoice[] {
   const v = st.view();
   if (!v) return [];
@@ -4248,21 +4248,27 @@ function memberChoices(st: Settings, who: string): MemberChoice[] {
   if (a) add({ key: "cli", label: L("Runs on", "用哪个 AI"), hint: L("Which to use first; switches to the next on failure or when out of quota.", "先用哪个；失败或额度用尽时换下一个。"),
     options: v.options.clis.map((c) => ({ id: cliKey(c), label: cliLabel(c), detail: cliDetail(c) })), selected: cliKey(a.clis),
     pick: (k) => { const c = v.options.clis.find((x) => cliKey(x) === k); if (c) st.save(patches.clis(who, c)); } });
-  const uses = (cli: string) => (a ? a.clis.includes(cli) : who === EVERYONE || cli === "claude");
+  if (who === ASSISTANT && m?.assistant_clis?.length) add({ key: "cli", label: L("Runs on", "用哪个 AI"),
+    hint: L("Codex takes a little longer to answer: it starts anew for each message. If the one you pick fails, Claude answers when it can.", "Codex 回答会慢一点，因为每条消息都要重新启动它。选的 AI 出错时，会尽量换 Claude 来回答。"),
+    options: m.assistant_clis.map((c) => ({ id: c, label: cliName(c) })), selected: assistantCli(v),
+    // a model and thinking level belong to one CLI
+    pick: (cli) => st.save(patches.runWith(v, who, cli, { model: "", effort: "" })) });
+  // everyone's: the CLIs the primary knows, so an older one is not asked about Antigravity
+  const uses = (cli: string) => (a ? a.clis.includes(cli) : who === EVERYONE ? !!m?.efforts[cli] : cli === assistantCli(v));
   if (m && uses("claude")) {
     const own = runWithOf(v, who, "claude").model ?? "", top = who === ASSISTANT ? m.assistant : who === EVERYONE ? m.default : claudeModelOf(v, EVERYONE);
     add({ key: "model-claude", label: L("Claude model", "Claude 模型"), selected: own,
       // `claude -p` never asks before it bills Fable to usage credits, so the choice has to say it
       hint: m.claude.includes("fable") ? L("Fable is the strongest. Some plans bill it to usage credits, without asking first.", "Fable 最强，但有些套餐会另外扣费，扣费前不会问你。") : undefined,
       options: [{ id: "", label: L(`Default (${top})`, `默认（${top}）`) }, ...[...new Set([...m.claude, ...(own ? [own] : [])])].map((id) => ({ id, label: modelName(id) }))],
-      pick: (id) => st.save(patches.runWith(who, "claude", { model: id })) });
+      pick: (id) => st.save(patches.runWith(v, who, "claude", { model: id })) });
   }
-  if (m) for (const cli of ["claude", "codex"]) if (uses(cli)) {
+  if (m) for (const cli of ["claude", "codex", "agy"]) if (uses(cli)) {
     const base = who === ASSISTANT || who === EVERYONE ? "" : runWithOf(v, EVERYONE, cli).effort ?? "";
-    add({ key: `effort-${cli}`, label: cli === "claude" ? L("Claude thinking", "Claude 思考等级") : L("Codex thinking", "Codex 思考等级"),
+    add({ key: `effort-${cli}`, ...(cli === "claude" ? {} : { modelOf: cli }), label: L(`${cliName(cli)} thinking`, `${cliName(cli)} 思考等级`),
       hint: L("Higher thinks longer: better on hard work, slower, and it uses more quota.", "越高想得越久：难题做得更好，但更慢、更费额度。"), selected: runWithOf(v, who, cli).effort ?? "",
       options: [{ id: "", label: base ? L(`Default (${effortLabel(base)})`, `默认（${effortLabel(base)}）`) : L("Default", "默认") }, ...(m.efforts[cli] ?? []).map((id) => ({ id, label: effortLabel(id) }))],
-      pick: (id) => st.save(patches.runWith(who, cli, { effort: id })) });
+      pick: (id) => st.save(patches.runWith(v, who, cli, { effort: id })) });
   }
   if (a) add({ key: "autonomy", label: L("Autonomy", "自主程度"), hint: L("How big a decision needs your input first.", "多大的事需要先问你。"),
     options: v.options.autonomy.map((l) => ({ id: l, label: autonomyLabel(l), detail: AUTONOMY_DETAIL()[l] })), selected: a.autonomy, pick: (l) => st.save(patches.autonomy(who, l)) });
@@ -4309,19 +4315,24 @@ function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange:
   );
 }
 
-/** Codex takes a model by its id, and which ones a login offers is only known to Codex: typed, not picked. */
-function CodexModelField(props: { settings: Settings; who: string }) {
-  const saved = () => { const v = props.settings.view(); return (v && runWithOf(v, props.who, "codex").model) ?? ""; };
+/** Codex and Antigravity take a model by its id, and which ones a login offers is only known to them: typed, not picked. */
+function ModelField(props: { settings: Settings; who: string; cli: string }) {
+  const saved = () => { const v = props.settings.view(); return (v && runWithOf(v, props.who, props.cli).model) ?? ""; };
   const draft = signal<string | undefined>(undefined);
   const ok = () => /^$|^[A-Za-z0-9][\w.:/@-]{0,99}$/.test((draft() ?? "").trim());
-  const submit = async () => { if (draft() !== undefined && ok() && (await props.settings.save(patches.runWith(props.who, "codex", { model: draft()!.trim() })))) draft.set(undefined); };
+  const submit = async () => {
+    const v = props.settings.view();
+    if (v && draft() !== undefined && ok() && (await props.settings.save(patches.runWith(v, props.who, props.cli, { model: draft()!.trim() })))) draft.set(undefined);
+  };
+  const name = () => cliName(props.cli), id = () => `model-${props.cli}-${props.who}`;
   return (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
-      <Field label={L("Codex model", "Codex 模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={`model-codex-${props.who}`}
-        placeholder={L("Default: what Codex uses on the machine", "默认：跟随机器上 Codex 的设置")}
-        hint={ok() ? L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样") : L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")} />
+      <Field label={L(`${name()} model`, `${name()} 模型`)} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={id()}
+        placeholder={L(`Default: what ${name()} uses on the machine`, `默认：跟随机器上 ${name()} 的设置`)}
+        hint={!ok() ? L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")
+          : props.cli === "agy" ? L("A model id, as agy models lists it", "填模型 ID，和 agy models 列出的写法一样") : L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样")} />
       <If when={draft() !== undefined && draft() !== saved()}>
-        <DraftActions testID={`model-codex-${props.who}`} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
+        <DraftActions testID={id()} busy={props.settings.saving() > 0} onSave={() => void submit()} onDiscard={() => draft.set(undefined)} />
       </If>
     </View>
   );
@@ -4646,7 +4657,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
             {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every machine. The team looks for your repositories there.", "每行一个，所有机器共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
           </Wrap>
-          <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Claude is stopped before it runs a blocked command. Codex has no such stop: it only has its instructions to go by.", "Claude 会在执行前被拦下。Codex 没有这道拦截，只靠工作说明约束。")}>
+          <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Claude and Antigravity are stopped before they run a blocked command. Codex has no such stop: it only has its instructions to go by.", "Claude 和 Antigravity 会在执行前被拦下。Codex 没有这道拦截，只靠工作说明约束。")}>
             <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
             <SettingsRow label={L("Only with your OK", "你同意才做")} description={L("Merge a pull request, publish a release or a package, change a repository’s settings, force-push, push to main or master.", "合并 PR、发布版本或软件包、改仓库设置、强制推送、推送到 main 或 master。")} />
             <SettingsRow label={L("Never", "从不")} description={L("Delete a repository, touch its secrets, wipe the disk or your home folder, kill processes by name.", "删除仓库、动仓库密钥、清空磁盘或主目录、按名字批量结束进程。")} />
@@ -4673,7 +4684,7 @@ function MemberRows(props: { settings: Settings }) {
               <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
               <Text testID={`member-about-${id()}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
             </View>
-            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 260, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
+            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
             <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
           </SettingsItem>
           <If when={open() === id()}>
@@ -4681,7 +4692,7 @@ function MemberRows(props: { settings: Settings }) {
               <Each of={memberChoices(st, id())} key={(c) => c.key}>
                 {(c, n) => (
                   <>
-                    <If when={c().key === "effort-codex"}><CodexModelField settings={st} who={id()} /></If>
+                    <If when={c().modelOf}>{(cli) => <ModelField settings={st} who={id()} cli={cli()} />}</If>
                     <SettingsRow first={n() === 0} label={c().label} description={c().hint}
                       control={<Dropdown testID={`${c().key}-${id()}`} label={c().label} value={c().value} options={c().options} selected={c().selected} onPick={(k) => c().pick(k)} />} />
                   </>
@@ -5221,7 +5232,7 @@ type SettingsTab = ReturnType<typeof SETTINGS_TABS>[number][0];
 const SETTINGS_ABOUT = (): Record<SettingsTab, string> => ({
   notify: L("When Zeno may interrupt you", "什么时候可以打扰你"), members: L("Who does what, and with which AI", "谁做什么，用哪个 AI"), routines: L("What runs by itself, and when", "定时自己做的事"),
   parallel: L("Language, limits, what to ask first", "语言、并行数、哪些先问你"), commands: L("Your own words behind a /", "输入 / 就能用的话"), mcp: L("Tools and keys for the team", "给团队用的工具和密钥"),
-  claude: L("Claude and Codex sign-ins", "Claude 和 Codex 的登录"), slack: L("Give work and answer there", "在 Slack 里派活和回复"), discord: L("Give work and answer there", "在 Discord 里派活和回复"),
+  claude: L("Claude, Codex, Antigravity", "Claude、Codex、Antigravity"), slack: L("Give work and answer there", "在 Slack 里派活和回复"), discord: L("Give work and answer there", "在 Discord 里派活和回复"),
   github: L("Repositories and merging", "关联的仓库，怎么合并"), storage: L("How long files are kept", "文件保留多久"), version: L("Updates and repairs", "更新和自动修复"), rules: L("What the team keeps to", "团队记住的规则和偏好"),
   licenses: L("The work of others inside", "里面用到的开源项目"), account: L("Devices and sign-in", "设备和登录"),
 });
@@ -5231,12 +5242,12 @@ const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "p
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
-  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex 角色 模型 自主 思考 等级 助手",
+  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex agy antigravity 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
   parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
   commands: "slash prompts 指令 斜杠",
   mcp: "servers tools keys secrets oauth 服务 工具 密钥",
-  claude: "token api key subscription account 令牌 订阅 账号",
+  claude: "token api key subscription account codex agy antigravity 令牌 订阅 账号",
   slack: "messages reply mentions dm token workspace 消息 回复 提及 私信 令牌 工作区",
   discord: "community server bot channels forum digest questions 社区 服务器 机器人 频道 论坛 汇总 问题",
   github: "pull requests pr repos repositories merge squash 仓库 合并 评审 项目",
@@ -5835,13 +5846,13 @@ const CLAUDE_KEYS = [
   { name: "ANTHROPIC_BASE_URL", label: () => "Base URL", hint: () => L("Optional, for a gateway or proxy", "可选，用于网关或代理") },
 ];
 const ACCOUNTS_HINT = () => L(
-  "Every AI account the machines can use: Claude and Codex alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex uses each machine's own codex login. A task that does not ask for a CLI uses Claude accounts before Codex.",
-  "这里管理各机器能用的所有 AI 账号，Claude 与 Codex 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 使用各机器自己的 codex login。任务未指定 CLI 时，先用 Claude 账号，再用 Codex。",
+  "Every AI account the machines can use: Claude, Codex and Antigravity alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex and Antigravity use each machine's own sign-in (codex login, agy login). A task that does not ask for a CLI uses Claude accounts before Codex; Antigravity is only used where you chose it.",
+  "这里管理各机器能用的所有 AI 账号，Claude、Codex 和 Antigravity 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各机器自己的登录（codex login、agy login）。任务未指定 CLI 时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
 );
 
 /** One row of the Accounts list. `pref` is its key in settings.json (claude_accounts): "default" / "api" for the
- *  shared CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, a named account's lowercase name, "codex.default" for Codex. */
-type AccountRow = { pref: string; cli: "claude" | "codex"; kind: "oauth" | "api" | "login"; fallback: string; keys: string[]; prefix?: string; host?: boolean };
+ *  shared CLAUDE_CODE_OAUTH_TOKEN / ANTHROPIC_API_KEY, a named account's lowercase name, "codex.default" for Codex, "agy.default" for Antigravity. */
+type AccountRow = { pref: string; cli: "claude" | "codex" | "agy"; kind: "oauth" | "api" | "login"; fallback: string; keys: string[]; prefix?: string; host?: boolean };
 
 /** Named Claude accounts, each stored as shared keys CLAUDE_ACCOUNT_<NAME>_TOKEN, or _API_KEY with an optional
  *  _BASE_URL (backend/src/accounts.ts namedAccounts). Every machine can use them; the machine page picks one or Auto. */
@@ -5882,10 +5893,12 @@ function AccountRows(props: { settings: Settings }) {
     }
     rows.push(...[...named.values()].sort((a, b) => a.pref.localeCompare(b.pref)));
     rows.push({ pref: "codex.default", cli: "codex", kind: "login", fallback: "codex", keys: [] });
-    // the order machines use them in: Claude, then Codex (the CLI preference), then within each CLI
+    // a primary that does not know Antigravity has no use for its row
+    if (st.view()?.options.models?.efforts.agy || st.hostAccounts().some((a) => a.cli === "agy")) rows.push({ pref: "agy.default", cli: "agy", kind: "login", fallback: "antigravity", keys: [] });
+    // the order machines use them in: Claude, then Codex, then Antigravity (the CLI preference), then within each CLI
     // backend/src/accounts.ts byPriority: priority, then subscriptions before API keys
-    const codex = (r: AccountRow) => ({ claude: 0, codex: 1 })[r.cli], api = (r: AccountRow) => (r.kind === "api" ? 1 : 0);
-    return rows.map((r, i) => ({ r, i })).sort((x, y) => codex(x.r) - codex(y.r) || prioOf(y.r) - prioOf(x.r) || api(x.r) - api(y.r) || x.i - y.i).map((x) => x.r);
+    const cli = (r: AccountRow) => ({ claude: 0, codex: 1, agy: 2 })[r.cli], api = (r: AccountRow) => (r.kind === "api" ? 1 : 0);
+    return rows.map((r, i) => ({ r, i })).sort((x, y) => cli(x.r) - cli(y.r) || prioOf(y.r) - prioOf(x.r) || api(x.r) - api(y.r) || x.i - y.i).map((x) => x.r);
   };
   const shown = (r: AccountRow) => pref(r.pref).label || r.fallback;
   /** The credential (token or API key, not the host) an account uses: the plain name, else the lowest numbered one. */
@@ -5904,6 +5917,7 @@ function AccountRows(props: { settings: Settings }) {
   });
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
   const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each machine's own login", "Codex，各机器自己的登录")
+    : r.cli === "agy" ? L("Antigravity, each machine's own sign-in", "Antigravity，各机器自己的登录")
     : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
   /** "Claude, API Key, Host" for an API account with its own host. */
   const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
@@ -6135,6 +6149,9 @@ function AccountRows(props: { settings: Settings }) {
           </If>
           <If when={cur()?.cli === "codex"}>
             <Text style={{ fontSize: 13, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
+          </If>
+          <If when={cur()?.cli === "agy"}>
+            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Antigravity signs in on each machine with agy login; nothing to paste here.", "Antigravity 在各机器上用 agy login 登录，这里不需要填写令牌。")}</Text>
           </If>
         </If>
         <Field label={L("Priority", "优先级")} value={prio()} onChange={(v) => { prio.set(v); note.set(""); }} placeholder="0" keyboardType="number-pad" maxLength={3} testID="account-priority"
@@ -7721,7 +7738,7 @@ function PhoneMember(props: { id: string; settings: Settings }) {
         <Each of={memberChoices(props.settings, props.id)} key={(c) => c.key}>
           {(c) => (
             <>
-              <If when={c().key === "effort-codex"}><Section><CodexModelField settings={props.settings} who={props.id} /></Section></If>
+              <If when={c().modelOf}>{(cli) => <Section><ModelField settings={props.settings} who={props.id} cli={cli()} /></Section>}</If>
               <Section title={c().label} hint={c().hint}>
                 <Choices label={c().label} choices={c().options.map((o) => ({ id: o.id, label: o.label, testID: o.testID }))} selected={c().selected} onPick={(k) => c().pick(k)} />
               </Section>
