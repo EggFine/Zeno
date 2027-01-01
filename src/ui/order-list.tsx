@@ -82,8 +82,8 @@ export function OrderList(props: OrderListProps) {
   const at = new Map<string, ReturnType<typeof createAnimatedValue>>();
   /** How far a row is drawn from its place. */
   const shift = (id: string) => at.get(id) ?? at.set(id, createAnimatedValue(0)).get(id)!;
-  /** Where the drag would put it: the order the other rows have made room for. */
-  let would: string[] = [];
+  /** The order the held row would make if let go now: the other rows have made room for it, and the numbers say it. */
+  const would = signal<string[] | null>(null);
 
   function save(next: string[]) {
     if (next.join() === untracked(used).join()) return;
@@ -103,7 +103,7 @@ export function OrderList(props: OrderListProps) {
 
   /** The other rows make room for where the dragged one would land. */
   const makeRoom = (next: string[]) => {
-    would = next;
+    would.set(next);
     const id = untracked(dragged), now = untracked(rows), was = tops(now, height), will = tops(rowsOf(props.known, next), height);
     for (const row of now) if (row !== id) {
       const to = will.has(row) ? will.get(row)! - was.get(row)! : 0;
@@ -114,13 +114,14 @@ export function OrderList(props: OrderListProps) {
   const release = (dy: number, keep: boolean) => {
     const id = untracked(dragged);
     if (!id) return;
-    const now = untracked(rows), next = keep ? would : [...untracked(used)];
+    const now = untracked(rows), next = (keep && untracked(would)) || [...untracked(used)];
     // the rows take their new places, and each is drawn where it was until now: only the one let go still has a way to go
     const left = tops(now, height).get(id)! + dy - tops(rowsOf(props.known, next), height).get(id)!;
     batch(() => {
       for (const row of now) shift(row).set(0);
       save(next);
       frozen.set(null);
+      would.set(null);
       dragged.set("");
     });
     if (!untracked(reduceMotion)) { shift(id).set(left); void shift(id).timing(0, { duration: duration.settle }); }
@@ -128,12 +129,12 @@ export function OrderList(props: OrderListProps) {
   const hold = (id: string, anywhere: boolean) => PanResponder.create({
     onStartShouldSetPanResponder: () => !anywhere,
     onMoveShouldSetPanResponder: (_, g) => Math.abs(g.dy) > 4,
-    onPanResponderGrant: () => { if (untracked(dragged)) return; if (untracked(open) === id) open.set(""); would = [...untracked(used)]; batch(() => { frozen.set(would); top.set(id); dragged.set(id); }); },
+    onPanResponderGrant: () => { if (untracked(dragged)) return; if (untracked(open) === id) open.set(""); const now = [...untracked(used)]; batch(() => { frozen.set(now); would.set(now); top.set(id); dragged.set(id); }); },
     onPanResponderMove: (_, g) => {
       if (untracked(dragged) !== id) return;
       shift(id).set(g.dy);
       const next = dropped(untracked(rows), height, id, g.dy, least());
-      if (next.join() !== would.join()) makeRoom(next);
+      if (next.join() !== untracked(would)?.join()) makeRoom(next);
     },
     onPanResponderRelease: (_, g) => { if (untracked(dragged) === id) release(g.dy, true); },
     onPanResponderTerminate: (_, g) => { if (untracked(dragged) === id) release(g.dy, false); },
@@ -142,6 +143,8 @@ export function OrderList(props: OrderListProps) {
 
   const row = (id: string) => {
     const on = () => used().includes(id), place = () => used().indexOf(id), held = () => dragged() === id;
+    /** The number it shows: its place once the held row is let go, none for one on its way off the list. */
+    const nth = () => (would() ?? used()).indexOf(id) + 1;
     const canLeave = () => on() && used().length > least();
     let grip: ViewRef | undefined;
     const testID = (what: string) => `${props.testID}-${what}-${id}`;
@@ -181,8 +184,8 @@ export function OrderList(props: OrderListProps) {
             style={{ flex: 1, minWidth: 0, alignSelf: "stretch", flexDirection: "row", alignItems: "center", gap: 10, paddingVertical: 7, cursor: "default" }}
           >
             <If when={on()}>
-              <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: place() ? alpha(colors.text, isDark() ? 0.14 : 0.1) : colors.text, alignItems: "center", justifyContent: "center" }}>
-                <Text testID={testID("place")} style={{ fontSize: 11.5, fontWeight: "600", color: place() ? colors.text : colors.background }}>{String(place() + 1)}</Text>
+              <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: nth() === 1 ? colors.text : alpha(colors.text, isDark() ? 0.14 : 0.1), alignItems: "center", justifyContent: "center" }}>
+                <Text testID={testID("place")} style={{ fontSize: 11.5, fontWeight: "600", color: nth() === 1 ? colors.background : colors.text }}>{nth() ? String(nth()) : ""}</Text>
               </View>
             </If>
             <View style={{ flex: 1, minWidth: 0, gap: 1 }}>

@@ -131,3 +131,22 @@ test("a press of a row opens its settings, and a drag of it closes them", async 
   expect(app.count("id:model-codex-lead")).toBe(0);
   app.dispose();
 });
+
+test("while a row is held the numbers say the order it would make, and letting it go back changes nothing", async () => {
+  const puts: any[] = [];
+  const app = await member("macos", puts, ["claude", "codex"]);
+  await app.dragAndHold("id:ai-lead-grip-codex", { y: -50 });
+  await app.waitUntil(() => order(app).join() === "codex,claude");
+  expect(puts).toEqual([]);
+  await app.drop();
+  await app.waitUntil(() => puts.length === 1);
+  expect([puts[0], order(app)]).toEqual([saved(["codex", "claude"]), ["codex", "claude"]]);
+  await app.wait(300);
+  await app.dragAndHold("id:ai-lead-grip-claude", { y: 120 });
+  await app.waitUntil(() => !app.texts("id:ai-lead-place-claude")[0]); // on its way off the list
+  expect(app.texts("id:ai-lead-place-codex")).toEqual(["1"]);
+  await app.drop();
+  await app.waitUntil(() => puts.length === 2);
+  expect(puts[1]).toEqual(saved(["codex"]));
+  app.dispose();
+});
