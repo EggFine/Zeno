@@ -1362,6 +1362,10 @@ describe("channel", () => {
       network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`POST ${URL}/api/fleet/update`]: () => { updates++; return { body: { ok: true } }; } },
     });
     await app.press("id:machine-linux-box");
+    // the technical lines are folded until they are asked for
+    await app.waitFor("id:machine-details");
+    expect(app.shows("id:rev-linux-box")).toBe(false);
+    await app.press("id:machine-details");
     await app.waitFor("id:rev-linux-box");
     expect(app.shows("c1cc085")).toBe(true);
     await app.waitFor("id:lan-linux-box");

@@ -3360,73 +3360,64 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
     wanted.set({ cli, mode });
     await props.hub.api("POST", "/api/fleet/auth", { host: props.host, cli, mode }).catch(() => {});
   };
-  const section = (title: string) => (
-    <Text role="header" style={{ fontSize: 13, fontWeight: "600", color: colors.muted, marginTop: 24, marginBottom: 8 }}>{title}</Text>
-  );
-  const stat = (label: string, value: string, pct: number, tone: "up" | "warn" | "danger") => (
-    <View style={{ flex: 1, minWidth: 140, gap: 6, padding: 12, borderRadius: radius.control, borderWidth: 1, borderColor: colors.line }}>
-      <Text style={{ fontSize: 13, color: colors.muted }}>{label}</Text>
-      <Text style={{ fontSize: 17, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"] }}>{value}</Text>
+  /** The technical lines (version, system, address) stay folded: they matter when something is wrong, not every day. */
+  const details = signal(false);
+  const stat = (label: string, value: string, pct: number, tone: "up" | "warn" | "danger", testID: string) => (
+    <View testID={testID} style={{ flex: 1, minWidth: 0, gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 14 }}>
+      <Text style={{ fontSize: 13, color: colors.muted, numberOfLines: 1 }}>{label}</Text>
+      <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], numberOfLines: 1 }}>{value}</Text>
       <Meter pct={pct} tone={tone} />
     </View>
   );
+  /** One line of the details: what it is, and its value at the right. */
+  const fact = (label: string, value: JSX.Element, first = false) => (
+    <SettingsItem first={first} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 15 : 13, color: colors.muted }}>{label}</Text>
+      {value}
+    </SettingsItem>
+  );
+  const plain = (text: string) => <Text style={{ flexShrink: 1, userSelect: "text", fontSize: touch ? 15 : 13, color: colors.text, numberOfLines: 1 }}>{text}</Text>;
   const load = () => loadOf(h()!);
   const memUsed = () => 100 - (h()!.stats?.memFreePct ?? 100);
   const diskUsed = () => 100 - (h()!.stats?.diskFreePct ?? 100);
   const toneOf = (pct: number): "up" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 70 ? "warn" : "up");
-  const row = (id: string, title: string, right: string, mark?: JSX.Element) => (
-    <View
-      role="button"
-      testID={`machine-task-${id}`}
-      accessibilityLabel={title}
-      onPress={() => props.onTask(id)}
-      hoverStyle={hovered()}
-      style={{ minHeight: size.row, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 7 }}
-    >
+  /** A task, as one line: its mark, its title, and what there is to say about it at the right. */
+  const row = (id: string, title: string, right: string, first: boolean, mark?: JSX.Element) => (
+    <SettingsItem first={first} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: size.row, cursor: "pointer" }}>
       {mark}
-      <Text style={{ flex: 1, minWidth: 0, fontSize: 14.5, color: colors.text, numberOfLines: 1 }}>{title}</Text>
-      <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{right}</Text>
-    </View>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 15 : 14, color: colors.text, numberOfLines: 1 }}>{title}</Text>
+      <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 13, color: colors.faint, fontVariant: ["tabular-nums"] }}>{right}</Text>
+    </SettingsItem>
   );
+  const none = (text: string) => <SettingsItem first><Text style={{ fontSize: touch ? 15 : 13, color: colors.faint }}>{text}</Text></SettingsItem>;
+  /** The AI tools without an account of their own: the others are named by their accounts, once. */
+  const bareClis = () => (h()?.clis ?? []).filter((c) => !clisWithAccounts().includes(c));
   return (
     <Scroll testID="machine-page" style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24, paddingBottom: footRoom(24) }}>
         <If when={h()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
-          <View style={{ gap: 8 }}>
+          <View style={{ gap: 22 }}>
+          <View style={{ gap: 6, paddingHorizontal: touch ? 16 : 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Indicator status="online" />
-              <Text style={{ userSelect: "text", fontSize: 20, fontWeight: "600", color: colors.text }}>{h()!.host}</Text>
+              <Text style={{ flexShrink: 1, userSelect: "text", fontSize: 20, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{h()!.host}</Text>
               <If when={h()!.primary}><PrimaryBadge host={h()!.host} /></If>
             </View>
-            <Text style={{ fontSize: 14, color: colors.muted }}>
-              {[L("Online", "在线"), [h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" "), h()!.seen ? L(`Seen ${ago(h()!.seen)}`, `心跳 ${ago(h()!.seen)}`) : "", L(`${h()!.busy ?? 0} running`, `${h()!.busy ?? 0} 个运行中`)].filter(Boolean).join(L(", ", "，"))}
+            <Text testID="machine-state" style={{ fontSize: 14, color: colors.muted }}>
+              {[L("Online", "在线"), h()!.busy ? L(`${h()!.busy} running`, `${h()!.busy} 个任务进行中`) : L("idle", "空闲")].join(L(", ", "，"))}
             </Text>
-            <If when={h()!.rev}>
-              <RevLink host={h()!} />
-            </If>
-            <If when={h()!.lan}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ fontSize: 14, color: colors.muted }}>{L("LAN IP", "局域网 IP")}</Text>
-                <Text testID={`lan-${h()!.host}`} style={{ userSelect: "text", fontFamily: MONO, fontSize: 13, color: colors.text }}>{priv(h()!.lan!)}</Text>
-              </View>
-            </If>
           </View>
-          {section(L("Resources", "资源"))}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()))}
-            {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()))}
-            {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()))}
-          </View>
+          <SettingsGroup title={L("Resources", "资源")} testID="machine-resources">
+            <View style={{ flexDirection: "row" }}>
+              {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores && props.wide ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()), "machine-load")}
+              {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()), "machine-memory")}
+              {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()), "machine-disk")}
+            </View>
+          </SettingsGroup>
           <If when={h()!.clis?.length || h()!.accounts?.length}>
-            {section(L("Tools & accounts", "工具与账号"))}
-            <View style={{ gap: 8 }}>
-              <If when={h()!.clis?.length}>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                  <Each of={h()!.clis ?? []}>{(c) => <Badge label={cliName(c())} />}</Each>
-                </View>
-              </If>
+            <SettingsGroup title={L("AI", "AI")} testID="machine-ai">
               <Each of={clisWithAccounts()} key={(c) => c}>
-                {(c) => {
+                {(c, i) => {
                   const list = () => (h()!.accounts ?? []).filter((a) => a.cli === c());
                   // show the owner's click at once: until the machine reports it, the pin they asked for is the one shown
                   const mode = () => (pending() === c() ? wanted()!.mode : list()[0]?.mode) ?? "auto";
@@ -3436,10 +3427,12 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                   const pinned = (a: { name: string; auth?: string; state?: string }) => mode() !== "auto" && a.state !== "off" && pinOf(a) === mode();
                   // a pin on an account that cannot run leaves the machine without this CLI: say so instead of looking idle
                   const stuck = () => mode() !== "auto" && pending() !== c() && !list().some((a) => a.active);
+                  // the AI's own name once: an account called the same as its AI says only how it signs in
+                  const named = (a: { cli: string; name: string; label?: string }) => accountTitle(a) !== cliName(a.cli).toLowerCase();
                   return (
-                    <View testID={`auth-${c()}`} style={{ gap: 6, marginTop: 4 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
+                    <SettingsItem first={i() === 0} testID={`auth-${c()}`} style={{ gap: 2, paddingVertical: 10 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: touch ? 32 : 26 }}>
+                        <Text style={{ flex: 1, fontSize: touch ? 16 : 14, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
                         <If when={list().length > 1}>
                           <Button size="sm" variant={mode() === "auto" ? "secondary" : "ghost"} disabled={mode() === "auto"}
                             label={mode() === "auto" ? L("Auto switching", "自动切换中") : L("Switch automatically", "改回自动切换")}
@@ -3448,10 +3441,12 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                       </View>
                       <Each of={list()}>
                         {(a) => (
-                          <View testID={`auth-row-${c()}-${a().name}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40 }}>
+                          <View testID={`auth-row-${c()}-${a().name}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: named(a()) ? 42 : 28 }}>
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                              <Text style={{ fontSize: 14, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
-                              <Text style={{ userSelect: "text", fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>
+                              <If when={named(a())}>
+                                <Text style={{ fontSize: touch ? 15 : 13, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
+                              </If>
+                              <Text style={{ userSelect: "text", fontSize: touch ? 13 : 12, color: colors.muted, numberOfLines: 1 }}>
                                 {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(L(", ", "，"))}
                               </Text>
                             </View>
@@ -3465,34 +3460,54 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                         )}
                       </Each>
                       <If when={pending() === c()}>
-                        <Text style={{ fontSize: 12.5, color: colors.muted }}>{L("Switching… the machine picks it up with its next sync.", "切换中…机器下次同步时生效。")}</Text>
+                        <Text style={{ fontSize: 13, color: colors.muted }}>{L("Switching… the machine picks it up with its next sync.", "切换中…机器下次同步时生效。")}</Text>
                       </If>
                       <If when={stuck()}>
-                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: 12.5, color: colors.danger }}>{L("The pinned account can't run right now, so this machine runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台机器不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
+                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: 13, color: colors.danger }}>{L("The pinned account can't run right now, so this machine runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台机器不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
                       </If>
-                    </View>
+                    </SettingsItem>
                   );
                 }}
               </Each>
-            </View>
+              <Each of={bareClis()} key={(c) => c}>
+                {(c, i) => (
+                  <SettingsItem first={i() === 0 && !clisWithAccounts().length} testID={`machine-cli-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Text style={{ flex: 1, fontSize: touch ? 16 : 14, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
+                    <Text style={{ fontSize: 13, color: colors.faint }}>{L("Installed", "已安装")}</Text>
+                  </SettingsItem>
+                )}
+              </Each>
+            </SettingsGroup>
           </If>
-          {section(L("Running", "运行中"))}
-          <If when={h()!.running?.length} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Idle", "空闲")}</Text>}>
-            <View>
+          <SettingsGroup title={L("Running", "进行中")} testID="machine-running">
+            <If when={h()!.running?.length} else={none(L("Nothing right now", "现在没有任务"))}>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
-                {(t) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，")), <Indicator status="running" />)}
+                {(t, i) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，")), i() === 0, <Indicator status="running" />)}
               </Each>
-            </View>
-          </If>
-          {section(L("Recent", "最近"))}
-          <If when={h()!.recent?.length} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("No finished tasks yet", "还没有完成的任务")}</Text>}>
-            <View>
+            </If>
+          </SettingsGroup>
+          <SettingsGroup title={L("Recent", "最近")} testID="machine-recent">
+            <If when={h()!.recent?.length} else={none(L("No finished tasks yet", "还没有完成的任务"))}>
               <Each of={h()!.recent ?? []} key={(t) => t.id}>
-                {(t) => row(t().id, t().title, t().finished ? ago(t().finished) : "",
-                  <TaskMark state={t().state} />)}
+                {(t, i) => row(t().id, t().title, t().finished ? ago(t().finished) : "", i() === 0, <TaskMark state={t().state} />)}
               </Each>
+            </If>
+          </SettingsGroup>
+          <View style={{ gap: 7 }}>
+            <View style={{ paddingHorizontal: touch ? 16 : 12 }}>
+              <SectionHead testID="machine-details" label={L("Details", "详细信息")} open={details()} onPress={() => details.set(!details())} />
             </View>
-          </If>
+            <If when={details()}>
+              <SettingsGroup title="" testID="machine-facts">
+                {fact(L("System", "系统"), plain([h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" ")), true)}
+                <If when={h()!.rev}>{fact(L("Version", "版本"), <RevLink host={h()!} />)}</If>
+                <If when={h()!.seen}>{fact(L("Last seen", "最近在线"), plain(ago(h()!.seen)))}</If>
+                <If when={h()!.stats?.cores}>{fact(L("CPU cores", "处理器核心"), plain(String(h()!.stats?.cores ?? "")))}</If>
+                <If when={h()!.lan}>{fact(L("LAN IP", "局域网 IP"), <Text testID={`lan-${h()!.host}`} style={{ userSelect: "text", fontFamily: MONO, fontSize: 13, color: colors.text }}>{priv(h()!.lan!)}</Text>)}</If>
+              </SettingsGroup>
+            </If>
+          </View>
+          </View>
         </If>
       </View>
     </Scroll>
@@ -4012,7 +4027,8 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
     ? { backgroundColor: colors.raised, borderRadius: corner.sheet, borderCurve: "continuous", boxShadow: "0 10px 40px rgba(0,0,0,0.18)", ...sheet() }
     // No minWidth here: the language submenu takes this same style and should fit its rows; the menu gets its width from its header.
     // Windows: a popup's layer does not see the window under it, so its blur has nothing to blur; it stays all but opaque.
-    : { ...glass(colors.surface, 12), ...(platform.os === "windows" ? { backgroundColor: alpha(colors.surface, 0.96) } : {}), padding: 5 };
+    // The web: the blur left the page's text readable through the menu, so that one is all but opaque too.
+    : { ...glass(colors.surface, 12), ...(platform.os === "windows" ? { backgroundColor: alpha(colors.surface, 0.96) } : platform.os === "web" ? { backgroundColor: alpha(colors.popover, 0.985) } : {}), padding: 5 };
   const row = (): ViewStyle => ({ flexDirection: "row", alignItems: "center", gap: m.gap, ...(touch ? { minHeight: m.row, paddingVertical: 12 } : { height: m.row }), paddingHorizontal: m.padX, borderRadius: touch ? 12 : 7, borderCurve: "continuous" });
   const label = (text: string) => <Text style={{ flex: 1, minWidth: 0, fontSize: m.label, color: colors.text, ...(touch ? {} : { numberOfLines: 1 }) }}>{text}</Text>;
   const lead = (name: IconName) => <Icon name={name} size={m.icon} tint={colors.muted} />;
@@ -5936,18 +5952,15 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
 function RevLink(props: { host: HostInfo }) {
   const short = () => (props.host.rev ?? "").slice(0, 7);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-      <Text style={{ fontSize: 14, color: colors.muted }}>{L("Version", "版本")}</Text>
-      <Text
-        role={props.host.rev_url ? "link" : undefined}
-        testID={`rev-${props.host.host}`}
-        accessibilityLabel={L(`Version ${short()}`, `版本 ${short()}`)}
-        onPress={props.host.rev_url ? () => void openUrl(props.host.rev_url!).catch(() => {}) : undefined}
-        style={{ fontFamily: MONO, fontSize: 13, color: props.host.rev_url ? linkColor() : colors.muted }}
-      >
-        {short()}
-      </Text>
-    </View>
+    <Text
+      role={props.host.rev_url ? "link" : undefined}
+      testID={`rev-${props.host.host}`}
+      accessibilityLabel={L(`Version ${short()}`, `版本 ${short()}`)}
+      onPress={props.host.rev_url ? () => void openUrl(props.host.rev_url!).catch(() => {}) : undefined}
+      style={{ fontFamily: MONO, fontSize: 13, color: props.host.rev_url ? linkColor() : colors.muted }}
+    >
+      {short()}
+    </Text>
   );
 }
 
@@ -9972,6 +9985,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       </If>
     </View>
   );
+  /** Pages of one centered column: their title stands on the column's own left edge, not on the window's. */
+  const overColumn = (r: Route) => wide() && ["today", "tasks", "search"].includes(r.name);
+  const title = (r: Route) => (
+    <If when={folded(r)} else={<Text testID="page-title" style={{ fontSize: wide() || below(r) ? 16 : 26, letterSpacing: wide() || below(r) ? 0 : -0.4, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{titleOf(r)}</Text>}>
+      {(f) => <FoldedTitle folded={f()} />}
+    </If>
+  );
   /** The page header on desktops and the web; phones use the system header. */
   const Bar = (p: { route: Route }) => (
     <View
@@ -9989,6 +10009,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         backgroundColor: seeThrough(p.route) ? "transparent" : pageColor(p.route),
       }}
     >
+      <If when={overColumn(p.route)}>
+        <View style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, pointerEvents: "none" }}>
+          <View style={{ flex: 1, width: "100%", maxWidth: size.column, alignSelf: "center", flexDirection: "row", alignItems: "center", paddingLeft: 32, paddingRight: 64 }}>{title(p.route)}</View>
+        </View>
+      </If>
       {/* the column's pages are siblings: only what was opened from a page leads back */}
       <If when={wide() && ["tasks", "prs", "reports", "search", "team"].includes(p.route.name) ? undefined : below(p.route)}>
         {(b) => (
@@ -10006,9 +10031,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         )}
       </If>
       <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
-        <If when={folded(p.route)} else={<Text testID="page-title" style={{ fontSize: wide() || below(p.route) ? 16 : 26, letterSpacing: wide() || below(p.route) ? 0 : -0.4, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{titleOf(p.route)}</Text>}>
-          {(f) => <FoldedTitle folded={f()} />}
-        </If>
+        <If when={!overColumn(p.route)}>{title(p.route)}</If>
       </View>
       <If when={actsOf(p.route)}>{(a) => <TaskActButtons acts={a()} />}</If>
       <If when={p.route === CHANNEL}><ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker></If>
