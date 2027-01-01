@@ -39,6 +39,5 @@ To deploy on every push, connect the repository to the Worker in the Cloudflare 
 - The product is drawn in HTML with made-up work, so it follows the page's language and colors. It is an illustration, not a browser implementation of Zeno: its layout, icons and words are those of the app's Today page, so change it with the app.
 - Copy is in plain words, without jokes that need explaining.
 - The row of bars halves exactly at each step. It illustrates the idea and shows no measured data, so it carries no numbers.
-- Until the first release is out, a line under the commands says so (`released` in `src/layouts/Home.astro`).
 - The install command stays in the first screen at 1440×900 and 360×640.
 - The site follows the system color scheme. The toggle stores a choice only while it differs from the system's.

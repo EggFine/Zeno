@@ -104,9 +104,6 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 
 ## Install
 
-> [!IMPORTANT]
-> The first release is not out yet. The installer, the one-click deployment and the app downloads all take the web client from a release, so until there is one they stop at that step. To run Zeno today, [build the web client yourself](#build-from-source).
-
 You need a computer that stays on, **Claude Code** or **Codex** on it, and a free **Cloudflare** account. That computer becomes the primary:
 
 ```bash
