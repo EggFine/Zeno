@@ -183,6 +183,13 @@ describe("login", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-account");
+    // it asks first, as the phone does
+    let answer = "Cancel";
+    app.onDialog((d) => (d.title === "Sign out?" ? answer : null));
+    await app.press("id:logout");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([log.logouts, app.shows("id:logout")]).toEqual([0, true]);
+    answer = "Sign out";
     await app.press("id:logout");
     await app.waitFor("Sign in to Zeno");
     expect(log.logouts).toBe(1);
@@ -3447,8 +3454,15 @@ describe("commands", () => {
     // delete
     await app.waitFor("id:command-row-周报");
     await app.press("id:command-row-周报");
+    let answer = "Keep";
+    app.onDialog((d) => (d.title === "Delete “/周报”?" ? answer : null));
+    await app.press("id:command-delete");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([puts.length, app.value("id:command-name")]).toEqual([2, "周报"]); // kept, and still open
+    answer = "Delete";
     await app.press("id:command-delete");
     await app.waitUntil(() => puts.length === 3);
+    await app.waitFor("id:settings-toast >> text:Deleted");
     expect(puts[2]).toEqual({ commands: [{ name: "今日", text: "把今天各项目的进展整理成日报发给我" }] });
   });
 
@@ -3475,6 +3489,19 @@ describe("commands", () => {
     await app.press("id:mcp-enabled-github");
     await app.waitUntil(() => puts.length === 2);
     expect(puts[1].mcp_servers[0].enabled).toBe(false);
+    // deleting one asks first
+    await app.press("text:github");
+    await app.waitFor("id:mcp-delete");
+    let answer = "Keep";
+    app.onDialog((d) => (d.title === "Delete “github”?" ? answer : null));
+    await app.press("id:mcp-delete");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([puts.length, app.shows("id:mcp-editor")]).toEqual([2, true]);
+    answer = "Delete";
+    await app.press("id:mcp-delete");
+    await app.waitUntil(() => puts.length === 3);
+    expect(puts[2]).toEqual({ mcp_servers: [] });
+    await app.waitFor("id:settings-toast >> text:Deleted");
   });
 
   test("settings signs a remote MCP server in once and out again", async () => {
@@ -3505,6 +3532,12 @@ describe("commands", () => {
     await app.waitUntil(() => starts.length === 1);
     expect(starts[0]).toEqual({ name: "linear" });
     await app.waitFor("id:mcp-signout-linear");
+    let answer = "Keep";
+    app.onDialog((d) => (d.title === "Sign out of “linear”?" ? answer : null));
+    await app.press("id:mcp-signout-linear");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect(app.shows("id:mcp-signout-linear")).toBe(true);
+    answer = "Sign out";
     await app.press("id:mcp-signout-linear");
     await app.waitFor("id:mcp-signin-linear");
   });
@@ -3537,9 +3570,17 @@ describe("commands", () => {
     expect(app.shows("text:ghp_live_value")).toBe(false);
     await app.press("id:secret-row-GITHUB_TOKEN"); // the whole row opens the editor
     expect(app.value("id:secret-value")).toBe("");
+    let answer = "Keep";
+    app.onDialog((d) => (d.title === "Delete “GITHUB_TOKEN”?" ? answer : null));
+    await app.press("id:secret-delete");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([sent.length, app.shows("id:secret-editor")]).toEqual([1, true]);
+    answer = "Delete";
     await app.press("id:secret-delete");
     await app.waitUntil(() => sent.length === 2);
     expect(sent[1]).toEqual({ name: "GITHUB_TOKEN", value: null });
+    await app.waitFor("id:settings-toast >> text:Deleted");
+    expect(app.shows("id:settings-toast >> text:Saved")).toBe(false);
     // AI accounts live in their own tab, not under MCP
     await app.press("id:settings-tab-claude");
     expect(app.count("id:secret-row-GITHUB_TOKEN")).toBe(0);
@@ -3900,6 +3941,8 @@ describe("commands", () => {
     await app.waitUntil(() => puts.length === 4);
     expect(puts[3]).toEqual({ slack: { channels: ["C0456EFGH"] } });
     await app.waitUntil(() => app.count("id:slack-channel-C0123ABCD") === 0);
+    await app.waitFor("id:settings-toast >> text:Removed");
+    expect([app.shows("id:settings-toast-undo"), app.dialogs().length]).toEqual([true, 0]);
     // Check: the result folds to one line, opened by itself when something needs attention, and folds on a press
     await app.press("id:slack-check-run");
     await app.waitFor("text:2 of 5 checks need attention");

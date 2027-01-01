@@ -4708,9 +4708,8 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
     if (saved) props.onClose(); else note.set(st.error() || L("Couldn’t save. Try again.", "没能保存，请重试。"));
   }
   async function remove() {
-    const r = await showAlert({ title: L(`Delete “${routine()?.title}”?`, `删除「${routine()?.title}」？`), description: L("It will not run again.", "以后不会再运行。"),
-      actions: [{ id: "delete", label: L("Delete", "删除"), role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }] });
-    if (r.action === "delete" && (await st.save(patches.routine(props.name!, { deleted: true })))) props.onClose();
+    if ((await confirmLoss(L(`Delete “${routine()?.title}”?`, `删除「${routine()?.title}」？`), L("It will not run again.", "以后不会再运行。")))
+      && (await st.save(patches.routine(props.name!, { deleted: true }), { text: L("Deleted", "已删除") }))) props.onClose();
   }
   return (
     <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580} small
@@ -5216,8 +5215,9 @@ function createSettings(hub: Hub) {
         loading = false;
       });
   };
-  /** Whether it was saved. What a control was editing must stay in it until this says so. */
-  async function save(patch: Record<string, unknown>): Promise<boolean> {
+  /** Whether it was saved. What a control was editing must stay in it until this says so. `said`: what the toast says instead of
+   *  "Saved", and what takes it back. */
+  async function save(patch: Record<string, unknown>, said?: { text: string; undo?: () => void }): Promise<boolean> {
     revision++;
     error.set("");
     toast.dismiss();
@@ -5239,7 +5239,7 @@ function createSettings(hub: Hub) {
       refresh();
       saving.update((n) => n - 1);
       if (!saving() && !error()) {
-        toast.show(L("Saved", "已保存"));
+        toast.show(said?.text ?? L("Saved", "已保存"), "success", said?.undo);
       }
     }
   }
@@ -5268,11 +5268,11 @@ function createSettings(hub: Hub) {
     const r = await hub.api("GET", "/api/secrets");
     if (r.ok && Array.isArray(r.data.secrets)) secrets.set(r.data.secrets as { name: string; updated: string }[]);
   };
-  const putSecret = async (name: string, value: string | null) => {
+  const putSecret = async (name: string, value: string | null, said = value === null ? L("Deleted", "已删除") : L("Saved", "已保存")) => {
     saving.update((n) => n + 1);
     const r = await hub.api("PUT", "/api/secrets", { name, value });
     saving.update((n) => n - 1);
-    if (r.ok && Array.isArray(r.data.secrets)) { secrets.set(r.data.secrets as { name: string; updated: string }[]); toast.show(L("Saved", "已保存")); return true; }
+    if (r.ok && Array.isArray(r.data.secrets)) { secrets.set(r.data.secrets as { name: string; updated: string }[]); toast.show(said); return true; }
     error.set(String(r.data.error ?? L(`Couldn’t save the key (${r.status})`, `密钥保存失败（${r.status}）`)));
     return false;
   };
@@ -5309,10 +5309,34 @@ function createSettings(hub: Hub) {
   const signOut = async (name: string) => {
     const r = await hub.api("DELETE", `/api/mcp-oauth?name=${encodeURIComponent(name)}`);
     if (r.ok && Array.isArray(r.data.servers)) { oauth.set(r.data.servers as never); toast.show(L("Signed out", "已退出登录")); }
+    else error.set(String(r.data.error ?? L(`Couldn’t sign out (${r.status})`, `没能退出登录（${r.status}）`)));
   };
   return { hub, view, error, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
 }
 type Settings = ReturnType<typeof createSettings>;
+/** Takes one entry off a saved list, with an Undo that puts it back where it was, in the list as it is by then. */
+function takeOff(list: () => string[], item: string, save: (next: string[], said: { text: string; undo?: () => void }) => Promise<boolean>) {
+  const at = list().indexOf(item);
+  void save(list().filter((x) => x !== item), { text: L("Removed", "已移除"), undo: () => {
+    const now = list();
+    if (!now.includes(item)) void save([...now.slice(0, at), item, ...now.slice(at)], { text: L("Put back", "已放回") });
+  } });
+}
+/** Asks before something that cannot be brought back goes; `lost` says what goes with it. */
+const confirmLoss = async (title: string, lost: string, label = L("Delete", "删除")): Promise<boolean> =>
+  (await showAlert({ title, description: lost, actions: [{ id: "delete", label, role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }] })).action === "delete";
+/** Signing this device out, after asking. */
+async function confirmSignOut(signOut: () => void) {
+  const r = await showAlert({
+    title: L("Sign out?", "退出登录？"),
+    description: L("Notifications will be turned off on this device, and you’ll need to sign in again next time.", "这台设备会关闭通知，下次打开需要重新登录。"),
+    actions: [
+      { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
+      { id: "logout", label: L("Sign out", "退出登录"), role: "destructive" },
+    ],
+  });
+  if (r.action === "logout") signOut();
+}
 
 /** Send a field's draft. It leaves the field only once it was saved, and only if nothing was typed meanwhile. */
 async function saveDraft(draft: Signal<string | undefined>, send: (value: string) => Promise<boolean>) {
@@ -5724,7 +5748,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                 </View>
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <Button size="sm" pill label={demoLabel(props.hub.cfg)} variant="secondary" onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" />
-                  <Button size="sm" pill label={L("Sign out", "退出登录")} variant="danger" onPress={props.onDisconnect} testID="logout" />
+                  <Button size="sm" pill label={L("Sign out", "退出登录")} variant="danger" onPress={() => void confirmSignOut(props.onDisconnect)} testID="logout" />
                 </View>
               </SettingsItem>
               <AddressRow url={props.hub.cfg.url} />
@@ -5944,8 +5968,9 @@ function useCommandEditor(settings: Settings) {
   };
   const remove = async () => {
     const n = editing();
+    if (!(await confirmLoss(L(`Delete “/${n}”?`, `删除「/${n}」？`), L("The message it sends is deleted with it.", "它要发的那段话会一起删除。")))) return;
     close();
-    await save({ commands: savedCommands(view()).filter((c) => c.name !== n) });
+    await save({ commands: savedCommands(view()).filter((c) => c.name !== n) }, { text: L("Deleted", "已删除") });
   };
   return { name, text, editing, note, isNew, close, clean, ok, submit, remove };
 }
@@ -6248,7 +6273,7 @@ function AccountRows(props: { settings: Settings }) {
       if (!v || !(await st.putSecret(plain, v))) return !v;
       values.update((m) => ({ ...m, [plain]: v }));
     }
-    for (const x of extra) if (!(await st.putSecret(x.name, null))) return false;
+    for (const x of extra) if (!(await st.putSecret(x.name, null, L("Saved", "已保存")))) return false;
     return true;
   };
   /** The stored secret name of the edited account's key (or host): the plain name, else an old numbered one. */
@@ -6588,6 +6613,9 @@ function McpRows(props: { settings: Settings }) {
   // a remote server with its own Authorization header does not sign in
   const canSignIn = (s: McpServer) => s.type === "http" && !Object.keys(s.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
   const signedIn = (name: string) => (st.oauth() ?? []).find((o) => o.name === name && o.signed_in);
+  const signOut = async (name: string) => {
+    if (await confirmLoss(L(`Sign out of “${name}”?`, `退出「${name}」的登录？`), L("No computer can use its tools until you sign in again.", "重新登录之前，所有电脑都不能用它的工具。"), L("Sign out", "退出登录"))) await st.signOut(name);
+  };
   return (
     <>
       <Each of={list()} key={(s) => s.name}>
@@ -6616,7 +6644,7 @@ function McpRows(props: { settings: Settings }) {
                 when={signedIn(s().name)}
                 else={<Button label={L("Sign in", "登录")} size="sm" variant="secondary" loading={st.oauthBusy() === s().name} onPress={() => void st.signIn(s().name)} testID={`mcp-signin-${s().name}`} />}
               >
-                <Button label={L("Sign out", "退出")} size="sm" variant="ghost" onPress={() => void st.signOut(s().name)} testID={`mcp-signout-${s().name}`} />
+                <Button label={L("Sign out", "退出")} size="sm" variant="ghost" onPress={() => void signOut(s().name)} testID={`mcp-signout-${s().name}`} />
               </If>
             </If>
             <Switch testID={`mcp-enabled-${s().name}`} label={s().name} checked={s().enabled !== false} onChange={(on) => toggle(s().name, on)} />
@@ -6689,8 +6717,9 @@ function McpEditor(props: { settings: Settings }) {
   };
   const remove = async () => {
     const n = d.editing();
+    if (!(await confirmLoss(L(`Delete “${n}”?`, `删除「${n}」？`), L("Its settings are deleted, and the team can’t use its tools any more.", "它的设置会删除，团队不能再用它的工具。")))) return;
     close();
-    await save({ mcp_servers: list().filter((s) => s.name !== n) });
+    await save({ mcp_servers: list().filter((s) => s.name !== n) }, { text: L("Deleted", "已删除") });
   };
   const edit = (f: (v: string) => void) => (v: string) => { f(v); d.note.set(""); };
   return (
@@ -6776,7 +6805,12 @@ function SecretEditor(props: { settings: Settings }) {
     if (await st.putSecret(name, want ? d.value().trim() : d.value())) { d.value.set(""); close(); }
     else d.note.set(st.error()); // the settings page's own line is behind the editor
   };
-  const remove = async () => { const n = d.editing()!; close(); await st.putSecret(n, null); };
+  const remove = async () => {
+    const n = d.editing()!, name = known()?.label() ?? n;
+    if (!(await confirmLoss(L(`Delete “${name}”?`, `删除「${name}」？`), L("Nobody can see its value again: to use it later you need to get a new one. What uses it now may stop working.", "它的内容再也看不到，以后要用只能重新申请一个。正在用它的地方可能会停止工作。")))) return;
+    close();
+    await st.putSecret(n, null);
+  };
   const edit = (f: (v: string) => void) => (v: string) => { f(v); d.note.set(""); };
   // a Claude credential is edited under its friendly name, with the variable it sets underneath
   const known = () => [...CLAUDE_KEYS, ...SLACK_KEYS, ...DISCORD_KEYS].find((k) => k.name === d.editing());
@@ -7042,7 +7076,7 @@ const SLACK_LIMITS = [0, 5, 10, 20];
 const slackLimitLabel = (n: number) => n === 0 ? L("Never, ask me", "不代答，全部问我") : L(`${n} replies`, `${n} 条`);
 
 /** The channels Zeno may answer in: DMs first (always), one row per channel with Remove, then Add. Each change saves. */
-function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (list: string[]) => Promise<boolean> }) {
+function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (list: string[]) => Promise<boolean>; onRemove: (channel: string) => void }) {
   const adding = signal(false), entry = signal(""), note = signal(""), busy = signal(false);
   const parsed = () => slackChannels(entry());
   const openAdd = () => { entry.set(""); note.set(""); adding.set(true); };
@@ -7076,7 +7110,7 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
                 <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{c()}</Text>
               </View>
             </If>
-            <IconButton testID={`slack-channel-remove-${c()}`} icon="close" label={L(`Remove #${props.names?.[c()] ?? c()}`, `移除 #${props.names?.[c()] ?? c()}`)} size="sm" onPress={() => void props.save(props.channels.filter((x) => x !== c()))} />
+            <IconButton testID={`slack-channel-remove-${c()}`} icon="close" label={L(`Remove #${props.names?.[c()] ?? c()}`, `移除 #${props.names?.[c()] ?? c()}`)} size="sm" onPress={() => props.onRemove(c())} />
           </SettingsItem>
         )}
       </Each>
@@ -7232,10 +7266,10 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     return m === "merge" || m === "rebase" ? m : "squash";
   };
   /** Shows the list at once; a refused save puts the previous one back. */
-  const setRepos = async (next: string[]) => {
+  const setRepos = async (next: string[], said?: { text: string; undo?: () => void }) => {
     const before = currentRepos();
     props.hub.setPrRepos(next);
-    const saved = await save({ github: { repos: next } });
+    const saved = await save({ github: { repos: next } }, said);
     if (!saved) { props.hub.setPrRepos(before); void props.hub.loadPrs(); } // with the pull requests taken off with it
     return saved;
   };
@@ -7250,9 +7284,11 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     if (await setRepos(next)) void props.hub.refreshPrs(true, slug);
     else if (!untracked(draft)) draft.set(typed);
   };
-  const removeRepo = (slug: string) => {
-    void setRepos(currentRepos().filter((x) => x !== slug.toLowerCase()));
-  };
+  const removeRepo = (slug: string) => takeOff(currentRepos, slug, async (next, said) => {
+    const saved = await setRepos(next, said);
+    if (saved && next.includes(slug)) void props.hub.refreshPrs(true, slug); // put back: with its pull requests
+    return saved;
+  });
   const Wrap = props.Wrap;
   return (
     <View style={{ gap: 22 }}>
@@ -7276,7 +7312,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
           {(r) => (
             <SettingsItem style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
               <Text style={{ fontSize: 13, fontFamily: MONO, color: colors.text }}>{r()}</Text>
-              <IconButton icon="close" size="sm" label={L(`Remove ${r()}`, `移除 ${r()}`)} onPress={() => removeRepo(r())} />
+              <IconButton testID={`github-repo-remove-${r()}`} icon="close" size="sm" label={L(`Remove ${r()}`, `移除 ${r()}`)} onPress={() => removeRepo(r())} />
             </SettingsItem>
           )}
         </Each>
@@ -7563,7 +7599,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
             "DMs are always allowed. Add the channels where Zeno may also answer for you; anywhere else it only brings you a decision.",
             "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成决策卡交给你。",
           )}>
-            <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))} />
+            <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))}
+              onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, (list, said) => save(patches.slack({ channels: list }), said))} />
           </W>
           <W title={L("Signature", "尾部标注")}>
             <SignatureEditor testID="slack-signature" saveID="slack-save" settings={st} draft={st.drafts.slackSignature} saved={() => v().rules.signature} shared={() => st.view()?.effective.signature?.text ?? ""}
@@ -7719,17 +7756,6 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
   const eff = () => view()?.effective;
   const is = (s: PhoneSection) => props.section === s;
   const adding = signal<"member" | "routine" | null>(null);
-  async function logout() {
-    const r = await showAlert({
-      title: L("Sign out?", "退出登录？"),
-      description: L("Notifications will be turned off on this device, and you’ll need to sign in again next time.", "这台设备会关闭通知，下次打开需要重新登录。"),
-      actions: [
-        { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
-        { id: "logout", label: L("Sign out", "退出登录"), role: "destructive" },
-      ],
-    });
-    if (r.action === "logout") props.onDisconnect();
-  }
   const loading = () => <Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{error() ? L("Couldn’t load settings", "设置读取失败") : L("Loading…", "读取中…")}</Text>;
   return (
     <Grouped testID={`phone-settings-${props.section}`} settings={props.settings}>
@@ -7870,7 +7896,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           <SetRow first label={PRIVATE_LABEL()} trailing={<PrivateSwitch />} />
         </Section>
         <Section>
-          <SetRow first label={L("Sign out", "退出登录")} tone="danger" onPress={() => void logout()} testID="logout" />
+          <SetRow first label={L("Sign out", "退出登录")} tone="danger" onPress={() => void confirmSignOut(props.onDisconnect)} testID="logout" />
         </Section>
       </If>
     </Grouped>
