@@ -71,7 +71,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       <p><a class="button primary" href={`https://deploy.workers.cloudflare.com/?url=${repo}/tree/main/deploy/cloudflare`} target="_blank" rel="noopener">Deploy to Cloudflare</a></p>
       <p>Cloudflare copies the template to a new repository in your GitHub account and asks for two values:</p>
       <ul>
-        <li><code>HUB_TOKEN</code>: a long random string, for example the output of <code>openssl rand -hex 32</code>. Your computers connect with it, so keep it, and keep it secret.</li>
+        <li><code>HUB_TOKEN</code>: a long random string, for example the output of <code>openssl rand -hex 32</code> (on Windows, in Git Bash). Your computers connect with it, so keep it, and keep it secret.</li>
         <li><code>HUB_OWNER_EMAIL</code>: your email address, the only one that may sign in by email.</li>
       </ul>
     </li>
@@ -112,16 +112,16 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 <section>
   <h2 id="updates">Updates</h2>
   <p>Every computer looks for a new version on its own, tests it, and goes back to the old one if a test fails. It restarts once running tasks are finished. The primary also updates the Worker, as long as it is logged in to Cloudflare. To update right away:</p>
-  <Command language={language} id="update" text="zeno update" />
+  <Command language={language} id="update" text={`zeno update\nzeno restart --force`} />
   <p>If you used the button and did not do its last step, update the Worker yourself: open it in the Cloudflare dashboard and retry its latest build.</p>
-  <p>To stop Zeno on a computer, run <code>zeno stop</code>. It lets running tasks finish first. <code>zeno start</code> brings it back.</p>
+  <p>To stop Zeno on a computer, run <code>zeno stop</code>. On macOS and Linux it lets running tasks finish first, on Windows it ends them. <code>zeno start</code> brings it back.</p>
 </section>
 
 <section>
   <h2 id="problems">When something goes wrong</h2>
   <dl class="docs-problems">
     <div><dt>“Log in to your own Cloudflare account first”</dt><dd>The Worker was not deployed, as you were not logged in. Run <code>bunx wrangler login</code>, run the installer again, and then <code>zeno restart <span>--force</span></code>.</dd></div>
-    <div><dt>“zeno: command not found”</dt><dd>Open a new terminal. On macOS and Linux, <code>~/.local/bin</code> has to be in your PATH: add <code>export PATH="$HOME/.local/bin:$PATH"</code> to <code>~/.zshrc</code> or <code>~/.bashrc</code>.</dd></div>
+    <div><dt>The <code>zeno</code> command is not found</dt><dd>Open a new terminal. On macOS and Linux, <code>~/.local/bin</code> has to be in your PATH: add <code>export PATH="$HOME/.local/bin:$PATH"</code> to <code>~/.zshrc</code> or <code>~/.bashrc</code>.</dd></div>
     <div><dt>Your login has more than one Cloudflare account</dt><dd><code>bunx wrangler whoami</code> lists them with their IDs. Before you run the installer, choose one with <code>export CLOUDFLARE_ACCOUNT_ID=&lt;id&gt;</code>, or <code>$env:CLOUDFLARE_ACCOUNT_ID = "&lt;id&gt;"</code> in PowerShell. Zeno remembers it.</dd></div>
     <div><dt>“could not sync from …”</dt><dd>The address is wrong, or the token is not the <code>HUB_TOKEN</code> you gave Cloudflare. Run the command again with the right ones.</dd></div>
     <div><dt>The sign-in link no longer works</dt><dd>It is good for one device and ten minutes. Run <code>zeno pair</code> on the primary for a new one.</dd></div>

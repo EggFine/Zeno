@@ -294,7 +294,34 @@ test('English can be reached where nothing can be stored', async ({ browser }) =
     await page.getByRole('link', english).click();
     await expect(page).toHaveURL(`http://127.0.0.1:4327/${path}`);
     await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+    await page.locator('footer').getByRole('link', { name: 'Donate' }).click(); // and read on in
+    await expect(page).toHaveURL(/4327\/donate\/$/);
+    await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   }
+  await page.goto('./privacy/'); // in English only, so leaving it says nothing about the reader
+  await page.locator('header .brand').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'zh-CN');
+  await context.close();
+});
+
+test('the language link keeps the section, works in a new tab, and Back leaves the site', async ({ browser }) => {
+  const context = await visitor(browser, ['zh-CN']);
+  const page = await context.newPage();
+  await page.goto('./robots.txt');
+  await page.goto('./docs/');
+  await expect(page).toHaveURL(/\/zh-CN\/docs\/$/);
+  await page.goBack(); // the English address is not in the history, or Back would only lead to Chinese again
+  await expect(page).toHaveURL(/robots\.txt$/);
+  await page.goto('./zh-CN/docs/#updates');
+  const opened = context.waitForEvent('page');
+  await page.getByRole('link', english).click({ button: 'middle' }); // no click event, so only the new page can tell
+  const tab = await opened;
+  await expect(tab.locator('html')).toHaveAttribute('lang', 'en');
+  const later = await context.newPage();
+  await later.goto('./');
+  await expect(later.locator('html')).toHaveAttribute('lang', 'en');
+  await page.getByRole('link', english).click();
+  await expect(page).toHaveURL(/4327\/docs\/#updates$/);
   await context.close();
 });
 

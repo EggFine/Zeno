@@ -19,12 +19,15 @@ const detect = translated && language === 'en'; // an address with zh-CN in it a
 <html lang={language}>
   <head>
     <meta charset="UTF-8" />
-    {detect && <script is:inline define:vars={{ chinese: other.href }}>
+    {detect && <script is:inline define:vars={{ chinese: other.href, site: asset(''), privacy: asset('privacy/') }}>
       // The English address is the one people share: show Chinese to who reads Chinese, unless they chose a language.
       let chosen = null;
       try { chosen = localStorage.getItem('zeno-language'); } catch {}
-      // Coming from the Chinese page means its language link was pressed, which counts even where nothing can be stored.
-      if (!chosen && document.referrer.startsWith(location.origin + chinese)) chosen = 'en';
+      const from = path => document.referrer.startsWith(location.origin + path);
+      if (from(`${site}zh-CN/`)) { // only the language link leads here from a Chinese page, in a new tab too
+        chosen = 'en';
+        try { localStorage.setItem('zeno-language', chosen); } catch {}
+      } else if (!chosen && from(site) && !from(privacy)) chosen = 'en'; // reading on in English where nothing can be stored
       const wanted = chosen || (navigator.languages || [navigator.language]).find(name => /^(en|zh)\b/i.test(name)) || 'en';
       if (/^zh\b/i.test(wanted)) location.replace(chinese + location.search + location.hash);
     </script>}
@@ -101,7 +104,10 @@ const detect = translated && language === 'en'; // an address with zh-CN in it a
         show();
       });
       const language = document.querySelector<HTMLAnchorElement>('#language');
-      language?.addEventListener('click', () => { try { localStorage.setItem('zeno-language', language.lang); } catch {} });
+      language?.addEventListener('click', () => {
+        language.hash = location.hash; // the sections have the same ids in both languages
+        try { localStorage.setItem('zeno-language', language.lang); } catch {}
+      });
       systemDark.addEventListener('change', show);
       window.addEventListener('storage', event => {
         if (event.key !== 'zeno-mode') return;

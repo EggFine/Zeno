@@ -275,7 +275,7 @@ footer a:hover { color: var(--ink); }
 .docs-problems dd { margin-top: .375rem; }
 .docs code { overflow-wrap: anywhere; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
 .docs code span { white-space: nowrap; }
-.docs :is(p, li, dd) > code { padding: .125em .375em; border-radius: .375rem; background: var(--panel); color: var(--ink); font-size: .875em; }
+.docs :is(p, li, dt, dd) > code { padding: .125em .375em; border-radius: .375rem; background: var(--panel); color: var(--ink); font-size: .875em; }
 
 @media (max-width: 60rem) {
   .hero { grid-template-columns: minmax(0, 1fr) minmax(0, 17rem); gap: 2rem; }

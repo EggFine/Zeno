@@ -70,7 +70,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
       <p><a class="button primary" href={`https://deploy.workers.cloudflare.com/?url=${repo}/tree/main/deploy/cloudflare`} target="_blank" rel="noopener">部署到 Cloudflare</a></p>
       <p>Cloudflare 会把模板复制到你 GitHub 账号下的一个新仓库，并让你填两个值：</p>
       <ul>
-        <li><code>HUB_TOKEN</code>：一长串随机字符，比如 <code>openssl rand -hex 32</code> 的输出。你的电脑要用它连接，请保存好，不要告诉别人。</li>
+        <li><code>HUB_TOKEN</code>：一长串随机字符，比如 <code>openssl rand -hex 32</code> 的输出（Windows 上在 Git Bash 里运行）。你的电脑要用它连接，请保存好，不要告诉别人。</li>
         <li><code>HUB_OWNER_EMAIL</code>：你的邮箱。用邮箱登录时，只有它能登录。</li>
       </ul>
     </li>
@@ -111,16 +111,16 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
 <section>
   <h2 id="updates">更新</h2>
   <p>每台电脑都会自己检查新版本，先测试，没通过就退回旧版本，等手上的任务做完再重启。主机只要登录着 Cloudflare，也会一并更新 Worker。想马上更新：</p>
-  <Command language={language} id="update" text="zeno update" />
-  <p>如果用的是按钮部署，又没做它的最后一步，Worker 就要自己更新：在 Cloudflare 后台打开它，重试最近一次构建。</p>
-  <p>要让某台电脑上的 Zeno 停下，运行 <code>zeno stop</code>，它会先等正在做的任务完成。再运行 <code>zeno start</code> 就会恢复。</p>
+  <Command language={language} id="update" text={`zeno update\nzeno restart --force`} />
+  <p>如果用的是按钮部署，又没做它的最后一步，就要由你来更新 Worker：在 Cloudflare 后台打开它，重试最近一次构建。</p>
+  <p>要让某台电脑上的 Zeno 停下，运行 <code>zeno stop</code>。在 macOS 和 Linux 上它会先等正在做的任务完成，在 Windows 上会直接中断任务。再运行 <code>zeno start</code> 就会恢复。</p>
 </section>
 
 <section>
   <h2 id="problems">遇到问题</h2>
   <dl class="docs-problems">
     <div><dt>提示“先登录你自己的 Cloudflare 账号”</dt><dd>安装时没有登录，所以 Worker 没有部署。运行 <code>bunx wrangler login</code>，重新运行一次安装命令，再运行 <code>zeno restart <span>--force</span></code>。</dd></div>
-    <div><dt>提示“zeno: command not found”</dt><dd>打开一个新的终端。在 macOS 和 Linux 上，PATH 里要有 <code>~/.local/bin</code>：把 <code>export PATH="$HOME/.local/bin:$PATH"</code> 加到 <code>~/.zshrc</code> 或 <code>~/.bashrc</code>。</dd></div>
+    <div><dt>找不到 <code>zeno</code> 命令</dt><dd>打开一个新的终端。在 macOS 和 Linux 上，PATH 里要有 <code>~/.local/bin</code>：把 <code>export PATH="$HOME/.local/bin:$PATH"</code> 加到 <code>~/.zshrc</code> 或 <code>~/.bashrc</code>。</dd></div>
     <div><dt>登录后有多个 Cloudflare 账号</dt><dd><code>bunx wrangler whoami</code> 会列出它们和各自的 ID。运行安装脚本前先选定一个：<code>export CLOUDFLARE_ACCOUNT_ID=&lt;ID&gt;</code>，PowerShell 里用 <code>$env:CLOUDFLARE_ACCOUNT_ID = "&lt;ID&gt;"</code>。Zeno 会记住它。</dd></div>
     <div><dt>提示“could not sync from …”</dt><dd>地址不对，或者 token 不是你填给 Cloudflare 的那个 <code>HUB_TOKEN</code>。换成正确的，再运行一次命令。</dd></div>
     <div><dt>登录链接打不开或已失效</dt><dd>每个链接只能登录一台设备，10 分钟内有效。在主机上运行 <code>zeno pair</code> 再生成一个。</dd></div>
