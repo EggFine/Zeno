@@ -1958,13 +1958,13 @@ function chosenText(e: HubEvent, choice: string | null): string {
   return c && /^[A-Z]$/i.test(c) ? optionText(e, c) : answerText(`${e.ref} ${choice}`);
 }
 
-/** An answer on its way, in a few words: what was chosen, else what was written. */
-function choseText(o: Outgoing, e?: HubEvent): string {
+/** An answer on its way, in a few words: what was chosen (`bare`: only its words), else what was written. */
+function choseText(o: Outgoing, e?: HubEvent, bare = false): string {
   if (!o.card) return firstLine(o.text.replace(/^[DLP]-[A-Z]?\d{4} /, ""));
   const { choice, ref } = o.card;
   if (choice === IGNORE) return L("Left to the team", "交给团队定");
   const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "";
-  if (words && words !== choice) return L(`Chose “${words}”`, `已选 ${words}`);
+  if (words && words !== choice) return bare ? words : L(`Chose “${words}”`, `已选 ${words}`);
   return answerText(`${ref} ${choice}`);
 }
 
@@ -3727,7 +3727,7 @@ function FocusCard(props: {
       <If when={props.item.unsent}>{(o) => (
         <View testID={`unsent-${ref}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 14, paddingRight: 6, paddingVertical: 6, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: tints.danger }}>
           <Icon name="alert-triangle" size={15} tint={colors.danger} />
-          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e)}`, `没发出去：${choseText(o(), e)}`)}</Text>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e, true)}`, `没发出去：${choseText(o(), e, true)}`)}</Text>
           <Button testID={`resend-${ref}`} size="sm" variant="secondary" label={L("Retry", "重试")} onPress={() => props.onRetry(o())} />
         </View>
       )}</If>
@@ -3906,7 +3906,7 @@ function Today(props: {
     <If when={taken()}>
       {(t) => (
         <View style={{ position: "absolute", left: 16, right: 16, bottom: isWide() ? 20 : 12, alignItems: "center", pointerEvents: "box-none" }}>
-          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2) }}>
+          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96) }}>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
             <Button testID="today-undo-press" variant="ghost" size="sm" label={L("Undo", "撤回")} onPress={() => props.onUndo(t().o)} />
           </View>

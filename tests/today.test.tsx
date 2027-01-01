@@ -208,7 +208,7 @@ test("an answer that does not get through brings its card back to the front, to 
   expect([app.count("id:replied-D-0001"), app.texts("id:going-D-0001")[0]]).toEqual([0, "Chose “Upgrade”, sending"]); // the conversation beside it
   await app.waitFor("id:unsent-D-0001", { timeout: 8000 });
   expect([app.texts("id:focus-nth")[0], app.texts("id:page-today-count")[0], app.count("id:going-D-0001")]).toEqual(["1 of 2", "2", 0]);
-  expect(app.shows("text:Not sent: Chose “Upgrade”")).toBe(true);
+  expect(app.shows("text:Not sent: Upgrade")).toBe(true);
   down = false;
   await app.press("id:resend-D-0001"); await app.waitUntil(() => posts.length === 1);
   expect(posts[0]).toMatchObject({ text: "D-0001 B" });
