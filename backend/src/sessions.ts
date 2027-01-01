@@ -6,22 +6,27 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSy
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Cfg, P, list, readDoc, HOME_DIR } from "./core";
+import { rejectedTaskReason } from "./metrics";
 import { feed } from "./server";
 
 /** Owner's interactions inside zeno since `since`: chat instructions + decisions (incl. overrides of the judge). */
 function hubInteractions(since: string): string {
   const out: string[] = [];
   for (const e of feed(since, 2000)) if (e.kind === "owner") out.push(`- [${e.ts.slice(0, 16)} hub-chat${e.ref ? " ↳" + e.ref : ""}] ${redact(e.text)}`);
+  const batches = new Map<string, Record<string, string>>(); // answered since then, whenever they were proposed
   for (const p of list(P("decisions", "closed"))) {
     const m = readDoc(p).meta;
     if (!m.answered || m.answered < since || !/^owner/.test(m.answered_by ?? "")) continue;
+    if (m.kind === "proposals") batches.set(m.id, m);
     const shadow = m.shadow_verdict ? ` · judge would have: ${m.shadow_verdict} "${m.shadow_answer ?? ""}"` : "";
     const over = m.overridden_judge ? ` · OVERRODE judge's "${m.overridden_judge}"` : "";
     out.push(`- [${m.answered.slice(0, 16)} hub-decision ${m.id} · ${m.agent ?? m.kind}] Q: ${redact(m.question ?? "")} · options: ${redact(m.options ?? m.items ?? "")} · recommended: ${m.recommendation ?? "-"} → owner: **${redact(m.answer ?? "")}**${shadow}${over}`);
   }
   for (const p of list(P("tasks", "rejected"), /^T-.*\.md$/)) {
     const m = readDoc(p).meta;
-    if ((m.created ?? "") >= since) out.push(`- [hub-rejected] owner declined proposed task: ${redact(m.title ?? "")} (${m.agent})`);
+    // a request the owner cancelled, or one the system replaced, says nothing about their taste
+    const why = { owner_batch_none: "declined proposed task", owner_batch_unselected: "left proposed task unselected" }[rejectedTaskReason(m, batches) as string];
+    if (why) out.push(`- [hub-rejected] owner ${why}: ${redact(m.title ?? "")} (${m.agent})`);
   }
   return out.join("\n");
 }
