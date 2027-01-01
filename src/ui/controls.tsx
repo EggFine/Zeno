@@ -13,7 +13,7 @@ import { Input as BaseInput, NumberInput as BaseNumberInput, OtpInput, type OtpI
 import { Icon, type IconName } from "./icons";
 import { hasLiquidGlass, liquidGlassButton, sendGlass } from "./glass";
 import { alpha, colors, fieldFocus, focusRing, isDark, motion, tints } from "./theme";
-import { controlFont, controlMetrics, corner, duration, edge, fill, font, leading, press as give, size, space, touch, textSize } from "./tokens";
+import { controlFont, controlMetrics, corner, duration, eases, edge, fill, font, leading, press as give, sink, size, space, touch, textSize } from "./tokens";
 import { follow, Spinner } from "./index";
 import { Tooltip } from "./tooltip";
 
@@ -157,7 +157,7 @@ export function Button(props: {
       onMouseEnter={() => over.set(true)}
       onMouseLeave={() => over.set(false)}
       hoverStyle={hover()}
-      activeStyle={idle() || props.checked ? undefined : { ...press(), transform: [{ scale: give.control }] }}
+      activeStyle={idle() || props.checked ? undefined : { ...press(), ...sink(give.control) }}
       // a primary button's fill is the ring's own tone, so its focus shows as the halo
       focusVisibleStyle={focusRing(0, variant() === "primary" && !props.checked)}
       style={{
@@ -177,9 +177,7 @@ export function Button(props: {
         borderWidth: hasBorder() ? 1 : 0,
         opacity: props.disabled && !props.checked ? DISABLED : 1,
         cursor: "default",
-        transitionProperty: "background-color, border-color, box-shadow, opacity, transform",
-        transitionDuration: duration.settle,
-        transitionTimingFunction: "ease-out",
+        ...eases("background-color, border-color, box-shadow, opacity, transform", duration.settle),
         ...look(),
       }}
     >
@@ -254,7 +252,7 @@ export function IconButton(props: {
       tooltip={showTip() ? <Tooltip label={props.label} shortcut={props.shortcut} /> : undefined}
       hitSlop={around()}
       hoverStyle={props.disabled ? undefined : primary() ? (hasLiquidGlass ? undefined : { opacity: 0.88 }) : wash(fill.ghostHover)}
-      activeStyle={props.disabled ? undefined : { ...(primary() ? (hasLiquidGlass ? {} : { opacity: 0.78 }) : wash(fill.ghostPress)), transform: [{ scale: give.control }] }}
+      activeStyle={props.disabled ? undefined : { ...(primary() ? (hasLiquidGlass ? {} : { opacity: 0.78 }) : wash(fill.ghostPress)), ...sink(give.control) }}
       focusVisibleStyle={focusRing(0, primary())}
       style={{
         width: box(),
@@ -269,9 +267,7 @@ export function IconButton(props: {
         borderColor: "transparent",
         opacity: props.disabled ? DISABLED : 1,
         cursor: "default",
-        transitionProperty: "background-color, opacity, transform",
-        transitionDuration: duration.settle,
-        transitionTimingFunction: "ease-out",
+        ...eases("background-color, opacity, transform", duration.settle),
         ...(primary() ? sendGlass(!!props.disabled) : props.selected ? wash(fill.selected) : {}),
       }}
     >
@@ -296,7 +292,7 @@ export function CloseButton(props: { label: string; shortcut?: string; onPress: 
       tooltip={touch ? undefined : <Tooltip label={props.label} shortcut={props.shortcut} />}
       hitSlop={(size.control - size.close) / 2}
       hoverStyle={wash(fill.hover)}
-      activeStyle={{ ...wash(fill.press), transform: [{ scale: give.control }] }}
+      activeStyle={{ ...wash(fill.press), ...sink(give.control) }}
       focusVisibleStyle={focusRing()}
       style={{
         width: size.close,
@@ -308,9 +304,7 @@ export function CloseButton(props: { label: string; shortcut?: string; onPress: 
         borderWidth: 1,
         borderColor: "transparent",
         cursor: "default",
-        transitionProperty: "background-color, transform",
-        transitionDuration: duration.settle,
-        transitionTimingFunction: "ease-out",
+        ...eases("background-color, transform", duration.settle),
         ...wash(fill.rest),
       }}
     >
@@ -347,9 +341,7 @@ function Glyph(props: { name: IconName; size: number; tint: string; pop: boolean
         justifyContent: "center",
         opacity: pop() ? 0 : 1,
         transform: [{ scale: pop() ? 0.6 : 1 }],
-        transitionProperty: pop() ? "none" : "opacity, transform",
-        transitionDuration: duration.settle,
-        transitionTimingFunction: "ease-out",
+        ...(pop() ? { transitionProperty: "none" } : eases("opacity, transform", duration.settle)),
       }}
     >
       <Icon name={name()} size={props.size} tint={props.tint} />
@@ -585,8 +577,7 @@ export function Input(props: {
         backgroundColor: colors.field,
         color: colors.text,
         fontSize: controlFont,
-        transitionProperty: "border-color",
-        transitionDuration: duration.quick,
+        ...eases("border-color"),
         ...props.style,
       }}
     />
@@ -638,8 +629,7 @@ export function SearchField(props: {
         borderWidth: pill() ? 0.5 : 1,
         borderColor: pill() ? colors.glassRim : colors.fieldBorder,
         backgroundColor: pill() ? alpha(colors.text, 0.055) : colors.field,
-        transitionProperty: "border-color",
-        transitionDuration: duration.quick,
+        ...eases("border-color"),
         ...props.style,
       }}
     >
@@ -735,8 +725,7 @@ export function NumberField(props: {
           borderColor: alpha(colors.text, edge.rest),
           backgroundColor: colors.field,
           opacity: props.disabled ? DISABLED : 1,
-          transitionProperty: "border-color",
-          transitionDuration: duration.quick,
+          ...eases("border-color"),
         }}
         inputStyle={{ flex: 1, paddingHorizontal: 8, textAlign: "right", fontSize: textSize.note, color: colors.text, fontVariant: ["tabular-nums"] }}
         controlsStyle={{ width: 18, height: "100%", borderLeftWidth: 0.5, borderLeftColor: alpha(colors.text, fill.rest) }}
@@ -752,7 +741,7 @@ export function NumberField(props: {
   const stepStyle = (left: boolean): ViewStyle => ({
     width: 44, alignItems: "center", justifyContent: "center",
     [left ? "borderRightWidth" : "borderLeftWidth"]: 1, borderColor: alpha(colors.text, fill.rest),
-    transitionProperty: "background-color", transitionDuration: duration.quick,
+    ...eases("background-color"),
   });
   return (
     <BaseNumberInput
@@ -771,7 +760,7 @@ export function NumberField(props: {
         borderRadius: corner.field, borderCurve: "continuous", borderWidth: 1, borderColor: alpha(colors.text, edge.rest),
         backgroundColor: colors.field,
         opacity: props.disabled ? DISABLED : 1,
-        transitionProperty: "border-color", transitionDuration: duration.quick,
+        ...eases("border-color"),
       }}
       inputStyle={{ width: 44, textAlign: "center", fontSize: controlFont, color: colors.text, fontVariant: ["tabular-nums"] }}
       decrementButtonClass={steps}
@@ -820,7 +809,7 @@ export function CodeField(props: {
       cellStyle={{
         height: 56, borderRadius: corner.field, borderCurve: "continuous", backgroundColor: colors.field,
         color: colors.text, fontSize: textSize.display, fontWeight: "600", fontVariant: ["tabular-nums"],
-        transitionProperty: "border-color", transitionDuration: duration.quick,
+        ...eases("border-color"),
       }}
       caretClass="w-0.5 h-6 rounded-full bg-foreground"
     />

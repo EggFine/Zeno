@@ -5,11 +5,12 @@
  * arrow keys or a screen reader's actions move it.
  */
 import type { JSX, ViewRef } from "nsh";
-import { batch, createAnimatedValue, PanResponder, reduceMotion, signal, Text, untracked, View } from "nsh";
+import { batch, createAnimatedValue, PanResponder, signal, Text, untracked, View } from "nsh";
 import { Icon } from "./icons";
 import { cardEdge } from "./settings";
 import { alpha, colors, isDark } from "./theme";
-import { corner, duration, touch, textSize, controlFont } from "./tokens";
+import { Fold } from "./motion";
+import { controlFont, corner, glide, textSize, touch } from "./tokens";
 
 /** The line between the two, and the words that stand for an empty list. */
 const LINE = "·line", NONE = "·none";
@@ -109,8 +110,7 @@ export function OrderList(props: OrderListProps) {
     const id = untracked(dragged), now = untracked(rows), was = tops(now, height), will = tops(rowsOf(props.known, next), height);
     for (const row of now) if (row !== id) {
       const to = will.has(row) ? will.get(row)! - was.get(row)! : 0;
-      if (untracked(reduceMotion)) shift(row).set(to);
-      else void shift(row).timing(to, { duration: duration.settle });
+      glide(shift(row), to);
     }
   };
   const release = (dy: number, keep: boolean) => {
@@ -126,7 +126,8 @@ export function OrderList(props: OrderListProps) {
       would.set(null);
       dragged.set("");
     });
-    if (!untracked(reduceMotion)) { shift(id).set(left); void shift(id).timing(0, { duration: duration.settle }); }
+    shift(id).set(left);
+    glide(shift(id), 0);
   };
   const hold = (id: string, anywhere: boolean) => PanResponder.create({
     onStartShouldSetPanResponder: () => !anywhere,
@@ -206,9 +207,9 @@ export function OrderList(props: OrderListProps) {
             </View>
           </If>
         </View>
-        <If when={on() && open() === id && !held()}>
+        <If when={on() && props.settings}><Fold open={open() === id && !held()}>
           <View testID={testID("settings")} style={{ borderTopWidth: 0.5, borderColor: cardEdge(), paddingBottom: 2 }}>{untracked(() => props.settings!(id))}</View>
-        </If>
+        </Fold></If>
       </View>
     );
   };

@@ -27,7 +27,7 @@ import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
-import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
+import { menuBox, menuEnter, menuLeave, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
 import { L, plainFields } from "../state/i18n";
 import {
   filterPrs,
@@ -57,6 +57,10 @@ import {
   controlMetrics,
   corner,
   duration,
+  eases,
+  firstRead,
+  Fold,
+  unfold,
   focusRing,
   footRoom,
   FormDialog,
@@ -68,6 +72,7 @@ import {
   mono,
   SearchField,
   Segmented,
+  sink,
   Spinner,
   Switch,
   ThinkingDots,
@@ -417,9 +422,10 @@ export function PrsPage(props: {
   const descHeight = signal(0);
   const descLong = () => descHeight() > DESC_PREVIEW + DESC_SLACK;
   const descHover = signal(false);
-  let descCard: ViewRef | undefined;
+  let descCard: ViewRef | undefined, descText: ViewRef | undefined;
   const toggleDescription = () => {
     const open = !descExpanded();
+    unfold(descText, open);
     descExpanded.set(open);
     // Closing from the end of a long text: back to the card, not to whatever moves up into its place. In a window too low
     // for the whole card, to where it starts.
@@ -554,6 +560,8 @@ export function PrsPage(props: {
     }
   });
 
+  /** The list's first read: no pull request is known yet, not from this device either. */
+  const first = firstRead(() => !snap().updatedAt && !snap().items.length, true);
   const repoItems = computed(() => {
     const r = activeRepo();
     return r ? snap().items.filter((p) => p.repo === r) : snap().items;
@@ -932,7 +940,7 @@ export function PrsPage(props: {
         accessibilityState={{ selected: isSel() }}
         onPress={() => props.onSelect(pr().id)}
         hoverStyle={isSel() ? undefined : { backgroundColor: alpha(colors.text, isDark() ? 0.045 : 0.03) }}
-        activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085) }}
+        activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085), ...sink() }}
         focusVisibleStyle={focusRing()}
         style={{
           flexDirection: "row",
@@ -946,8 +954,7 @@ export function PrsPage(props: {
           borderCurve: "continuous",
           opacity: pendingOp() ? 0.72 : 1,
           cursor: "default",
-          transitionProperty: "background-color, opacity",
-          transitionDuration: reduceMotion() ? 0 : duration.quick,
+          ...eases("background-color, opacity, transform", duration.settle),
           ...rowBg(),
         }}
       >
@@ -1090,7 +1097,7 @@ export function PrsPage(props: {
       offset={6}
       margin={8}
       popupStyle={menuBox()}
-      popupStartingStyle={menuEnter("bottom")}
+      popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
       trigger={trigger()}
     >
       <MenuPanel style={{ minWidth: 210 }}>
@@ -1286,9 +1293,10 @@ export function PrsPage(props: {
             accessibilityState={{ selected: filter() === "merging" }}
             onPress={() => pickFilter(filter() === "merging" ? "ready" : "merging")}
             hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05) }}
-            activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085) }}
+            activeStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.12 : 0.085), ...sink() }}
             focusVisibleStyle={focusRing()}
             style={{
+              ...eases("transform", duration.settle),
               flexDirection: "row",
               alignItems: "center",
               gap: 7,
@@ -1339,7 +1347,7 @@ export function PrsPage(props: {
         estimatedItemSize={74}
         fadingEdgeLength={16}
         contentStyle={{ paddingTop: 2, paddingBottom: footRoom(24) }}
-        style={{ flex: 1 }}
+        style={{ flex: 1, opacity: first.content }}
         empty={() => {
           const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();
           return (
@@ -1360,7 +1368,7 @@ export function PrsPage(props: {
         {(item) => prRow(item)}
       </List>
       }>
-        <Scroll testID="prs-list" horizontal fadingEdgeLength={16} style={{ flexGrow: 0 }}>
+        <Scroll testID="prs-list" horizontal fadingEdgeLength={16} style={{ flexGrow: 0, opacity: first.content }}>
           <View style={{ flexDirection: "row", alignItems: "stretch", gap: 8, paddingHorizontal: 32, paddingBottom: 14 }}>
             <Each of={filtered()} key={(pr) => pr.id}>{(pr) => prCard(pr)}</Each>
           </View>
@@ -1550,7 +1558,7 @@ export function PrsPage(props: {
         offset={6}
         margin={8}
         popupStyle={menuBox()}
-        popupStartingStyle={menuEnter("bottom")}
+        popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
         trigger={trigger()}
       >
         <MenuPanel style={{ minWidth: 156 }}>
@@ -1749,8 +1757,7 @@ export function PrsPage(props: {
                 borderRadius: corner.round,
                 borderCurve: "circular",
                 cursor: "default",
-                transitionProperty: "background-color, opacity",
-                transitionDuration: 120,
+                ...eases("background-color, opacity"),
               }}
             >
               <If when={solving()}>
@@ -1766,8 +1773,7 @@ export function PrsPage(props: {
                 height: 13,
                 backgroundColor: solving() ? alpha(colors.text, 0.16) : isDark() ? "rgba(13,17,23,0.22)" : "rgba(255,255,255,0.28)",
                 opacity: splitHover() ? 0 : 1,
-                transitionProperty: "opacity",
-                transitionDuration: 120,
+                ...eases("opacity"),
               }}
             />
             <Menu
@@ -1776,7 +1782,7 @@ export function PrsPage(props: {
               offset={6}
               margin={8}
               popupStyle={menuBox()}
-              popupStartingStyle={menuEnter("bottom")}
+              popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
               trigger={
                 <View
                   role="button"
@@ -1796,8 +1802,7 @@ export function PrsPage(props: {
                     alignItems: "center",
                     justifyContent: "center",
                     cursor: "default",
-                    transitionProperty: "background-color, opacity",
-                    transitionDuration: 120,
+                    ...eases("background-color, opacity"),
                   }}
                 >
                   <Icon name="chevron-down" size={12} tint={solving() ? colors.text : colors.onAccent} />
@@ -2510,7 +2515,7 @@ export function PrsPage(props: {
 
                   <PrMarkdown testID="pr-ledger-summary" text={cleanProse(pr().ledger!.summary)} compact />
 
-                  <If when={roundsExpanded() && (pr().ledgerRounds?.length ?? 0) > 1}>
+                  <If when={(pr().ledgerRounds?.length ?? 0) > 1}><Fold open={roundsExpanded()} gap={8}>
                     <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 0.5, borderTopColor: colors.line }}>
                       <Each of={pr().ledgerRounds!.slice(1)} key={(r, i) => `${r.date}-${r.headSha ?? i}`}>
                         {(r) => (
@@ -2523,7 +2528,7 @@ export function PrsPage(props: {
                         )}
                       </Each>
                     </View>
-                  </If>
+                  </Fold></If>
                 </View>
               </If>
 
@@ -2558,12 +2563,13 @@ export function PrsPage(props: {
                 </View>
 
                 <View
+                  ref={(r) => { descText = r; }}
                   style={{
                     width: "100%",
                     minWidth: 0,
                     paddingHorizontal: 14,
                     paddingBottom: descLong() ? 0 : 14,
-                    ...(!descExpanded() && (descLong() || !descHeight()) ? { maxHeight: DESC_PREVIEW, overflow: "hidden" } : {}),
+                    ...(descLong() || !descHeight() ? { overflow: "hidden", ...(descExpanded() ? {} : { maxHeight: DESC_PREVIEW }) } : {}),
                   }}
                 >
                   <View
@@ -2762,7 +2768,7 @@ export function PrsPage(props: {
                     chevron={false}
                     onPress={ci().checks.length ? () => ciExpanded.set(!ciExpanded()) : undefined}
                   />
-                  <If when={ciExpanded() && ci().checks.length > 0}>
+                  <Fold open={ciExpanded() && ci().checks.length > 0}>
                     <View style={{ paddingHorizontal: 16, paddingBottom: 12, paddingTop: 6, gap: 6, backgroundColor: colors.inset, borderTopWidth: 0.5, borderTopColor: colors.line }}>
                       <Each of={ci().checks} key={(c, i) => `${c.name}-${i}`}>
                         {(c) => (
@@ -2782,7 +2788,7 @@ export function PrsPage(props: {
                         )}
                       </Each>
                     </View>
-                  </If>
+                  </Fold>
                 </View>
 
                 <If when={hasPrivateContent()}>

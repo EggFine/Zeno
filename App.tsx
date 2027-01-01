@@ -24,7 +24,6 @@ import {
   keymap,
   lifecycle,
   locale,
-  LayoutAnimation,
   List,
   type ListRef,
   mount,
@@ -122,6 +121,12 @@ import {
   composerGlass,
   composerRow,
   corner,
+  curve,
+  duration,
+  eases,
+  glide,
+  relayout,
+  sink,
   controlFont,
   cardFill,
   fill,
@@ -136,6 +141,10 @@ import {
   taskStates,
   StepBar,
   Skeleton,
+  fading,
+  firstRead,
+  Fold,
+  Swap,
   type IndicatorStatus,
   Input as TextField,
   SearchField,
@@ -156,6 +165,7 @@ import {
   popupSurface,
   menuBox,
   menuEnter,
+  menuLeave,
   menuPopup,
   menuRowHover,
   ListRow,
@@ -1543,7 +1553,7 @@ function AttachButton(props: { files: ReturnType<typeof createAttachments>; test
   );
   if (!touch) return button(() => pick(props.files.pick));
   return (
-    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={button()}>
+    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} popupEndingStyle={menuLeave} trigger={button()}>
       <MenuPanel>
         <MenuRow testID={`${props.testID}-photos`} icon="photos" label={L("Photos", "照片")} onSelect={() => pick(props.files.pickPhotos)} />
         <MenuRow testID={`${props.testID}-files`} icon="document" label={L("Files", "文件")} onSelect={() => pick(props.files.pick)} />
@@ -1649,7 +1659,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
               offset={4}
               margin={8}
               popupStyle={touch ? menuPopup() : { ...menuBox(), maxWidth: 420, maxHeight: 420 }}
-              popupStartingStyle={touch ? undefined : menuEnter("bottom")}
+              popupStartingStyle={touch ? undefined : menuEnter("bottom")} popupEndingStyle={menuLeave}
               trigger={
                 <View role="button" testID="doc-switch" accessibilityLabel={L("Recent reports", "最近的报告")} hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
                   style={{ flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4, height: 28, paddingHorizontal: 6, borderRadius: radius.control, cursor: "pointer" }}>
@@ -1770,10 +1780,9 @@ function markSent(id: string | undefined) {
 
 /** Delivery feedback shares the timestamp’s visual weight, without a badge or bounce. */
 function SentCheck() {
-  const still = reduceMotion();
-  const fade = createAnimatedValue(still ? 1 : 0);
-  if (!still) fade.timing(1, { duration: 150, easing: "easeOut" });
-  const t = setTimeout(() => fade.timing(0, { duration: still ? 0 : 300, easing: "easeOut" }), SENT_CHECK_MS - 320);
+  const fade = createAnimatedValue(0);
+  glide(fade, 1);
+  const t = setTimeout(() => glide(fade, 0, duration.quick, "out"), SENT_CHECK_MS - duration.quick);
   cleanup(() => clearTimeout(t));
   return (
     <View
@@ -1800,23 +1809,20 @@ const SEND_STATUS_MS = 1600;
  * 发送失败 when it could not be delivered), then fades away. Glass like the back-to-bottom pill; it rises in, and the check pops in.
  */
 function SendStatusPill(props: { state: SendState }) {
-  const still = reduceMotion();
-  const show = createAnimatedValue(still ? 1 : 0);
-  const rise = createAnimatedValue(still ? 0 : 8);
-  if (!still) {
-    show.timing(1, { duration: 180, easing: "easeOut" });
-    rise.timing(0, { duration: 220, easing: "easeOut" });
-  }
+  const show = createAnimatedValue(0);
+  const rise = createAnimatedValue(8);
+  glide(show, 1);
+  glide(rise, 0, duration.move);
   const pop = createAnimatedValue(0);
   let fadeTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(fadeTimer));
   effect(() => {
     const st = props.state;
     untracked(() => {
-      if (st === "failed") show.timing(1, { duration: 0 }); // it may have begun to fade as 已发送
-      if (st === "sent") pop.timing(1, { duration: still ? 0 : 200, easing: "easeOut" });
+      if (st === "failed") show.set(1); // it may have begun to fade as 已发送
+      if (st === "sent") glide(pop, 1);
       clearTimeout(fadeTimer);
-      fadeTimer = setTimeout(() => show.timing(0, { duration: still ? 0 : 260, easing: "easeIn" }), SEND_STATUS_MS - 300);
+      fadeTimer = setTimeout(() => glide(show, 0, duration.quick, "out"), SEND_STATUS_MS - duration.quick);
     });
   });
   const tint = () => (props.state === "failed" ? colors.danger : colors.text);
@@ -2028,7 +2034,7 @@ function MsgActions(props: MsgActs & { show: () => boolean; align?: "flex-start"
     }, () => {});
   };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, transitionProperty: "opacity", transitionDuration: 120 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
       <If when={props.onToggleRead}>
         <Button
           testID={`toggle-read-${props.id}`}
@@ -2109,6 +2115,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
             align="end"
             offset={6}
             margin={8}
+            popupEndingStyle={menuLeave}
             trigger={
               <View
                 role="button"
@@ -2267,8 +2274,8 @@ function Message(props: {
         </View>
         {ask ? (
           <If when={done()} else={
-            <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-              style={{ marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
+            <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
+              style={{ ...eases("transform", duration.settle), marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
               <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: colors.onAccent, numberOfLines: 2 }}>{question}</Text>
               <Text style={{ fontSize: textSize.note, color: alpha(colors.onAccent, 0.8) }}>{L("Decide", "去决定")}</Text>
               <Icon name="chevron" size={14} tint={alpha(colors.onAccent, 0.8)} />
@@ -2574,7 +2581,7 @@ const historyFilterLabel = (id: string) => HISTORY_FILTER().find((f) => f[0] ===
 /** The history's order, behind a button beside the search. */
 function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
   return (
-    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
       trigger={<View role="button" testID="task-sort" accessibilityLabel={L("Sort by", "排序")} tooltip={touch ? undefined : <Tooltip label={L("Sort by", "排序")} />} hoverStyle={hovered()}
         style={{ width: size.field, height: size.field, alignItems: "center", justifyContent: "center", borderRadius: corner.field, borderCurve: "continuous" }}><Icon name="sliders" size={17} tint={colors.muted} /></View>}>
       <MenuPanel style={{ minWidth: 180 }}>
@@ -2662,7 +2669,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   const typed = () => (query().trim() === searched() ? "" : query().trim());
   const listed = computed(() => { const q = typed().toLowerCase(); return q ? tasks().filter((t) => `${t.id} ${t.title} ${t.agent ?? ""}`.toLowerCase().includes(q)) : tasks(); });
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
-  const on = computed(() => props.on());
+  const on = computed(() => props.on()), first = firstRead(() => total() === null && !error());
   let read = untracked(total) !== null;
   let carried = !untracked(error) && (read || untracked(loading)); // over a turn of the phone: the tasks just shown, or on their way: nothing to read
   effect(() => {
@@ -2718,7 +2725,9 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
           </Text>
         </If>
         <If when={!typed() && !searched() && !state() && total() === 0 && !loading()}><Empty testID="tasks-empty" icon="layers" text={L("No tasks yet", "还没有任务")} detail={L("What you ask the team for is listed here.", "你交给团队的事会列在这里。")} /></If>
-        <If when={loading() && total() === null && !error()}><View style={{ marginTop: 8 }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} rows={8} /></View></If>
+        <View style={{ gap: 12 }}>
+        <If when={first.places() && (loading() || total() !== null)}><View style={{ marginTop: 8, ...first.left() }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} rows={8} /></View></If>
+        <If when={listed().length}><View style={{ gap: 12, opacity: first.content }}>
         <Each of={groupByDay(listed(), (t) => t.updated ?? "", 1)} key={(g) => g.key}>
           {(g) => (
         <View>
@@ -2747,6 +2756,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
             <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${total()! - tasks().length} left)`, `加载更多（还有 ${total()! - tasks().length} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
           </View>
         </If>
+        </View></If>
+        </View>
       </View>
     </Scroll>
   );
@@ -3232,7 +3243,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if ("activity" in row) return (
       <View style={{ marginTop: 28, gap: 8 }}>
         <SectionHead testID="task-activity-toggle" label={L("Activity", "运行记录")} count={t()!.steps?.length ?? 0} open={showActivity()} onPress={() => { const open = !showActivity(); showActivity.set(open); if (open) setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40); }} />
-        <If when={showActivity()}>
+        <Fold open={showActivity()} gap={8}>
           <View style={{ gap: 2, paddingLeft: 2 }}>
             <Each of={t()!.steps ?? []}>{(st) => (
               <View style={{ flexDirection: "row", gap: 10 }}>
@@ -3241,7 +3252,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
               </View>
             )}</Each>
           </View>
-        </If>
+        </Fold>
       </View>
     );
     if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow /></View>;
@@ -3765,8 +3776,8 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
   const ink = () => (props.main ? colors.onAccent : colors.text);
   return (
     <View role="button" testID={props.testID} accessibilityLabel={[props.letter, props.text, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
-      hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background }}>
+      hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
+      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background, ...eases("transform", duration.settle) }}>
       <If when={props.letter}><Text style={{ fontSize: textSize.body, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
       <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 22, color: ink() }}>{props.text}</Text>
       <If when={props.note}><Text style={{ fontSize: textSize.note, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
@@ -3777,9 +3788,9 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
 /** How long a card on Today has been in place before it takes an answer. */
 const CARD_SETTLE_MS = 400;
 
-/** The thing that waits for the owner now, with room to read it and its answers to press. */
+/** The thing that waits for the owner now, with room to read it and its answers to press. The frame around it is Today's, which keeps it from one card to the next. */
 function FocusCard(props: {
-  hub: Hub; item: Waiting; nth: string; more: boolean; onNext: () => void; onRetry: (o: Outgoing) => void;
+  hub: Hub; item: Waiting; /** It is on its way out, and answers to nothing. */ left: boolean; nth: string; more: boolean; onNext: () => void; onRetry: (o: Outgoing) => void;
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; selection: Map<string, Signal<Set<string>>>;
 }) {
   const ref = props.item.ref, e = props.item.event;
@@ -3793,9 +3804,9 @@ function FocusCard(props: {
   const rec = e ? recommended(e) : null;
   const choices = e && !list ? choicesOf(e).slice(0, 12) : [];
   const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c);
-  const quiet = (testID: string, label: string, press: () => void) => <Button testID={testID} variant="ghost" size="sm" label={label} onPress={press} />;
+  const quiet = (testID: string, label: string, press: () => void) => <Button testID={props.left ? undefined : testID} variant="ghost" size="sm" label={label} onPress={press} />;
   return (
-    <View testID={`ask-card-${ref}`} style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12, borderRadius: corner.dialog, borderCurve: "continuous", backgroundColor: colors.surface }}>
+    <View style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
         <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
@@ -3819,7 +3830,7 @@ function FocusCard(props: {
       <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => props.onAnswer(ref, code)} /></If>
       <If when={choices.length}>
         <View style={{ gap: 8 }}>
-          <Each of={choices}>{(c) => <ChoiceRow testID={`opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => props.onAnswer(ref, c())} />}</Each>
+          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => props.onAnswer(ref, c())} />}</Each>
         </View>
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
@@ -3873,6 +3884,7 @@ function Today(props: {
     </ListRow>
   );
   const taken = () => { const o = props.last(); return o ? { o, text: choseText(o, props.hub.events().find((e) => e.ref === o.card!.ref && isAsk(e)) ?? props.hub.kept().find((e) => e.ref === o.card!.ref)) } : null; };
+  const first = firstRead(reading), undo = fading(taken, 8);
   return (
     <View style={{ flex: 1 }}>
     <Scroll testID="today" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
@@ -3886,21 +3898,20 @@ function Today(props: {
             <If when={props.hub.conn() === "unauthorized"}><Button size="sm" variant="primary" label={L("Sign in again", "重新登录")} onPress={props.onSignIn} /></If>
           </View>
         </If>
-        <If when={reading()} else={<If when={fresh()} else={
-          <If when={now()} else={
-            <View testID="all-clear" style={{ gap: 6, padding: isWide() ? 26 : 18, borderRadius: corner.dialog, borderCurve: "continuous", backgroundColor: colors.surface }}>
+        <View style={{ gap: 26 }}>
+        <If when={first.places()}><View style={first.left()}><Skeleton testID="today-reading" label={L("Loading", "正在读取")} card rows={3} /></View></If>
+        <If when={!reading()}><View style={{ gap: 26, opacity: first.content }}>
+        <If when={fresh()} else={
+          <Swap testID={now() ? `ask-card-${now()!.ref}` : "all-clear"} value={{ w: now(), nth: nth(), more: props.queue().length > 1 }} id={({ w }) => (w ? `${w.ref}:${w.event?.id ?? ""}` : "")} same={(a, b) => a.w?.ref === b.w?.ref} style={{ borderRadius: corner.dialog, borderCurve: "continuous", backgroundColor: colors.surface }}>{(at, left) => <If when={at().w} else={
+            <View style={{ gap: 6, padding: isWide() ? 26 : 18 }}>
               <Text style={{ fontSize: textSize.title, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
               <Text style={{ fontSize: textSize.body, lineHeight: 21, color: colors.muted }}>{active().length ? L("The team goes on. What needs you shows up here.", "团队接着干活，有要你定的事会放到这里。") : L("The team is free. Tell it what to do next.", "团队现在闲着，可以告诉它接下来做什么。")}</Text>
             </View>
           }>
-            <Each of={now() ? [now()!] : []} key={(w) => `${w.ref}:${w.event?.id ?? ""}`}>
-              {(w) => <FocusCard hub={props.hub} item={w()} nth={nth()} more={props.queue().length > 1} onRetry={props.onRetry} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
-            </Each>
-          </If>
+              {(w) => <FocusCard hub={props.hub} item={w()} left={left()} nth={at().nth} more={at().more} onRetry={props.onRetry} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
+          </If>}</Swap>
         }>
           <Welcome hub={props.hub} onAccounts={props.onAccounts} onStart={props.onStart} />
-        </If>}>
-          <Skeleton testID="today-reading" label={L("Loading", "正在读取")} card rows={3} />
         </If>
 
         <If when={active().length}>
@@ -3958,6 +3969,9 @@ function Today(props: {
           </View>
         </If>
 
+        </View></If>
+        </View>
+
         {/* a phone's tabs are four: the other two pages are reached from here */}
         <If when={!isWide()}>
           <View style={{ gap: 8 }}>
@@ -3968,10 +3982,10 @@ function Today(props: {
       </View>
     </Scroll>
     {/* the answer just given, while it can be taken back: over the page's foot, so nothing moves for it */}
-    <If when={taken()}>
+    <If when={undo.value()}>
       {(t) => (
         <View style={{ position: "absolute", left: 16, right: 16, bottom: isWide() ? 20 : 12, alignItems: "center", pointerEvents: "box-none" }}>
-          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96) }}>
+          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96), ...undo.look() }}>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
             <Button testID="today-undo-press" variant="ghost" size="sm" label={L("Undo", "撤回")} onPress={() => props.onUndo(t().o)} />
           </View>
@@ -4047,7 +4061,7 @@ function ChannelPicker(props: { channels: Channels; reads: MessageReads; at: () 
     <MenuRow testID={`channel-${slug ?? "main"}`} label={label} checked={props.at() === slug} detail={unread(slug) ? L(`${unread(slug)} unread`, `${unread(slug)} 条未读`) : undefined} onSelect={() => props.onPick(slug)} />
   );
   return (
-    <Menu align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={props.children}>
+    <Menu align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} popupEndingStyle={menuLeave} trigger={props.children}>
       <MenuPanel>
         {row(null, L("Everything", "全部"))}
         <Each of={list()} key={(c) => c.slug}>{(c) => row(c().slug, `# ${c().name}`)}</Each>
@@ -4209,7 +4223,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       margin={8}
       // On a desktop the popup box carries the glass and its shadow, which a surface inside it would have clipped.
       popupStyle={touch ? surface() : menuBox(surface())}
-      popupStartingStyle={touch ? undefined : menuEnter("top")}
+      popupStartingStyle={touch ? undefined : menuEnter("top")} popupEndingStyle={menuLeave}
       backdropClass="bg-scrim"
       trigger={
         <View
@@ -4376,8 +4390,7 @@ function Chip(props: { label: string; on: boolean; onPress: () => void; testID?:
         borderColor: colors.glassRim,
         backgroundColor: props.on ? colors.accentFill : "transparent",
         cursor: "default",
-        transitionProperty: "background-color, border-color",
-        transitionDuration: 120,
+        ...eases("background-color, border-color"),
       }}
     >
       <Text style={{ textAlign: "center", fontSize: textSize.small, fontWeight: props.on ? "600" : "500", color: props.on ? colors.onAccent : colors.text }}>{props.label}</Text>
@@ -5039,7 +5052,7 @@ function MemberRows(props: { settings: Settings }) {
             <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
             <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
           </SettingsItem>
-          <If when={open() === id()}>
+          <Fold open={open() === id()}>
             <View testID={`member-choices-${id()}`} style={{ paddingLeft: 32, paddingBottom: 6 }}>
               <If when={orderOf(st.view()!, id())}><SettingsRow first label={ORDER_TITLE()} description={ORDER_HINT()} style={{ paddingBottom: 0 }} /></If>
               <MemberAi settings={st} who={id()} />
@@ -5054,7 +5067,7 @@ function MemberRows(props: { settings: Settings }) {
                 </View>
               </If>
             </View>
-          </If>
+          </Fold>
         </>
       )}
     </Each>
@@ -5087,7 +5100,7 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
       align="end"
       offset={6}
       margin={8}
-      popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+      popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
       trigger={
         <View
           role="button"
@@ -5095,7 +5108,7 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
           accessibilityLabel={`${props.label}${L(": ", "：")}${props.value}`}
           hoverStyle={{ backgroundColor: colors.glassHover }}
           activeStyle={{ backgroundColor: colors.glassPressed }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: corner.item, borderCurve: "circular", cursor: "default", transitionProperty: "background-color", transitionDuration: 120 }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: corner.item, borderCurve: "circular", cursor: "default", ...eases("background-color") }}
         >
           <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
           <View style={{ width: 20, height: 20, borderRadius: corner.round, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
@@ -7288,7 +7301,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
               </View>
               <Icon name={expanded() ? "chevron-up" : "chevron-down"} size={14} tint={colors.faint} />
             </SettingsItem>
-            <If when={expanded()}>
+            <Fold open={expanded()}>
               <Each of={c().items} key={(i) => i.id}>
                 {(i) => (
                   <SettingsItem testID={`slack-check-item-${i().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingLeft: 34 }}>
@@ -7300,7 +7313,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
                   </SettingsItem>
                 )}
               </Each>
-            </If>
+            </Fold>
           </>
         )}
       </If>
@@ -8175,13 +8188,13 @@ function RulesList(props: { hub: Hub; /** In the settings window, whose page scr
                       onPress={() => toggle(g().key)}
                       testID={`rules-more-${g().key}`}
                     />
-                    <If when={unfolded().has(g().key)}>
+                    <Fold open={unfolded().has(g().key)}>
                       <Each of={g().older} key={(it) => it.path}>
                         {(it) => (
                           <SetRow label={it().title} value={it().detail} chevron onPress={() => props.onOpen(it().path)} testID={`rule-${it().path}`} />
                         )}
                       </Each>
-                    </If>
+                    </Fold>
                   </If>
                 </If>
               </Part>
@@ -8317,8 +8330,7 @@ function CommandList(props: {
                 borderCurve: "continuous",
                 backgroundColor: sel() ? colors.info : "transparent",
                 cursor: "default",
-                transitionProperty: "background-color",
-                transitionDuration: 100,
+                ...eases("background-color"),
               }}
             >
               <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.onAccent : colors.muted} />
@@ -8514,7 +8526,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const talkOpen = signal(true);
   const setTalkOpen = (open: boolean) => {
     if (open === untracked(talkOpen)) return;
-    if (!reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(200, "easeInEaseOut"));
+    relayout();
     talkOpen.set(open);
   };
   const sideTalk = signal<SideTalk | null>(null);
@@ -8649,6 +8661,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     thinkingTick();
     return merge(settleThinking(hub.events(), Date.now()).filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
   });
+  const opening = firstRead(() => !hub.loaded(), true);
+  const bottom = fading(() => !atEnd() && shown().length > 0 && { fresh: unseen() });
+  const lost = fading(() => { const c = hub.conn(); return (c === "offline" || c === "unauthorized") && c; });
   /** What did not get through. An answer among it has settled nothing: its card waits again. */
   const unsent = computed(() => outbox().filter((o) => o.state === "failed"));
   const latest = computed(() => lastReply(shown()));
@@ -8705,7 +8720,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   dialogLayer(() => !!shownDoc(), () => reading.set(null));
   /** Every report the team attached to a message (main chat, channels and tasks), newest first, for the Reports page. */
   const allReports = computed(() => recentDocs(hub.events(), Date.now(), Infinity).map((d) => ({ src: mediaUrl(hub.cfg.url, hub.cfg.token, d.path), name: d.name, ts: d.ts })));
-  const toggleReaderWide = () => { if (!reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut")); readerWide.set(!untracked(readerWide)); };
+  const toggleReaderWide = () => { relayout(); readerWide.set(!untracked(readerWide)); };
   // Shift+Esc maximizes or restores the open reader dialog
   keymap.bind("shift+escape", () => { if (!touch && untracked(shownDoc)) toggleReaderWide(); }, { when: "always" });
   const readerPane = () => {
@@ -9386,6 +9401,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   }
   // A new decision while the app is open: a quiet toast and a short vibration.
   const toast = signal<{ ref: string; text: string } | null>(null);
+  const toastShown = fading(toast);
   let known: Set<string> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(toastTimer));
@@ -9572,7 +9588,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 // Ends typing, so J / K / R and the digits act on the decision pressed. The web does this by itself.
                 if (platform.os !== "android" && platform.os !== "web" && focused()) composer?.blur();
               }}
-              style={{ flex: 1 }}
+              style={{ flex: 1, opacity: opening.content }}
               scrollEventThrottle={100}
               keyboardShouldPersistTaps="handled"
               onScroll={(ev) => {
@@ -9644,13 +9660,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       const sent = arriving && untracked(out) !== undefined;
                       const entrance = arriving ? createMotion({
                         enter: sent
-                          ? { keyframes: { translateY: [10, 0], scale: [0.97, 1] }, duration: 160, easing: "easeOut" }
-                          : { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 180, easing: "easeOut" },
+                          ? { keyframes: { translateY: [8, 0], scale: [0.97, 1] }, duration: duration.settle, easing: curve.in }
+                          : { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: duration.settle, easing: curve.in },
                       }) : undefined;
                       return <View testID={sent ? "sent-entrance" : undefined} style={[entrance?.style ?? null, { transformOrigin: "right bottom" }]}><OwnerBubble hub={hub} event={row.event} out={out()} onRetry={() => void deliver(row.event.id)} onRecall={() => undo(row.event.id)} onRef={pick} /></View>;
                     }
                     const entrance = arriving ? createMotion({
-                      enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 180, easing: "easeOut" },
+                      enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: duration.settle, easing: curve.in },
                     }) : undefined;
                     return (
                       <View style={entrance?.style}>
@@ -9677,7 +9693,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               )}
             </List>
 
-            <If when={!atEnd() && shown().length > 0}>
+            <If when={bottom.value()}>{(b) => (
               <View style={{ position: "absolute", left: 0, right: 0, bottom: composerHeight() + 4, paddingVertical: 4, alignItems: "center", pointerEvents: "box-none" }}>
                 <View
                   testID="to-end"
@@ -9691,19 +9707,20 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     gap: 8,
                     height: 38,
                     paddingHorizontal: 16,
-                    ...clearGlassPill({ radius: 19, interactive: true, tone: unseen() ? "accent" : "neutral" }),
+                    ...clearGlassPill({ radius: 19, interactive: true, tone: b().fresh ? "accent" : "neutral" }),
+                    ...bottom.look(),
                   }}
                 >
-                  <Icon name="arrow-down" size={15} tint={unseen() ? colors.onAccent : colors.text} />
-                  <Text style={{ fontSize: textSize.note, fontWeight: "600", color: unseen() ? colors.onAccent : colors.text }}>
-                    {unseen() ? L(`${unseen()} new message${unseen() === 1 ? "" : "s"}`, `${unseen()} 条新消息`) : L("Back to bottom", "回到底部")}
+                  <Icon name="arrow-down" size={15} tint={b().fresh ? colors.onAccent : colors.text} />
+                  <Text style={{ fontSize: textSize.note, fontWeight: "600", color: b().fresh ? colors.onAccent : colors.text }}>
+                    {b().fresh ? L(`${b().fresh} new message${b().fresh === 1 ? "" : "s"}`, `${b().fresh} 条新消息`) : L("Back to bottom", "回到底部")}
                   </Text>
                   <If when={!touch}>
-                    <Text style={{ fontSize: textSize.small, color: unseen() ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
+                    <Text style={{ fontSize: textSize.small, color: b().fresh ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
                   </If>
                 </View>
               </View>
-            </If>
+            )}</If>
 
             {/* keyed by the message: a second one sent while this shows gets its own */}
             <Each of={statusId() ? [statusId()!] : []} key={(id) => id}>{() => (
@@ -9729,8 +9746,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   </View>
                 </View>
               </If>
-              <If when={hub.conn() === "offline" || hub.conn() === "unauthorized"}>
-                {/* A floating pill of glass, like 回到底部 and 已发送 above it, so the notices over the timeline read as one set. */}
+              <If when={lost.value()}>{(c) => (
+                // A floating pill of glass, like 回到底部 and 已发送 above it, so the notices over the timeline read as one set.
                 <View
                   testID="connection-notice"
                   style={{
@@ -9741,20 +9758,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     gap: 8,
                     minHeight: 38,
                     paddingLeft: 16,
-                    paddingRight: hub.conn() === "unauthorized" ? 4 : 16,
+                    paddingRight: c() === "unauthorized" ? 4 : 16,
                     paddingVertical: 4,
                     ...noticeGlass(19),
+                    ...lost.look(),
                   }}
                 >
-                  <If when={hub.conn() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
-                  <Text style={{ flexShrink: 1, fontSize: textSize.note, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
-                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
+                  <If when={c() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
+                  <Text style={{ flexShrink: 1, fontSize: textSize.note, fontWeight: "500", color: c() === "unauthorized" ? colors.danger : colors.warn }}>
+                    {c() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
                   </Text>
-                  <If when={hub.conn() === "unauthorized"}>
+                  <If when={c() === "unauthorized"}>
                     <Button size="sm" label={L("Sign in again", "重新登录")} variant="danger" onPress={props.onConnection} />
                   </If>
                 </View>
-              </If>
+              )}</If>
               <If when={slash() != null}>
                 <CommandList
                   items={commands()}
@@ -9892,11 +9910,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     composer?.setSelection(at);
                   })}
                   onFocus={() => {
-                    if (compactComposer() && !reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut", "opacity"));
+                    if (compactComposer()) relayout(duration.settle);
                     focused.set(true);
                   }}
                   onBlur={() => {
-                    if (!draft() && !attachments().length && !replyTo() && !reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut", "opacity"));
+                    if (!draft() && !attachments().length && !replyTo()) relayout(duration.settle);
                     focused.set(false);
                   }}
                   // the text's height, plus the 2 + 2 of padding below, or the last line scrolls under the bottom edge
@@ -9955,8 +9973,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                         alignItems: "center",
                         justifyContent: "center",
                         backgroundColor: speech() === "off" ? undefined : tints.danger,
-                        transitionProperty: "background-color",
-                        transitionDuration: 120,
+                        ...eases("background-color"),
                       }}
                     >
                       <Icon name={speech() === "off" ? "mic" : "stop"} size={speech() === "off" ? (touch ? 22 : 19) : (touch ? 18 : 16)} tint={speech() === "off" ? colors.text : colors.danger} />
@@ -10328,16 +10345,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       <PrMergeDialog bridge={prBridge} merge={prMerge} />
 
       <SettingsToast state={settings.toast} />
-      <If when={toast()}>
+      <If when={toastShown.value()}>
         {(t) => (
           <Overlay style={{ top: touch ? safeArea().top + 8 : size.bar + 10, left: 0, right: 0, alignItems: "center", paddingHorizontal: 12, pointerEvents: "box-none" }}>
             <ToastStack placement="topCenter" onCancel={() => toast.set(null)}
-              motion={reduceMotion() ? { duration: 0 } : undefined}
+              motion={{ duration: reduceMotion() ? 0 : duration.move }}
               style={{ width: "100%", maxWidth: 520 }}>
               <Toast testID="decision-notification" transitionStatus="present" swipeDirection="up"
                 accessibilityLabel={L(`New decision ${t().ref}: ${t().text}`, `等你决定 ${t().ref}：${t().text}`)}
                 onDismissRequest={() => toast.set(null)}
-                style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14) }}>
+                style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14), ...toastShown.look() }}>
                 <BaseButton testID="toast" accessibilityLabel={L(`View ${t().ref}`, `查看 ${t().ref}`)}
                   class="focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
                   onPress={() => {
@@ -10419,8 +10436,7 @@ const fieldLook = (): InputStyle => ({
   borderColor: colors.fieldBorder,
   backgroundColor: colors.field,
   color: colors.text,
-  transitionProperty: "border-color, outline-color",
-  transitionDuration: 120,
+  ...eases("border-color, outline-color"),
 });
 const fieldHover = (): ViewStyle => ({ borderColor: alpha(colors.text, 0.24) });
 

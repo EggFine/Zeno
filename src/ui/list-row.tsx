@@ -2,9 +2,9 @@
 import type { JSX, ViewStyle } from "nsh";
 import { signal, View } from "nsh";
 import { ContextMenu } from "nsh/base";
-import { MenuPanel, menuBox, menuEnter, seeThroughFill } from "./menu";
+import { MenuPanel, menuBox, menuEnter, menuLeave, seeThroughFill } from "./menu";
 import { alpha, colors } from "./theme";
-import { corner, duration, fill, press, size } from "./tokens";
+import { corner, duration, eases, fill, sink, size } from "./tokens";
 import { Tooltip } from "./tooltip";
 
 /**
@@ -21,7 +21,7 @@ export function ListRow(props: { onPress?: () => void; title?: string; menu?: JS
       accessibilityLabel={props.title}
       tooltip={props.title && !props.onPress ? <Tooltip label={props.title} placement="right" /> : undefined}
       hoverStyle={props.onPress ? { backgroundColor: props.style?.backgroundColor ? colors.hover : colors.glassHover } : undefined}
-      activeStyle={props.onPress ? { transform: [{ scale: press.row }] } : undefined}
+      activeStyle={props.onPress ? sink() : undefined}
       style={{
         minHeight: size.row,
         minWidth: 0,
@@ -37,9 +37,7 @@ export function ListRow(props: { onPress?: () => void; title?: string; menu?: JS
         backgroundColor: "transparent",
         ...props.style,
         ...(menuOpen() ? { backgroundColor: alpha(colors.text, fill.menuOpen * seeThroughFill) } : {}),
-        transitionProperty: "background-color, transform",
-        transitionDuration: duration.settle,
-        transitionTimingFunction: "ease-out",
+        ...eases("background-color, transform", duration.settle),
       }}
     >
       {props.children}
@@ -47,7 +45,7 @@ export function ListRow(props: { onPress?: () => void; title?: string; menu?: JS
   );
   if (!props.menu) return row;
   return (
-    <ContextMenu disabled={props.menuOff} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} onOpenChange={({ open }) => menuOpen.set(open)} trigger={row}>
+    <ContextMenu disabled={props.menuOff} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave} onOpenChange={({ open }) => menuOpen.set(open)} trigger={row}>
       <MenuPanel>{props.menu}</MenuPanel>
     </ContextMenu>
   );

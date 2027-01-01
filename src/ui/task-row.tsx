@@ -2,6 +2,7 @@
 import { Text, View, windowSize } from "nsh";
 import { L } from "../state/i18n";
 import { Indicator, type IndicatorStatus, statusColor, TaskMark } from "./controls";
+import { StepPart } from "./motion";
 import { colors } from "./theme";
 import { textSize } from "./tokens";
 
@@ -23,7 +24,7 @@ export function StepBar(props: { plan: { state: "done" | "active" | "todo" }[]; 
   const at = () => props.plan.filter((p) => p.state !== "todo").length;
   return (
     <View testID={props.testID} accessibilityLabel={L(`Step ${at()} of ${props.plan.length}`, `第 ${at()} 步，共 ${props.plan.length} 步`)} style={{ flexDirection: "row", gap: props.plan.length > 12 ? 2 : 4 }}>
-      <Each of={props.plan}>{(p) => <View style={{ flex: 1, height: 5, borderRadius: 2.5, backgroundColor: p().state === "todo" ? colors.track : colors.text }} />}</Each>
+      <Each of={props.plan} key="index">{(p) => <StepPart on={p().state !== "todo"} height={5} />}</Each>
     </View>
   );
 }

@@ -9,7 +9,7 @@ import { isLiquidMac, noBackdropBlur } from "./glass";
 import { Icon, type IconName } from "./icons";
 import type { PopupSide } from "./popup";
 import { alpha, colors, isDark } from "./theme";
-import { corner, duration, fill, font, leading, menuGlass, space, touch } from "./tokens";
+import { corner, duration, eases, easing, fill, font, leading, menuGlass, space, touch } from "./tokens";
 
 /** iOS menus float as Liquid Glass with the system's rounder corners; macOS uses frosted Liquid Glass. */
 const ios = platform.os === "ios";
@@ -69,9 +69,7 @@ export const menuRowCorner = ios ? corner.sheet - space.sm : isLiquidMac ? 9 : 6
  */
 export const menuBox = (look: ViewStyle = menuPopup()): ViewStyle => ({
   ...look,
-  transitionProperty: "opacity, transform",
-  transitionDuration: 140,
-  transitionTimingFunction: "ease-out",
+  ...eases("opacity, transform", duration.settle),
 });
 
 /** The first frame of a menu's box (`popupStartingStyle`): crisp fade + gentle scale & slide. */
@@ -80,6 +78,9 @@ export const menuEnter = (side: PopupSide = "bottom"): ViewStyle => {
   const slide = side === "top" || side === "bottom" ? { translateY: away } : { translateX: away };
   return { opacity: 0, transform: [{ scale: 0.96 }, slide] };
 };
+
+/** A popup on its way out (`popupEndingStyle`): it fades where it is, and presses go through it. NSH leaves it out with reduced motion. */
+export const menuLeave: ViewStyle = { opacity: 0, transitionProperty: "opacity", transitionDuration: duration.quick, transitionTimingFunction: easing.out };
 
 /** A menu's contents; the surface is the popup box's (`menuBox`). */
 export function MenuPanel(props: { style?: ViewStyle; children: JSX.Element }) {
@@ -146,8 +147,7 @@ export function MenuRow(props: {
         borderRadius: menuRowCorner,
         borderCurve: "continuous",
         cursor: "default",
-        transitionProperty: "background-color",
-        transitionDuration: duration.quick,
+        ...eases("background-color"),
       }}
     >
       {props.lead ? <View style={{ width: menuRow.icon, height: menuRow.label.lineHeight, alignItems: "center", justifyContent: "center" }}>{props.lead}</View>

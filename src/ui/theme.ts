@@ -1,7 +1,6 @@
 // Internal design tokens and finishes shared by gallery and website demos.
 import type { Tokens, ViewStyle } from "nsh";
 import { token } from "nsh";
-import { Easing } from "nsh";
 import { colorScheme } from "nsh";
 import finishes from "./finishes.json";
 
@@ -231,11 +230,8 @@ export const header = {
  * stiffness (2π / response)² and damping 2 · ratio · 2π / response.
  */
 export const motion = {
-  press: { stiffness: 520, damping: 34 },
-  settle: { stiffness: 320, damping: 30 },
   control: { stiffness: 1218, damping: 70 },
   move: { stiffness: 504, damping: 38 },
-  enter: { duration: 420, easing: Easing.out(Easing.cubic) },
 } as const;
 
 /**

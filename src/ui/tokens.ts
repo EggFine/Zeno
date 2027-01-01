@@ -2,8 +2,8 @@
  * Zeno's design tokens: the one place for sizes, the corner-radius ladder, spacing, type and the floating glass.
  * Colors live in `theme.ts` (from `theme.json`); components in `controls.tsx` read only these.
  */
-import type { TextStyle, ViewStyle } from "nsh";
-import { platform, safeArea } from "nsh";
+import type { AnimatedValue, TextStyle, ViewStyle } from "nsh";
+import { LayoutAnimation, platform, reduceMotion, safeArea, untracked } from "nsh";
 import { alpha, colors } from "./theme";
 import { clearComposerGlass } from "./glass";
 
@@ -106,14 +106,53 @@ export const fill = { rest: 0.07, hover: 0.12, press: 0.16, ghostHover: 0.1, gho
 /** A control's edge: a neutral hairline of the text color, so it reads as part of the surface rather than a grey line. */
 export const edge = { rest: 0.11, hover: 0.18 } as const;
 
-/** Durations shared by hover / state transitions (milliseconds). */
-export const duration = { quick: 120, settle: 180, enter: 420 } as const;
+/**
+ * How long things take (milliseconds), one of three everywhere: `quick` for a color and for what goes, `settle` for what
+ * comes and for a press, `move` for what moves or opens.
+ */
+export const duration = { quick: 120, settle: 180, move: 240 } as const;
+
+/** The two curves: what comes or moves starts fast and lands slowly (`in`), what goes starts slowly (`out`). */
+export const curve: Record<"in" | "out", [number, number, number, number]> = { in: [0.33, 1, 0.68, 1], out: [0.4, 0, 1, 1] };
+const css = (way: keyof typeof curve) => `cubic-bezier(${curve[way].join(", ")})` as const;
+/** The same for a style's `transitionTimingFunction`. */
+export const easing = { in: css("in"), out: css("out") };
+
+/** The same as classes, for the parts that are styled by class: `transition-colors ${motionClass.quick}`. */
+export const motionClass = {
+  quick: `duration-[${duration.quick}ms] ease-[cubic-bezier(${curve.in.join(",")})] motion-reduce:transition-none`,
+  settle: `duration-[${duration.settle}ms] ease-[cubic-bezier(${curve.in.join(",")})] motion-reduce:transition-none`,
+  /** Over one of the others, as it goes. */
+  leave: `duration-[${duration.quick}ms] ease-[cubic-bezier(${curve.out.join(",")})]`,
+};
 
 /**
- * Press feedback, kept small: a control gives a little under the finger and settles back (`duration.settle`). Rows
- * barely move.
+ * A style's transition. With the system's reduced motion only colors still change over time. NSH sees to that by itself on
+ * Android, macOS, Windows and Linux, but on iOS and in a browser a style's transition runs whatever the system says.
  */
+export const eases = (properties: string, ms: number = duration.quick, way: keyof typeof curve = "in"): ViewStyle => {
+  const moving = reduceMotion() ? properties.split(", ").filter((p) => p.endsWith("color")).join(", ") : properties;
+  return moving ? { transitionProperty: moving, transitionDuration: ms, transitionTimingFunction: easing[way] } : { transitionProperty: "none" };
+};
+
+/** Runs `value` to `to`; with reduced motion it is there at once, which an `AnimatedValue` does not see to on any platform. */
+export const glide = (value: AnimatedValue, to: number, ms: number = duration.settle, way: keyof typeof curve = "in") => {
+  if (untracked(reduceMotion)) value.set(to);
+  else void value.timing(to, { duration: ms, easing: curve[way] });
+};
+
+/** What the next change moves goes to its new place, and what it adds fades in. NSH leaves it out with reduced motion. */
+export const relayout = (ms: number = duration.move) => {
+  if (untracked(reduceMotion)) return;
+  const phase = { type: "bezier", bezier: curve.in } as const;
+  LayoutAnimation.configureNext({ duration: ms, create: { ...phase, property: "opacity" }, update: phase, delete: { ...phase, bezier: curve.out, duration: duration.quick, property: "opacity" } });
+};
+
+/** Press feedback, kept small: a control gives a little under the finger and settles back (`duration.settle`). Cards, choices and rows barely move. */
 export const press = { control: 0.96, row: 0.985 } as const;
+
+/** What is pressed, as its `activeStyle`; its style `eases("transform", duration.settle)`. With reduced motion it dims instead. */
+export const sink = (scale: number = press.row): ViewStyle => (reduceMotion() ? { opacity: 0.8 } : { transform: [{ scale }] });
 
 /**
  * A floating surface, for the composer: Apple's Liquid Glass where it is drawn (iOS 26, macOS 26), a
@@ -154,8 +193,7 @@ export const menuGlass = (tint: string, cornerRadius: number): ViewStyle => ({
  */
 export const composerGlass = (active = false): ViewStyle => ({
   ...clearComposerGlass(corner.composer, active),
-  transitionProperty: "background-color, border-color",
-  transitionDuration: duration.quick,
+  ...eases("background-color, border-color"),
 });
 
 /**
