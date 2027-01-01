@@ -958,9 +958,9 @@ export function precedents(n = 30): string {
     .map((meta) => `- ${meta.id} [${meta.agent}] Q: ${meta.question}\n  → **${meta.answer}** (by ${meta.answered_by})`).join("\n");
 }
 
-/** The GitHub login `backend/templates/config.toml` ships with. It is a real account, so signing "@your-github" pings a stranger
- *  on every comment an instance posts before its owner edits [owner] github. */
-const TEMPLATE_GITHUB = "your-github";
+/** The GitHub login `backend/templates/config.toml` ships with, until `fillOwnerLogin` (github.ts) finds the owner's. It is a real
+ *  account, so signing "@your-github" would ping a stranger on every comment. */
+export const TEMPLATE_GITHUB = "your-github";
 
 /** The Claude model Zeno runs when config.toml names none ([clis.claude] / [judge] model). One place, so a Zeno
  *  update moves every install that did not pin a model; the template leaves it unset for that reason. */

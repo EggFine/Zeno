@@ -198,7 +198,7 @@ Zeno 免费。成员干活用的是你自己的 Claude、ChatGPT 套餐额度或
 
 > 由 @你 的 AI 团队 [<picture><source media="(prefers-color-scheme: dark)" srcset="../website/public/signature-dark.png"><img src="../website/public/signature.png" width="20" height="16" align="absmiddle" alt=""></picture>Zeno](https://zeno.eggfine.com) 完成（Opus 5.6）
 
-它告诉别人这段内容出自 AI，用的是哪个模型。它跟随团队用的语言，也可以在「设置 > 工作方式」里换成你自己的。图标只在能显示图片的 GitHub 上出现；你自己写的标注会原样发出。
+它告诉别人这段内容出自谁的 AI，用的是哪个模型。账号取自主机上 `gh` 登录的那个，想换就改 config.toml 的 `[owner] github`。它跟随团队用的语言，也可以在「设置 > 工作方式」里换成你自己的。图标只在能显示图片的 GitHub 上出现；你自己写的标注会原样发出。
 
 </details>
 
