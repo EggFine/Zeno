@@ -451,6 +451,8 @@ test("a routine that is still the one Zeno ships runs without approval, at most 
     // the scheduler runs every entry of a name, so one that is unchanged does not speak for another
     expect(asks(ship, { ...ship, prompt: "Something else." })).toBe(true);
     expect(asks({ ...ship, prompt: "Something else." }, ship)).toBe(true);
+    // and two that are both unchanged would run twice a day
+    expect(asks({ ...ship, every: "daily 08:00" }, { ...ship, every: "daily 20:00" })).toBe(true);
     expect(asks({ ...ship, name: `${name}-2` })).toBe(true);
     expect(asks()).toBe(true); // gone from config.toml
   }
