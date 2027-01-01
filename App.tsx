@@ -134,6 +134,8 @@ import {
   Input as TextField,
   SearchField,
   Kbd,
+  LoadError,
+  online,
   Separator,
   size,
   statusColor,
@@ -616,7 +618,7 @@ function createHub(cfg: Config) {
       }
     } catch (e) {
       if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
-      prs.update((p) => ({ ...p, refreshing: false, error: e instanceof Error ? e.message : String(e) }));
+      prs.update((p) => ({ ...p, refreshing: false, error: L("Can’t reach the server", "连不上服务器") }));
     }
   }
 
@@ -726,7 +728,8 @@ function createHub(cfg: Config) {
   }
 
   async function settings(patch?: Record<string, unknown>): Promise<SettingsView> {
-    const r = await hubFetch(`${cfg.url}/api/settings`, patch ? { method: "PUT", headers, body: JSON.stringify(patch) } : { headers });
+    const r = await hubFetch(`${cfg.url}/api/settings`, patch ? { method: "PUT", headers, body: JSON.stringify(patch) } : { headers })
+      .catch(() => { throw new Error(L("Can’t reach the server", "连不上服务器")); });
     if (r.status === 401) conn.set("unauthorized");
     if (!r.ok) throw new Error(L(`Couldn’t ${patch ? "save" : "load"} settings (${r.status})`, `设置${patch ? "保存" : "读取"}失败（${r.status}）`));
     return (await r.json()) as SettingsView;
@@ -1633,15 +1636,14 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
       <Scroll class="@container" style={{ flex: 1 }} onTouchStartCapture={releaseKeyboard}>
         <View selectable style={{ width: "100%", maxWidth: DOC_COLUMN, alignSelf: "center", gap: 12, paddingHorizontal: padding(), paddingTop: 28, paddingBottom: 48 }}>
           <If when={ready()} else={
-            <View style={{ gap: 10, alignItems: "flex-start" }}>
+            <If when={body().error} else={
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <If when={!body().error}><Spinner size={12} tint={colors.faint} /></If>
-                <Text testID="doc-status" style={{ fontSize: 14, color: body().error ? colors.danger : colors.faint }}>{body().error || L("Loading…", "读取中…")}</Text>
+                <Spinner size={12} tint={colors.faint} />
+                <Text testID="doc-status" style={{ fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>
               </View>
-              <If when={body().error}>
-                <Button label={L("Retry", "重试")} onPress={() => retryDoc(props.doc.src, cell())} testID="doc-retry" />
-              </If>
-            </View>
+            }>
+              <LoadError testID="doc" text={body().error} onRetry={() => retryDoc(props.doc.src, cell())} />
+            </If>
           }>
             <Rich text={body().text ?? ""} scale={DOC_SCALES[step()]} report classes={tables()} />
           </If>
@@ -2516,6 +2518,7 @@ const createHistory = () => ({
   loading: signal(false),
   searching: signal(false), // a first page is on its way (the field's spinner), not a "Load more"
   asked: 0, // the newest request; an older answer that lands late is dropped
+  next: false, // the newest request was for the next page
 });
 
 /** 全部任务: every task the team has, newest first, a page at a time. */
@@ -2525,6 +2528,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
   async function load(reset: boolean, again = false) {
     const mine = ++kept.asked;
+    kept.next = !reset;
     loading.set(true);
     const offset = reset ? 0 : untracked(tasks).length;
     const q = reset && !again ? untracked(query).trim() : untracked(searched);
@@ -2574,7 +2578,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
           <Each of={HISTORY_FILTER()}>{(f) => <FilterChip testID={`task-filter-${f()[0] || "all"}`} label={f()[0] ? f()[1] : L("All", "全部")} on={state() === f()[0]} onPress={() => { if (state() !== f()[0]) { state.set(f()[0]); void load(true); } }} />}</Each>
         </View>
-        <If when={error()}><Text style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
+        {/* what was asked for, not what stands in the search field by now */}
+        <If when={error()}><LoadError testID="task-history-error" text={error()} loading={loading()} onRetry={() => void load(!kept.next, true)} /></If>
         <If when={state() && !searched() && total() !== null && !error()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
             <Text testID="task-filter-count" style={{ fontSize: 13, color: colors.faint }}>
@@ -2901,9 +2906,15 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     return [...(s?.active ?? []), ...(s?.recent ?? [])].find((x) => x.id === props.id) ?? older() ?? undefined;
   };
   // always read: the page shows the task's whole conversation, and the app only holds the newest events
-  void props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`).then((r) => {
-    if (r.ok) older.set(r.data as TaskInfo); else missing.set(true);
-  });
+  const unread = signal(""); // why it could not be read; gone for good is `missing`
+  async function load() {
+    unread.set("");
+    const r = await props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`);
+    if (r.ok) older.set(r.data as TaskInfo);
+    else if (r.status === 404) missing.set(true);
+    else unread.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器"));
+  }
+  void load();
   const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(t()?.state ?? "");
   // it ended: talked to again, it can be ended again
   effect(() => { if (t() && !cancellable()) untracked(() => taskEnded(props.id)); });
@@ -3249,7 +3260,9 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       contentStyle={{ paddingTop: 24, paddingBottom: composerHeight() + 24 }}
       empty={() => (
         <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24 }}>
-          <Text style={{ fontSize: 15, color: colors.muted }}>{missing() ? L("Can’t find this task.", "找不到这个任务。") : L("Loading…", "读取中…")}</Text>
+          <If when={unread()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{missing() ? L("Can’t find this task.", "找不到这个任务。") : L("Loading…", "读取中…")}</Text>}>
+            <LoadError testID="task-error" text={unread()} onRetry={() => void load()} />
+          </If>
         </View>
       )}
     >
@@ -4489,7 +4502,9 @@ function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange:
   };
   const text = (r: { key: keyof Ask; options: DropdownOption[] }) => r.options.find((o) => o.id === (props.value[r.key] ?? ""))?.label ?? props.value[r.key]!;
   return (
-    <If when={props.settings.view()} else={<Text style={{ padding: 12, fontSize: 13, color: colors.faint }}>{props.settings.error() || L("Loading…", "读取中…")}</Text>}>
+    <If when={props.settings.view()} else={
+      <If when={props.settings.loadError()} else={<Text style={{ padding: 12, fontSize: 13, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}><SettingsLoadError settings={props.settings} style={{ padding: 12 }} /></If>
+    }>
       <Each of={rows()} key={(r) => r.key}>
         {(r, i) => (
           <SettingsRow first={i() === 0} label={r().label}
@@ -5168,6 +5183,8 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
 function createSettings(hub: Hub) {
   const view = signal<SettingsView | null>(null);
   const error = signal("");
+  /** Why they could not be read. Apart from `error`, which a change left: that one is not for a Retry to settle. */
+  const loadError = signal("");
   const toast = createSettingsToast();
   const saving = signal(0);
   let writes = Promise.resolve();
@@ -5194,6 +5211,7 @@ function createSettings(hub: Hub) {
     if (loading) return;
     loading = true;
     error.set("");
+    loadError.set("");
     const started = revision;
     hub.settings()
       .then((v) => {
@@ -5209,7 +5227,7 @@ function createSettings(hub: Hub) {
         }
       })
       .catch((e) => {
-        if (started === revision && !saving()) error.set(String((e as { message?: unknown })?.message ?? e));
+        if (started === revision && !saving()) loadError.set(String((e as { message?: unknown })?.message ?? e));
       })
       .finally(() => {
         loading = false;
@@ -5229,6 +5247,7 @@ function createSettings(hub: Hub) {
       const request = writes.then(() => hub.settings(patch));
       writes = request.then(() => {}, () => {});
       confirmed = await request;
+      loadError.set("");
       return true;
     } catch (e) {
       error.set(e instanceof Error ? e.message : String(e));
@@ -5311,7 +5330,7 @@ function createSettings(hub: Hub) {
     if (r.ok && Array.isArray(r.data.servers)) { oauth.set(r.data.servers as never); toast.show(L("Signed out", "已退出登录")); }
     else error.set(String(r.data.error ?? L(`Couldn’t sign out (${r.status})`, `没能退出登录（${r.status}）`)));
   };
-  return { hub, view, error, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
+  return { hub, view, error, loadError, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
 }
 type Settings = ReturnType<typeof createSettings>;
 /** Takes one entry off a saved list, with an Undo that puts it back where it was, in the list as it is by then. */
@@ -5336,6 +5355,10 @@ async function confirmSignOut(signOut: () => void) {
     ],
   });
   if (r.action === "logout") signOut();
+}
+/** The settings could not be read. */
+function SettingsLoadError(props: { settings: Settings; style?: ViewStyle }) {
+  return <If when={props.settings.loadError()}><LoadError testID="settings-load-error" text={props.settings.loadError()} onRetry={props.settings.load} style={props.style} /></If>;
 }
 
 /** Send a field's draft. It leaves the field only once it was saved, and only if nothing was typed meanwhile. */
@@ -5602,11 +5625,12 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             <If when={error()}>
               <Text testID="settings-note" style={{ alignSelf: "flex-end", fontSize: 12.5, color: error() ? colors.danger : colors.up }}>{error()}</Text>
             </If>
+            <SettingsLoadError settings={props.settings} />
             <If when={on("notify")}>
               <NotifySettings push={props.push} view={view()} save={save} wide={props.wide} />
             </If>
             <If when={on("members") || on("routines") || on("parallel")}>
-            <If when={eff()} else={<Text style={{ fontSize: 13, color: colors.faint }}>{error() ? "" : L("Loading…", "读取中…")}</Text>}>
+            <If when={eff()} else={<Text style={{ fontSize: 13, color: colors.faint }}>{props.settings.loadError() ? "" : L("Loading…", "读取中…")}</Text>}>
               {(e) => (
                 <View style={{ gap: 22 }}>
                   <If when={on("members")}>
@@ -7647,7 +7671,10 @@ const pageColor = (r: Route) => (isGrouped(r) ? groupedPage() : colors.backgroun
 function Grouped(props: { testID?: string; settings?: Settings; children: JSX.Element }) {
   return (
     <View testID="grouped-page" style={{ flex: 1, backgroundColor: groupedPage() }}>
-      <If when={props.settings}><SaveNote settings={props.settings!} /></If>
+      <If when={props.settings}>
+        <SaveNote settings={props.settings!} />
+        <SettingsLoadError settings={props.settings!} style={{ paddingHorizontal: 32, paddingVertical: 8 }} />
+      </If>
       <Scroll testID={props.testID} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
         <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
       </Scroll>
@@ -7751,12 +7778,12 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
 
 /** One section of 设置 on a phone, pushed from the index. */
 function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Push; settings: Settings; onOpen: (r: Route) => void; onDisconnect: () => void }) {
-  const { view, error, save } = props.settings;
+  const { view, save } = props.settings;
   props.settings.load();
   const eff = () => view()?.effective;
   const is = (s: PhoneSection) => props.section === s;
   const adding = signal<"member" | "routine" | null>(null);
-  const loading = () => <Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{error() ? L("Couldn’t load settings", "设置读取失败") : L("Loading…", "读取中…")}</Text>;
+  const loading = () => <Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{props.settings.loadError() ? "" : L("Loading…", "读取中…")}</Text>;
   return (
     <Grouped testID={`phone-settings-${props.section}`} settings={props.settings}>
       <If when={is("general")}>
@@ -8048,7 +8075,8 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
     note.set(w.error);
     if (!w.error) { saying.set(""); adding.set(false); props.onOpen(path); }
   }
-  void (async () => {
+  async function load() {
+    error.set("");
     const lists: Record<string, DataFile[]> = {};
     for (const pre of RULE_PREFIXES) {
       const r = await props.hub.api("GET", `/api/files/list?prefix=${encodeURIComponent(pre)}`);
@@ -8056,11 +8084,14 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
       lists[pre] = (r.data.files as DataFile[] | undefined) ?? [];
     }
     groups.set(groupRules(lists));
-  })();
+  }
+  void load();
   return (
     <Grouped testID="rules">
       <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
-      <If when={groups()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
+      <If when={groups()} else={
+        <If when={error()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}><LoadError text={error()} onRetry={() => void load()} style={{ paddingHorizontal: 32 }} /></If>
+      }>
         {(gs) => (
           <>
           <Section>
@@ -8115,13 +8146,16 @@ const editableDoc = (path: string) => /^(?:memory\/.+|policies\/[^/]+|agents\/[\
 /** One rules or memory file, rendered as markdown; the owner's own ones open for editing in place. */
 function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
   const file = signal<string | null>(null);
-  const error = signal(""), note = signal(""), busy = signal(false);
+  const error = signal(""), gone = signal(false), note = signal(""), busy = signal(false);
   /** The text being edited, front matter and all; undefined while reading. */
   const draft = signal<string | undefined>(undefined);
   const text = () => (file() === null ? null : stripFrontMatter(file()!));
-  void readFile(props.hub, props.path).then((r) => {
-    if ("error" in r) error.set(r.error); else if (r.text === null) error.set(L("This file no longer exists.", "这个文件已经不在了。")); else file.set(r.text);
-  });
+  async function load() {
+    error.set("");
+    const r = await readFile(props.hub, props.path);
+    if ("error" in r) error.set(r.error); else if (r.text === null) gone.set(true); else file.set(r.text);
+  }
+  void load();
   async function save() {
     if (draft() === undefined || busy()) return;
     busy.set(true);
@@ -8154,7 +8188,11 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
           </View>
         </If>
         <If when={draft() === undefined || !!note()}>
-          <If when={text() !== null} else={<Text style={{ fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
+          <If when={text() !== null} else={
+            <If when={error() || gone()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}>
+              <LoadError text={error() || L("This file no longer exists.", "这个文件已经不在了。")} onRetry={gone() ? undefined : () => void load()} />
+            </If>
+          }>
             <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
               <Rich text={text() ?? ""} />
             </If>
@@ -10705,6 +10743,7 @@ function Connected(props: { config: Config; openRef: string | null; onExpired: (
   effect(() => {
     if (hub.conn() === "unauthorized") props.onExpired();
   });
+  effect(() => online.set(hub.conn() === "live"));
   return (
     <Chat
       hub={hub}

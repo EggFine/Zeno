@@ -64,6 +64,7 @@ import {
   IconButton,
   Input,
   isDark,
+  LoadError,
   mono,
   SearchField,
   Segmented,
@@ -1318,9 +1319,7 @@ export function PrsPage(props: {
       </View>
 
       <If when={snap().error}>
-        <View style={{ marginHorizontal: 14, marginBottom: 8, padding: 10, borderRadius: corner.item, backgroundColor: tints.danger }}>
-          <Text style={{ fontSize: 12, color: colors.danger }}>{snap().error}</Text>
-        </View>
+        <LoadError testID="prs-error" text={snap().error!} onRetry={() => void b.onRefresh(false, activeRepo() || undefined)} style={{ marginHorizontal: props.wide ? 32 : 16, marginBottom: 8 }} />
       </If>
 
       {/* Virtualized PR List */}
