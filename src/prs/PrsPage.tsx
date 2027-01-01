@@ -2569,7 +2569,7 @@ export function PrsPage(props: {
                     minWidth: 0,
                     paddingHorizontal: 14,
                     paddingBottom: descLong() ? 0 : 14,
-                    ...(!descExpanded() && (descLong() || !descHeight()) ? { maxHeight: DESC_PREVIEW, overflow: "hidden" } : {}),
+                    ...(descLong() || !descHeight() ? { overflow: "hidden", ...(descExpanded() ? {} : { maxHeight: DESC_PREVIEW }) } : {}),
                   }}
                 >
                   <View
