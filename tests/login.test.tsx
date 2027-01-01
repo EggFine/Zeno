@@ -27,6 +27,7 @@ describe("the login's language", () => {
 
   test("a message already on screen follows, with the address that was tried", async () => {
     const app = await open("../App.tsx", { network: {} });
+    await app.waitFor("id:login-email");
     await app.press("id:login-email");
     await app.clear("id:url");
     await app.type("id:url", "nowhere.test:1");
@@ -43,14 +44,15 @@ describe("the login's language", () => {
       storage: { "hub.url": URL, "hub.token": "tok" },
       network: { [`GET ${URL}/api/feed`]: { status: 401 }, [`GET ${URL}/api/status`]: { status: 401 } },
     });
-    await app.waitFor("Your session expired. Please sign in again.");
+    await app.waitFor("id:login-error"); // the signed-in page says the same for a moment
+    expect(app.texts("id:login-error")).toEqual(["Your session expired. Please sign in again."]);
     await app.press("id:login-lang-zh");
     await app.waitFor("登录已过期，请重新登录");
   });
 });
 
 describe("the login's bar", () => {
-  // A headless run does not tell what drags the window; the bar is the view that does (`windowDrag`), so this checks where it is.
+  // A headless run has no window buttons and does not tell what drags the window (`windowDrag`): this checks where the bar is.
   for (const platform of ["macos", "windows", "linux"] as const) {
     test(`on ${platform} it spans the top of the window, with the form under it`, async () => {
       const app = await open("../App.tsx", { network: {}, width: 1200, height: 800, platform });

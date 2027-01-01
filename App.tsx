@@ -10054,7 +10054,8 @@ function LoginBar() {
   return (
     <View testID="login-bar" desktop={{ windowDrag: true }}
       style={{ height: size.bar, flexDirection: "row", alignItems: "center", justifyContent: "flex-end", paddingLeft: (hasWindow ? titleBar().left : 0) + 12, paddingRight: (hasWindow ? titleBar().right : 0) + 12 }}>
-      <View desktop={{ windowDrag: false }}>
+      {/* on touch screens the segments share the width they are given; large system text may take more */}
+      <View desktop={{ windowDrag: false }} style={{ minWidth: touch ? 176 : undefined }}>
         <Segmented<string>
           size="small"
           accessibilityLabel={L("Language", "语言")}
@@ -10083,11 +10084,10 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   let timer: ReturnType<typeof setInterval> | undefined;
   cleanup(() => clearInterval(timer));
   const server = () => normalizeUrl(url());
-  /** What went wrong, for the error line. The address is the one that was tried, not what is typed since. */
-  const explain = (err: unknown): Say => {
+  /** What went wrong, for the error line. `at` is the address that was tried, whatever is typed since. */
+  const explain = (err: unknown, at: string): Say => {
     if (err instanceof Said) return err.say;
     if (err instanceof Error && err.message !== "unreachable") return () => err.message;
-    const at = server();
     return () => L(`Can’t reach ${at}. Check the address and your network.`, `连不上服务器 ${at}，请检查地址和网络`);
   };
 
@@ -10099,6 +10099,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
     if (!props.served && e.toLowerCase() === DEMO_EMAIL) return enterDemo();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return error.set(() => L("Enter a valid email address", "请填写有效的邮箱地址"));
     if (!server()) return error.set(() => L("Enter the server address", "请填写服务器地址"));
+    const at = server();
     busy.set(true);
     error.set(null);
     try {
@@ -10122,7 +10123,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         if (untracked(wait) === 0) clearInterval(timer);
       }, 1000);
     } catch (err) {
-      error.set(explain(err));
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10131,6 +10132,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
   async function verify() {
     const c = code().toUpperCase().replace(/[^A-Z0-9]/g, ""), t = totp().replace(/\D/g, "");
     if (c.length !== CODE_LEN || t.length !== 6 || busy()) return;
+    const at = server();
     busy.set(true);
     error.set(null);
     try {
@@ -10144,7 +10146,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
       props.onLogin({ url: server(), token: r.data.session });
     } catch (err) {
       totp.set(""); // a TOTP is good for 30 s: retype it; the email code stays (it survives a wrong TOTP)
-      error.set(explain(err));
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
@@ -10169,6 +10171,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
     if (!props.served && isDemo(server())) return enterDemo();
     if (!server()) return error.set(() => L("Enter the server address, or paste the whole link", "请填写服务器地址，或者直接粘贴整条链接"));
     if (c.length !== CODE_LEN) return error.set(() => L(`The pairing code has ${CODE_LEN} characters`, `配对码是 ${CODE_LEN} 位`));
+    const at = server();
     busy.set(true);
     error.set(null);
     try {
@@ -10181,7 +10184,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
       await Storage.setItem(KEYS.token, r.data.session);
       props.onLogin({ url: server(), token: r.data.session });
     } catch (err) {
-      error.set(explain(err));
+      error.set(explain(err, at));
     } finally {
       busy.set(false);
     }
