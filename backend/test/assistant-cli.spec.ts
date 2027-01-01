@@ -1,11 +1,13 @@
 // The chat assistant on Claude Code, Codex or Antigravity: who answers, and how each CLI is asked.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assistantChoices, assistantFor, assistantOrder, assistantView, codexChatCommand, codexMcpOff } from "../src/assistant";
 import { BRAIN_DIR } from "../src/brain";
 import { DEFAULT_ASSISTANT_MODEL } from "../src/core";
+import { discuss } from "../src/discuss";
+import { ATTACH_DIR, picturesIn } from "../src/server";
 import { assistantPatch } from "../cloud/src/models";
 
 const on = (...clis: string[]) => (c: string) => clis.includes(c);
@@ -149,6 +151,14 @@ for await (const line of console) {
   other.close();
   a.cool();
   expect(files().length).toBe(before + 1);
+  // it reads no pictures: a question on a task's page that came with one is answered from its words
+  const picture = join(ATTACH_DIR, "screen.png");
+  mkdirSync(ATTACH_DIR, { recursive: true });
+  writeFileSync(picture, Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64"));
+  const question = `What is wrong here?\nAttached files from the owner (read them):\n- ${picture}`;
+  expect(picturesIn(question).length).toBe(1);
+  expect(await discuss("T-9790", question, { cfg: { assistant: { clis: ["agy"] } } as any })).toMatchObject({ mode: "reply" });
+  rmSync(picture);
 });
 
 posix("the next on the list answers what the first could not, and nobody off the list does", () => {

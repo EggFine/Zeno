@@ -159,14 +159,15 @@ export async function discuss(tid: string, text: string, o: { model?: Model; pr?
   const model = o.model ?? discussModel(cfg, o.repo || (file ? readDoc(file).meta.repo : undefined), text);
   const t0 = Date.now();
   const noFiles = !o.model && !discussesWithClaude(cfg); // these get the owner's pictures with the words, Claude opens them itself
-  const conv = await model.open(discussPrompt({ owner: cfg.owner?.name, answerOnly: o.answerOnly, noFiles }));
-  try {
-    const talk = parseTalk(await conv.send(discussContext(tid, text, { pr: o.pr }), noFiles ? picturesIn(text) : []));
-    if (o.answerOnly) talk.mode = "reply";
-    if (talk.mode === "reply" && !talk.text) throw new Error("empty answer");
-    console.log(`discuss ${tid}: ${talk.mode} in ${Date.now() - t0} ms`);
-    return talk;
-  } finally { conv.close(); }
+  const pictures = noFiles ? picturesIn(text) : [];
+  const prompt = discussPrompt({ owner: cfg.owner?.name, answerOnly: o.answerOnly, noFiles }), context = discussContext(tid, text, { pr: o.pr });
+  const ask = async (pics = pictures) => { const conv = await model.open(prompt); try { return await conv.send(context, pics); } finally { conv.close(); } };
+  // Antigravity reads no pictures, and one may be refused (too many pixels, say): the words alone still get an answer
+  const talk = parseTalk(await ask().catch((e) => { if (!pictures.length) throw e; return ask([]); }));
+  if (o.answerOnly) talk.mode = "reply";
+  if (talk.mode === "reply" && !talk.text) throw new Error("empty answer");
+  console.log(`discuss ${tid}: ${talk.mode} in ${Date.now() - t0} ms`);
+  return talk;
 }
 
 /** A task's file keeps this many exchanges; half of them stay when older ones move to reports/discussions/: <month>.md for the
