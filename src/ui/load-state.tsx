@@ -1,8 +1,9 @@
-/** What a page shows in place of what it could not read. */
-import type { ViewStyle } from "nsh";
+/** What a page shows in place of what it could not read, or where there is nothing to read. */
+import type { JSX, ViewStyle } from "nsh";
 import { effect, signal, Text, untracked, View } from "nsh";
 import { L } from "../state/i18n";
 import { Button } from "./controls";
+import { Icon, type IconName } from "./icons";
 import { colors } from "./theme";
 
 /** How many times the app has connected to the server, the last one included; set by the app. */
@@ -27,6 +28,18 @@ export function LoadError(props: { text: string; onRetry?: () => void; /** The r
       <If when={props.onRetry}>
         <Button size="sm" label={L("Retry", "重试")} loading={props.loading} onPress={() => props.onRetry?.()} testID={`${id()}-retry`} />
       </If>
+    </View>
+  );
+}
+
+/** A place with nothing in it: what would be here, in the middle of it, and under that (`detail`) how it gets here. */
+export function Empty(props: { text: string; detail?: string; icon?: IconName; testID?: string; style?: ViewStyle; /** What to press about it. */ children?: JSX.Element }) {
+  return (
+    <View style={{ alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 24, paddingVertical: 36, ...props.style }}>
+      <If when={props.icon}><View style={{ paddingBottom: 4 }}><Icon name={props.icon!} size={22} tint={colors.faint} /></View></If>
+      <Text testID={props.testID} style={{ maxWidth: 420, fontSize: 15, lineHeight: 21, color: colors.muted, textAlign: "center" }}>{props.text}</Text>
+      <If when={props.detail}><Text style={{ maxWidth: 420, fontSize: 13.5, lineHeight: 19, color: colors.faint, textAlign: "center" }}>{props.detail}</Text></If>
+      {props.children}
     </View>
   );
 }

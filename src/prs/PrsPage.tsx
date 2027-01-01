@@ -23,7 +23,7 @@ import { layers } from "../state/layers";
 import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
-import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
+import { displayName, taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
@@ -74,6 +74,10 @@ import {
   tints,
   touch,
   usesFormSheet,
+  TaskMark,
+  taskStates,
+  Empty,
+  Skeleton,
 } from "../ui";
 import { cleanTitle, createPrMerge, fieldBox, fieldHint, markPrAction, mergeLabel, prActionOn, prActionOnLabel, prHeld, PrMergeDialog, prPending, prStandingLabel, sendPrAction, tellPrOp } from "./merge";
 
@@ -295,8 +299,10 @@ function PrMarkdown(props: { text: string; compact?: boolean; testID?: string })
 
 /** One refined row in the inset-grouped Evidence card (Noob-style calm hierarchy). */
 function EvidenceRow(props: {
-  icon: Parameters<typeof Icon>[0]["name"];
+  icon?: Parameters<typeof Icon>[0]["name"];
   iconTint?: string;
+  /** A task's state, in the icon's place. */
+  state?: string;
   title: string;
   subtitle?: string;
   trailing?: string;
@@ -328,7 +334,7 @@ function EvidenceRow(props: {
         <View style={{ position: "absolute", top: 0, left: 44, right: 0, height: 0.5, backgroundColor: colors.line }} />
       </If>
       <View style={{ width: 18, alignItems: "center" }}>
-        <Icon name={props.icon} size={16} tint={props.iconTint ?? colors.muted} />
+        <If when={props.icon} else={<TaskMark state={props.state} />}><Icon name={props.icon!} size={16} tint={props.iconTint ?? colors.muted} /></If>
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
         <Text style={{ fontSize: touch ? 15 : 13.5, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.title}</Text>
@@ -1335,25 +1341,17 @@ export function PrsPage(props: {
         empty={() => {
           const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();
           return (
-            <View style={{ padding: 36, alignItems: "center", gap: 10 }}>
-              <If when={initialSyncing()} else={<Icon name="git-pr" size={24} tint={colors.faint} />}>
-                <Spinner size={20} tint={colors.muted} />
-              </If>
-              <Text style={{ fontSize: 13.5, color: colors.muted, textAlign: "center", lineHeight: 20 }}>
-                {initialSyncing()
-                  ? activeRepo()
-                    ? L(`Fetching PRs for ${shortRepoName(activeRepo())}…`, `正在同步 ${shortRepoName(activeRepo())} 的 PR…`)
-                    : L("Fetching open pull requests…", "正在同步 GitHub PR…")
-                  : repoItems().length || !!query()
-                    ? L("Nothing in this view.", "当前筛选下没有 PR。")
-                    : activeRepo()
-                      ? L(`No open pull requests in ${shortRepoName(activeRepo())}.`, `${shortRepoName(activeRepo())} 暂无待处理 PR。`)
-                      : L("No open pull requests yet. Configure GitHub repositories in Settings.", "暂无待处理 PR。可在全局设置的 GitHub 中管理关联仓库。")}
-              </Text>
-              <If when={!initialSyncing() && !reposList().length && !!b.onOpenGithubSettings}>
-                <Button size="sm" variant="secondary" pill icon="sliders" label={L("GitHub settings…", "前往 GitHub 设置…")} onPress={() => b.onOpenGithubSettings?.()} />
-              </If>
-            </View>
+            <If when={initialSyncing()} else={
+              <Empty icon="git-pr" testID="prs-empty"
+                text={repoItems().length || !!query() ? L("Nothing in this view", "当前筛选下没有 PR") : activeRepo() ? L(`No open pull requests in ${shortRepoName(activeRepo())}`, `${shortRepoName(activeRepo())} 没有待处理的 PR`) : L("No open pull requests", "没有待处理的 PR")}
+                detail={repoItems().length || !!query() || activeRepo() ? undefined : L("Which repositories are followed is set in Settings, GitHub.", "看哪些仓库在 设置 的 GitHub 里选。")}>
+                <If when={!reposList().length && !!b.onOpenGithubSettings}>
+                  <View style={{ paddingTop: 8 }}><Button size="sm" variant="secondary" label={L("GitHub settings…", "前往 GitHub 设置…")} onPress={() => b.onOpenGithubSettings?.()} /></View>
+                </If>
+              </Empty>
+            }>
+              <View style={{ paddingHorizontal: 16, paddingTop: 12 }}><Skeleton testID="prs-reading" label={activeRepo() ? L(`Fetching PRs for ${shortRepoName(activeRepo())}…`, `正在同步 ${shortRepoName(activeRepo())} 的 PR…`) : L("Fetching open pull requests…", "正在同步 GitHub PR…")} rows={6} /></View>
+            </If>
           );
         }}
       >
@@ -2577,10 +2575,7 @@ export function PrsPage(props: {
                           {L("No description provided.", "未填写描述。")}
                         </Text>
                       }>
-                        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingVertical: 4 }}>
-                          <Spinner size={13} tint={colors.faint} />
-                          <Text style={{ fontSize: 13.5, color: colors.muted }}>{L("Loading…", "加载中…")}</Text>
-                        </View>
+                        <Skeleton label={L("Loading", "正在读取")} rows={3} />
                       </If>
                     }>
                       <PrMarkdown testID="pr-desc-text" text={descBody()} />
@@ -2727,10 +2722,9 @@ export function PrsPage(props: {
                     {(t) => (
                       <EvidenceRow
                         testID={`pr-linked-task-${t().id}`}
-                        icon="layers"
-                        iconTint={t().state === "active" ? colors.info : colors.muted}
+                        state={t().state}
                         title={t().title}
-                        subtitle={t().summary ? cleanProse(t().summary!) : [t().agent, t().state].join(L(", ", "，"))}
+                        subtitle={[t().state === "done" ? "" : taskStates()[t().state]?.[0], t().summary ? cleanProse(t().summary!) : displayName(t().agent)].filter(Boolean).join(L(", ", "，"))}
                         trailing={t().id}
                         onPress={() => b.onOpenTask(t().id)}
                       />

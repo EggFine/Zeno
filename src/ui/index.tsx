@@ -21,6 +21,7 @@ export * from "./avatar";
 export * from "./menu";
 export * from "./list-row";
 export * from "./load-state";
+export * from "./task-row";
 export * from "./settings";
 
 /**

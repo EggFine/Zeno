@@ -129,13 +129,19 @@ import {
   glass,
   IconButton,
   Indicator,
-  TaskMark,
+  TaskCard,
+  taskCardBox,
+  taskDot,
+  TaskLine,
+  taskStates,
+  StepBar,
   Skeleton,
   type IndicatorStatus,
   Input as TextField,
   SearchField,
   Kbd,
   LoadError,
+  Empty,
   connections,
   Separator,
   size,
@@ -1165,7 +1171,7 @@ function Custom(props: { node: TextViewCustomNode; small: boolean; ink?: boolean
   const n = props.node;
   const fs = props.small ? 12 : 13;
   if (n.name === "task") {
-    const st = () => STATE_OF()[taskState(n.text!) ?? ""];
+    const st = () => taskStates()[taskState(n.text!) ?? ""];
     return (
       <View role="link" testID={`task-chip-${n.text}`} accessibilityLabel={L(`Task ${n.text}`, `任务 ${n.text}`)} onPress={() => taskLink(n.text!)}
         hoverStyle={chipHover()} style={{ ...chipFrame(), paddingHorizontal: 6 }}>
@@ -1696,10 +1702,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
         <View selectable style={{ width: "100%", maxWidth: DOC_COLUMN, alignSelf: "center", gap: 12, paddingHorizontal: padding(), paddingTop: 28, paddingBottom: 48 }}>
           <If when={ready()} else={
             <If when={body().error} else={
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Spinner size={12} tint={colors.faint} />
-                <Text testID="doc-status" style={{ fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>
-              </View>
+              <Skeleton testID="doc-status" label={L("Loading", "正在读取")} rows={6} />
             }>
               <LoadError testID="doc" text={body().error} onRetry={() => retryDoc(props.doc.src, cell())} />
             </If>
@@ -1724,11 +1727,7 @@ function ReportsPage(props: { docs: (DocRef & { ts: string })[]; wide: boolean; 
   return (
     <View testID="reports" style={{ flex: 1, minWidth: 0 }}>
       <If when={props.docs.length} else={
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 6 }}>
-          <Icon name="document" size={22} tint={colors.faint} />
-          <Text testID="reports-empty" style={{ fontSize: 14, color: colors.muted, textAlign: "center" }}>{L("No reports yet", "还没有报告")}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, textAlign: "center" }}>{L("Markdown reports the team attaches to messages are listed here.", "成员附在消息里的 Markdown 报告会列在这里。")}</Text>
-        </View>
+        <Empty testID="reports-empty" icon="document" style={{ flex: 1 }} text={L("No reports yet", "还没有报告")} detail={L("Markdown reports the team attaches to messages are listed here.", "成员附在消息里的 Markdown 报告会列在这里。")} />
       }>
         <If when={props.wide} else={
           <Scroll testID="reports-list" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
@@ -2346,27 +2345,26 @@ function taskOf(hub: Hub, id: string): { title: string; state?: string } | null 
 function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent: string }; ts: string }) {
   const live = computed(() => { const s = props.hub.status(); return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === props.task.id) ?? null; });
   const state = () => live()?.state ?? "inbox";
-  const detail = () => [displayName(live()?.agent ?? props.task.agent), live()?.host, STATE_OF()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(L(", ", "，"));
+  const who = () => displayName(live()?.agent ?? props.task.agent);
+  const plan = () => live()?.activity?.plan ?? [];
+  const doing = () => plan().find((p) => p.state === "active")?.text ?? activityLine(live()?.activity)?.text ?? "";
   const title = () => live()?.title ?? props.task.title;
+  const detail = () => [who(), live()?.host, taskStates()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(L(", ", "，"));
   return (
-    <View style={{ flexDirection: "row", paddingVertical: 6 }}>
-      <View role="button" testID={`new-task-${props.task.id}`} accessibilityLabel={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)}
-        onPress={() => taskLink(props.task.id)} hoverStyle={{ opacity: 0.85 }}
-        style={{ flexShrink: 1, minWidth: 0, maxWidth: 520, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.card, borderCurve: "continuous", backgroundColor: windowMaterial ? cardFill() : colors.surface, cursor: "pointer" }}>
-        <Indicator status={TONE[state()] ?? "idle"} />
-        <View style={{ flexShrink: 1, minWidth: 0, gap: 2 }}>
-          <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{title()}</Text>
-          <Text testID={`new-task-detail-${props.task.id}`} style={{ fontSize: 12.5, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{detail()}</Text>
-        </View>
-        <Icon name="chevron" size={14} tint={colors.faint} />
-      </View>
+    <View style={{ paddingVertical: 6 }}>
+      <ListRow testID={`new-task-${props.task.id}`} title={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)} onPress={() => taskLink(props.task.id)}
+        style={{ ...taskCardBox(), width: "100%", maxWidth: 520, paddingHorizontal: 16, paddingVertical: 12, ...(windowMaterial ? { backgroundColor: cardFill() } : {}) }}>
+        <If when={state() === "active"} else={<TaskLine state={state()} title={title()} note={who()} stacked noteTestID={`new-task-detail-${props.task.id}`} />}>
+          <TaskCard title={title()} time={since(live()?.started)} plan={plan()} note={[who(), live()?.host, doing()].filter(Boolean).join(L(", ", "，"))} noteTestID={`new-task-detail-${props.task.id}`} />
+        </If>
+      </ListRow>
     </View>
   );
 }
 
 /** "chat icon  Task title  Needs your decision": which task a main-chat message is about, inline and light, not a card. */
 function TaskRefLine(props: { id: string; title: string; state?: string }) {
-  const st = () => STATE_OF()[props.state ?? ""];
+  const st = () => taskStates()[props.state ?? ""];
   return (
     <View role="link" testID={`task-ref-${props.id}`} accessibilityLabel={L(`Open task ${props.id}: ${props.title}`, `打开任务 ${props.id}：${props.title}`)} onPress={() => taskLink(props.id)}
       hoverStyle={{ opacity: 0.75 }} style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", maxWidth: "100%", marginTop: 6, cursor: "pointer" }}>
@@ -2378,16 +2376,6 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
     </View>
   );
 }
-
-/** A task's state as a status dot: running blue, waiting yellow, done green, failed red, the rest grey. */
-const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting", paused: "idle", discussion: "idle" };
-
-/** A task's state: its label, color (its dot's, `TONE`) and mark. */
-const STATE_OF = (): Record<string, [string, string, string]> => ({
-  discussion: [L("Discussion", "讨论"), colors.muted, "…"],
-  active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), colors.muted, "○"], waiting: [L("Waiting on subtasks", "等子任务"), statusColor("waiting"), "○"], nohost: [L("Waiting for a machine", "等机器"), statusColor("waiting"), "○"], parked: [L("Waiting on external result", "等外部结果"), statusColor("waiting"), "○"],
-  paused: [L("Paused", "已暂停"), colors.muted, "○"], blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), colors.muted, "✓"], cancelled: [L("Cancelled", "已取消"), colors.muted, "✕"],
-});
 
 /** A progress step's icon and color. */
 const STEP_OF = (): Record<string, [IconName, string]> => ({
@@ -2513,7 +2501,7 @@ function ChannelHeader(props: { channels: Channels; slug: string }) {
   };
   return (
     <View testID="channel-page" style={{ paddingTop: 8, paddingBottom: 12 }}>
-        <If when={ch()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}>
+        <If when={ch()} else={<Skeleton testID="channel-reading" label={L("Loading", "正在读取")} rows={3} />}>
           {/* header: a channel reads like a room, name and purpose together, actions out of the way */}
           <View testID="channel-header" style={{ flexDirection: "row", alignItems: "flex-start", gap: 14, paddingBottom: 8 }}>
             <View style={{ width: 44, height: 44, borderRadius: radius.card, alignItems: "center", justifyContent: "center", backgroundColor: alpha(colors.accent, 0.12) }}>
@@ -2662,8 +2650,9 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
     tasks.set(reset ? page : [...untracked(tasks), ...page]);
     total.set(Number(r.data.total ?? 0));
   }
-  /** A running task's steps come with the status, not with the history. */
-  const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
+  /** What a task at work is at comes with the status, not with the history. */
+  const running = (t: TaskInfo) => (now(t) === "active" ? props.hub.status()?.active.find((a) => a.id === t.id) ?? null : null);
+  const doing = (t: TaskInfo) => t.activity?.plan?.find((p) => p.state === "active")?.text ?? activityLine(t.activity)?.text ?? "";
   /** Its state now: one ended from its row says so without the list being read again. */
   const now = (t: TaskInfo) => taskState(t.id) ?? t.state;
   /** What is typed narrows the tasks already here, by what the server looks at too; Return asks it for every task. */
@@ -2725,8 +2714,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
               : L(`${total()} ${total() === 1 ? "task matches" : "tasks match"} “${searched()}”`, `${total()} 个任务与“${searched()}”匹配`)}
           </Text>
         </If>
-        <If when={!typed() && !searched() && !state() && total() === 0 && !loading()}><Text style={{ fontSize: 14, color: colors.faint }}>{L("No tasks yet", "还没有任务")}</Text></If>
-        <If when={loading() && total() === null && !error()}><View style={{ marginTop: 8 }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} boxed rows={6} /></View></If>
+        <If when={!typed() && !searched() && !state() && total() === 0 && !loading()}><Empty testID="tasks-empty" icon="layers" text={L("No tasks yet", "还没有任务")} detail={L("What you ask the team for is listed here.", "你交给团队的事会列在这里。")} /></If>
+        <If when={loading() && total() === null && !error()}><View style={{ marginTop: 8 }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} rows={8} /></View></If>
         <Each of={groupByDay(listed(), (t) => t.updated ?? "")} key={(g) => g.key}>
           {(g) => (
         <View>
@@ -2739,21 +2728,11 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
                 onPress={() => props.onTask(t().id)}
                 menu={taskMenu(props.hub, t().id, t().state)}
                 menuOff={!canEnd(now(t()))}
-                style={{ alignItems: "flex-start", gap: 12, paddingHorizontal: 18, paddingVertical: 12, marginBottom: 8, borderRadius: 16, backgroundColor: colors.surface }}
+                style={running(t()) ? { ...taskCardBox(), marginVertical: 4 } : undefined}
               >
-                {/* the dot sits on the title's line, the way a list marker does */}
-                <View style={{ height: 21, justifyContent: "center" }}><TaskMark state={now(t())} /></View>
-                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
-                    <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                    <Text style={{ flexShrink: 0, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(t().updated ?? "")}</Text>
-                  </View>
-                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                    <Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: STATE_OF()[now(t()) ?? ""]?.[1] ?? colors.muted }}>{STATE_OF()[now(t()) ?? ""]?.[0] ?? ""}</Text>
-                    <If when={t().summary}><Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{t().summary}</Text></If>
-                  </View>
-                  <If when={plan(t().id).length}><View style={{ maxWidth: 280, paddingTop: 5, paddingBottom: 3 }}><StepBar thin plan={plan(t().id)} /></View></If>
-                </View>
+                <If when={running(t())} else={<TaskLine state={now(t())} title={t().title} note={t().summary} time={clock(t().updated ?? "")} />}>
+                  {(r) => <TaskCard title={t().title} time={since(r().started)} plan={r().activity?.plan} note={[displayName(r().agent), doing(r())].filter(Boolean).join(L(", ", "，"))} />}
+                </If>
               </ListRow>
             )}
           </Each>
@@ -3177,7 +3156,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const composerHeight = signal(0);
   const taskFocused = signal(false);
   const showActivity = signal(false);
-  const stateLabel = () => (t()!.state === "nohost" ? L(`Waiting for ${needsLabel(t()!.needs)}`, `等 ${needsLabel(t()!.needs)}`) : STATE_OF()[t()!.state ?? ""]?.[0] ?? t()!.state ?? "");
+  const stateLabel = () => (t()!.state === "nohost" ? L(`Waiting for ${needsLabel(t()!.needs)}`, `等 ${needsLabel(t()!.needs)}`) : taskStates()[t()!.state ?? ""]?.[0] ?? t()!.state ?? "");
   // Once the title has scrolled under the page's bar, the bar carries it; back at the top, the head shows it again.
   let page: ListRef | undefined;
   const headPassed = signal(false);
@@ -3209,7 +3188,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         <View testID="task-head" style={{ gap: 8 }}>
           <Text testID="task-title" style={{ userSelect: "text", fontSize: props.wide ? 27 : 24, lineHeight: props.wide ? 35 : 31, fontWeight: "600", letterSpacing: -0.4, color: colors.text }}>{t()!.title}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            <Indicator status={TONE[t()!.state ?? ""] ?? "idle"} />
+            <Indicator status={taskDot[t()!.state ?? ""] ?? "idle"} />
             <Text testID="task-state" style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.muted }}>
               {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? cliName(t()!.cli ?? "")), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
@@ -3400,7 +3379,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       contentStyle={{ paddingTop: 24, paddingBottom: composerHeight() + 24 }}
       empty={() => (
         <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24 }}>
-          <If when={unread()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{missing() ? L("Can’t find this task.", "找不到这个任务。") : L("Loading…", "读取中…")}</Text>}>
+          <If when={unread()} else={<If when={missing()} else={<Skeleton testID="task-reading" label={L("Loading", "正在读取")} rows={5} />}><Empty testID="task-missing" icon="layers" text={L("Can’t find this task", "找不到这个任务")} /></If>}>
             <LoadError testID="task-error" text={unread()} onRetry={() => void load()} />
           </If>
         </View>
@@ -3466,13 +3445,9 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const memUsed = () => 100 - (h()!.stats?.memFreePct ?? 100);
   const diskUsed = () => 100 - (h()!.stats?.diskFreePct ?? 100);
   const toneOf = (pct: number): "up" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 70 ? "warn" : "up");
-  /** A task, as one line: its mark, its title, and what there is to say about it at the right. */
-  const row = (id: string, title: string, right: string, first: boolean, mark?: JSX.Element) => (
-    <SettingsItem first={first} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: size.row, cursor: "pointer" }}>
-      {mark}
-      <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 15 : 14, color: colors.text, numberOfLines: 1 }}>{title}</Text>
-      <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 13, color: colors.faint, fontVariant: ["tabular-nums"] }}>{right}</Text>
-    </SettingsItem>
+  /** A task on this machine: the look it has on every page, in a row of the card. */
+  const row = (id: string, first: boolean, body: JSX.Element) => (
+    <SettingsItem first={first} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", minHeight: size.row, cursor: "pointer" }}>{body}</SettingsItem>
   );
   const none = (text: string) => <SettingsItem first><Text style={{ fontSize: touch ? 15 : 13, color: colors.faint }}>{text}</Text></SettingsItem>;
   /** The AI tools without an account of their own: the others are named by their accounts, once. */
@@ -3567,14 +3542,14 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           <SettingsGroup title={L("Running", "进行中")} testID="machine-running">
             <If when={h()!.running?.length} else={none(L("Nothing right now", "现在没有任务"))}>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
-                {(t, i) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，")), i() === 0, <Indicator status="running" />)}
+                {(t, i) => row(t().id, i() === 0, <TaskCard title={t().title} time={since(t().started)} plan={t().activity?.plan} note={[displayName(t().agent), t().activity?.model, activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，"))} />)}
               </Each>
             </If>
           </SettingsGroup>
           <SettingsGroup title={L("Recent", "最近")} testID="machine-recent">
             <If when={h()!.recent?.length} else={none(L("No finished tasks yet", "还没有完成的任务"))}>
               <Each of={h()!.recent ?? []} key={(t) => t.id}>
-                {(t, i) => row(t().id, t().title, t().finished ? ago(t().finished) : "", i() === 0, <TaskMark state={t().state} />)}
+                {(t, i) => row(t().id, i() === 0, <TaskLine state={t().state} title={t().title} time={t().finished ? ago(t().finished) : ""} />)}
               </Each>
             </If>
           </SettingsGroup>
@@ -3780,15 +3755,6 @@ function taskMenu(hub: Hub, id: string, was = ""): JSX.Element {
   );
 }
 
-/** How far a run is in its own plan: a part per step, filled up to the one in progress. */
-function StepBar(props: { plan: { state: "done" | "active" | "todo" }[]; thin?: boolean; testID?: string }) {
-  const at = () => props.plan.filter((p) => p.state !== "todo").length;
-  return (
-    <View testID={props.testID} accessibilityLabel={L(`Step ${at()} of ${props.plan.length}`, `第 ${at()} 步，共 ${props.plan.length} 步`)} style={{ flexDirection: "row", gap: props.plan.length > 12 ? 2 : 4 }}>
-      <Each of={props.plan}>{(p) => <View style={{ flex: 1, height: props.thin ? 4 : 5, borderRadius: 3, backgroundColor: p().state === "todo" ? colors.track : colors.text }} />}</Each>
-    </View>
-  );
-}
 const stepText = (plan: { state: string }[]) => { const at = plan.filter((p) => p.state !== "todo").length; return L(`Step ${at} of ${plan.length}`, `第 ${at} 步，共 ${plan.length} 步`); };
 
 /** One choice of a decision, the whole width of its card. The one the team recommends is filled. */
@@ -3943,14 +3909,8 @@ function Today(props: {
                 const doing = () => plan().find((p) => p.state === "active")?.text ?? activityLine(t().activity)?.text ?? "";
                 return (
                   <ListRow testID={`doing-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title} menu={taskMenu(props.hub, t().id)}
-                    style={{ ...gap, flexDirection: "column", alignItems: "stretch", gap: 10, paddingHorizontal: 18, paddingVertical: 15, flexGrow: 1, flexShrink: 1, flexBasis: 250, minWidth: 0 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                      <If when={!plan().length}><Indicator status="running" /></If>
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                      <Text style={{ fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{since(t().started)}</Text>
-                    </View>
-                    <If when={plan().length}><StepBar plan={plan()} /></If>
-                    <Text style={{ fontSize: 13.5, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>{[displayName(t().agent), doing()].filter(Boolean).join(L(", ", "，"))}</Text>
+                    style={{ ...taskCardBox(), flexGrow: 1, flexShrink: 1, flexBasis: 250, minWidth: 0 }}>
+                    <TaskCard title={t().title} time={since(t().started)} plan={plan()} note={[displayName(t().agent), doing()].filter(Boolean).join(L(", ", "，"))} />
                   </ListRow>
                 );
               }}</Each>
@@ -3964,9 +3924,7 @@ function Today(props: {
             <If when={waitsFor()}>{(r) => <View style={{ ...gap, paddingHorizontal: 18, paddingVertical: 14, marginBottom: 6 }}><QueueNote testID="side-queue-why" reason={r()} onAccounts={props.onAccounts} /></View>}</If>
             <Each of={queued()} key={(t) => t.id}>{(t) => (
               <ListRow testID={`queued-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title} menu={taskMenu(props.hub, t().id)}>
-                <TaskMark state={t().state} />
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 15, color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 13, color: colors.muted }}>{t().state === "nohost" ? L(`Waiting for ${needsLabel(t().needs)}`, `等 ${needsLabel(t().needs)}`) : STATE_OF()[t().state ?? ""]?.[0] ?? ""}</Text>
+                <TaskLine quiet state={t().state} title={t().title} note={t().state === "nohost" ? L(`Waiting for ${needsLabel(t().needs)}`, `等 ${needsLabel(t().needs)}`) : t().state === "inbox" ? "" : taskStates()[t().state ?? ""]?.[0] ?? ""} />
               </ListRow>
             )}</Each>
           </View>
@@ -3977,10 +3935,7 @@ function Today(props: {
             <PartHead text={today().length ? L("Finished today", "今天做完的") : L("Finished lately", "最近做完的")} />
             <Each of={lately()} key={(t) => t.id}>{(t) => (
               <ListRow testID={`ended-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title}>
-                <If when={t().state === "failed"} else={<Icon name="check" size={16} tint={colors.muted} />}><View style={{ width: 16, alignItems: "center" }}><Indicator status="error" /></View></If>
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 15, color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: t().state === "failed" ? colors.danger : colors.muted, numberOfLines: 1 }}>{t().state === "failed" ? L("Failed", "没做成") : t().summary ?? displayName(t().agent)}</Text>
-                <Text style={{ fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{clock(t().finished ?? t().updated ?? "")}</Text>
+                <TaskLine state={t().state} title={t().title} note={t().state === "failed" ? "" : t().summary ?? displayName(t().agent)} time={clock(t().finished ?? t().updated ?? "")} />
               </ListRow>
             )}</Each>
           </View>
@@ -4695,7 +4650,7 @@ function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange:
   const text = (r: { key: keyof Ask; options: DropdownOption[] }) => r.options.find((o) => o.id === (props.value[r.key] ?? ""))?.label ?? props.value[r.key]!;
   return (
     <If when={props.settings.view()} else={
-      <If when={props.settings.loadError()} else={<Text style={{ padding: 12, fontSize: 13, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}><SettingsLoadError settings={props.settings} style={{ padding: 12 }} /></If>
+      <If when={props.settings.loadError()} else={<View style={{ padding: 12 }}><Skeleton label={L("Loading", "正在读取")} rows={2} /></View>}><SettingsLoadError settings={props.settings} style={{ padding: 12 }} /></If>
     }>
       <Each of={rows()} key={(r) => r.key}>
         {(r, i) => (
@@ -5790,7 +5745,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Each>
             <If when={found().has("account")}>{item("account", L("Account", "账号"), `${props.hub.conn() === "live" ? "" : connLabel(props.hub.conn()) + L(", ", "，")}${accountTitleOf(props.hub)}`)}</If>
             <If when={found().size === 0}>
-              <Text testID="settings-search-empty" style={{ paddingHorizontal: 14, fontSize: 13, color: colors.faint }}>{L("No settings match", "没有匹配的设置")}</Text>
+              <Empty testID="settings-search-empty" style={{ paddingHorizontal: 14, paddingVertical: 20 }} text={L("No settings match", "没有匹配的设置")} />
             </If>
           </View>
         </Scroll>
@@ -5809,7 +5764,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
               <NotifySettings push={props.push} view={view()} save={save} wide={props.wide} />
             </If>
             <If when={on("members") || on("routines") || on("parallel")}>
-            <If when={eff()} else={<Text style={{ fontSize: 13, color: colors.faint }}>{props.settings.loadError() ? "" : L("Loading…", "读取中…")}</Text>}>
+            <If when={eff()} else={<If when={!props.settings.loadError()}><Skeleton testID="settings-reading" label={L("Loading", "正在读取")} boxed rows={5} /></If>}>
               {(e) => (
                 <View style={{ gap: 22 }}>
                   <If when={on("members")}>
@@ -7876,7 +7831,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
   const eff = () => view()?.effective;
   const is = (s: PhoneSection) => props.section === s;
   const adding = signal<"member" | "routine" | null>(null);
-  const loading = () => <Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{props.settings.loadError() ? "" : L("Loading…", "读取中…")}</Text>;
+  const loading = () => <If when={!props.settings.loadError()}><View style={{ paddingHorizontal: 16 }}><Skeleton testID="settings-reading" label={L("Loading", "正在读取")} boxed rows={5} /></View></If>;
   return (
     <Grouped testID={`phone-settings-${props.section}`} settings={props.settings}>
       <If when={is("general")}>
@@ -8090,7 +8045,7 @@ function PhoneMember(props: { id: string; settings: Settings }) {
   const editing = signal(false);
   return (
     <Grouped testID="phone-member" settings={props.settings}>
-      <If when={known()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
+      <If when={known()} else={<Empty text={L("No such member", "没有这个成员")} />}>
         <Section title={orderOf(view()!, props.id) ? ORDER_TITLE() : undefined} hint={orderOf(view()!, props.id) ? ORDER_HINT() : undefined}>
           <MemberAi settings={props.settings} who={props.id} />
         </Section>
@@ -8118,7 +8073,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
   const routine = () => view()?.effective.routines.find((r) => r.name === props.name);
   return (
     <Grouped testID="phone-routine" settings={props.settings}>
-      <If when={routine()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such routine", "没有这个例行任务")}</Text>}>
+      <If when={routine()} else={<Empty text={L("No such routine", "没有这个例行任务")} />}>
         {(r) => (
           <>
             <Section hint={[r().desc, routineMember(r()) && L(`Done by ${routineMember(r())}.`, `由「${routineMember(r())}」执行。`)].filter(Boolean).join("\n")}>
@@ -8184,7 +8139,7 @@ function RulesList(props: { hub: Hub; /** In the settings window, whose page scr
     <Page>
       <Text style={{ paddingHorizontal: inset, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
       <If when={groups()} else={
-        <If when={error()} else={<Text style={{ paddingHorizontal: inset, fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}><LoadError text={error()} onRetry={() => void load()} style={{ paddingHorizontal: inset }} /></If>
+        <If when={error()} else={<Skeleton testID="knowledge-reading" label={L("Loading", "正在读取")} boxed rows={5} />}><LoadError text={error()} onRetry={() => void load()} style={{ paddingHorizontal: inset }} /></If>
       }>
         {(gs) => (
           <>
@@ -8283,7 +8238,7 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
         </If>
         <If when={draft() === undefined || !!note()}>
           <If when={text() !== null} else={
-            <If when={error() || gone()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}>
+            <If when={error() || gone()} else={<Skeleton label={L("Loading", "正在读取")} rows={5} />}>
               <LoadError text={error() || L("This file no longer exists.", "这个文件已经不在了。")} onRetry={gone() ? undefined : () => void load()} />
             </If>
           }>
@@ -9619,10 +9574,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               }}
               empty={() => <View style={{ width: "100%", maxWidth: size.column + gutter() * 2, alignSelf: "center", paddingHorizontal: gutter(), paddingTop: wide() ? 24 : 12, paddingBottom: composerHeight() + 16 }}>
                 <If when={!hub.loaded()}>
-                  <View style={{ alignItems: "center", paddingTop: 120, gap: 14 }}>
-                    <Spinner size={22} tint={colors.muted} />
-                    <Text style={{ fontSize: 15, color: colors.muted }}>{L("Loading…", "读取中…")}</Text>
-                  </View>
+                  <Skeleton testID="chat-reading" label={L("Loading", "正在读取")} rows={6} />
                 </If>
                 <If when={hub.loaded() && shown().length === 0}>
                   <View testID="chat-empty" style={{ paddingTop: 8 }}>
