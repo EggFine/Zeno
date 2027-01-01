@@ -5,10 +5,10 @@
 import { computed, openUrl, signal, Text, untracked, View } from "nsh";
 import { Menu } from "nsh/base";
 import { L } from "../state/i18n";
-import { isPrMergeRequested, isPrReadyToMerge, shortRepoName, type PrActionKind, type PrItem } from "../state/prs";
+import { isPrMergeRequested, isPrReadyToMerge, prStanding, shortRepoName, type PrActionKind, type PrItem, type PrStanding } from "../state/prs";
 import { alpha, Button, colors, corner, focusRing, Icon, isDark, Spinner, touch, type IconName } from "../ui";
 import { menuBox, menuEnter, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
-import { cleanTitle, forgetPrActions, mergedHere, mergeLabel, prActionOn, prActionOnLabel, prHeld, prPending, sendPrAction } from "./merge";
+import { cleanTitle, forgetPrActions, mergedHere, mergeLabel, prActionOn, prActionOnLabel, prHeld, prPending, prStandingLabel, sendPrAction } from "./merge";
 import type { PrsHubBridge } from "./PrsPage";
 
 /** What the rows need from the app; `onMerge` asks for the confirmation. */
@@ -97,6 +97,11 @@ export function TaskPrs(props: { host: PrRowsHost; ids: string[] }) {
   );
 }
 
+const STANDING_TINT = (): Record<PrStanding, string> => ({
+  held: colors.warn, conflicts: colors.warn, ci_failed: colors.danger, draft: colors.faint, pushed: colors.warn, changes: colors.text,
+  decision: colors.warn, testing: colors.muted, ready: colors.up, review: colors.muted,
+});
+
 function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
   const b = props.host.bridge;
   const pr = () => props.pr;
@@ -128,17 +133,9 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
     if (under() === "merge") return { text: mergeLabel(p), tint: colors.up };
     if (under() === "override") return { text: L("Updating…", "更新中…"), tint: colors.warn };
     if (solving()) return { text: L("Agent on the conflicts", "Agent 解决冲突中"), tint: colors.muted };
-    if (p.merge?.state === "held") return { text: L("Not merged", "未合并"), tint: colors.warn };
-    if (conflict()) return { text: L("Conflicts", "有冲突"), tint: colors.warn };
-    if (fixing()) return { text: L("Agent on the changes", "Agent 按意见修改中"), tint: colors.muted };
-    if (p.ci.state === "failed") return { text: L("CI failed", "CI 失败"), tint: colors.danger };
-    if (p.isDraft) return { text: L("Draft", "草稿"), tint: colors.faint };
-    if (p.reviewStatus === "changes_requested") return { text: L("Changes requested", "要修改"), tint: colors.text };
-    if (p.reviewStatus === "needs_decision") return { text: L("Needs call", "待拍板"), tint: colors.warn };
-    if (p.reviewStale) return { text: L("New commits since review", "评审后有新提交"), tint: colors.warn };
-    if (p.ci.state === "pending") return { text: L("CI running", "CI 运行中"), tint: colors.muted };
-    if (p.reviewStatus === "approved") return { text: L("Approved", "评审通过"), tint: colors.up };
-    return { text: L("Awaiting review", "待评审"), tint: colors.muted };
+    const at = prStanding(p);
+    if (fixing() && at !== "held") return { text: L("Agent on the changes", "Agent 按意见修改中"), tint: colors.muted };
+    return { text: prStandingLabel(at), tint: STANDING_TINT()[at] };
   };
   const ref = () => `${shortRepoName(pr().repo)}#${pr().number}`;
 

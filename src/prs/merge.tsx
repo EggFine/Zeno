@@ -6,7 +6,7 @@ import { computed, effect, Keyboard, signal, Text, untracked, View } from "nsh";
 import { Dialog, Input as BaseInput } from "nsh/base";
 import { L } from "../state/i18n";
 import { dialogLayer } from "../state/layers";
-import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod } from "../state/prs";
+import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, isPrTesting, prLedgerRejection, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
 import { withoutIcon } from "../state/signature";
 import { alpha, Button, CloseButton, colors, FormSheet, Icon, isDark, tints, usesFormSheet } from "../ui";
 import type { PrsHubBridge } from "./PrsPage";
@@ -30,6 +30,20 @@ export const mergeLabel = (pr: PrItem) =>
   pr.merge?.state === "resolving" ? L("Resolving conflicts…", "解决冲突中…")
     : pr.merge?.state === "waiting" ? L("Waiting to merge", "等待合并")
       : L("Merging…", "合并中…");
+
+/** Where a PR stands (`prStanding`), in a few words. */
+export const prStandingLabel = (s: PrStanding): string => ({
+  held: L("Not merged", "未合并"),
+  conflicts: L("Conflicts", "有冲突"),
+  ci_failed: L("Tests failed", "测试没通过"),
+  draft: L("Draft", "草稿"),
+  pushed: L("New commits since review", "评审后有新提交"),
+  changes: L("To be changed", "要修改"),
+  decision: L("Needs your call", "等你拍板"),
+  testing: L("Approved, tests still running", "评审通过，测试还在跑"),
+  ready: L("Ready to merge", "可以合并"),
+  review: L("Waiting for review", "等评审"),
+})[s];
 
 /** The last merge or override result told in a toast: the chat, the list and a PR's own page may all be mounted. */
 let toldAt = 0;
@@ -243,6 +257,12 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
               : L("This PR has not been approved yet. Confirm to bypass review and merge anyway.", "该 PR 尚未通过 Approved 评审，确认跳过评审直接合并。")}
           </Text>
         </View>
+      </If>
+      <If when={pr().ci.state === "pending"}>
+        <Text testID="pr-merge-testing" style={{ fontSize: usesFormSheet ? 14 : 12.5, lineHeight: usesFormSheet ? 20 : 18, color: isDark() ? alpha(colors.text, 0.65) : colors.muted, paddingHorizontal: usesFormSheet ? 16 : 0 }}>
+          {(isPrTesting(pr()) ? prStandingLabel("testing") : L("Tests still running", "测试还在跑"))
+            + L(". If the repository requires them, it merges once they pass; if not, right away.", "。仓库要求测试通过的话，通过后再合并，否则马上合并。")}
+        </Text>
       </If>
       <View style={{ gap: 6 }}>
         <Text style={fieldLabel()}>

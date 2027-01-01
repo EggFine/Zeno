@@ -36,6 +36,7 @@ import {
   isPrReadyToMerge,
   isStaleRc,
   prCounts,
+  prStanding,
   type PrActionKind,
   type PrDiscussionItem,
   type PrFilter,
@@ -63,6 +64,7 @@ import {
   IconButton,
   Input,
   isDark,
+  LoadError,
   mono,
   SearchField,
   Segmented,
@@ -73,7 +75,7 @@ import {
   touch,
   usesFormSheet,
 } from "../ui";
-import { cleanTitle, createPrMerge, fieldBox, fieldHint, markPrAction, mergeLabel, prActionOn, prActionOnLabel, prHeld, PrMergeDialog, prPending, sendPrAction, tellPrOp } from "./merge";
+import { cleanTitle, createPrMerge, fieldBox, fieldHint, markPrAction, mergeLabel, prActionOn, prActionOnLabel, prHeld, PrMergeDialog, prPending, prStandingLabel, sendPrAction, tellPrOp } from "./merge";
 
 export type PrsHubBridge = {
   prs: () => PrSnapshot;
@@ -185,7 +187,7 @@ function PrVerdictPill(props: { pr: PrItem }) {
   return (
     <>
       <If when={kind() === "draft"}>{pill(alpha(colors.text, 0.06), colors.muted, null, L("Draft", "草稿"))}</If>
-      <If when={kind() === "approved"}>{pill(tints.up, colors.up, "check-circle", L("Approved", "评审通过"))}</If>
+      <If when={kind() === "approved"}>{pill(tints.up, colors.up, "check-circle", prStanding(props.pr) === "testing" ? prStandingLabel("testing") : L("Approved", "评审通过"))}</If>
       <If when={kind() === "rc"}>{pill(alpha(colors.text, 0.08), colors.text, "x-circle", rcLabel())}</If>
       <If when={kind() === "decision"}>{pill(tints.warn, colors.warn, "clock", L("Needs call", "待拍板"))}</If>
     </>
@@ -898,6 +900,7 @@ export function PrsPage(props: {
     const pendingOp = () => pendingKindOf(pr().id);
     const merging = () => pendingOp() === "merge";
     const overriding = () => pendingOp() === "override";
+    const testing = () => !pendingOp() && !pr().merge && prStanding(pr()) === "testing";
     const statusIcon = (): { fg: string; icon: Parameters<typeof Icon>[0]["name"]; weight: number } => {
       const p = pr();
       // Distinct scannable semantics: Approved = green, Open = blue, RC = red, Needs call = amber, Draft = grey.
@@ -974,7 +977,7 @@ export function PrsPage(props: {
             >
               {[`#${pr().number}`, pr().author, agoShort(pr().updatedAt)].join(L(", ", "，"))}
             </Text>
-            <If when={!!pendingOp() || !!pr().merge || pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr()) || pushedSince()}>
+            <If when={!!pendingOp() || !!pr().merge || pr().activeTask?.state === "active" || conflict() || pr().risks.perfRegression || pr().risks.apiChange || isStaleRc(pr()) || pushedSince() || testing()}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 5, height: 15, flexShrink: 0 }}>
                 <If when={merging()}>
                   <Text testID={`pr-row-merging-${pr().number}`} style={{ fontSize: 11, fontWeight: "600", color: colors.up }}>
@@ -985,6 +988,9 @@ export function PrsPage(props: {
                   <Text testID={`pr-row-held-${pr().number}`} style={{ fontSize: 11, fontWeight: "600", color: colors.warn }}>
                     {L("Not merged", "未合并")}
                   </Text>
+                </If>
+                <If when={testing()}>
+                  <Text testID={`pr-row-testing-${pr().number}`} style={{ fontSize: 11, color: colors.muted }}>{prStandingLabel("testing")}</Text>
                 </If>
                 <If when={overriding()}>
                   <Text testID={`pr-row-overriding-${pr().number}`} style={{ fontSize: 11, fontWeight: "600", color: colors.warn }}>
@@ -1157,7 +1163,7 @@ export function PrsPage(props: {
       value={filter()}
       onChange={pickFilter}
       options={[
-        { value: "ready", label: L("Ready", "可合并"), count: counts().ready, testID: "prs-filter-ready" },
+        { value: "ready", label: L("Approved", "已通过"), count: counts().ready + counts().testing, testID: "prs-filter-ready" },
         { value: "conflicts", label: L("Conflicts", "冲突"), count: counts().conflicts, testID: "prs-filter-conflicts" },
         { value: "changes", label: L("To fix", "待修改"), count: counts().changes, testID: "prs-filter-changes" },
         { value: "pending", label: L("Review", "待审"), count: counts().pending, testID: "prs-filter-pending" },
@@ -1214,15 +1220,9 @@ export function PrsPage(props: {
     const op = pendingKindOf(pr.id);
     if (op === "merge") return { text: mergeLabel(pr), testID: `pr-row-merging-${pr.number}` };
     if (op === "override") return { text: L("Updating…", "更新中…"), testID: `pr-row-overriding-${pr.number}` };
-    if (pr.merge?.state === "held") return { text: L("Not merged", "未合并"), testID: `pr-row-held-${pr.number}` };
-    if (!pr.merge && pr.activeTask?.state === "active") return { text: L("Being worked on", "正在处理") };
-    if (pr.mergeable === "CONFLICTING") return { text: L("Conflicts", "有冲突") };
-    if (pr.reviewStatus === "changes_requested" && pr.reviewStale) return { text: L("New commits", "有新提交"), testID: `pr-row-pushed-${pr.number}` };
-    if (pr.isDraft) return { text: L("Draft", "草稿") };
-    if (pr.reviewStatus === "approved") return { text: L("Ready to merge", "可以合并") };
-    if (pr.reviewStatus === "changes_requested") return { text: L("To be changed", "要修改") };
-    if (pr.reviewStatus === "needs_decision") return { text: L("Needs your call", "等你拍板") };
-    return { text: L("Waiting for review", "等评审") };
+    const at = prStanding(pr);
+    if (at !== "held" && !pr.merge && pr.activeTask?.state === "active") return { text: L("Being worked on", "正在处理") };
+    return { text: prStandingLabel(at), testID: at === "held" ? `pr-row-held-${pr.number}` : at === "pushed" ? `pr-row-pushed-${pr.number}` : undefined };
   };
   const prCard = (pr: () => PrItem) => {
     const on = () => current()?.id === pr().id;
@@ -1319,9 +1319,7 @@ export function PrsPage(props: {
       </View>
 
       <If when={snap().error}>
-        <View style={{ marginHorizontal: 14, marginBottom: 8, padding: 10, borderRadius: corner.item, backgroundColor: tints.danger }}>
-          <Text style={{ fontSize: 12, color: colors.danger }}>{snap().error}</Text>
-        </View>
+        <LoadError testID="prs-error" text={snap().error!} onRetry={() => void b.onRefresh(false, activeRepo() || undefined)} style={{ marginHorizontal: props.wide ? 32 : 16, marginBottom: 8 }} />
       </If>
 
       {/* Virtualized PR List */}
@@ -1394,7 +1392,7 @@ export function PrsPage(props: {
       return c.state === "none" ? L("No CI checks reported", "暂无 CI 检查")
         : c.state === "passed" ? L(`CI passed (${c.passed}/${c.total})`, `CI 全部通过（${c.passed}/${c.total}）`)
           : c.state === "failed" ? L(`CI: ${c.failed} failed, ${c.passed}/${c.total} passed`, `CI：${c.failed} 项失败，${c.passed}/${c.total} 通过`)
-            : L(`CI running, ${c.passed}/${c.total} passed`, `CI 运行中，${c.passed}/${c.total} 已通过`);
+            : L(`Tests still running, ${c.passed}/${c.total} passed`, `测试还在跑，${c.passed}/${c.total} 已通过`);
     };
     const ciTint = () => {
       const s = ci().state;
@@ -1848,7 +1846,7 @@ export function PrsPage(props: {
     /** What decides whether it can go in: each thing, how it stands, and whether it failed. */
     const facts = (): [string, string, boolean][] => {
       const p = pr(), review = { approved: L("Approved", "通过"), changes_requested: L("Changes requested", "要修改"), needs_decision: L("Needs your call", "等你拍板") } as Record<string, string>;
-      const ci = { passed: L("All passed", "全部通过"), success: L("All passed", "全部通过"), failed: L("Failed", "没通过"), pending: L("Running", "正在跑") } as Record<string, string>;
+      const ci = { passed: L("All passed", "全部通过"), success: L("All passed", "全部通过"), failed: L("Failed", "没通过"), pending: L("Still running", "还在跑") } as Record<string, string>;
       return [
         [L("Tests", "测试"), ci[p.ci.state] ?? L("None", "没有"), p.ci.state === "failed"],
         [L("Review", "评审"), review[p.reviewStatus] ?? L("Waiting", "还没评审"), false],

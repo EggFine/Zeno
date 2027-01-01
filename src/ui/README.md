@@ -34,6 +34,7 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 | `Badge` | Short tag. `variant`: neutral / accent / info / warn / danger. |
 | `Count` | A number that asks to be seen (unread). `variant`: accent / neutral. |
 | `Indicator` | Status mark, told apart by its shape. `status`: running / waiting / done / online / queued / idle / error. |
+| `LoadError` | In place of what could not be read: one sentence and Retry; retries once by itself when the connection is back. |
 | `Kbd` | A key or shortcut. |
 | `Separator` | Hairline; `top` lays it on a row's top edge, `vertical` for columns. |
 | `Tooltip` | Hover bubble with an optional shortcut, for an element's `tooltip`; `TooltipContent` is its bubble. |

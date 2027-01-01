@@ -194,8 +194,13 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-merge-btn");
+    // its tests still run: the list, the page and the confirmation say the same, and the filter does not call it ready
+    const testing = "Approved, tests still running";
+    expect(app.texts("id:pr-row-acme-mobile-8625").join(" ")).toContain(testing);
+    expect(app.texts("id:prs-page").join(" ")).not.toContain("Ready to merge");
     await app.press("id:pr-merge-btn");
     await app.waitFor("id:pr-merge-close");
+    expect(app.texts("id:pr-merge-testing").join(" ")).toContain(testing);
     const close = app.layout("id:pr-merge-close")!;
     expect([close.width, close.height]).toEqual([28, 28]);
     await app.press("id:pr-merge-close");
