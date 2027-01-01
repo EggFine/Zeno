@@ -17,6 +17,7 @@ import { amendDecision, closeDecision, commitWithdrawal, IGNORE, ignoreDecision,
 import { notify, openDecisionIds, pollReplies } from "./notify";
 import { type Brief, briefFor } from "./briefing";
 import { startScopes } from "./scope";
+import { describeLeftovers, reapLeftovers, taskClosed, taskMarkEnv } from "./leftovers";
 import { reapTaskTmp, taskTmpEnv } from "./tasktmp";
 import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, type Launch, parseResult, quickAsk, runAgent, type RunLimits, runLimits, startModel, startTask } from "./runner";
 import { maybeCompactMemory, writeRules } from "./rules";
@@ -314,7 +315,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       if (next === "over") return;
       if (next === "again") { hop--; continue; }
     }
-    out = await runAgent(cli, launch, cwd, workCfg, log, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+    out = await runAgent(cli, launch, cwd, workCfg, log, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ...taskMarkEnv(meta.id), ZENO_AGENT: agent });
     countTokens(launch);
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while it ran
     // stopped with its result already out: the result counts, and a follow-up runs it again below
@@ -356,7 +357,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
           hardAt: new Date(hardAt).toISOString(),
         };
         const checkpointLaunch = await start(checkpointBody, checkpointCfg, checkpointLimits, true);
-        const checkpointOut = await runAgent(cli, checkpointLaunch, cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ZENO_AGENT: agent });
+        const checkpointOut = await runAgent(cli, checkpointLaunch, cwd, checkpointCfg, checkpointLog, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ...taskMarkEnv(meta.id), ZENO_AGENT: agent });
         countTokens(checkpointLaunch);
         if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; }
         const checkpoint = parseResult(checkpointOut);
@@ -1347,7 +1348,11 @@ export async function tick(cfg: Cfg, background = false) {
     .filter((m) => m.claimed_by === host && m.repo).map((m) => resolve(m.repo.replace(/^~/, homedir()))));
   await ensureDisk(cfg, host, busyRepos, (t) => notify(t, cfg));
   const open = openTaskIds();
-  void reapTaskTmp((id) => open.has(id) || runningIds.has(id)); // a run being parked is in no folder for a moment
+  const inUse = (id: string) => open.has(id) || runningIds.has(id); // a run being parked is in no folder for a moment
+  void reapTaskTmp(inUse);
+  void reapLeftovers((id) => !inUse(id) && taskClosed(id)).then((ended) => {
+    if (ended.length) journal(host, `🧹 ended ${ended.length} processes that closed tasks left running (${describeLeftovers(ended)})`);
+  });
   // shared Claude keys decide which accounts the picker sees; a 15-minute-old set is fine for picking (processTask
   // refreshes it before running), so an idle tick costs no extra request
   const queuedNow = list(P("tasks", "inbox"), /^T-.*\.md$/).length;
