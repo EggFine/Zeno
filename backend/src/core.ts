@@ -251,6 +251,8 @@ export function idTagFor(cfg: Cfg, host: string): string {
 export type TaskOpts = {
   agent?: string; cli?: string; host?: string; requires?: string; soft_pins?: string; prefer?: string; weight?: string; repo?: string; priority?: string; source?: string;
   extra?: Record<string, string>;
+  /** Whether it waits for the owner's approval, where the caller has judged that; else `approvalGate` does. */
+  waits?: boolean;
 };
 
 /** Plain-word capability tags every host and planner shares. Detected ones are found on the machine; the rest only the owner
@@ -395,7 +397,7 @@ export function newTask(title: string, body = "", o: TaskOpts = {}): string {
   const requires = normalizeRequires(optText(o.requires)), repo = optText(o.repo);
   const id = nextId("T", P("tasks"));
   // work the owner asked for (directly or via a delegated parent) never needs re-approval
-  const folder = o.extra?.origin !== "owner" && approvalGate(o.source ?? "owner") ? "proposed" : "inbox";
+  const folder = o.extra?.origin !== "owner" && (o.waits ?? approvalGate(o.source ?? "owner")) ? "proposed" : "inbox";
   writeDoc(P("tasks", folder, `${id}.md`), {
     id, title, agent: optText(o.agent) ?? "lead", cli: o.cli ?? "auto", host: optText(o.host) ?? "any",
     // stored at creation so hosts without the repo checked out still know what it needs

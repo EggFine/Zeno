@@ -39,10 +39,15 @@ test("a run that was done is not done again because the clocks changed that nigh
   expect(nextRun("daily 09:00", ran, new Date(2027, 10, 7, 0, 5))).toEqual(new Date(2027, 10, 7, 9, 0));
 }));
 
-test("the next run of one that is due is now; an unknown or endless schedule has none", () => {
-  const t = new Date(2027, 0, 4, 10, 0);
-  expect(nextRun("15m", undefined, t)).toBe(t);
-  expect(nextRun("daily 09:00", new Date(2027, 0, 2, 9, 0).toISOString(), t)).toBe(t); // slept through a day
+test("one that is due says since when, and keeps saying it; an unknown or endless schedule has no next run", () => {
+  const t = new Date(2027, 0, 4, 10, 0), ago = (d: number, h: number) => new Date(2027, 0, d, h, 0);
+  // every snapshot with another time in it is one more row written in the cloud
+  for (const later of [t, new Date(+t + 7 * MIN), new Date(+t + 50 * MIN)]) {
+    expect(nextRun("15m", undefined, later)).toEqual(new Date(0));
+    expect(nextRun("1h", ago(4, 8).toISOString(), later)).toEqual(ago(4, 9));
+    expect(nextRun("daily 09:00", ago(2, 9).toISOString(), later)).toEqual(ago(4, 9)); // slept through a day
+    expect(nextRun("weekly SUN 21:00", ago(1, 9).toISOString(), later)).toEqual(ago(3, 21));
+  }
   expect(nextRun("daily 11:00", undefined, t)).toEqual(new Date(2027, 0, 4, 11, 0));
   for (const e of ["1hr", "", "daily 25:00", "9999999999999d"]) expect(nextRun(e, t.toISOString(), t)).toBeUndefined();
 });
@@ -79,6 +84,10 @@ test("the settings the app gets carry the scheduler's times and the clock they g
   expect(e.utc_offset).toBe(utcOffset());
   writeFileSync(ROUTINE_STATE, `{"watch": "20`); // being written
   expect(settingsView().effective.routines.length).toBe(e.routines.length);
+  writeFileSync(ROUTINE_STATE, JSON.stringify({ watch: new Date(Date.now() - 3 * DAY).toISOString() })); // overdue: nothing runs it here
+  const snapshot = () => JSON.stringify(settingsView().effective.routines), first = snapshot();
+  Bun.sleepSync(5);
+  expect(snapshot()).toBe(first);
 });
 
 test("the app says it by the clock of the device", () => {

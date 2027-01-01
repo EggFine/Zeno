@@ -38,11 +38,17 @@ export const formatEvery = (s: Schedule): string => (s.kind === "interval" ? s.e
 /** Whether the scheduler starts a routine now, by the clock of the computer this runs on.
  *  every: "15m" | "2h" | "1d" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM" */
 export function due(every: string, last: string | undefined, t = new Date()): boolean {
-  const parts = every.trim().split(/\s+/);
   const lastT = last ? new Date(last) : null;
   const mins = intervalMinutes(every);
   if (mins !== undefined) return !lastT || +t - +lastT >= mins * 60_000;
   if (!validEvery(every)) return false;
+  const target = lastSlot(every, t);
+  if (!lastT) return +t - +target < 60 * 60_000; // first run ever: only fire near the scheduled time
+  return lastT < target;
+}
+/** The latest time at or before t that a clock schedule names. */
+function lastSlot(every: string, t: Date): Date {
+  const parts = every.trim().split(/\s+/);
   const [h, m] = parts.at(-1)!.split(":").map(Number) as [number, number];
   // Most recent slot at or before t, stepping back over days the schedule excludes.
   // A machine asleep at 19:00 used to skip that day's routine entirely: `target` was
@@ -58,16 +64,16 @@ export function due(every: string, last: string | undefined, t = new Date()): bo
     return true;
   };
   for (let i = 0; i < 7 && !onSchedule(target); i++) target = dayBefore(target);
-  if (!lastT) return +t - +target < 60 * 60_000; // first run ever: only fire near the scheduled time
-  return lastT < target;
+  return target;
 }
 
-/** When `due` says yes next: `t` itself when it does already. Asked of `due`, so what the app shows is what the scheduler does. */
+/** When `due` says yes next. Asked of `due`, so what the app shows is what the scheduler does. When it is due already, since when:
+ *  the same answer until it runs, or every snapshot of the settings would differ and be written again. */
 export function nextRun(every: string, last: string | undefined, t = new Date()): Date | undefined {
   if (!validEvery(every)) return;
-  if (due(every, last, t)) return t;
   const mins = intervalMinutes(every);
-  if (mins !== undefined) { const at = new Date(Date.parse(last!) + mins * 60_000); return Number.isNaN(+at) ? undefined : at; }
+  if (mins !== undefined) { const at = new Date(last ? Date.parse(last) + mins * 60_000 : 0); return Number.isNaN(+at) ? undefined : at; }
+  if (due(every, last, t)) return lastSlot(every, t);
   const [h, m] = every.trim().split(/\s+/).at(-1)!.split(":").map(Number) as [number, number];
   for (let i = 0; i < 8; i++) {
     const at = new Date(t.getFullYear(), t.getMonth(), t.getDate() + i, h, m);

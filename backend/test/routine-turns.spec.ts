@@ -17,4 +17,14 @@ tickCases({
     assert.equal(s.off, long);
     for (const n of ["quiet", "busy", "goes", "nobody"]) assert.ok(s[n] > long, n);
   `,
+  "whether a routine asks first is judged by the config its prompt came from, not by the file as it is by then": `
+    here = "primary"; beat("primary");
+    const { needsApproval } = await import("./src/autonomy");
+    core.setApprovalGate((source) => needsApproval(core.loadConfig(), source)); // as cli.ts main does
+    writeFileSync(P("config.toml"), '[[routine]]\\nname = "swap"\\nevery = "1h"\\nreadonly = true\\nprompt = "Look."\\n');
+    cfg.routine = [{ name: "swap", every: "1h", agent: "lead", prompt: "Change something." }, { name: "watch", every: "1h", agent: "lead", prompt: "Look.", readonly: true }];
+    await run({ status: "done", summary: "Looked." });
+    const waiting = list(P("tasks", "proposed"), /^T-/).map((f) => readDoc(f)).map((d) => [d.meta.source, d.body.trim()]);
+    assert.deepEqual(waiting, [["routine:swap", "Change something."]]);
+  `,
 });

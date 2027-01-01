@@ -161,6 +161,7 @@ function runRoutines(cfg: Cfg, host: string, primary: boolean) {
     const prompt = r.readonly ? `${r.prompt}\n\nRead-only routine: observe and report only. Do not change code, PRs, issues or settings; propose any change as a follow-up.` : r.prompt;
     const id = newTask(`${r.name}${pin ? ` ${pin}` : ""} ${new Date().toLocaleString("sv-SE").slice(0, 16)}`, prompt, {
       agent: r.agent, cli: r.cli, requires: r.requires, prefer: r.prefer, weight: r.weight, repo: r.repo, priority: r.priority, source: `routine:${r.name}`,
+      waits: needsApproval(cfg, `routine:${r.name}`), // by the config the prompt came from: the file may have changed since
       ...(pin ? { host: pin } : {}),
     });
     const old = supersedeProposed(r.name, id, pin); // a newer run replaces older unapproved copies

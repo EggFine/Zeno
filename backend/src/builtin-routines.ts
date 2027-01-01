@@ -2,9 +2,6 @@
 // every fleet with the next update. A [[routine]] of the same name in config.toml replaces one; the settings page can
 // turn one off (settings.json routines.<name>.enabled) like any other routine.
 
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-
 /** The built-in weekly routine (same-name [[routine]] in config.toml overrides it, and the settings page turns it on). Each machine checks itself; the result goes to the owner as the task's result. */
 const SECURITY_ROUTINE = {
   name: "security-check",
@@ -59,21 +56,3 @@ Never repeat items from earlier digests (check the previous discord-digest task 
 };
 
 export const BUILTIN_ROUTINES: Record<string, unknown>[] = [SECURITY_ROUTINE, USAGE_ROUTINE, DIGEST_ROUTINE];
-
-/** What may differ from the routine Zeno ships without making it another one: whether and when it runs, and what it is called.
- *  `builtin` marks the ones above (core.ts loadConfig). */
-const FREE = new Set(["enabled", "every", "title", "desc", "builtin"]);
-/** Every routine that comes with Zeno: the ones above, and those a new install gets in its config.toml. */
-let shipped: Record<string, unknown>[] | undefined;
-function shippedRoutines(): Record<string, unknown>[] {
-  if (shipped) return shipped;
-  const f = resolve(import.meta.dir, "../templates/config.toml");
-  const own = existsSync(f) ? (Bun.TOML.parse(readFileSync(f, "utf8")) as { routine?: Record<string, unknown>[] }).routine ?? [] : [];
-  return (shipped = [...BUILTIN_ROUTINES, ...own]);
-}
-/** True when this is a routine as Zeno ships it, doing the same by the same member with nothing added. The name alone proves
- *  nothing: a member can edit config.toml. An install that still has the text of an older version is asked, like any change. */
-export function isShipped(r: Record<string, unknown>): boolean {
-  const ship = shippedRoutines().find((s) => s.name === r.name);
-  return !!ship && [...new Set([...Object.keys(ship), ...Object.keys(r)])].every((k) => FREE.has(k) || Bun.deepEquals(ship[k], r[k], true));
-}
