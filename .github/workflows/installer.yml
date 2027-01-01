@@ -42,6 +42,7 @@ jobs:
           "tag=$tag" >> $env:GITHUB_OUTPUT
           installer/build.ps1 -Zip package/zeno-windows-x86_64.zip -Output dist/zeno-windows-x86_64-setup.exe
       - shell: pwsh
+        timeout-minutes: 8 # it presses a button again and again when an unexpected question comes
         run: installer/test.ps1 -Setup dist/zeno-windows-x86_64-setup.exe -Zip package/zeno-windows-x86_64.zip -Shots shots
       - uses: actions/upload-artifact@v4
         with:

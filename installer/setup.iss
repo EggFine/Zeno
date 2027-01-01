@@ -19,6 +19,8 @@ DefaultDirName={autopf}\Zeno
 DefaultGroupName=Zeno
 DisableProgramGroupPage=yes
 DisableDirPage=auto
+; The folder is there when install-client.ps1 made it: taking over from it is no reason to ask.
+DirExistsWarning=no
 PrivilegesRequired=lowest
 ; The app is for 64-bit Windows alone. Without this, Setup is a 32-bit program.
 SetupArchitecture=x64
