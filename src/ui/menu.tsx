@@ -53,7 +53,8 @@ export const menuPopup = (liquidMac = isLiquidMac): ViewStyle => {
       ? { backgroundColor: alpha(colors.popover, 0.96), backdropFilter: "blur(20px)" }
       : noBackdropBlur
         ? { backgroundColor: colors.popover }
-        : { backgroundColor: alpha(colors.popover, 0.94), backdropFilter: "blur(24px) saturate(1.5)" }),
+        // dense enough to read over a page of text even where the blur is not drawn (inside a layer of its own, on the web)
+        : { backgroundColor: alpha(colors.popover, 0.985), backdropFilter: "blur(24px) saturate(1.5)" }),
     boxShadow: dark
       ? "0 0 1px rgba(0,0,0,0.4), 0 10px 28px rgba(0,0,0,0.42)"
       : "0 0 1px rgba(0,0,0,0.14), 0 8px 24px rgba(15,23,42,0.12)",
