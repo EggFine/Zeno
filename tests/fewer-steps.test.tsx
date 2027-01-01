@@ -95,7 +95,7 @@ for (const platform of ["android", "ios"] as const) test(`${platform}: a task's 
   expect([app.count("id:finish-task"), app.count("id:cancel-task")]).toEqual([0, 0]);
   await app.press("id:task-menu");
   await app.waitFor("id:cancel-task");
-  expect([app.texts("id:finish-task").join(""), app.texts("id:cancel-task").join("")]).toEqual(["Mark as done", "Cancel task"]);
+  expect([app.texts("id:control-task").join(""), app.texts("id:finish-task").join(""), app.texts("id:cancel-task").join("")]).toEqual(["Pause", "Mark as done", "Cancel task"]);
   await app.press("id:cancel-task");
   await app.waitUntil(() => log.ended.length === 1);
   expect(log.ended[0]).toEqual({ id: "T-0007" });
