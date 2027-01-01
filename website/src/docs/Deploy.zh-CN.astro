@@ -113,7 +113,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <p>每台电脑都会自己检查新版本，先测试，没通过就退回旧版本，等手上的任务做完再重启。主机只要登录着 Cloudflare，也会一并更新 Worker。想马上更新：</p>
   <Command language={language} id="update" text={`zeno update\nzeno restart --force`} />
   <p>如果用的是按钮部署，又没做它的最后一步，就要由你来更新 Worker：在 Cloudflare 后台打开它，重试最近一次构建。</p>
-  <p>要让某台电脑上的 Zeno 停下，运行 <code>zeno stop</code>。在 macOS 和 Linux 上它会先等正在做的任务完成，在 Windows 上会直接中断任务。再运行 <code>zeno start</code> 就会恢复。</p>
+  <p>要让某台电脑上的 Zeno 停下，运行 <code>zeno stop</code>。它会先等正在做的任务完成。再运行 <code>zeno start</code> 就会恢复。</p>
 </section>
 
 <section>

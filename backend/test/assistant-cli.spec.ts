@@ -1,6 +1,6 @@
 // The chat assistant on Claude Code, Codex or Antigravity: who answers, and how each CLI is asked.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assistantChoices, assistantFor, assistantOrder, assistantView, codexChatCommand, codexMcpOff } from "../src/assistant";
@@ -141,7 +141,14 @@ for await (const line of console) {
   await expect(next.send("FAIL")).rejects.toThrow("a strange failure");
   next.close();
   a.cool();
-  expect(existsSync(join(BRAIN_DIR, "agy", ".agents", "agents", "zeno-chat.md"))).toBe(true);
+  const files = () => readdirSync(join(BRAIN_DIR, "agy", ".agents", "agents")).filter((f) => f.startsWith("zeno-chat-"));
+  const before = files().length;
+  expect(before).toBeGreaterThan(0);
+  const other = await a.model.open("SYSTEM for a task's page"); // other instructions: a file of their own, so the one a waiting process reads stays as it is
+  await other.send("one");
+  other.close();
+  a.cool();
+  expect(files().length).toBe(before + 1);
 });
 
 posix("the next on the list answers what the first could not, and nobody off the list does", () => {

@@ -114,7 +114,7 @@ const base = import.meta.env.BASE_URL.replace(/\/$/, '');
   <p>Every computer looks for a new version on its own, tests it, and goes back to the old one if a test fails. It restarts once running tasks are finished. The primary also updates the Worker, as long as it is logged in to Cloudflare. To update right away:</p>
   <Command language={language} id="update" text={`zeno update\nzeno restart --force`} />
   <p>If you used the button and did not do its last step, update the Worker yourself: open it in the Cloudflare dashboard and retry its latest build.</p>
-  <p>To stop Zeno on a computer, run <code>zeno stop</code>. On macOS and Linux it lets running tasks finish first, on Windows it ends them. <code>zeno start</code> brings it back.</p>
+  <p>To stop Zeno on a computer, run <code>zeno stop</code>. It lets running tasks finish first. <code>zeno start</code> brings it back.</p>
 </section>
 
 <section>

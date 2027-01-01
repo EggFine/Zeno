@@ -13,11 +13,11 @@
 // Every exchange is written to the task's file, so it outlives the feed (which keeps the newest events only).
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { type Assistant, assistantFor, assistantOrder } from "./assistant";
+import { type Assistant, assistantFor, assistantOrder, claudeCommand, runs } from "./assistant";
 import { ClaudeModel, FallbackModel, type Model, isAck, localStamp } from "./brain";
 import { type Cfg, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, HOME_DIR, L, P, _commitPush, _pull, journal, list, loadConfig, locked, nextId, now, readDoc, turnsByKey, writeDoc } from "./core";
 import { type PrTalk, prForDiscussion } from "./prs";
-import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed } from "./server";
+import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed, picturesIn } from "./server";
 import { discussionNote, GENERAL, splitDiscussions } from "../cloud/src/tools";
 import { localCheckout } from "./workspaces";
 import type { Ask } from "../cloud/src/models";
@@ -144,10 +144,10 @@ export const discussesWithClaude = (cfg: Cfg) => assistantOrder(cfg).includes("c
 let others: Assistant | null = null; // kept between messages, with the process it has waiting
 /** The discussion model: a strong one, since the owner decides by it; Settings `router.discuss_model` picks another. */
 export function discussModel(cfg: Cfg, repo?: string, text = ""): Model {
-  if (!discussesWithClaude(cfg)) return (others = assistantFor(cfg, others)).model;
+  if (!discussesWithClaude(cfg)) return (others = assistantFor({ ...cfg, router: { ...cfg.router, timeout_seconds: timeoutMs(cfg) / 1000 } }, others)).model;
   others?.cool(); others = null;
-  const cli = String(cfg.router?.cli ?? "claude"), ms = timeoutMs(cfg);
-  const names = [...new Set([String(cfg.router?.discuss_model ?? DEFAULT_CLAUDE_MODEL), ...(Array.isArray(cfg.router?.fallback) ? cfg.router.fallback.map(String) : [DEFAULT_ASSISTANT_MODEL])])];
+  const cli = claudeCommand(cfg), ms = timeoutMs(cfg);
+  const names = [...new Set([String(cfg.router?.discuss_model ?? DEFAULT_CLAUDE_MODEL), ...(Array.isArray(cfg.router?.fallback) ? cfg.router.fallback.map(String).filter((m: string) => !["codex", "agy"].includes(runs(cfg, m)!)) : [DEFAULT_ASSISTANT_MODEL])])];
   const dirs = text.includes(ATTACH_DIR) ? [ATTACH_DIR] : []; // the owner's images in this message
   const session = { tools: "Read,Grep,Glob", deny: SECRET_FILES, cwd: discussCwd(repo, cfg), dirs };
   return new FallbackModel(names.map((n) => new ClaudeModel(n, cli, ms, "", session)), (i, err) => console.error(`discuss: ${names[i]} failed (${err}); trying the next one`));
@@ -158,9 +158,10 @@ export async function discuss(tid: string, text: string, o: { model?: Model; pr?
   const cfg = o.cfg ?? loadConfig(), file = taskFile(tid);
   const model = o.model ?? discussModel(cfg, o.repo || (file ? readDoc(file).meta.repo : undefined), text);
   const t0 = Date.now();
-  const conv = await model.open(discussPrompt({ owner: cfg.owner?.name, answerOnly: o.answerOnly, noFiles: !o.model && !discussesWithClaude(cfg) }));
+  const noFiles = !o.model && !discussesWithClaude(cfg); // these get the owner's pictures with the words, Claude opens them itself
+  const conv = await model.open(discussPrompt({ owner: cfg.owner?.name, answerOnly: o.answerOnly, noFiles }));
   try {
-    const talk = parseTalk(await conv.send(discussContext(tid, text, { pr: o.pr })));
+    const talk = parseTalk(await conv.send(discussContext(tid, text, { pr: o.pr }), noFiles ? picturesIn(text) : []));
     if (o.answerOnly) talk.mode = "reply";
     if (talk.mode === "reply" && !talk.text) throw new Error("empty answer");
     console.log(`discuss ${tid}: ${talk.mode} in ${Date.now() - t0} ms`);

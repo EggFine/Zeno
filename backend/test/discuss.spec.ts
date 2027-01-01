@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { type Model, dataActs, reopenTask } from "../src/brain";
-import { type Talk, createDiscussions, discuss, discussContext, discussesWithClaude, discussPrompt, discussedPr, generalDiscussion, isGeneral, isPlain, openDiscussion, parseTalk, recordDiscussion, SECRET_FILES, taskFile } from "../src/discuss";
+import { type Talk, createDiscussions, discuss, discussContext, discussesWithClaude, discussModel, discussPrompt, discussedPr, generalDiscussion, isGeneral, isPlain, openDiscussion, parseTalk, recordDiscussion, SECRET_FILES, taskFile } from "../src/discuss";
 import { P, list, readDoc, turnsByKey, writeDoc } from "../src/core";
 import { feed, handleOwnerMessage, setOwnerTask, taskView } from "../src/server";
 import { localStore } from "../src/brain";
@@ -333,4 +333,10 @@ test("where the owner left Claude off the assistant's list, those on it discuss,
   expect(discussPrompt()).toContain("You can read files");
   expect(discussPrompt({ noFiles: true })).not.toContain("You can read files");
   expect(discussPrompt({ noFiles: true })).toContain("You cannot open files");
+});
+
+test("Claude discusses with Claude's command and models, whatever the router names for the others", () => {
+  const who = (cfg: any) => (discussModel(cfg) as any).models.map((m: any) => `${m.cli} ${m.model}`);
+  expect(who({ router: { cli: "codex", discuss_model: "opus", fallback: ["gpt-6-luna", "haiku"] }, assistant: { clis: ["codex", "claude"] } })).toEqual(["claude opus", "claude haiku"]);
+  expect(who({ router: { cli: "claude-work", discuss_model: "our-model", fallback: ["our-small"] } })).toEqual(["claude-work our-model", "claude-work our-small"]);
 });

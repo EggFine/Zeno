@@ -1,7 +1,7 @@
 // What the chat assistant (brain.ts) runs on: Claude Code, Codex or Antigravity, in the order and with the models and thinking
 // levels chosen in Settings → Members → Chat assistant (`[assistant]`). Each answers from the conversation alone: no tools of its own, no
 // project files. Claude and Antigravity keep a process waiting for the next message; Codex starts one per answer.
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { accountEnv, accounts, signedOut } from "./accounts";
@@ -12,9 +12,9 @@ import { type Cfg, AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, promptStdin, unshim } fr
 import { cliOf, cliOrder, type RunWith, runWithPatch, validModel } from "../cloud/src/models";
 
 /** Claude Code's command: `[router] cli` may name a wrapper of it. */
-const claudeCommand = (cfg: Cfg) => (cfg.router?.cli && !AGENT_CLIS.includes(cfg.router.cli) ? String(cfg.router.cli) : "claude");
+export const claudeCommand = (cfg: Cfg) => (cfg.router?.cli && !AGENT_CLIS.includes(cfg.router.cli) ? String(cfg.router.cli) : "claude");
 /** The CLI that runs a model named without one: a wrapper of Claude Code runs every name given to it. */
-const runs = (cfg: Cfg, model?: string) => (model && claudeCommand(cfg) !== "claude" ? "claude" : cliOf(model));
+export const runs = (cfg: Cfg, model?: string) => (model && claudeCommand(cfg) !== "claude" ? "claude" : cliOf(model));
 const installedFor = (cfg: Cfg) => (cli: string) => !!Bun.which(cli === "claude" ? claudeCommand(cfg) : cli);
 type Choice = { cli: string; model: string; effort: string };
 
@@ -157,8 +157,12 @@ export class AgyModel implements Model {
   private spawn(system: string): Waiting {
     const cwd = join(BRAIN_DIR, "agy"), agents = join(cwd, ".agents", "agents");
     mkdirSync(agents, { recursive: true });
-    writeFileSync(join(agents, `${AGY_AGENT}.md`), `---\nname: ${AGY_AGENT}\ndescription: Zeno's chat assistant\nexcludeDefaultComponents: true\ntools: []\n---\n${system}\n`);
-    const proc = Bun.spawn(unshim([...AGY_STREAM, "--agent", AGY_AGENT, ...agyModelArgs(this.with_.model, this.with_.effort), "--settings", AGY_ANSWER_ONLY]),
+    // A file for each instruction, never rewritten: the chat and the answers on a task's page have different ones, and agy
+    // reads its file some time after it started.
+    const name = `${AGY_AGENT}-${Bun.hash(system).toString(36)}`, file = join(agents, `${name}.md`);
+    const md = `---\nname: ${name}\ndescription: Zeno's chat assistant\nexcludeDefaultComponents: true\ntools: []\n---\n${system}\n`;
+    if (!existsSync(file) || readFileSync(file, "utf8") !== md) writeFileSync(file, md);
+    const proc = Bun.spawn(unshim([...AGY_STREAM, "--agent", name, ...agyModelArgs(this.with_.model, this.with_.effort), "--settings", AGY_ANSWER_ONLY]),
       { cwd, stdin: "pipe", stdout: "pipe", stderr: "pipe", env: { ...process.env } });
     return { proc, system, err: tail(proc.stderr as ReadableStream<Uint8Array>) };
   }
