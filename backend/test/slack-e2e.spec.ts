@@ -123,7 +123,7 @@ test("Slack end to end: connected, DM and @ become one task, one fact reply per 
   expect(posted).toHaveLength(1);
   expect(posted[0]!.text).toContain("PR #12 was merged this morning.");
   expect(posted[0]!.text).toContain("zeno.eggfine.com|Zeno>");
-  expect(posted[0]!.text).toContain("acting for <@U1>");
+  expect(posted[0]!.text).toMatch(/<@U1>.* AI /);
   await expect(replyCmd({ slack: { channels: ["C1"], daily_limit: 5 } }, { channel: "D9", thread: dm, kind: "fact", evidence: "#12", text: "Also: CI is green." }, "test-host")).rejects.toThrow("one reply per thread");
   // Zeno's own post, echoed back as the owner's message, is not taken for the owner speaking, nor spooled again
   await Bun.sleep(300);
@@ -233,7 +233,7 @@ test("zeno slack send opens a DM with a listed contact and posts once, signed; a
   expect(p).toMatchObject({ channel: "U0PIGGY1", ts }); // Slack posts it in the owner's DM with that person
   expect(p.thread).toBeUndefined(); // a new message, not a thread reply
   expect(p.text).toContain("NSH 0.9.0 is being packaged");
-  expect(p.text).toContain("acting for <@U1>");
+  expect(p.text).toMatch(/<@U1>.* AI /);
   expect(readState().ours).toContain(ts);
   await expect(sendCmd(cfg, { to: "U0STRANGER", text: "hello" }, "test-host")).rejects.toThrow("not in [slack] contacts");
   expect(posted).toHaveLength(before + 1);
@@ -262,7 +262,7 @@ test("zeno slack send --channel posts the image and text of the owner's card onc
   expect(images.at(-1)).toEqual({ id: "F1", bytes: 10, filename: "image.png" });
   expect(history.C5).toHaveLength(1);
   expect(history.C5![0]).toMatchObject({ ts });
-  expect(history.C5![0]!.text).toStartWith(`${text}\n🤖`);
+  expect(history.C5![0]!.text).toMatch(/^[^\n]*\n.*zeno\.eggfine\.com\|Zeno>/);
   expect(readState().ours).toContain(ts);
   await expect(postCmd(cfg, r, "test-host", 20)).rejects.toThrow("already sent");
   expect(history.C5).toHaveLength(1);

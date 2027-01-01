@@ -4,6 +4,7 @@
 name = "Your Name"
 github = "your-github"
 language = "__LANGUAGE__"              # "en" or "zh": what the team writes in; follows the language picked in the app
+# signature = "— {zeno} for {owner} ({agent}, {model})"  # replaces the line under what Zeno posts for you; also in Settings → How it works
 
 [fleet]
 max_followup_depth = 4                # stop runaway follow-up chains

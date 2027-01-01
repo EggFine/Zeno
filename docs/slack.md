@@ -32,7 +32,7 @@ Changes made in the app (turning it off, new tokens, rules) reach the primary wi
 
 ## What may be sent without you
 
-Settings → Slack → **Automatic replies** sets how many replies Zeno may send by itself per day (or none), the channels it may answer in (DMs are always allowed), and the signature under its replies (muted text, like the signature on Zeno's GitHub comments: "🤖 Zeno (lead) · Opus 5.6 acting for @you"; your own text replaces it). `zeno slack reply --kind fact|precedent --evidence <link> --text …` is refused unless all of these hold:
+Settings → Slack → **Automatic replies** sets how many replies Zeno may send by itself per day (or none), the channels it may answer in (DMs are always allowed), and the signature under its replies (muted text: Zeno's own line, or the one you wrote in Settings → How it works; a text of its own here replaces either). `zeno slack reply --kind fact|precedent --evidence <link> --text …` is refused unless all of these hold:
 
 - the thread came in through the listener, and Zeno has not replied there yet;
 - you have not replied in the thread (re-read right before sending);
@@ -60,6 +60,6 @@ user_token = "xoxp-…"     # or ZENO_SLACK_USER_TOKEN
 channels = ["C0123ABCD"]
 daily_limit = 10
 # cli = ["codex", "claude"]  # Agent priority; empty or unset = the lead's own order
-# signature = "…"       # replaces "🤖 Zeno (lead) · Opus 5.6 acting for @you"
+# signature = "…"       # replaces the line from `[owner] signature`, or Zeno's own; may hold {zeno}, {owner}, {agent} and {model}
 # enabled = false
 ```

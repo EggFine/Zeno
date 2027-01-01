@@ -122,3 +122,16 @@ test("the Worker writes the same edits, keeps their history and shows the member
   expect(withMemberFile(added, "agents/data/profile.md", null).effective.agents.map((a: any) => a.id)).toEqual(["lead"]);
   expect(withMemberFile(view, "memory/x.md", "y")).toBe(view);
 });
+
+test("the owner's signature is saved as one line beside the language, and shown with the name it stands for", async () => {
+  const sig = () => (settingsView().effective as any).signature;
+  expect(sig()).toMatchObject({ text: "" });
+  await saveSettings({ owner: { signature: "Sent by\n{zeno}", github: "someone-else" } } as any);
+  expect(sig().text).toBe("Sent by {zeno}");
+  await saveSettings({ owner: { language: "en" } } as any); // the other choice stays
+  expect([sig().text, (settingsView().effective as any).language]).toEqual(["Sent by {zeno}", "en"]);
+  // the login is not the app's to set: it decides who is mentioned in public
+  expect(JSON.parse(readFileSync(P("settings.json"), "utf8")).owner).toEqual({ signature: "Sent by {zeno}", language: "en" });
+  await saveSettings({ owner: { signature: "" } } as any);
+  expect(sig().text).toBe("");
+});

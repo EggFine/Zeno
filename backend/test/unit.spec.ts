@@ -3,7 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkpointFallback, checkpointRecoveryBody, due, recordRunLimit, validEvery, waitProgressIsNew } from "../src/cli";
-import { matches, P, signature, type Cfg } from "../src/core";
+import { isSigned, matches, P, signature, type Cfg } from "../src/core";
+import { cleanSignature, signatureTemplate } from "../../src/state/signature";
 import { dirtyPaths } from "../src/setup";
 import { RUN_LIMIT, buildPrompt, cliCommand, deadlinePrompt, parseResult, runAgent, runLimits, stripImages, planOf } from "../src/runner";
 import { shellBash } from "../src/shell";
@@ -67,25 +68,39 @@ test("capability matching", () => {
   expect(matches({ host: "mbp" }, caps)).toBe(false);
 });
 
-test("external signature links the Zeno name to its site", () => {
-  const cfg = { owner: { github: "huacnlee" } } as Cfg;
-  expect(signature("lead", "host", cfg)).toBe(
-    "🤖 [Zeno](https://zeno.eggfine.com) (lead), AI agent acting for @huacnlee",
-  );
-  expect(signature("lead", "host", cfg, "claude-opus-5-6")).toBe(
-    "🤖 [Zeno](https://zeno.eggfine.com) (lead), Opus 5.6 acting for @huacnlee",
-  );
+test("the signature links Zeno to its site, names the owner and the model, and is written in the team's language", () => {
+  const cfg = { owner: { github: "octocat", language: "en" } } as Cfg, zh = { owner: { github: "octocat", language: "zh" } } as Cfg;
+  expect(signature("lead", cfg)).toBe("Done by [Zeno](https://zeno.eggfine.com), @octocat's AI team");
+  expect(signature("lead", cfg, "claude-opus-5-6")).toBe("Done by [Zeno](https://zeno.eggfine.com), @octocat's AI team (Opus 5.6)");
+  expect(signature("lead", zh, "claude-opus-5-6")).toBe("由 @octocat 的 AI 团队 [Zeno](https://zeno.eggfine.com) 完成（Opus 5.6）");
+  expect(`${signature("lead", cfg, "claude-opus-5-6")}${signature("lead", zh, "claude-opus-5-6")}`).not.toContain("·");
   mkdirSync(P("agents"), { recursive: true });
   // the prompt is where agents read it: the run's model has to reach it
-  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("(lead), Opus 5.6 acting for @huacnlee");
+  expect(buildPrompt({ id: "T-1", title: "x", agent: "lead", model: "claude-opus-5-6" }, "b", cfg)).toContain("@octocat's AI team (Opus 5.6)");
 });
 
 test("external signature never mentions the template's placeholder login", () => {
-  const tail = (github?: string) => signature("lead", "host", { owner: { github } } as Cfg).split("), ")[1];
-  expect(tail("your-github")).toBe("AI agent acting for its owner");
-  expect(tail(undefined)).toBe("AI agent acting for its owner");
-  expect(tail("")).toBe("AI agent acting for its owner");
-  expect(tail("@huacnlee")).toBe("AI agent acting for @huacnlee");
+  const who = (github?: string, language = "en") => signature("lead", { owner: { github, language } } as Cfg);
+  for (const none of ["your-github", undefined, ""]) {
+    expect(who(none)).toContain("Done by [Zeno](https://zeno.eggfine.com), an AI team");
+    expect(who(none, "zh")).toContain("由 AI 团队 [Zeno]");
+  }
+  expect(who("@octocat")).toContain("@octocat's AI team");
+});
+
+test("the owner's own signature is filled in for each message; Zeno's line kept as it is goes on following the language", () => {
+  const cfg = (text: string, language = "en") => ({ owner: { github: "octocat", language, signature: text } }) as Cfg;
+  expect(signature("lead", cfg("— {zeno} for {owner}: {agent} on {model}"), "claude-opus-5-6")).toBe("— [Zeno](https://zeno.eggfine.com) for @octocat: Lead on Opus 5.6");
+  expect(signature("dev", cfg("Sent by my team"))).toBe("Sent by my team");
+  expect(signature("dev", cfg("  "))).toStartWith("Done by ");
+  // saved from the field without a change: no text of its own
+  expect([cleanSignature(signatureTemplate(true)), cleanSignature(signatureTemplate(false))]).toEqual(["", ""]);
+  // always one line, never endless
+  expect(cleanSignature("a\n\nb\u0000 c")).toBe("a b c");
+  expect(cleanSignature("x".repeat(500))).toHaveLength(200);
+  // a review that the agent signed already is not signed twice
+  const line = signature("dev", cfg("Sent by my team"));
+  expect([isSigned(`Good.\n\n${line}\n`, line), isSigned("Good.\n\n🤖 [Zeno](https://zeno.eggfine.com) (dev), Opus 5.5 acting for @octocat", line), isSigned("Good.", line)]).toEqual([true, true, false]);
 });
 
 test("result parsing", () => {

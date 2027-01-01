@@ -18,12 +18,13 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
-import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
 import { type Ask, CLAUDE_MODELS, EFFORTS, runWithPatch } from "../cloud/src/models";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
 import { describeMember } from "../../src/state/roles";
+import { cleanSignature } from "../../src/state/signature";
 import { validEvery } from "../../src/state/schedule";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, TASK_ACTS, taskHistory, taskInfo } from "../cloud/src/tools";
@@ -388,7 +389,7 @@ function slackRules(v: any, full = false) {
   if (Number.isFinite(Number(v?.daily_limit)) && v?.daily_limit !== undefined) o.daily_limit = Math.max(0, Math.min(50, Math.round(Number(v.daily_limit))));
   else if (full) o.daily_limit = 10;
   // empty = Zeno's own signature (backend/src/slack.ts `signature`); the old default mark reads as empty
-  if (typeof v?.signature === "string") o.signature = v.signature === OLD_MARK ? "" : v.signature.slice(0, 120);
+  if (typeof v?.signature === "string") o.signature = v.signature === OLD_MARK ? "" : cleanSignature(v.signature);
   else if (full) o.signature = "";
   if (v?.cli !== undefined || full) o.cli = watchClis(v?.cli);
   return o;
@@ -408,6 +409,8 @@ export function settingsView() {
       autonomy: cfg.autonomy?.level ?? "onboarding",
       routines: (cfg.routine ?? []).map(routineView),
       language: isEnglish() ? "en" : "zh",
+      // the owner's own text under what Zeno posts ("" = Zeno's), and the name it stands for there
+      signature: { text: cleanSignature(cfg.owner?.signature), owner: ownerLogin(cfg) },
       work: { timeout_minutes: Number(cfg.clis?.timeout_minutes) || 60, work_dirs: cfg.resources?.work_dirs ?? ["~/work"], judge: cfg.judge?.enabled !== false,
         idle: { enabled: cfg.idle?.enabled === true, after_minutes: cfg.idle?.after_minutes ?? 20 }, blocked: cfg.gates?.extra ?? [],
         update: { auto: cfg.update?.auto !== false }, medic: { enabled: cfg.medic?.enabled !== false, push: cfg.medic?.push === true } },
@@ -489,7 +492,7 @@ export async function saveSettings(patch: Record<string, unknown>) {
   if ("clis" in clean) clean.clis = clisPatch(clean.clis);
   if ("routines" in clean) clean.routines = routinesPatch(clean.routines);
   const sub = (k: string) => (clean[k] && typeof clean[k] === "object" ? clean[k] : {}) as Record<string, unknown>;
-  if ("owner" in clean) clean.owner = sub("owner").language === "en" || sub("owner").language === "zh" ? { language: sub("owner").language } : {};
+  if ("owner" in clean) clean.owner = { ...(sub("owner").language === "en" || sub("owner").language === "zh" ? { language: sub("owner").language } : {}), ...(typeof sub("owner").signature === "string" ? { signature: cleanSignature(sub("owner").signature) } : {}) };
   if ("judge" in clean) clean.judge = typeof sub("judge").enabled === "boolean" ? { enabled: sub("judge").enabled } : {};
   if ("resources" in clean) clean.resources = Array.isArray(sub("resources").work_dirs) ? { work_dirs: workDirs(sub("resources").work_dirs) } : {};
   const switches = (k: string, ...names: string[]) => Object.fromEntries(names.filter((n) => typeof sub(k)[n] === "boolean").map((n) => [n, sub(k)[n]]));

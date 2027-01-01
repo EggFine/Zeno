@@ -12,6 +12,7 @@ import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
+import { type SignedBy, signatureLine } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -984,11 +985,24 @@ export function modelLabel(model?: string): string {
   return model?.trim() || "AI agent";
 }
 
+/** The owner as GitHub mentions them, "" while the login is the template's: no login, no mention at all. */
+export function ownerLogin(cfg: Cfg): string {
+  const gh = String(cfg.owner?.github ?? "").trim().replace(/^@/, "");
+  return gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "";
+}
+/** The line as `by` signs it, in the team's language. `own` is the text set for that place (Slack, Discord); without one the
+ *  owner's text for everywhere (`[owner] signature`, Settings → How it works) counts, and without that Zeno's own. */
+export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
+  const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
+  return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
+}
 /** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30). */
-export function signature(agent: string, host: string, cfg: Cfg, model?: string) {
-  const gh = (cfg.owner?.github ?? "").trim().replace(/^@/, "");
-  const who = gh && gh !== TEMPLATE_GITHUB ? `@${gh}` : "its owner"; // no login → no mention at all
-  return `🤖 [Zeno](https://zeno.eggfine.com) (${agent}), ${modelLabel(model)} acting for ${who}`;
+export const signature = (agent: string, cfg: Cfg, model?: string): string => signed(cfg, { zeno: ZENO_LINK, owner: ownerLogin(cfg), agent, model });
+const ZENO_LINK = "[Zeno](https://zeno.eggfine.com)";
+/** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link. */
+export function isSigned(text: string, line: string): boolean {
+  const last = text.trimEnd().split("\n").at(-1)!.trim();
+  return last === line || last.includes(ZENO_LINK);
 }
 
 /** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */

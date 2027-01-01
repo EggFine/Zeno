@@ -17,7 +17,8 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Cfg, HOME_DIR, journal, loadConfig, modelLabel, newTask, now, P, readDoc, writeDoc, watchClis } from "./core";
+import { type Cfg, HOME_DIR, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
+import { cleanSignature } from "../../src/state/signature";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 import { answeredCard, type Answered, cardRefusal, COMMIT_RE } from "./slack";
 
@@ -53,7 +54,7 @@ export function discordRules(v: any, full = false): Partial<DiscordRules> {
   else if (full) o.guilds = [];
   if (v?.daily_limit !== undefined && Number.isFinite(Number(v.daily_limit))) o.daily_limit = Math.max(0, Math.min(100, Math.round(Number(v.daily_limit))));
   else if (full) o.daily_limit = 20;
-  if (typeof v?.signature === "string") o.signature = v.signature.slice(0, 120); else if (full) o.signature = "";
+  if (typeof v?.signature === "string") o.signature = cleanSignature(v.signature); else if (full) o.signature = "";
   if (v?.cli !== undefined || full) o.cli = watchClis(v?.cli);
   if (Array.isArray(v?.keywords)) o.keywords = [...new Set(v.keywords.map((x: any) => String(x).trim().slice(0, 60)).filter(Boolean))].slice(0, 30) as string[];
   else if (full) o.keywords = DEFAULT_KEYWORDS;
@@ -70,8 +71,8 @@ export function watched(cfg: Cfg): Map<string, string> {
 /** The line under every reply. A custom one replaces the default, but there is always one: community members must see
  *  the answer comes from an AI. */
 export function signature(cfg: Cfg, model?: string): string {
-  const own = String(cfg.discord?.signature ?? "").trim();
-  return own || `🤖 Zeno, ${modelLabel(model)} acting for the maintainers`;
+  const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
+  return signed(cfg, { zeno: "Zeno", owner: zh ? "维护者" : "the maintainers", model }, String(cfg.discord?.signature ?? ""));
 }
 
 // ------------------------------------------------------------------ local state (never synced: it holds message text)

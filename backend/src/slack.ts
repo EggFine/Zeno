@@ -17,7 +17,7 @@
 
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { type Cfg, HOME_DIR, isPrimary, journal, loadConfig, modelLabel, newTask, now, P, readDoc, writeDoc } from "./core";
+import { type Cfg, HOME_DIR, isPrimary, journal, loadConfig, newTask, now, P, readDoc, signed, writeDoc } from "./core";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 
 export type SlackEvent = { channel: string; ts: string; thread: string; user: string; dm: boolean; mention: boolean; self: boolean; text: string };
@@ -28,13 +28,12 @@ export const MARK = "<https://zeno.eggfine.com|Zeno>";
 export const OLD_MARK = "— sent by Zeno for the owner";
 const marked = (text: string) => text.includes(MARK) || text.includes(OLD_MARK);
 
-/** The signature under Zeno's replies, the line Zeno signs its GitHub comments with: "🤖 Zeno (lead), Opus 5.5 acting
- *  for @owner", the owner as a Slack mention. A signature set in Settings → Slack replaces it. */
+/** The signature under Zeno's replies, the line Zeno signs its GitHub comments with (core.ts `signed`), the owner as a Slack
+ *  mention. A signature set in Settings → Slack replaces it. */
 export function signature(cfg: Cfg, self: string, agent = "lead", model?: string): string {
   const own = cfg.slack?.signature?.trim();
   if (own === "none") return ""; // Settings → Slack "none": the reply is the text alone
-  if (own && own !== OLD_MARK) return own;
-  return `🤖 ${MARK} (${agent}), ${modelLabel(model)} acting for ${self ? `<@${self}>` : "the owner"}`;
+  return signed(cfg, { zeno: MARK, owner: self ? `<@${self}>` : "", agent, model }, own === OLD_MARK ? "" : own);
 }
 
 /** A reply as Slack blocks: the text, then the signature as muted text (a context block). `text` is the plain

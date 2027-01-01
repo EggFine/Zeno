@@ -648,6 +648,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         ],
         autonomy: "assisted" as never,
         language: L("en", "zh") as "en" | "zh",
+        signature: { text: "", owner: L("@you", "@你") },
         work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [], update: { auto: true }, medic: { enabled: true, push: false } },
         use: { claude: {}, codex: {} },
         assistant: {},
@@ -957,6 +958,9 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           return o;
         };
         settingsView = { ...settingsView, current: deep(settingsView.current, b) };
+        const own = b.owner as { language?: "en" | "zh"; signature?: string } | undefined;
+        if (own?.language) settingsView.effective = { ...settingsView.effective, language: own.language };
+        if (typeof own?.signature === "string") settingsView.effective = { ...settingsView.effective, signature: { owner: L("@you", "@你"), text: own.signature } };
         return ok(settingsView);
       }
       case "GET /api/tasks": {

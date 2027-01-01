@@ -68,6 +68,7 @@ import { agentDisplayName } from "./src/state/avatars";
 import { queueReason, type QueueReason, setupMissing } from "./src/state/queue";
 import { searchWords } from "./src/state/chat-search";
 import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
+import { cleanSignature, type SignedBy, signatureLine, signatureTemplate } from "./src/state/signature";
 import { formatEvery, parseEvery, type Schedule, validClock, WEEKDAYS } from "./src/state/schedule";
 import { badgeCount } from "./src/state/badge";
 import { attachmentName, docTitle, isDoc, isImage, recentDocs, shortName } from "./src/state/files";
@@ -219,14 +220,12 @@ import {
   patches,
   slackChannels,
   settingsShown,
-  slackSignature,
   slackCreateUrl,
   type SlackCheck,
   type SlackCheckItem,
   type SlackView,
   type DiscordView,
   discordInviteUrl,
-  discordSignature,
   toggleDiscordChannel,
   MEDIA_DAYS,
   mediaDaysOf,
@@ -4635,6 +4634,13 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
               <SettingsRow label={L("After it has been idle for", "空闲多久后问")} control={minutesMenu("work-idle-after", L("After it has been idle for", "空闲多久后问"), x().idle.after_minutes, [20, 60, 180, 720], (n) => void st.save({ idle: { after_minutes: n } }))} />
             </If>
           </Wrap>
+          <If when={st.view()?.effective.signature}>{(g) => (
+            <Wrap title={L("Signature", "尾部标注")}>
+              <SignatureEditor testID="signature" settings={st} draft={st.drafts.signature} saved={() => g().text} sample={L("Thanks, the fix is in #477.", "谢谢，已在 #477 修复。")}
+                by={() => ({ zeno: "Zeno", owner: g().owner })} save={(text) => st.save(patches.signature(text))}
+                hint={L("Ends what Zeno writes for you on GitHub, in mail and elsewhere, in the team’s language.", "附在 Zeno 替你写的 GitHub 评论、PR、邮件等内容末尾，跟随团队用的语言。")} />
+            </Wrap>
+          )}</If>
           <Wrap title={L("Each run", "每次运行")}>
             <SettingsRow first label={L("At most", "一轮最长")} description={L("A task that needs longer saves where it is and goes on in another run.", "到时间还没做完，会先保存进度，再开一轮接着做。")}
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
@@ -5047,6 +5053,7 @@ function createSettings(hub: Hub) {
     priority: signal<Record<string, number>>({}),
     slackSignature: signal<string | undefined>(undefined),
     discordSignature: signal<string | undefined>(undefined),
+    signature: signal<string | undefined>(undefined),
     discordKeywords: signal<string | undefined>(undefined),
     repo: signal(""),
     /** What to add to and take off the list, not a copy of it: a copy would undo what another device changed meanwhile. */
@@ -5124,6 +5131,61 @@ function dropSaved<T>(draft: Signal<Record<string, T>>, sent: Record<string, T>)
 function setDraft<T>(draft: Signal<Record<string, T>>, key: string, value: T, saved: T) {
   draft.update((d) => { const { [key]: _, ...rest } = d; return value === saved ? rest : { ...rest, [key]: value }; });
 }
+/** A word before Zeno's own line is changed: what it is there for. */
+const confirmSignature = async (): Promise<boolean> => (await showAlert({
+  title: L("Change the default line?", "要换掉默认标注吗？"),
+  description: L(
+    "This line tells people that an AI did the work, and introduces Zeno to them along the way. If you like Zeno, you are welcome to keep it.",
+    "这行字会告诉对方内容出自 AI，也顺便介绍一下 Zeno。如果你觉得 Zeno 好用，欢迎留着它。",
+  ),
+  actions: [
+    { id: "keep", label: L("Not now", "先不换"), role: "cancel" },
+    { id: "edit", label: L("Continue", "继续修改") },
+  ],
+})).action === "edit";
+
+/** The line under what Zeno posts: how it reads under a message, and a field to change it, with a word first where it is Zeno's own. */
+function SignatureEditor(props: {
+  testID: string; settings: Settings; draft: Signal<string | undefined>; saved: () => string;
+  /** The owner's line for everywhere, which one place follows while it has none of its own. */
+  shared?: () => string;
+  sample: string; by: () => SignedBy; hint: string; saveID?: string; save: (text: string) => Promise<boolean>;
+}) {
+  // the line follows the team's language, which is not always the app's
+  const zh = () => (props.settings.view()?.effective.language ?? lang()) !== "en";
+  const inUse = () => props.saved().trim() || props.shared?.().trim() || "";
+  const line = (text: string) => signatureLine(text, { agent: agentDisplayName("lead", zh()), model: "Opus 5.6", ...props.by() }, zh());
+  const start = async () => {
+    if (!untracked(inUse) && !(await confirmSignature())) return;
+    props.draft.set(untracked(inUse) || signatureTemplate(untracked(zh)));
+  };
+  const send = () => void saveDraft(props.draft, (v) => props.save(cleanSignature(v)));
+  return (
+    <View style={{ gap: 12, paddingHorizontal: touch ? 16 : 14, paddingVertical: 12 }}>
+      <View testID={`${props.testID}-preview`} style={{ gap: 4, paddingLeft: 12, borderLeftWidth: 3, borderColor: colors.border }}>
+        <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
+        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>{line(props.draft() ?? inUse())}</Text>
+      </View>
+      <If when={props.draft() !== undefined} else={
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
+          <If when={props.saved().trim()}>
+            <Button testID={`${props.testID}-reset`} size="sm" pill variant="ghost" label={L("Put it back", "恢复默认")} disabled={props.settings.saving() > 0} onPress={() => void props.save("")} />
+          </If>
+          <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
+        </View>
+      }>
+        <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={signatureTemplate(zh())} />
+        <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
+          "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model. Empty it to put Zeno’s line back.",
+          "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。清空就恢复默认。",
+        )}</Text>
+        <DraftActions testID={props.testID} saveID={props.saveID} busy={props.settings.saving() > 0} onSave={send} onDiscard={() => props.draft.set(undefined)} />
+      </If>
+    </View>
+  );
+}
+
 /** Discard and Save, beside the edits they act on. */
 function DraftActions(props: { testID: string; saveID?: string; busy?: boolean; onDiscard: () => void; onSave: () => void }) {
   return (
@@ -5171,7 +5233,7 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
   members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
-  parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限",
+  parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
   commands: "slash prompts 指令 斜杠",
   mcp: "servers tools keys secrets oauth 服务 工具 密钥",
   claude: "token api key subscription account 令牌 订阅 账号",
@@ -7024,8 +7086,6 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
   const saved = () => !!has("DISCORD_BOT_TOKEN");
   const d = st.secretDraft;
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
-  const signature = st.drafts.discordSignature;
-  const saveSignature = () => void saveDraft(signature, (v) => save(patches.discord({ signature: v })));
   const keywords = st.drafts.discordKeywords;
   const saveKeywords = () => void saveDraft(keywords, (v) => save(patches.discord({ keywords: v.split(/[,，\n]/).map((k) => k.trim()).filter(Boolean) })));
   const open = (url: string) => void openUrl(url).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器")));
@@ -7157,20 +7217,9 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                 onPick={(id) => void save(patches.discord({ daily_limit: Number(id) }))}
               />
             </SettingsItem>
-            <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-              <Field
-                label={L("Signature under each answer", "每条解答下的署名")}
-                value={signature() ?? v().rules.signature}
-                onChange={signature.set}
-                onSubmit={saveSignature}
-                placeholder={discordSignature()}
-                hint={L("Always shown, so people know the answer comes from an AI. Empty: Zeno's own signature.", "始终附上，让社区知道回答来自 AI。留空则用 Zeno 的默认署名。")}
-                testID="discord-signature"
-              />
-              <If when={signature() !== undefined}>
-                <DraftActions testID="discord-signature" saveID="discord-save" busy={st.saving() > 0} onSave={saveSignature} onDiscard={() => signature.set(undefined)} />
-              </If>
-            </View>
+            <SignatureEditor testID="discord-signature" saveID="discord-save" settings={st} draft={st.drafts.discordSignature} saved={() => v().rules.signature} shared={() => st.view()?.effective.signature?.text ?? ""}
+              sample={L("Yes: call `setTitle` on the window.", "可以，在窗口上调用 `setTitle`。")} by={() => ({ zeno: "Zeno", owner: st.view()?.effective.language === "en" ? "the maintainers" : "维护者", agent: "" })}
+              save={(text) => save(patches.discord({ signature: text }))} hint={L("Always under an answer, so that people know it comes from an AI.", "始终附在解答下面，让社区知道回答来自 AI。")} />
             <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
               <Field
                 label={L("Follow only messages containing", "只跟进包含这些关键词的消息")}
@@ -7205,8 +7254,6 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   const saved = () => SLACK_KEYS.every((k) => has(k.name));
   const d = st.secretDraft;
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
-  const signature = st.drafts.slackSignature;
-  const saveSignature = () => void saveDraft(signature, (v) => save(patches.slack({ signature: v })));
   const create = () => { const m = sv()?.manifest; if (m) void openUrl(slackCreateUrl(m)).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器"))); };
   return (
     <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
@@ -7293,25 +7340,10 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           )}>
             <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))} />
           </W>
-          <W title={L("Signature", "署名")}>
-            <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
-              <Field
-                label={L("Shown under each reply", "附在每条回复下")}
-                value={signature() ?? v().rules.signature}
-                onChange={signature.set}
-                onSubmit={saveSignature}
-                placeholder={slackSignature(v().user)}
-                hint={L("Shown in grey under every reply Zeno sends for you. Empty: Zeno's own signature, as on its GitHub comments.", "以灰色小字附在 Zeno 代你发出的每条回复下面。留空则用 Zeno 的默认署名，和 GitHub 回复的署名一致。")}
-                testID="slack-signature"
-              />
-              <View testID="slack-signature-preview" style={{ gap: 4, paddingLeft: 10, borderLeftWidth: 3, borderColor: colors.border }}>
-                <Text style={{ fontSize: 13.5, color: colors.text }}>{L("Thanks, the fix is in #477.", "谢谢，已在 #477 修复。")}</Text>
-                <Text style={{ fontSize: 11.5, color: colors.faint }}>{(signature() ?? v().rules.signature).trim() || slackSignature(v().user)}</Text>
-              </View>
-              <If when={signature() !== undefined}>
-                <DraftActions testID="slack-signature" saveID="slack-save" busy={st.saving() > 0} onSave={saveSignature} onDiscard={() => signature.set(undefined)} />
-              </If>
-            </View>
+          <W title={L("Signature", "尾部标注")}>
+            <SignatureEditor testID="slack-signature" saveID="slack-save" settings={st} draft={st.drafts.slackSignature} saved={() => v().rules.signature} shared={() => st.view()?.effective.signature?.text ?? ""}
+              sample={L("Thanks, the fix is in #477.", "谢谢，已在 #477 修复。")} by={() => ({ zeno: "Zeno", owner: `@${v().user || L("you", "你")}` })}
+              save={(text) => save(patches.slack({ signature: text }))} hint={L("In grey under every reply Zeno sends for you.", "以灰色小字附在 Zeno 代你发出的每条回复下面。")} />
           </W>
         </>
       )}

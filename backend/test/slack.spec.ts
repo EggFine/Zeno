@@ -199,9 +199,11 @@ test("Socket Mode: each envelope is acknowledged after the event was handed over
 });
 
 test("replies are signed like Zeno's GitHub comments, in muted text under the reply", () => {
-  const cfg = {} as Cfg;
+  const cfg = { owner: { language: "en" } } as Cfg;
   const sig = signature(cfg, "U1", "lead", "claude-opus-5-5");
-  expect(sig).toBe("🤖 <https://zeno.eggfine.com|Zeno> (lead), Opus 5.5 acting for <@U1>");
+  expect(sig).toBe("Done by <https://zeno.eggfine.com|Zeno>, <@U1>'s AI team (Opus 5.5)");
+  expect(signature({ owner: { signature: "{zeno} here" } } as Cfg, "U1")).toBe("<https://zeno.eggfine.com|Zeno> here");
+  expect(signature({ owner: { signature: "{zeno} here" }, slack: { signature: "Mine" } } as Cfg, "U1")).toBe("Mine");
   expect(signature({ slack: { signature: "— sent by Zeno for the owner" } } as Cfg, "U1", "lead", "claude-sonnet-5-5")).toContain("Sonnet 5.5");
   expect(signature({ slack: { signature: "Sent by my assistant" } } as Cfg, "U1")).toBe("Sent by my assistant");
   expect(signature({ slack: { signature: "none" } } as Cfg, "U1")).toBe("");

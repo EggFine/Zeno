@@ -2458,6 +2458,14 @@ describe("team settings", () => {
       },
     };
   }
+  /** Writes a line of one's own under Slack replies, past the word that comes first. */
+  const ownSlackLine = async (app: any, text: string) => {
+    app.onDialog((d: any) => (d.title === "Change the default line?" ? "Continue" : null));
+    await app.press("id:slack-signature-edit");
+    await app.waitFor("id:slack-signature");
+    await app.clear("id:slack-signature");
+    await app.type("id:slack-signature", text);
+  };
   const openParallel = async (app: any) => {
     await app.press("id:user-menu");
     await app.press("id:settings");
@@ -2514,7 +2522,7 @@ describe("team settings", () => {
     await openParallel(app);
     await app.type("id:tags-mini", ", gpu");
     await app.press("id:settings-tab-slack");
-    await app.type("id:slack-signature", "Sent by my assistant");
+    await ownSlackLine(app, "Sent by my assistant");
     await app.press("id:settings-tab-commands");
     await app.press("id:command-new");
     await app.type("id:command-text", "Summarize today");
@@ -2589,7 +2597,7 @@ describe("team settings", () => {
     gate.fail = false;
     await app.press("id:slack-channel-confirm");
     await app.waitUntil(() => !app.shows("id:slack-channel-editor"));
-    await app.type("id:slack-signature", "Mine");
+    await ownSlackLine(app, "Mine");
     gate.fail = true;
     await app.press("id:slack-save");
     await app.waitUntil(() => puts.length === 5);
@@ -3817,7 +3825,11 @@ describe("commands", () => {
     await app.press("id:slack-check-summary");
     await app.waitFor("id:slack-check-item-app_token");
     // the signature: Zeno's own by default, previewed as the muted line under a reply
-    await app.waitFor("text:🤖 Zeno (lead), Opus 5.6 acting for @you");
+    await app.waitFor("text:Done by Zeno, @you's AI team (Opus 5.6)");
+    app.onDialog((d) => (d.title === "Change the default line?" ? "Continue" : null));
+    await app.press("id:slack-signature-edit");
+    await app.waitFor("id:slack-signature");
+    await app.clear("id:slack-signature");
     await app.type("id:slack-signature", "Sent by my assistant");
     await app.waitFor("text:Sent by my assistant");
     await app.press("id:slack-save");

@@ -391,6 +391,8 @@ export type SettingsView = {
     routines: Routine[];
     /** The language the team writes in, and how it works; absent on an older primary. */
     language?: "en" | "zh";
+    /** The owner's own text under what Zeno posts ("" = Zeno's own line), and the owner as GitHub mentions them; absent on an older primary. */
+    signature?: { text: string; owner: string };
     work?: { timeout_minutes: number; work_dirs: string[]; judge: boolean; idle: { enabled: boolean; after_minutes: number }; blocked: string[];
       /** Whether machines update and repair themselves, and whether a repair of Zeno's own code is pushed to its repository; missing on an older primary. */
       update?: { auto: boolean }; medic?: { enabled: boolean; push: boolean } };
@@ -563,8 +565,6 @@ export type SlackView = {
 export const slackCreateUrl = (manifest: unknown) => `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(manifest))}`;
 /** Channel IDs typed by the owner ("C0123ABCD, C0456" or links to them) → the IDs. */
 export const slackChannels = (text: string): string[] => [...new Set((text.toUpperCase().match(/\b[CGD](?=[A-Z0-9]*\d)[A-Z0-9]{6,14}\b/g) ?? []))];
-/** How Zeno's default signature reads in Slack (backend/src/slack.ts `signature`), for the settings preview. */
-export const slackSignature = (user?: string) => `🤖 Zeno (lead), Opus 5.6 acting for @${user || "you"}`;
 
 export type DiscordGuildRule = { id: string; name?: string; channels: string[] };
 export type DiscordRules = { enabled: boolean; guilds: DiscordGuildRule[]; daily_limit: number; signature: string; keywords?: string[]; cli?: string[] };
@@ -588,7 +588,6 @@ export function toggleDiscordChannel(guilds: DiscordGuildRule[], guild: { id: st
   g.channels = on ? [...new Set([...g.channels, channel])] : g.channels.filter((c) => c !== channel);
   return list.filter((x) => x.channels.length);
 }
-export const discordSignature = () => "🤖 Zeno, Opus 5.6 acting for the maintainers";
 
 export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),
@@ -599,6 +598,8 @@ export const patches = {
   autonomy: (agent: string, level: string) => ({ autonomy: { agents: { [agent]: level } } }),
   routine: (name: string, change: Partial<Routine> & { deleted?: boolean }) => ({ routines: { [name]: change } }),
   language: (language: "en" | "zh") => ({ owner: { language } }),
+  /** "" puts Zeno's own line back. */
+  signature: (signature: string) => ({ owner: { signature } }),
   maxParallel: (n: number) => ({ host: { max_parallel: n } }),
   mediaDays: (days: number) => ({ media_days: days }),
   hostPriority: (host: string, priority: number) => ({ fleet: { host_priority: { [host]: priority } } }),
