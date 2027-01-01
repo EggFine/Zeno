@@ -1,4 +1,5 @@
 import { describe, expect, open, test } from "nsh/test";
+import { openChat } from "./open-chat";
 
 // The composer, the pills over a conversation and the Merge button are glass. A fill over the material, or a tint close to solid, turns them
 // into flat slabs, which has happened twice. Do not raise these limits to make a change pass: see docs/DESIGN.md.
@@ -54,7 +55,7 @@ for (const colorScheme of ["dark", "light"] as const) describe(`the composer, pi
   });
 
   test("Merge in a message is the glass button", async () => {
-    const app = await open("../App.tsx", { storage: { "hub.url": "http://demo", "hub.token": "demo" }, width: 390, height: 800, platform: "ios", colorScheme });
+    const app = await openChat("../App.tsx", { storage: { "hub.url": "http://demo", "hub.token": "demo" }, width: 390, height: 800, platform: "ios", colorScheme });
     const merge = "id:msg-pr-merge-mobile#8625";
     await app.waitFor(merge, { timeout: 15000 });
     const fill = alphaOf(app.viewStyle(merge)?.backgroundColor); // the system has no version here, so it is the blur
@@ -66,7 +67,7 @@ for (const colorScheme of ["dark", "light"] as const) describe(`the composer, pi
     const at = (i: number) => new Date(Date.now() - (300 - i) * 1000).toISOString();
     const events = Array.from({ length: 80 }, (_, i) => ({ id: `m${i}`, ts: at(i), from: "agent", kind: "notice", text: `Message ${i}` }));
     const later: unknown[] = [];
-    const app = await open("../App.tsx", {
+    const app = await openChat("../App.tsx", {
       storage: { "hub.url": url, "hub.token": "tok" }, width: 390, height: 800, platform, colorScheme,
       network: {
         [`GET ${url}/api/feed`]: { body: { events } },

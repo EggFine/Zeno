@@ -62,7 +62,7 @@ test("wide: the chat assistant and the default for members have choices of their
 test("phone: the same choices, as rows on the member's page", async () => {
   const puts: any[] = [];
   const app = await open("../App.tsx", { storage: STORAGE, network: server(puts), width: 390, height: 844, platform: "ios" });
-  await app.press("id:settings-top"); await app.press("id:settings-section-members"); await app.press("id:member-lead");
+  await app.press("id:page-team-open"); await app.press("id:settings-section-members"); await app.press("id:member-lead");
   await app.waitFor("id:phone-member");
   expect(app.shows("text:Fable is the strongest. Some plans bill it to usage credits, without asking first.")).toBe(true);
   await app.press("id:model-claude-lead-fable");

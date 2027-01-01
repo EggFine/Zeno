@@ -24,8 +24,8 @@ function app(calls: string[], over: Partial<MenuApp> = {}): MenuApp {
 function chat(calls: string[], over: Partial<MenuChat> = {}): MenuChat {
   const c = (name: string) => () => calls.push(name);
   return {
-    sidebar: true, pending: 2,
-    settings: c("settings"), toggleSidebar: c("sidebar"), channel: c("channel"), tasks: c("tasks"), memory: c("memory"),
+    conversation: true, pending: 2,
+    settings: c("settings"), toggleConversation: c("conversation"), channel: c("channel"), tasks: c("tasks"), memory: c("memory"),
     next: c("next"), previous: c("previous"), reply: c("reply"), bottom: c("bottom"), compose: c("compose"), shortcuts: c("shortcuts"),
     ...over,
   };
@@ -62,18 +62,18 @@ describe("application menu", () => {
     expect(item(go, "Next Decision").shortcut).toBe("alt+j");
     expect(item(sub(m, "Help"), "Keyboard Shortcuts").when).toBe("notEditing");
     item(sub(m, "Zeno"), "Settings…").onSelect!();
-    item(sub(m, "View"), "Hide Sidebar").onSelect!();
+    item(sub(m, "View"), "Hide Conversation").onSelect!();
     item(go, "Next Decision").onSelect!();
     item(go, "Tasks").onSelect!();
-    expect(calls).toEqual(["settings", "sidebar", "next", "tasks"]);
+    expect(calls).toEqual(["settings", "conversation", "next", "tasks"]);
   });
 
-  test("no decisions waiting disables the decision items; a folded sidebar offers to show it", () => {
+  test("no decisions waiting disables the decision items; a conversation folded away is offered again", () => {
     lang.set("en");
-    const m = appMenu(chat([], { pending: 0, sidebar: false }), app([]));
+    const m = appMenu(chat([], { pending: 0, conversation: false }), app([]));
     expect(item(sub(m, "Go"), "Next Decision").disabled).toBe(true);
     expect(item(sub(m, "Go"), "Tasks").disabled).toBe(false);
-    expect(item(sub(m, "View"), "Show Sidebar")).toBeDefined();
+    expect(item(sub(m, "View"), "Show Conversation")).toBeDefined();
   });
 
   test("appearance and language are checked and follow the language", () => {

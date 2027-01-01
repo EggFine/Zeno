@@ -1,0 +1,183 @@
+/** The layout: today's page takes one thing at a time, the pages in the column at the left, the conversation at the right. */
+import { expect, open, test } from "nsh/test";
+
+const URL = "http://hub.test:8787";
+const ts = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
+const card = (ref: string, min: number, question: string, options: string[], over = {}) => ({ id: ref, ts: ts(min), from: "hub", kind: "decision", ref, text: question, options, ...over });
+const host = { host: "studio", caps: ["os:macos"], primary: true, seen: ts(0), busy: 1, stats: { loadRatio: 0.3, cores: 8, memFreePct: 40, diskFreeGB: 90, diskFreePct: 50 }, clis: ["claude"], accounts: [{ cli: "claude", name: "default", state: "ok" }], running: [], recent: [] };
+const active = { id: "T-0007", title: "Draft the post", agent: "dev", host: "studio", state: "active", started: ts(5), activity: { at: ts(0), step: "Write: post.md", steps: 3, plan: [{ text: "Outline", state: "done" }, { text: "Draft", state: "active" }, { text: "Check links", state: "todo" }] } };
+const WIDE = { width: 1280, height: 820, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
+
+function start(o: { events?: any[]; decisions?: any[]; status?: any; net?: any; size?: typeof WIDE | typeof PHONE; posts?: any[] } = {}) {
+  const status = { tasks: {}, active: [active], decisions: o.decisions ?? [], recent: [], hosts: [host], ...o.status };
+  return open("../App.tsx", {
+    storage: { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" }, ...(o.size ?? WIDE),
+    network: {
+      [`GET ${URL}/api/feed`]: { body: { events: o.events ?? [] } }, [`GET ${URL}/api/feed?*`]: { body: { events: [] } }, [`GET ${URL}/api/status`]: { body: status },
+      [`GET ${URL}/api/settings`]: { status: 500 }, [`GET ${URL}/api/tasks?*`]: { body: { tasks: [], total: 0 } },
+      [`GET ${URL}/api/tasks/get?*`]: { body: { ...active, request: "Write a launch post", runs: [] } },
+      [`POST ${URL}/api/messages`]: (r: any) => { const m = JSON.parse(r.body); o.posts?.push(m); return { body: { id: `o${m.client_id}`, ts: ts(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, client_id: m.client_id } }; },
+      ...o.net,
+    },
+  } as any);
+}
+const first = card("D-0001", 30, "Upgrade now?\n\nIt changes the lock file.\n\nRecommended: B", ["A: Later", "B: Upgrade"]);
+const second = card("D-0002", 20, "Which name?\n\nBoth are free. Recommended: A", ["A: Zeno", "B: Zenon"], {});
+const open2 = [{ id: "D-0001", kind: "decision", question: "Upgrade now?", held: true }, { id: "D-0002", kind: "decision", question: "Which name?", task: "T-0007", held: true }];
+
+test("the newest thing comes first; the others are a press away, round and round, by button and by key", async () => {
+  const app = await start({ events: [first, second], decisions: open2 });
+  await app.waitFor("id:ask-card-D-0002");
+  expect([app.texts("id:focus-nth")[0], app.texts("id:page-today-count")[0]]).toEqual(["1 of 2", "2"]);
+  expect(app.count("id:ask-card-D-0001")).toBe(0);
+  expect(app.shows("id:focus-body >> text:Both are free.")).toBe(true); // which one is recommended, its option says
+  await app.press("id:focus-next");
+  await app.waitFor("id:ask-card-D-0001");
+  expect([app.texts("id:focus-nth")[0], app.texts("id:focus-title")[0]]).toEqual(["2 of 2", "Upgrade now?"]);
+  expect(app.shows("id:focus-body >> text:It changes the lock file.")).toBe(true);
+  expect(app.shows("text:/Recommended: B/")).toBe(false); // its option says so
+  await app.keyboard.press("j"); await app.waitFor("id:ask-card-D-0002");
+  await app.keyboard.press("k"); await app.waitFor("id:ask-card-D-0001");
+});
+
+test("number keys answer the card on the page, and only there", async () => {
+  const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, posts });
+  await app.waitFor("id:ask-card-D-0002");
+  await app.press("id:page-tasks-open"); await app.waitFor("id:task-search");
+  await app.keyboard.press("1"); await app.wait(200);
+  expect(posts).toEqual([]);
+  // j first brings the card back to the screen
+  await app.keyboard.press("j"); await app.waitFor("id:ask-card-D-0002");
+  await app.keyboard.press("2");
+  await app.waitUntil(() => posts.length === 1);
+  expect(posts[0]).toMatchObject({ text: "D-0002 B" });
+  await app.waitFor("id:ask-card-D-0001");
+});
+
+test("a card's task is a press away; another idea goes to the conversation as a reply", async () => {
+  const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, posts });
+  await app.press("id:ask-task-D-0002"); await app.waitFor("id:task-page");
+  await app.press("label:Back to Today");
+  await app.press("id:other-D-0002");
+  await app.type("id:composer", "Ask the designer"); await app.submit("id:composer");
+  await app.waitUntil(() => posts.length === 1);
+  expect(posts[0]).toMatchObject({ text: "Ask the designer", reply_to: "D-0002" });
+});
+
+test("a question older than what this device holds still shows, and can be answered in words or left to the team", async () => {
+  const posts: any[] = [], app = await start({ decisions: [open2[0]], posts });
+  await app.waitFor("id:ask-card-D-0001");
+  expect(app.texts("id:focus-title")[0]).toBe("Upgrade now?");
+  expect(app.count("id:opt-D-0001-A")).toBe(0);
+  await app.press("id:ignore-D-0001");
+  await app.waitUntil(() => posts.length === 1);
+  await app.waitFor("id:all-clear");
+});
+
+test("a card answered in other words leaves the page though its message stays; one that just came waits for no list", async () => {
+  const app = await start({ events: [first, card("D-0009", 1, "Just asked?", ["A: Yes", "B: No"])], decisions: [] });
+  await app.waitFor("id:ask-card-D-0009");
+  expect([app.count("id:focus-nth"), app.texts("id:page-today-count")[0]]).toEqual([0, "1"]);
+});
+
+test("the column: each page is one press away and marked; settings and reports take the whole width", async () => {
+  const app = await start({ events: [first], decisions: [open2[0]] });
+  await app.waitFor("id:today");
+  expect(app.count("id:tabs")).toBe(0);
+  for (const [page, sign, beside] of [["tasks", "id:task-search", true], ["prs", "id:prs-page", true], ["reports", "id:reports-empty", false], ["search", "id:chat-search-field", true], ["team", "id:settings-nav", false], ["today", "id:ask-card-D-0001", true]] as const) {
+    await app.press(`id:page-${page}-open`); await app.waitFor(sign);
+    expect([page, app.accessibility(`id:page-${page}-open`)?.selected, app.shows("id:talk")]).toEqual([page, true, beside]);
+  }
+});
+
+test("the conversation folds away for more room and comes back with what was typed", async () => {
+  const app = await start({ events: [first] });
+  await app.type("id:composer", "half a thought");
+  await app.keyboard.press("mod+b");
+  await app.waitUntil(() => !app.shows("id:talk"));
+  await app.press("id:talk-show");
+  await app.waitFor("id:talk");
+  expect(app.value("id:composer")).toBe("half a thought");
+  // mod+k brings it back too, ready to type
+  await app.keyboard.press("mod+b"); await app.waitUntil(() => !app.shows("id:talk"));
+  await app.keyboard.press("mod+k"); await app.waitFor("id:talk >> id:composer");
+});
+
+test("while a task is open its own talk takes the column; the team's is back with the next page", async () => {
+  const posts: any[] = [], app = await start({ events: [first, { id: "m1", ts: ts(3), from: "dev@studio", kind: "notice", ref: "T-0007", thread: true, text: "The outline is ready" }], posts });
+  await app.press("id:doing-T-0007");
+  await app.waitFor("id:task-talk >> text:The outline is ready");
+  expect([app.count("id:composer"), app.texts("id:talk-title")[0], app.texts("id:task-step")[0]]).toEqual([0, "About this task", "Step 2 of 3"]);
+  await app.keyboard.press("mod+k"); // the box at hand is the task's
+  await app.type("id:task-composer", "Shorter, please"); await app.press("id:task-send");
+  await app.waitUntil(() => posts.length === 1);
+  expect(posts[0]).toMatchObject({ text: "Shorter, please", reply_to: "T-0007", thread: true });
+  await app.press("id:page-today-open");
+  await app.waitFor("id:talk >> id:composer");
+  expect(app.texts("id:talk-title")[0]).toBe("Talk to the team");
+});
+
+test("the conversation's head narrows it to a channel and back", async () => {
+  const channel = { slug: "launch", name: "Launch", goal: "Ship it", status: "active", last_activity: ts(2), created: ts(900), stale: false, count: 1, refs: [], items: [] };
+  const app = await start({ events: [{ id: "a1", ts: ts(4), from: "dev@studio", kind: "notice", text: "For everyone" }], net: {
+    [`GET ${URL}/api/channels`]: { body: { channels: [channel] } }, [`GET ${URL}/api/channels?*`]: { body: { channels: [channel] } },
+    [`GET ${URL}/api/channels/feed?*`]: { body: { events: [{ id: "c1", ts: ts(2), from: "dev@studio", kind: "notice", channel: "launch", text: "Only about the launch" }] } },
+  } });
+  await app.waitFor("text:For everyone");
+  await app.press("id:channel-picker"); await app.waitFor("id:channel-launch"); await app.press("id:channel-launch");
+  await app.waitFor("text:Only about the launch");
+  expect([app.texts("id:talk-title")[0], app.shows("text:For everyone")]).toEqual(["# Launch", false]);
+  await app.press("id:channel-picker"); await app.press("id:channel-main");
+  await app.waitFor("text:For everyone");
+});
+
+test("phone: four tabs, the numbers on them, and the way from a question in the chat to its answer", async () => {
+  const posts: any[] = [], app = await start({ events: [first], decisions: [open2[0]], size: PHONE, posts });
+  await app.waitFor("id:ask-card-D-0001");
+  expect([app.count("id:rail"), app.texts("id:page-today-count")[0]]).toEqual([0, "1"]);
+  await app.press("id:page-chat-open"); await app.waitFor("id:go-D-0001");
+  expect(app.count("id:opt-D-0001-B")).toBe(0);
+  await app.press("id:go-D-0001"); await app.waitFor("id:opt-D-0001-B");
+  expect(app.accessibility("id:page-today-open")?.selected).toBe(true);
+  await app.press("id:opt-D-0001-B");
+  await app.waitUntil(() => posts.length === 1);
+  await app.waitUntil(() => app.count("id:page-today-count") === 0);
+  await app.press("id:page-chat-open"); await app.waitFor("id:replied-D-0001");
+  expect(app.texts("id:replied-D-0001")[0]).toMatch(/Upgrade/);
+  // what was decided can be read again
+  await app.press("id:ask-open-D-0001"); await app.waitFor("id:ask-record-D-0001");
+});
+
+test("without the conversation on screen, whose message box says so, today tells of a lost connection", async () => {
+  const down = { status: 503, body: {} }, net = { [`GET ${URL}/api/feed`]: down, [`GET ${URL}/api/feed?*`]: down, [`GET ${URL}/api/status`]: down };
+  const phone = await start({ size: PHONE, net });
+  await phone.waitFor("id:today-connection", { timeout: 15000 });
+  phone.dispose();
+  const wide = await start({ net });
+  await wide.waitFor("text:/The server has a problem/", { timeout: 15000 });
+  expect(wide.count("id:today-connection")).toBe(0);
+  await wide.keyboard.press("mod+b");
+  await wide.waitFor("id:today-connection");
+});
+
+test("phone: an address that is not on the allow-list is named, to be copied", async () => {
+  const app = await start({ size: PHONE, net: Object.fromEntries(["feed", "feed?*", "status"].map((p) => [`GET ${URL}/api/${p}`, { status: 403, body: { error: "ip_blocked", ip: "203.0.113.9" } }])) });
+  await app.waitFor("id:today-connection", { timeout: 15000 });
+  expect(app.shows("text:/203\\.0\\.113\\.9/")).toBe(true);
+});
+
+test("a task's Done and Cancel are in reach at every width, once: in the page beside its talk, else in the bar", async () => {
+  const said = Array.from({ length: 40 }, (_, i) => ({ id: `s${i}`, ts: ts(60 * 26 - i), from: "dev@studio", kind: "notice", ref: "T-0007", thread: true, text: `Said ${i}` }));
+  const app = await start({ events: said });
+  await app.press("id:doing-T-0007"); await app.waitFor("id:task-talk");
+  const both = () => [app.count("id:finish-task"), app.count("id:cancel-task")];
+  expect(both()).toEqual([1, 1]);
+  // without room beside the page, or with the conversation folded away, the talk is in the page and opens at its end
+  await app.setViewport(900, 820); await app.waitFor("id:page-title-folded");
+  expect(both()).toEqual([1, 1]);
+  await app.scroll("id:task-page", -20000); await app.waitUntil(() => !app.shows("id:page-title-folded"));
+  expect(both()).toEqual([1, 1]);
+  await app.setViewport(1280, 820); await app.waitFor("id:task-talk");
+  await app.keyboard.press("mod+b"); await app.waitUntil(() => !app.shows("id:talk"));
+  expect(both()).toEqual([1, 1]);
+});

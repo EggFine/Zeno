@@ -19,21 +19,21 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 - API follows gpui-component: an enum `variant` and `size`, positive flags (`loading`, `selected`, `checked`,
   `tooltip`), never negative switches like `hideX` / `noX`.
 - Look follows ReUI / shadcn: flat fills, no decorative borders, no left-border accents. Icons are Lucide (`icons.tsx`).
-- Status colors: running blue, waiting yellow, online / done green, error red (`Indicator`, `statusColor`).
+- Black, white and greys. A state is a shape: a ring waits for the owner, a thin ring is queued, a full dot runs or is online, a grey one is done; red is an error (`Indicator`, `statusColor`).
 
 ## Components
 
 | Component | Use |
 |---|---|
 | `Button` | Labelled action. `variant`: primary / secondary / outline / ghost / danger; `size`: sm / md; `icon`, `loading`, `checked`, `kbd`, `note`, `grow`. |
-| `IconButton` | Icon-only action. Square `ghost` (toolbars, sidebar) in `size` sm / md, or round `primary` (send). `label` is its name and tooltip. |
+| `IconButton` | Icon-only action. Square `ghost` (toolbars) in `size` sm / md, or round `primary` (send). `label` is its name and tooltip. |
 | `CloseButton` | Closes a dialog or the settings, at the end of the header: a filled circle, 28 points (32 on a touch screen). |
 | `Input` | One-line text field, as tall as a `md` button. |
 | `Switch` | On / off. |
 | `Segmented` | One of a few short options, all in view (the appearance). `fill` spans the row; `glass` on a glass sheet. |
 | `Badge` | Short tag. `variant`: neutral / accent / info / warn / danger. |
 | `Count` | A number that asks to be seen (unread). `variant`: accent / neutral. |
-| `Indicator` | Status dot. `status`: running / waiting / done / online / queued / idle / error. |
+| `Indicator` | Status mark, told apart by its shape. `status`: running / waiting / done / online / queued / idle / error. |
 | `Kbd` | A key or shortcut. |
 | `Separator` | Hairline; `top` lays it on a row's top edge, `vertical` for columns. |
 | `Tooltip` | Hover bubble with an optional shortcut, for an element's `tooltip`; `TooltipContent` is its bubble. |

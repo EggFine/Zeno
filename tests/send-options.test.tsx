@@ -1,5 +1,6 @@
 /** What goes with a message: files of any kind, who does it and how; and what the owner can do about a task. */
 import { expect, open, test } from "nsh/test";
+import { openChat } from "./open-chat";
 import { attachmentName, isImage, shortName } from "../src/state/files";
 import { requestAttachments } from "../src/state/hub";
 
@@ -55,7 +56,7 @@ test("any kind of file goes with a message, shown by its name; one that is too l
 });
 
 test("a phone asks whether it is a photo or a file", async () => {
-  const app = await open("../App.tsx", { storage: STORAGE, network: server(newLog()), ...PHONE });
+  const app = await openChat("../App.tsx", { storage: STORAGE, network: server(newLog()), ...PHONE });
   await app.waitFor("id:composer");
   app.onPick(() => null);
   await app.press("id:attach"); await app.press("id:attach-files");
@@ -68,7 +69,7 @@ test("a phone asks whether it is a photo or a file", async () => {
 
 for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`${layout}: who does it, the model, the repository and the machine go with one message only`, async () => {
   const log = newLog();
-  const app = await open("../App.tsx", { storage: STORAGE, network: server(log), ...size });
+  const app = await openChat("../App.tsx", { storage: STORAGE, network: server(log), ...size });
   await app.waitFor("id:composer");
   await app.press("id:send-options");
   await app.waitFor("id:ask-agent");
@@ -109,7 +110,7 @@ test("a running task hears the owner at once, or when it is done", async () => {
 
 test("a running task can be paused, or given to another member and model", async () => {
   const log = newLog();
-  const app = await open("../App.tsx", { storage: STORAGE, network: server(log, { state: "active" }), ...WIDE });
+  const app = await openChat("../App.tsx", { storage: STORAGE, network: server(log, { state: "active" }), ...WIDE });
   await app.press("id:task-ref-T-0900");
   await app.waitFor("id:task-pause");
   expect(app.count("id:task-retry")).toBe(0);
@@ -121,7 +122,7 @@ test("a running task can be paused, or given to another member and model", async
   await app.waitUntil(() => log.acts.length === 1);
   expect(log.acts[0]).toEqual({ tool: "reassign_task", agent: "dev", model: "opus", id: "T-0900" });
   app.dispose();
-  const phone = await open("../App.tsx", { storage: STORAGE, network: server(log, { state: "active" }), ...PHONE });
+  const phone = await openChat("../App.tsx", { storage: STORAGE, network: server(log, { state: "active" }), ...PHONE });
   await phone.press("id:task-ref-T-0900");
   await phone.press("id:task-pause");
   await phone.waitUntil(() => log.acts.length === 2);

@@ -17,7 +17,7 @@ for (const [layout, size] of [
   test(`${layout}: the licenses page lists each part and opens one text at a time`, async () => {
     const app = await open("../App.tsx", { storage: { "hub.url": URL, "hub.token": "tok" }, network: NETWORK, ...size });
     if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-licenses"); }
-    else { await app.press("id:settings-top"); await app.press("id:settings-section-licenses"); }
+    else { await app.press("id:page-team-open"); await app.press("id:settings-section-licenses"); }
     await app.waitFor("id:license-0");
     for (let i = 0; i < LICENSES.length; i++) expect(app.count(`id:license-${i}`)).toBe(1);
     expect(app.count("id:license-text")).toBe(0);

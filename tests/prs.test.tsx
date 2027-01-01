@@ -81,15 +81,13 @@ test("only the title a description opens with is left out, whatever comments sur
 });
 
 describe("Pull Requests workspace in the app", () => {
-  test("opens Pull Requests from sidebar, shows internal review & private reports, filters conflicts/stale RC, and merges", async () => {
+  test("opens Pull Requests from the column of pages, shows internal review & private reports, filters conflicts/stale RC, and merges", async () => {
     const app = await open("../App.tsx", { network: {}, width: 1280, height: 820, platform: "macos" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("id:sidebar-prs");
+    await app.waitFor("id:page-prs-open");
 
-    // Sidebar has Pull Requests elevated and Channels removed
-    expect(app.shows("id:side-channels")).toBe(false);
-    await app.press("id:sidebar-prs");
+    await app.press("id:page-prs-open");
     await app.waitFor("id:prs-page");
     await app.waitFor("id:pr-detail-title");
     // GitHub-style default Overview tab: internal review on top, then the ~1-page Markdown PR description with its Show more toggle, and discussions below
@@ -111,18 +109,17 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:pr-desc-toggle");
     await app.waitFor("text:Show more");
 
-    // Zoom right detail pane hides PR list for wider reading while keeping zoom button at the exact same screen coordinates
+    // Zoom right detail pane hides the PR list for more room, and leaves the zoom button in its column
     await app.waitFor("id:pr-detail-zoom");
     expect(app.shows("id:prs-list-column")).toBe(true);
     const zoomBefore = app.layout("id:pr-detail-zoom")!;
     await app.press("id:pr-detail-zoom");
     await app.waitUntil(() => !app.shows("id:prs-list-column"));
-    // reading full width, the cards line up with the composer
-    expect(app.layout("id:pr-description-pane")!.x).toBe(app.layout("id:pr-composer")!.x);
-    expect(app.layout("id:pr-description-pane")!.width).toBe(app.layout("id:pr-composer")!.width);
+    // what was said about it stays in the column beside
+    expect(app.layout("id:pr-composer")!.x).toBeGreaterThan(app.layout("id:pr-description-pane")!.x + app.layout("id:pr-description-pane")!.width);
     const zoomAfter = app.layout("id:pr-detail-zoom")!;
     expect(zoomAfter.x).toBe(zoomBefore.x);
-    expect(zoomAfter.y).toBe(zoomBefore.y);
+    expect(zoomAfter.y).toBeLessThan(zoomBefore.y); // the list was above it
     await app.press("id:pr-detail-zoom");
     await app.waitFor("id:prs-list-column");
     if (process.env.ZENO_SHOT) {
@@ -134,11 +131,12 @@ describe("Pull Requests workspace in the app", () => {
       await app.wait(200);
     }
 
-    // Persistent PR chat composer dispatches/continues Task conversation directly in the embedded Chat tab
+    // Persistent PR chat composer dispatches/continues Task conversation directly, in the column beside the page
     await app.waitFor("id:pr-composer-input");
     await app.type("id:pr-composer-input", "Double check Android 16 edge-to-edge padding");
     await app.press("id:pr-composer-send");
-    await app.waitFor("id:pr-chat-pane");
+    await app.waitFor("id:pr-talk");
+    expect(app.shows("id:pr-tab-chat")).toBe(false);
     await app.waitFor("text:/Double check Android 16 edge-to-edge padding/");
 
     // Details tab holds linked Zeno tasks, private reports, and CI; open linked task directly
@@ -153,9 +151,9 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:prs-filter-conflicts");
     await app.waitFor("id:pr-row-acme-mobile-8631");
     // Leaving Pull Requests and returning remembers the last selected filter tab (Conflicts)
-    await app.press("text:Channel");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.press("id:page-today-open");
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
     await app.waitFor("id:pr-row-acme-mobile-8631");
     await app.press("id:pr-row-acme-mobile-8631");
     await app.waitFor("id:pr-resolve-conflict-btn");
@@ -212,8 +210,8 @@ describe("Pull Requests workspace in the app", () => {
     const app = await open("../App.tsx", { network: {}, width: 1280, height: 820, platform: "macos" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
     await app.waitFor("id:prs-page");
     expect(app.shows("id:prs-filter-merging")).toBe(false);
     await app.press("id:prs-filter-conflicts");
@@ -242,8 +240,8 @@ describe("Pull Requests workspace in the app", () => {
     const app = await open("../App.tsx", { network: {}, width: 1280, height: 820, platform: "macos" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
     await app.waitFor("id:prs-page");
     const taskId = () => app.texts("id:pr-active-task-id")[0];
     const shot = async (name: string) => { if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/${name}.png`); };
@@ -303,8 +301,8 @@ describe("Pull Requests workspace in the app", () => {
     const app = await open("../App.tsx", { network: {}, width: 1280, height: 820, platform: "macos" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
     await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     const shot = async (name: string) => { if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/${name}.png`); };
@@ -334,7 +332,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.press("id:pr-review-btn");
     await app.waitFor("text:Reviewing…");
     // in the conversation its row says so as well
-    await app.press("text:Channel");
+    await app.press("id:page-today-open");
     await app.waitFor("id:msg-pr-mobile#8625");
     expect(app.shows("id:msg-pr-merge-mobile#8625")).toBe(false);
   });
@@ -343,10 +341,8 @@ describe("Pull Requests workspace in the app", () => {
     const app = await open("../App.tsx", { network: {}, width: 390, height: 844, platform: "ios" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("label:Menu");
-    await app.press("label:Menu");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.waitFor("id:today-prs");
+    await app.press("id:today-prs");
     await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-desc-text");
@@ -365,14 +361,12 @@ describe("Pull Requests workspace in the app", () => {
   });
 
   for (const platform of ["ios", "android"] as const) {
-    test(`${platform}: a PR is a page over the list, so back returns to the list, then to the chat`, async () => {
+    test(`${platform}: a PR is a page over the list, so back returns to the list, then to Today`, async () => {
       const app = await open("../App.tsx", { network: {}, width: 390, height: 844, platform });
       await app.waitFor("id:try-demo");
       await app.press("id:try-demo");
-      await app.waitFor("label:Menu");
-      await app.press("label:Menu");
-      await app.waitFor("id:sidebar-prs");
-      await app.press("id:sidebar-prs");
+      await app.waitFor("id:today-prs");
+      await app.press("id:today-prs");
       await app.waitFor("id:prs-filter-conflicts");
       await app.press("id:prs-filter-conflicts");
       await app.waitFor("id:pr-row-acme-mobile-8631");
@@ -395,7 +389,7 @@ describe("Pull Requests workspace in the app", () => {
       expect(app.shows("id:pr-row-acme-mobile-8625")).toBe(false);
 
       await app.back();
-      await app.waitFor("id:composer");
+      await app.waitFor("id:today");
       expect(app.shows("id:prs-list-column")).toBe(false);
     });
   }
@@ -406,12 +400,8 @@ describe("Pull Requests workspace in the app", () => {
       const app = await open("../App.tsx", { network: {}, width: phone ? 390 : 1280, height: 844, platform });
       await app.waitFor("id:try-demo");
       await app.press("id:try-demo");
-      if (phone) {
-        await app.waitFor("label:Menu");
-        await app.press("label:Menu");
-      }
-      await app.waitFor("id:sidebar-prs");
-      await app.press("id:sidebar-prs");
+      await app.waitFor(phone ? "id:today-prs" : "id:page-prs-open");
+      await app.press(phone ? "id:today-prs" : "id:page-prs-open");
       await app.waitFor("id:pr-row-acme-mobile-8625");
       await app.press("id:pr-row-acme-mobile-8625");
       await app.waitFor("id:pr-composer-input");
@@ -431,10 +421,8 @@ describe("Pull Requests workspace in the app", () => {
     const app = await open("../App.tsx", { network: {}, width: 390, height: 844, platform: "ios" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("label:Menu");
-    await app.press("label:Menu");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.waitFor("id:today-prs");
+    await app.press("id:today-prs");
     await app.waitFor("id:pr-row-acme-mobile-8625");
     const above = (a: string, b: string) => { const x = app.layout(a)!; return x.y + x.height <= app.layout(b)!.y; };
     for (const id of ["id:prs-repo-menu", "id:prs-search-toggle", "id:prs-refresh"]) expect(above(id, "id:prs-filter-ready")).toBe(true);
@@ -467,10 +455,8 @@ describe("Pull Requests workspace in the app", () => {
     const app = await open("../App.tsx", { network: {}, width: 390, height: 844, platform: "ios" });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
-    await app.waitFor("label:Menu");
-    await app.press("label:Menu");
-    await app.waitFor("id:sidebar-prs");
-    await app.press("id:sidebar-prs");
+    await app.waitFor("id:today-prs");
+    await app.press("id:today-prs");
     await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-merge-btn");
@@ -600,10 +586,8 @@ describe("Pull Requests workspace in the app", () => {
       const app = await open("../App.tsx", { network: {}, width: 390, height: 844, platform });
       await app.waitFor("id:try-demo");
       await app.press("id:try-demo");
-      await app.waitFor("label:Menu");
-      await app.press("label:Menu");
-      await app.waitFor("id:sidebar-prs");
-      await app.press("id:sidebar-prs");
+      await app.waitFor("id:today-prs");
+      await app.press("id:today-prs");
       await app.waitFor("id:pr-row-acme-mobile-8625");
       await app.press("id:pr-row-acme-mobile-8625");
       await app.waitFor("id:pr-more-btn");
@@ -624,6 +608,8 @@ describe("Pull requests under a message", () => {
     const app = await open("../App.tsx", { network: {}, ...options });
     await app.waitFor("id:try-demo");
     await app.press("id:try-demo");
+    await app.waitFor("id:today");
+    if (app.count("id:page-chat-open")) await app.press("id:page-chat-open");
     await app.waitFor("id:msg-prs");
     return app;
   };
@@ -636,8 +622,8 @@ describe("Pull requests under a message", () => {
     expect(app.shows("id:msg-pr-merge-mobile#8631")).toBe(false);
     expect(app.shows("id:msg-pr-open-mobile#8559")).toBe(true);
     expect(app.shows("id:msg-pr-merge-mobile#8559")).toBe(false);
-    // compact: one line a PR
-    expect(app.layout("id:msg-pr-mobile#8625")!.height).toBeLessThanOrEqual(36);
+    // compact, in a column: its title over its number and how it stands
+    expect(app.layout("id:msg-pr-mobile#8625")!.height).toBeLessThanOrEqual(44);
 
     await app.press("id:msg-pr-merge-mobile#8625");
     await app.waitFor("id:pr-merge-confirm-btn");
@@ -659,7 +645,7 @@ describe("Pull requests under a message", () => {
     await app.press("id:msg-pr-open-mobile#8559");
     await app.waitFor("id:pr-detail-title");
     expect(app.shows("id:prs-list-column")).toBe(false);
-    await app.press("Back to Channel");
+    await app.press("label:Back to Today");
     await app.waitFor("id:msg-prs");
   });
 
@@ -673,7 +659,7 @@ describe("Pull requests under a message", () => {
     await app.waitFor("id:pr-override-confirm");
     await app.press("id:pr-override-confirm");
     await app.waitFor("text:Making the changes…");
-    await app.press("Back to Channel");
+    await app.press("label:Back to Today");
     await app.waitFor("text:Agent on the changes");
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/fixing-row.png`);
   });

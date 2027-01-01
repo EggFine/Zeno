@@ -41,18 +41,18 @@ test("a team that is ready offers a way to begin, which fills the box and sends 
   app.dispose();
 });
 
-test("queued work that stands still says why, in the sidebar and on its page", async () => {
+test("queued work that stands still says why, on Today and on its page", async () => {
   const task = { id: "T-0031", title: "Tidy the docs", agent: "lead", state: "inbox", created: ts(5), updated: ts(5) };
   const app = await start(net(status({ recent: [task], hosts: [host({ stall: "account", accounts: [] })] }), [], { [`GET ${URL}/api/tasks/get?*`]: { body: { ...task, runs: [], request: "Tidy the docs" } } }));
   await app.waitFor("id:side-queue-why");
   expect(app.shows("text:There is no AI account to work with. Add one and work starts.")).toBe(true);
-  await app.press("id:side-queued"); await app.press("text:Tidy the docs >> nth=0");
+  await app.press("id:queued-T-0031");
   await app.waitFor("id:task-queue-why");
   await app.press("id:task-queue-why-fix");
   await app.waitFor("text:AI accounts >> nth=0");
   app.dispose();
   const fine = await start(net(status({ recent: [task] })));
-  await fine.waitFor("id:side-queued");
+  await fine.waitFor("id:today-queued");
   expect(fine.count("id:side-queue-why")).toBe(0);
   fine.dispose();
 });
@@ -84,8 +84,7 @@ for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`
     const u = new globalThis.URL(r.url); asked.push(`${u.searchParams.get("q")}|${u.searchParams.get("before") ?? ""}`);
     return { body: u.searchParams.get("before") ? { events: [old], next: null, back: old.ts } : { events: [here], next: "4000", back: ts(3000) } };
   } }), size);
-  if (layout === "phone") await app.press("label:Menu");
-  await app.press("id:sidebar-search");
+  await app.press(layout === "phone" ? "id:today-search" : "id:page-search-open");
   await app.type("id:chat-search-field", "login"); await app.submit("id:chat-search-field");
   await app.waitFor("id:chat-hit-e1");
   expect(app.shows("text:The login test is fixed in #42, CI is green")).toBe(true);
@@ -98,13 +97,13 @@ for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`
   expect([app.count("id:chat-task-e90000"), app.count("id:chat-show-e90000")]).toEqual([1, 0]); // too old for the chat on this device
   await app.press("id:chat-hit-e1"); await app.press("id:chat-show-e1");
   await app.waitFor("id:composer");
-  expect(app.count("id:chat-search")).toBe(0);
+  expect(app.count("id:chat-search")).toBe(layout === "phone" ? 0 : 1); // wide, the results stay beside the conversation
   app.dispose();
 });
 
 test("an older server says that it cannot search yet", async () => {
   const app = await start(net(status(), [], { [`GET ${URL}/api/feed/search?*`]: { status: 404, body: {} } }));
-  await app.press("id:sidebar-search");
+  await app.press("id:page-search-open");
   await app.type("id:chat-search-field", "x"); await app.submit("id:chat-search-field");
   await app.waitFor("text:/older Zeno/");
   app.dispose();
@@ -130,8 +129,8 @@ test("updates and repairs are switches; an older primary shows none", async () =
 
 test("the demo can be searched too", async () => {
   const app = await open("../App.tsx", { storage: { "hub.notifyAsked": "1" }, ...WIDE } as any);
-  await app.press("text:Try the demo"); await app.waitFor("id:composer");
-  await app.press("id:sidebar-search");
+  await app.press("text:Try the demo"); await app.waitFor("id:today");
+  await app.press("id:page-search-open");
   await app.type("id:chat-search-field", "PR"); await app.submit("id:chat-search-field");
   await app.waitFor("id:chat-hit >> nth=0");
   app.dispose();

@@ -4,6 +4,30 @@ How Zeno's desktop client looks and why. `src/ui/README.md` covers the component
 radius ladder, states); this file covers the window, its materials and transparency, and the details that keep them
 legible. When a change here and the code disagree, fix one of them in the same change.
 
+## The layout
+
+- What waits for the owner comes first. The Today page takes one thing at a time (`FocusCard`): the question as a title, its
+  choices as rows the width of the card, the recommended one filled. "Next one first" goes round; nothing else on the page
+  is as loud. Under it: what the team is at, what is queued and why, what it finished, its computers.
+- There is one place to decide. In a conversation an open question is one black line that leads to Today; an answered one
+  keeps the question and the choice, and opens to the whole record.
+- Left, a narrow column of pages (`Rail`, `size.rail`): an icon over a word, the number that waits on Today. Right, the
+  conversation (`talk`), beside every page from `BESIDE` (960 pt) on. While a task or a pull request is open, the column
+  holds what is said about it, and its own message box. Settings and reports take the whole width.
+- Narrower than that (an upright tablet, a small window), the conversation is one of the pages; on a phone the pages are
+  four tabs (Today, Chat, Tasks, Settings), and pull requests and reports are rows on Today. What a page would leave to the
+  message box, such as a lost connection, it says itself where that box is not on screen.
+- A run's plan is a bar with a part for each step (`StepBar`), with the step it is at in words; its list is on the task's page.
+- A page's sections in settings each carry a line that says what is in them. People have names, not pictures.
+
+## Color
+
+- Black, white and greys, in both appearances. A main action is filled with ink (`accentFill`), one to a card.
+- State is a shape before it is a color (`Indicator`): a ring waits for the owner, a thin ring is queued, a full dot runs or
+  is online, a grey dot is over. Red is for what failed, and for cancelling or deleting, and nothing else: changes a
+  reviewer asked for and a merge conflict are work to do, in ink.
+- Every color comes from `theme.json`; `tests/glass.test.tsx` holds the few that are mixed in code to their limits.
+
 ## The window
 
 - On Windows the window's background is the system's material behind it, set in `nsh.json` (`window.backdrop`) so Windows
@@ -16,17 +40,17 @@ legible. When a change here and the code disagree, fix one of them in the same c
   The base and the pane are plain fills (`macWindowBase`, `macPaneFill` in `src/ui/glass.ts`), picked to match what glass
   over `colors.sidebar` and `colors.background` gave: pick them again when those colors change.
 - No opaque fill may sit between the material and the content. On Windows the app root is transparent once signed in,
-  and the pages that show the material (`seeThrough`: the channel, and the team settings on Windows) turn off
+  and the pages that show the material (`seeThrough`: today and the settings, on Windows) turn off
   `NavPage`'s `contentBackground` on every desktop. Its default fill is the system window's color, not the theme's: on
   macOS a neutral `#1e1e1e` in the dark appearance, lighter than the cards on it.
 - Opacity is decided by layers, and layers multiply. The window's tint (`colors.sidebar`) is the one strong layer;
-  the chat pane over it adds only a thin layer of `colors.background`, so the sidebar and the pane read as equally
-  see-through. Changing how transparent the window looks means changing the window's tint, not each surface.
+  the pane over it adds a layer of `colors.background`, and is the firmer of the two in the
+  light appearance, where cards on it would else disappear. Changing how transparent the window looks means changing the window's tint, not each surface.
 
   | Layer (Windows) | Fill |
   |---|---|
-  | Window tint, under the sidebar and the pane | `colors.sidebar` at 0.93 |
-  | Chat pane, over the tint | `colors.background` at 0.25 dark / 0.3 light |
+  | Window tint, under the column of pages, the pane and the conversation | `colors.sidebar` at 0.93 |
+  | Pane, over the tint | `colors.background` at 0.5 dark / 0.72 light |
   | Pane rim | `colors.text` at 0.12 dark / 0.08 light: kept firm so the pane's edge stays clear |
 
 
@@ -34,8 +58,8 @@ legible. When a change here and the code disagree, fix one of them in the same c
 
 - Every color of a page comes from `theme.json`. Never write a system grey (`#1c1c1e`, `#f2f2f2`) next to theme colors: the
   palette has its own hue, and the two show as patches.
-- Depth goes one way: a card is always a step above its page (lighter in the dark appearance, white on a grey page in the
-  light one), never below it.
+- Depth goes one way: a card is a quiet panel set into its page (`colors.surface`: light grey on white, a darker grey in the
+  dark appearance). On a phone's settings the light appearance turns it round, white cards on a grey page.
 - A page and its system header take one color (`pageColor`, passed as `headerStyle`), so no seam shows under the title.
   Android's own header is a Material grey that is off the palette.
 - Settings pages use `groupedPage` / `groupedCard`. Rows of every kind (`SetRow`, `SettingsRow`, `SettingsChoices`) share
@@ -48,19 +72,17 @@ legible. When a change here and the code disagree, fix one of them in the same c
 ## Transparency is always frosted
 
 - Floating pills and notices over the timeline (`↓ N 条新消息`, `回到底部`, `已发送`) use **X-grade clear Liquid Glass** (`clearGlassPill` in `src/ui/glass.ts`): on iOS 26+ and macOS 26+, `glassEffect: "clear interactive"` with `backgroundColor: "transparent"`, `borderWidth: 0`, `boxShadow: "none"`, `borderCurve: "circular"`, and a calibrated `glassTintColor` — never an opaque fill over `"regular"`, which turns glass milky grey. On macOS the neutral pills use `"regular"`: with Reduce Transparency on, macOS draws `"clear"` as an opaque dark grey that text cannot be read on.
-- The composer and the `↓ N 条新消息` / `回到底部` pill are **always glass** wherever the system draws it. Nothing is filled over the material: a wash of the theme's color, however useful for contrast, turns glass into a flat slab. Contrast comes from `"regular"`, which blurs the text behind, and from `glassTintColor`; the unread pill's blue is a tint too. The composer adds a hairline, without which it has no edge on a white page. `tests/glass.test.tsx` fails when a fill comes back, a tint gets close to solid, or the chat page paints over either surface.
+- The composer and the `↓ N 条新消息` / `回到底部` pill are **always glass** wherever the system draws it. Nothing is filled over the material: a wash of the theme's color, however useful for contrast, turns glass into a flat slab. Contrast comes from `"regular"`, which blurs the text behind, and from `glassTintColor`; the unread pill's ink is a tint too. The composer adds a hairline, without which it has no edge on a white page. `tests/glass.test.tsx` fails when a fill comes back, a tint gets close to solid, or the chat page paints over either surface.
 - The composer's send button is black glass (`sendGlass`; white in the dark appearance): the color is the tint, pure black (white) at 0.88, with no fill; at 0.8 the white composer behind turns it gray. It is the one glass control that lies on glass, as the composer's main action. Without Liquid Glass it is the solid circle.
-- Merge is the same glass everywhere (a message's pull request row, the pull request page, the confirm dialog and the iPhone sheet): `liquidGlassButton("success")`, a light green tint with a green label (`glassSuccessInk`), never white on a solid green block. A row in a message is quiet, and a solid block of color shouts over it. The same test holds it.
-- The phone's sidebar sheet, a whole page of rows, is `"regular"` glass or a blur under a wash of the theme's color at about 0.8: a tint alone leaves the text behind readable between the lines.
+- Merge in a message's pull request row is `liquidGlassButton("success")`: a light tint of ink with an ink label, never a solid block. A row in a message is quiet, and a solid block of color shouts over it. The same test holds it. On the pull request's page, in the confirm dialog and in the iPhone sheet it is the page's one main action, filled as every other (`primary`).
 - On earlier macOS/iOS, Web and Android 12+, floating surfaces fall back to `backdropFilter: "blur(24px) saturate(1.6)"` with a crisp specular rim. Only Linux and Android before 12 draw none, and there these surfaces stay opaque.
-- Desktop floating panes (`paneGlass`) use directional top/bottom specular light catch (`paneGlassEdge`) and adjacent split columns use a two-line bevel (`sidebarBevel`). Selected sidebar and list rows use `selectedGlass()` (`regular interactive` on macOS 26+, specular-lit layered pill elsewhere).
+- Desktop floating panes (`paneGlass`) use directional top/bottom specular light catch (`paneGlassEdge`). The selected segment uses `selectedGlass()` (`regular interactive` on macOS 26+, specular-lit layered pill elsewhere).
 - A popup's layer (menus, the account menu) does not see the window under it on Windows, so a blur there has nothing
   to blur. Popups stay all but opaque (0.96) on Windows; the blur is kept for when the runtime draws it.
 - Surfaces that lie directly on the system material (the window tint, the chat pane) need no blur of their own: the
   material is already blurred.
-- A card on the see-through chat pane (macOS, Windows) is a wash (`cardFill`), not the `card` color, opaque or thinned:
-  the pane is already near that color, so on macOS an opaque card came out darker than the pane in the dark appearance,
-  and a thinned one disappears into it.
+- A card on the pane is the theme's `card` color, opaque. What lies on the window's base, as the conversation's column does, is
+  already near that color, so a card there is a wash of the text color (`cardFill`).
 
 ## Edges and fades
 
@@ -69,8 +91,7 @@ legible. When a change here and the code disagree, fix one of them in the same c
   fade is a blurred band, and a screen should have few of them.
 - Content clears its own fade: pad the scroll's content by the fade's length, so the first and last rows read in full
   at rest.
-- A fade runs straight into the element after it, with no gap: the sidebar's account row sits right under the list's
-  fade.
+- A fade runs straight into the element after it, with no gap.
 - An edge with a hairline (a page header's bottom border, a dialog header with a border) needs no fade.
 - Text that is cut short ("Show more") fades into the surface it lies on; it is never cut through a line, and no hairline
   parts it from its button. The button is there only when enough is hidden to be worth a press (`DESC_SLACK`).
@@ -83,22 +104,22 @@ legible. When a change here and the code disagree, fix one of them in the same c
 
 - Hover, press and selected fills are the text color at the `fill` steps (`tokens.ts`). On Windows' see-through
   surfaces they are scaled by `seeThroughFill` (0.6), so a selected row does not read as a grey slab over the material.
-- A trigger stays highlighted while its menu is open (the sidebar rows, the account bar), so it reads as the one the
+- A trigger stays highlighted while its menu is open (a list's rows, the account), so it reads as the one the
   menu belongs to.
 
 ## Controls
 
-- One size for every control at `md` on the desktops: 32 pt high (`size.control` / `size.field`) with 14 pt text
+- One size for every control at `md` on the desktops: 36 pt high (`size.control`; a field 38, `size.field`) with 14 pt text
   (`controlFont`). A field, a number input, a search field, a button, a dropdown and a filter button line up in a row
   and read as one set. Phones keep fields at 16 pt, under which iOS zooms a focused field.
-- Corners stay tight (`corner` in `tokens.ts`): field 7, button 6, icon button 5, badge 4, key 3. Only the surfaces
-  controls sit on are soft: menu popup 10, settings card 14, dialog 16, composer 24.
+- Corners are generous and nest (`corner` in `tokens.ts`): field and button 12, icon button 11, badge 8, key 6; a list row 14,
+  a menu popup 16, a settings card 20, a dialog and the composer 24. A control inside a card is always the tighter of the two.
 - Controls are flat: no drop shadow under a button, a dropdown or a field (on a see-through surface a drop reads as a
   smudge). Shadows belong to surfaces that float: menus, popovers, dialogs.
 - A trigger that opens a choice (`Dropdown`) looks like a secondary `Button`: the field's fill, a 1 pt edge at
   `edge.rest`, a firmer edge under the pointer.
-- A picked option (`Button` `checked`) takes a light tint of its check's blue and a blue edge, never a grey wash,
-  which reads as pressed or disabled.
+- A picked option (`Button` `checked`) takes a wash of the text color and a check mark: the mark says that it is picked, as a wash
+  alone reads as pressed.
 - A text field's focus strengthens its edge (`fieldFocus`) and draws no ring. Buttons, switches and chips keep the
   keyboard focus ring (`focusRing`): they have no caret to show where the focus is.
 - `focusRing` goes on `focusVisibleStyle`, never on `focusStyle`: Tab and the keys bring the ring up, while a click or a
@@ -121,15 +142,14 @@ legible. When a change here and the code disagree, fix one of them in the same c
   `Segmented` with `glass`), never an opaque card, so the sheet reads as one piece of glass. A row with nothing to do
   (Mark all as read) and a masked value are left out rather than shown dimmed.
 
-## Sidebar header
+## The mark
 
-- The mark is the app icon's flat ring (a Möbius band, its one turn drawn as a white line) without its white tile:
-  `assets/logo/logo-dark.png` and `assets/logo/logo-light.png` (with `@2x` / `@3x`). `assets/icon/icon.svg` is the vector
+- The app icon's flat ring (a Möbius band, its one turn drawn as a white line) without its white tile:
+  `assets/logo/mark-dark.png` and `assets/logo/mark-light.png` (with `@2x` / `@3x`). `assets/icon/icon.svg` is the vector
   source: pure white and near-black (`#0f1011`), with no shadow, shading or border.
-- Dark appearance: a white ring. Light appearance: a black one. At this size and in the tray the white line is about twice
-  as wide as in the icon, or it closes up.
-- 18 pt next to the 14 pt name. It is centred on the rows' icon column, and the name starts where the rows' labels do.
-  Check alignment on a screenshot: measure the edges rather than judging by eye.
+- Dark appearance: a white ring. Light appearance: a black one. In the tray the white line is about twice as wide as in the
+  icon, or it closes up.
+- It heads the column of pages at 28 pt, centred over the icons. On macOS the window's own buttons are above it.
 
 ## Composer
 

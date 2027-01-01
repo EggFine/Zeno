@@ -69,11 +69,15 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     tasks.push(
       t("T-0118", L("Weekly dependency audit", "每周依赖检查"), "dev", "active", 2, {
         request: L("Check every repo for outdated or vulnerable dependencies and open PRs for safe upgrades.", "检查所有仓库里过期或有漏洞的依赖，安全的升级直接开 PR。"),
-        activity: { at: iso(1), step: "Bash: npm outdated", steps: 14 },
+        activity: { at: iso(1), step: "Bash: npm outdated", steps: 14, plan: [
+          { text: L("List the outdated packages", "列出过期的依赖包"), state: "done" }, { text: L("Check them for known vulnerabilities", "查一遍已知漏洞"), state: "active" },
+          { text: L("Update the safe ones and run the tests", "升级没风险的，跑一遍测试"), state: "todo" }, { text: L("Open a pull request", "提交 PR"), state: "todo" }] },
       }),
       t("T-0117", L("Draft the launch blog post", "起草发布博客"), "lead", "active", 5, {
         request: L("Write a launch post for the new website, friendly and short.", "给新网站写一篇发布博客，亲切简短。"),
-        activity: { at: iso(0), step: "Write: posts/launch.md", steps: 6 }, channel: "website",
+        activity: { at: iso(0), step: "Write: posts/launch.md", steps: 6, plan: [
+          { text: L("Read the new website", "看一遍新网站"), state: "done" }, { text: L("Write an outline", "列提纲"), state: "done" }, { text: L("Write the draft", "写初稿"), state: "active" },
+          { text: L("Check the facts and links", "核对内容和链接"), state: "todo" }, { text: L("Send it to you to read", "发给你看"), state: "todo" }] }, channel: "website",
       }),
       t("T-0116", L("Fix the flaky login test", "修复不稳定的登录测试"), "dev", "done", 40, {
         request: L("The login test fails one run in ten on CI. Find out why and fix it.", "登录测试在 CI 上十次挂一次，查清原因并修好。"),
@@ -146,7 +150,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "83f618fe6",
           verdict: "approve",
           round: 3,
-          summary: "Android 14 + 16 实机/模拟器验证通过：侧边与顶部面板不再误移，底部 Sheet 行为与 main 一致。无 Public API 变更，无性能回退。",
+          summary: L("Verified on Android 14 and 16, devices and emulators: side and top panels stay in place, bottom sheets behave as on main. No public API change, no slowdown.", "Android 14 + 16 实机/模拟器验证通过：侧边与顶部面板不再误移，底部 Sheet 行为与 main 一致。无 Public API 变更，无性能回退。"),
           matchesHead: true,
         },
         ledgerPath: "reviews/acme__mobile#8625.md",
@@ -205,8 +209,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           { path: "/media/demo-report.md", name: "flaky-login-test.md", kind: "media", subtitle: L("T-0116, private report", "T-0116，私有验证报告") },
         ],
         story: [
-          { at: iso(25), kind: "review", text: "✅ Approve (第 3 轮)：Android 14 + 16 模拟器验证通过，无 API 变更与性能回退。", taskId: "T-0116" },
-          { at: iso(180), kind: "review", text: "❌ Request Changes (第 1 轮)：Sheet 侧栏面板漏判，已要求改为按 bounds 判定。" },
+          { at: iso(25), kind: "review", text: L("✅ Approve (round 3): verified on Android 14 and 16 emulators, no API change and no slowdown.", "✅ Approve (第 3 轮)：Android 14 + 16 模拟器验证通过，无 API 变更与性能回退。"), taskId: "T-0116" },
+          { at: iso(180), kind: "review", text: L("❌ Request Changes (round 1): side panels of a sheet were missed; asked to go by their bounds.", "❌ Request Changes (第 1 轮)：Sheet 侧栏面板漏判，已要求改为按 bounds 判定。") },
         ],
         decisionId: "D-0041",
         involvesMe: true,
@@ -243,12 +247,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "112233445",
           verdict: "approve",
           round: 1,
-          summary: "实现干净，attach 协议与 iOS/macOS 保持一致。因 main 新合入热重载提交产生 1 处冲突。",
+          summary: L("Clean work, and the attach protocol matches iOS and macOS. One conflict, from the hot reload commit that just went into main.", "实现干净，attach 协议与 iOS/macOS 保持一致。因 main 新合入热重载提交产生 1 处冲突。"),
           matchesHead: true,
         },
         unresolvedThreads: 0,
         ci: { state: "none", total: 0, passed: 0, failed: 0, pending: 0, checks: [] },
-        story: [{ at: iso(45), kind: "review", text: "✅ Approve (第 1 轮)：attach 逻辑完整，等待合并 main 解决 1 处冲突。" }],
+        story: [{ at: iso(45), kind: "review", text: L("✅ Approve (round 1): the attach logic is complete; one conflict with main is left to resolve.", "✅ Approve (第 1 轮)：attach 逻辑完整，等待合并 main 解决 1 处冲突。") }],
         involvesMe: true,
       },
       {
@@ -289,7 +293,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "95b78b76c9",
           verdict: "changes_requested",
           round: 2,
-          summary: "Important: 每条普通文本测量多出 +10 条指令，带内联视图时 prepare() 慢 +3.2%。已在内部验证零回退方案。",
+          summary: L("Important: measuring any plain text takes 10 more instructions, and prepare() is 3.2% slower with inline views. A way without the slowdown was tried and works.", "Important: 每条普通文本测量多出 +10 条指令，带内联视图时 prepare() 慢 +3.2%。已在内部验证零回退方案。"),
           matchesHead: true,
         },
         ledgerPath: "reviews/acme__mobile#8559.md",
@@ -315,7 +319,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         privateReports: [
           { path: "reviews/acme__mobile#8559.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger, round 2" },
         ],
-        story: [{ at: iso(55), kind: "review", text: "❌ Request Changes (第 2 轮)：检测到性能回退 +3.2%，不予放行。", taskId: "T-0118" }],
+        story: [{ at: iso(55), kind: "review", text: L("❌ Request Changes (round 2): 3.2% slower, not good to go.", "❌ Request Changes (第 2 轮)：检测到性能回退 +3.2%，不予放行。"), taskId: "T-0118" }],
         involvesMe: true,
       },
       {
@@ -355,7 +359,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "e2aaa17d6b",
           verdict: "changes_requested",
           round: 1,
-          summary: "新增 Public API `CarouselContent::spring` 必要性不足，11 天未更新，建议评估关闭或改为默认调优。",
+          summary: L("The new public API `CarouselContent::spring` is hard to justify, and nothing moved for 11 days. Close it, or tune the default instead.", "新增 Public API `CarouselContent::spring` 必要性不足，11 天未更新，建议评估关闭或改为默认调优。"),
           matchesHead: true,
         },
         ledgerPath: "reviews/acme__ui-kit#5259.md",
@@ -381,7 +385,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         privateReports: [
           { path: "reviews/acme__ui-kit#5259.md", name: "Internal review notes", kind: "file", subtitle: "Private review ledger, round 1" },
         ],
-        story: [{ at: iso(60 * 24 * 11), kind: "review", text: "❌ Request Changes (第 1 轮)：Public API 必要性存疑，滞留已 11 天。", taskId: "T-0114" }],
+        story: [{ at: iso(60 * 24 * 11), kind: "review", text: L("❌ Request Changes (round 1): the public API is hard to justify; 11 days without news.", "❌ Request Changes (第 1 轮)：Public API 必要性存疑，滞留已 11 天。"), taskId: "T-0114" }],
         involvesMe: true,
       },
       {
@@ -417,12 +421,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "aa44bb55c",
           verdict: "approve",
           round: 2,
-          summary: "实测 M3 Max 120fps 滚动 p95 降 0.42ms，峰值内存降 18MB，Metal 验证层无越界或生命周期告警，无 Public API 变更。",
+          summary: L("Measured on an M3 Max: p95 of a 120 fps scroll is 0.42 ms lower and peak memory 18 MB lower. Metal validation is clean, and there is no public API change.", "实测 M3 Max 120fps 滚动 p95 降 0.42ms，峰值内存降 18MB，Metal 验证层无越界或生命周期告警，无 Public API 变更。"),
           matchesHead: true,
         },
         unresolvedThreads: 0,
         ci: { state: "passed", total: 10, passed: 10, failed: 0, pending: 0, checks: [{ name: "macos metal bench", status: "passed" }, { name: "cargo test", status: "passed" }] },
-        story: [{ at: iso(35), kind: "review", text: "✅ Approve (第 2 轮)：M3 Max 实测收益明确，Metal validation 全绿。" }],
+        story: [{ at: iso(35), kind: "review", text: L("✅ Approve (round 2): a clear gain on an M3 Max, Metal validation all green.", "✅ Approve (第 2 轮)：M3 Max 实测收益明确，Metal validation 全绿。") }],
         involvesMe: true,
       },
       {
@@ -458,13 +462,13 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "bb55cc66d",
           verdict: "approve",
           round: 1,
-          summary: "改动干净，2x / 3x 下表头分割线无虚化，无 API 变更与性能影响。",
+          summary: L("Clean change: the header's separator is sharp at 2x and 3x, with no API change and no cost.", "改动干净，2x / 3x 下表头分割线无虚化，无 API 变更与性能影响。"),
           matchesHead: true,
         },
         latestReview: { author: "acme-owner", state: "APPROVED", body: "LGTM, crisp on 2x Retina.", at: iso(48) },
         unresolvedThreads: 0,
         ci: { state: "passed", total: 11, passed: 11, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
-        story: [{ at: iso(48), kind: "review", text: "✅ Approve (第 1 轮)：像素对齐验证通过。" }],
+        story: [{ at: iso(48), kind: "review", text: L("✅ Approve (round 1): pixel alignment verified.", "✅ Approve (第 1 轮)：像素对齐验证通过。") }],
         involvesMe: true,
       },
       {
@@ -500,13 +504,13 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "cc66dd77e",
           verdict: "approve",
           round: 1,
-          summary: "调度单测全绿，预算模拟无新增请求，符合 Cloudflare Free 额度约束。",
+          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟无新增请求，符合 Cloudflare Free 额度约束。"),
           matchesHead: true,
         },
         latestReview: { author: "acme-owner", state: "APPROVED", body: "Looks clean.", at: iso(62) },
         unresolvedThreads: 0,
         ci: { state: "passed", total: 6, passed: 6, failed: 0, pending: 0, checks: [{ name: "bun test", status: "passed" }] },
-        story: [{ at: iso(62), kind: "review", text: "✅ Approve (第 1 轮)：单测与预算校验通过。" }],
+        story: [{ at: iso(62), kind: "review", text: L("✅ Approve (round 1): tests and budget check passed.", "✅ Approve (第 1 轮)：单测与预算校验通过。") }],
         involvesMe: true,
       },
       {
@@ -541,12 +545,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "dd77ee88f",
           verdict: "approve",
           round: 1,
-          summary: "CJK 长文档测速快 8.4%，但与刚合入的 main 在 `text_system.rs` 有 1 处冲突。",
+          summary: L("8.4% faster on long CJK documents, but one conflict in `text_system.rs` with what just went into main.", "CJK 长文档测速快 8.4%，但与刚合入的 main 在 `text_system.rs` 有 1 处冲突。"),
           matchesHead: true,
         },
         unresolvedThreads: 0,
         ci: { state: "passed", total: 9, passed: 9, failed: 0, pending: 0, checks: [{ name: "cargo test", status: "passed" }] },
-        story: [{ at: iso(110), kind: "review", text: "✅ Approve：性能收益 8.4%，待解决 1 处冲突。" }],
+        story: [{ at: iso(110), kind: "review", text: L("✅ Approve: 8.4% faster, one conflict left to resolve.", "✅ Approve：性能收益 8.4%，待解决 1 处冲突。") }],
         involvesMe: true,
       },
       {
@@ -585,12 +589,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "ee88ff990",
           verdict: "changes_requested",
           round: 1,
-          summary: "建议复用现有 `LayoutAnimationAnimation` 而不是新造 prop，已滞留 9 天。",
+          summary: L("Better to use the existing `LayoutAnimationAnimation` than a new prop. 9 days without news.", "建议复用现有 `LayoutAnimationAnimation` 而不是新造 prop，已滞留 9 天。"),
           matchesHead: true,
         },
         unresolvedThreads: 1,
         ci: { state: "passed", total: 14, passed: 14, failed: 0, pending: 0, checks: [{ name: "ios build", status: "passed" }] },
-        story: [{ at: iso(60 * 24 * 9), kind: "review", text: "❌ Request Changes (第 1 轮)：需复用统一动画配置，已滞留 9 天。" }],
+        story: [{ at: iso(60 * 24 * 9), kind: "review", text: L("❌ Request Changes (round 1): use the shared animation settings; 9 days without news.", "❌ Request Changes (第 1 轮)：需复用统一动画配置，已滞留 9 天。") }],
         involvesMe: true,
       },
       {
@@ -629,7 +633,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           action: "review",
           step: "Running macOS visual check…",
         },
-        story: [{ at: iso(12), kind: "task", text: "Reviewer 正在 macOS 实机验证失焦渲染效果。", taskId: "T-0124" }],
+        story: [{ at: iso(12), kind: "task", text: L("The reviewer is checking the unfocused look on a real Mac.", "Reviewer 正在 macOS 实机验证失焦渲染效果。"), taskId: "T-0124" }],
         involvesMe: true,
       },
     ]);
@@ -942,7 +946,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       case "GET /api/allow-ips": return ok(demoAllow());
       case "PUT /api/allow-ips": {
         const list = [...new Set((Array.isArray(b.entries) ? b.entries : []).map((e) => String(e).trim()).filter(Boolean))];
-        if (list.length && !list.some((e) => e === DEMO_IP || e === "203.0.113.0/24")) return { status: 400, data: { error: `这台设备的 IP ${DEMO_IP} 将不在名单里，保存后你会被挡在外面。`, code: "self", ips: [DEMO_IP] } };
+        if (list.length && !list.some((e) => e === DEMO_IP || e === "203.0.113.0/24")) return { status: 400, data: { error: L(`This device’s IP ${DEMO_IP} would not be on the list: saving it would lock you out.`, `这台设备的 IP ${DEMO_IP} 将不在名单里，保存后你会被挡在外面。`), code: "self", ips: [DEMO_IP] } };
         demoAllowList = list;
         return ok(demoAllow());
       }

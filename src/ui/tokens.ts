@@ -16,21 +16,22 @@ export const touch = !(platform.idiom === "desktop" || platform.idiom === "mac")
  * square of its size's height.
  */
 export const size = {
-  text: 17,
-  line: 26,
-  small: 15,
+  text: touch ? 17 : 15.5,
+  line: touch ? 26 : 24,
+  small: touch ? 15 : 14.5,
   tiny: 13,
-  field: touch ? 44 : 32,
-  control: touch ? 44 : 32,
-  controlSm: touch ? 36 : 24,
+  field: touch ? 44 : 38,
+  control: touch ? 44 : 36,
+  controlSm: touch ? 36 : 30,
   /** The round close button of a dialog's header; on a touch screen it takes presses over `control`. */
   close: touch ? 32 : 28,
   /** A composer's round send button, and so the height of its one line of text. */
   send: touch ? 44 : 36,
-  row: touch ? 44 : 32,
-  bar: touch ? 56 : 48,
-  sidebar: 256,
-  column: 880,
+  row: touch ? 44 : 40,
+  bar: touch ? 56 : 60,
+  /** The narrow column of pages at the window's left. */
+  rail: 92,
+  column: 760,
 };
 
 /**
@@ -47,12 +48,12 @@ export const leading = touch
 /** What moves with a control's size: its height, side padding, gaps, glyph and type. Shared by every control. */
 export const controlMetrics = (sm: boolean) =>
   sm
-    ? { height: size.controlSm, padX: 8, gap: 4, icon: 14, font: font.xs, line: leading.xs }
-    : { height: size.control, padX: 12, gap: 6, icon: 16, font: font.sm, line: leading.sm };
+    ? { height: size.controlSm, padX: 12, gap: 5, icon: 14, font: font.xs, line: leading.xs }
+    : { height: size.control, padX: 16, gap: 7, icon: 16, font: font.sm, line: leading.sm };
 
 /**
  * The corner-radius ladder, largest first: the composer, then fields, then buttons and rows, then icon buttons, then
- * badges and keys. Restrained on purpose: a small button never gets a pill; only a dialog's close button is round.
+ * badges and keys. Large and soft throughout, as in the website's picture of the app.
  */
 export const corner = {
   composer: 24,
@@ -61,19 +62,19 @@ export const corner = {
   /** A sheet or an iOS menu: the softest floating surface, as the system's. */
   sheet: 24,
   /** A centered dialog (the settings editors). */
-  dialog: 16,
+  dialog: 24,
   /** A settings card: a group of rows on one surface. */
-  group: 14,
+  group: 20,
   /** A menu's popup. */
-  popup: 10,
+  popup: 16,
   /** Controls stay tight: a field (an input, a number input, a search field), then a button, then an icon button. */
-  field: 7,
-  control: 6,
-  /** A sidebar or list row. */
-  item: 8,
-  icon: 5,
-  badge: 4,
-  key: 3,
+  field: 12,
+  control: 12,
+  /** A list row. */
+  item: 14,
+  icon: 11,
+  badge: 8,
+  key: 6,
 } as const;
 
 /**
@@ -106,7 +107,7 @@ export const duration = { quick: 120, settle: 180, enter: 420 } as const;
 export const press = { control: 0.96, row: 0.985 } as const;
 
 /**
- * A floating surface, for the composer and the sidebar: Apple's Liquid Glass where it is drawn (iOS 26, macOS 26), a
+ * A floating surface, for the composer: Apple's Liquid Glass where it is drawn (iOS 26, macOS 26), a
  * blur elsewhere (Windows included). Linux and Android before 12 draw no backdrop, so they stay opaque there, or what is
  * behind would show through the text on it.
  */

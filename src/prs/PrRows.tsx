@@ -2,7 +2,7 @@
  * The open pull requests a message names, under it: one compact row each, with where it stands and the one thing to do
  * next (Merge, Resolve conflicts). The rest is one press away: the row opens the PR's page, the menu has the other actions.
  */
-import { openUrl, signal, Text, untracked, View, windowSize } from "nsh";
+import { openUrl, signal, Text, untracked, View } from "nsh";
 import { Menu } from "nsh/base";
 import { L } from "../state/i18n";
 import { isPrMergeRequested, isPrReadyToMerge, shortRepoName, type PrActionKind, type PrItem } from "../state/prs";
@@ -62,7 +62,6 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
   const pr = () => props.pr;
   const busy = signal(false);
   /** Two short lines on a phone, one line where there is room. */
-  const narrow = () => windowSize().width < 700;
   const under = () => (props.ended ? null : prPending(b, pr().id));
   const conflict = () => pr().mergeable === "CONFLICTING";
   const on = (action: PrActionKind) => prActionOn(pr(), action);
@@ -77,7 +76,7 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
     if (props.ended) return { name: "git-merge", tint: mergedHere().has(p.id) ? colors.up : colors.faint };
     if (p.isDraft) return { name: "git-pr-draft", tint: colors.faint };
     if (p.reviewStatus === "approved") return { name: "check-circle", tint: colors.up };
-    if (p.reviewStatus === "changes_requested") return { name: "x-circle", tint: colors.danger };
+    if (p.reviewStatus === "changes_requested") return { name: "x-circle", tint: colors.text };
     if (p.reviewStatus === "needs_decision") return { name: "clock", tint: colors.warn };
     return { name: "git-pr", tint: colors.info };
   };
@@ -93,12 +92,12 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
     if (conflict()) return { text: L("Conflicts", "有冲突"), tint: colors.warn };
     if (fixing()) return { text: L("Agent on the changes", "Agent 按意见修改中"), tint: colors.muted };
     if (p.ci.state === "failed") return { text: L("CI failed", "CI 失败"), tint: colors.danger };
-    if (p.isDraft) return { text: "Draft", tint: colors.faint };
-    if (p.reviewStatus === "changes_requested") return { text: "Request Changes", tint: colors.danger };
+    if (p.isDraft) return { text: L("Draft", "草稿"), tint: colors.faint };
+    if (p.reviewStatus === "changes_requested") return { text: L("Changes requested", "要修改"), tint: colors.text };
     if (p.reviewStatus === "needs_decision") return { text: L("Needs call", "待拍板"), tint: colors.warn };
     if (p.reviewStale) return { text: L("New commits since review", "评审后有新提交"), tint: colors.warn };
     if (p.ci.state === "pending") return { text: L("CI running", "CI 运行中"), tint: colors.muted };
-    if (p.reviewStatus === "approved") return { text: "Approved", tint: colors.up };
+    if (p.reviewStatus === "approved") return { text: L("Approved", "评审通过"), tint: colors.up };
     return { text: L("Awaiting review", "待评审"), tint: colors.muted };
   };
   const ref = () => `${shortRepoName(pr().repo)}#${pr().number}`;
@@ -123,14 +122,14 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
         hoverStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.05) }}
         activeStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.09) }}
         focusVisibleStyle={focusRing()}
-        style={{ flex: 1, minWidth: 0, minHeight: touch ? 46 : narrow() ? 42 : 34, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}
+        style={{ flex: 1, minWidth: 0, minHeight: touch ? 46 : 42, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}
       >
         <If when={spinning()} else={<Icon name={icon().name} size={14} weight={2.3} tint={icon().tint} />}>
           <Spinner size={14} tint={under() === "merge" ? colors.up : colors.muted} />
         </If>
-        <View style={{ flex: 1, minWidth: 0, gap: 1, ...(narrow() ? {} : { flexDirection: "row", alignItems: "center", gap: 10 }) }}>
-          <Text style={{ minWidth: 0, ...(narrow() ? {} : { flex: 1 }), fontSize: touch ? 14 : 13, lineHeight: 18, fontWeight: "500", color: props.ended ? colors.muted : colors.text, numberOfLines: 1 }}>{cleanTitle(pr().title)}</Text>
-          <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: narrow() ? 6 : 10 }}>
+        <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
+          <Text style={{ minWidth: 0, fontSize: touch ? 14 : 13, lineHeight: 18, fontWeight: "500", color: props.ended ? colors.muted : colors.text, numberOfLines: 1 }}>{cleanTitle(pr().title)}</Text>
+          <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
             <Text style={{ fontSize: 12, lineHeight: 16, color: colors.faint, fontVariant: ["tabular-nums"] }}>{ref()}</Text>
             <Text testID={`msg-pr-note-${ref()}`} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: note().tint, numberOfLines: 1 }}>{note().text}</Text>
           </View>

@@ -18,7 +18,7 @@ export * from "./slider";
 export * from "./scrollbar-theme";
 export * from "./avatar";
 export * from "./menu";
-export * from "./sidebar";
+export * from "./list-row";
 export * from "./settings";
 
 /**
