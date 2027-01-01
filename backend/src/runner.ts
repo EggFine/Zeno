@@ -19,7 +19,7 @@ import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
 import { claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
-import { addUsage, codexPlanArgs, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
+import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
 import { slackDir } from "./slack";
@@ -139,7 +139,7 @@ ${rulesPart(rules, inSystem)}
 ${rosterLine()}
 
 # Progress
-The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run, also when you go on with a task: 3 to 8 items that cover the work up to the result, or 2 for a tiny task. Mark an item as in progress when you start it and as completed as soon as it is done, and change the list when the plan changes. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
+The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run, also when you go on with a task: 3 to 8 items that cover the work up to the result, or 2 for a tiny task. Mark an item as in progress when you start it and as completed as soon as it is done, and change the list when the plan changes. Mark the last one before your final reply: nothing comes after the result block. A checkpoint-only run keeps no list. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
 
 # What leaves the hub
 What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
@@ -386,6 +386,18 @@ export function stopRun(id: string) { stopped.add(id); agentProcs.get(id)?.kill(
  *  the whole list in each call, over the Task tools, which change one item at a time. For Codex see `codexPlanArgs`. */
 const TODO_ENV = { CLAUDE_CODE_ENABLE_TODO_TOOLS: "1", CLAUDE_CODE_ENABLE_TASKS: "0" };
 
+/** The flags that give Codex its plan tool, which is off unless asked for. Codex refuses to start with a `-c` it does not
+ *  know, so the installed one is asked first, each time (some 50 ms): it can be updated or replaced between two runs. */
+async function codexPlanArgs(env: Record<string, string>): Promise<string[]> {
+  const flags = ["-c", "tools.update_plan.enabled=true"];
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const proc = Bun.spawn(unshim(["codex", "features", "list", ...flags]), { stdin: "ignore", stdout: "ignore", stderr: "ignore", env: { ...process.env, ...env } });
+    const code = await Promise.race([proc.exited, new Promise<null>((done) => { timer = setTimeout(() => { proc.kill(); done(null); }, 15_000); })]);
+    return code === 0 ? flags : [];
+  } catch { return []; } finally { clearTimeout(timer); }
+}
+
 /** A to-do list (a TodoWrite call's input, `codexTodos`) as the run's plan; null when it carries none. Long items are cut
  *  so the heartbeat stays small. */
 export function planOf(input: any): PlanItem[] | null {
@@ -458,7 +470,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
   const launch: Launch = typeof start === "string" ? { prompt: start } : start;
   const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
-  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...(cli === "codex" ? await codexPlanArgs() : []), ...(launch.args ?? [])],
+  const plan = cli === "codex" && !Array.isArray(cfg.clis?.codex?.command) ? await codexPlanArgs({ ...mcp.env, ...extraEnv }) : [];
+  const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...plan, ...(launch.args ?? [])],
     { ...launch.settings, ...(cli === "claude" ? claudeAuthSettings(extraEnv) : {}) });
   const timeoutMs = (cfg.clis?.timeout_minutes ?? 60) * 60_000;
   const dir = cwd.replace(/^~/, homedir());
@@ -489,7 +502,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   const act = { at: Date.now(), step: undefined as string | undefined, steps: 0, model: startModel(cli, cmd, extraEnv.CODEX_HOME), plan: undefined as PlanItem[] | undefined };
   const inFlight = new Map<string, string>(); // tool_use id → tool name, until its result comes back
   let background = 0; // commands and sub-agents Claude left running in the background: each event carries the full list
-  let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
+  let resultText: string | undefined, resultError = false, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
   const usage = launch.usage = newUsage();
   const touch = () => {
@@ -542,6 +555,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       // may be followed by "that notification changes nothing"
       const text = typeof e.result === "string" ? e.result : "";
       resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      resultError = !!e.is_error;
     }
     return line;
   };
@@ -622,7 +636,9 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
     else dropSession(tid);
   }
-  const response = resultText ?? assistantText;
+  // Claude's result is its last message alone. One that ticks off its to-do list after the result block and then says "done"
+  // has still reported: take what it said before, or finished work counts as failed and runs again.
+  const response = resultText !== undefined && (resultError || hasResult(resultText) || !hasResult(assistantText)) ? resultText : assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
@@ -658,7 +674,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   return out + (code === 137 ? KILLED : "") + (code ? `\n[exit ${code}] ${err.slice(-2000)}` : "");
 }
 
-export function parseResult(out: string): Result {
+/** The last fenced result block in a text. */
+function fencedResult(out: string): Result | undefined {
   const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]).reverse();
   for (const b of blocks) {
     for (const text of [b, repairJson(b)]) {
@@ -666,6 +683,12 @@ export function parseResult(out: string): Result {
       if (r) return r;
     }
   }
+}
+const hasResult = (out: string) => !!fencedResult(out);
+
+export function parseResult(out: string): Result {
+  const fenced = fencedResult(out);
+  if (fenced) return fenced;
   // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
   const bare = out.match(/\{[\s\S]*\}/);
   if (bare) {

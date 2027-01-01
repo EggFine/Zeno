@@ -1,16 +1,18 @@
 // The progress bar of a running task is its agent's own to-do list. Both CLIs leave that tool out unless asked, so without
 // what runAgent asks for no task ever had a bar (2027-01-01).
-import { afterEach, expect, test } from "bun:test";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { type Cfg, DATA, P, agentActivity } from "../src/core";
-import { runAgent } from "../src/runner";
+import { parseResult, runAgent } from "../src/runner";
 
 if (!DATA.startsWith(tmpdir())) throw new Error("refusing to touch real data");
 const cfg = { owner: { name: "Ada", language: "en" } } as Cfg, PATH = process.env.PATH;
+const TODO = ["CLAUDE_CODE_ENABLE_TODO_TOOLS", "CLAUDE_CODE_ENABLE_TASKS"], had = TODO.map((k) => process.env[k]);
 const dirs: string[] = [];
-afterEach(() => { process.env.PATH = PATH; agentActivity.clear(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+beforeEach(() => { for (const k of TODO) delete process.env[k]; }); // set where a Zeno agent runs this
+afterEach(() => { TODO.forEach((k, i) => { if (had[i] !== undefined) process.env[k] = had[i]; }); process.env.PATH = PATH; agentActivity.clear(); for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
 
 /** A CLI that notes how it was started, prints `events` and stays until the test has looked (`go`). `script` runs first. */
 function fakeCli(cli: string, events: unknown[], script = "") {
@@ -38,8 +40,7 @@ async function planWhileRunning(cli: string, id: string, fake: ReturnType<typeof
   while ((agentActivity.get(id)?.plan?.length ?? 0) !== steps && Date.now() < until) await Bun.sleep(20);
   const plan = agentActivity.get(id)?.plan;
   fake.go();
-  await run;
-  return { plan, started: fake.started() };
+  return { plan, out: await run, started: fake.started() };
 }
 
 const write = (todos: [string, string][], parent?: string) => ({ type: "assistant", ...(parent ? { parent_tool_use_id: parent } : {}), message: { content: [
@@ -71,4 +72,23 @@ test("a Codex that does not know the setting is started without it: it would ref
   const fake = fakeCli("codex", [codexPlan], `if (args.includes("tools.update_plan.enabled=true")) { console.error("Error: unknown configuration field"); process.exit(1); }`);
   const { started } = await planWhileRunning("codex", "T-0093", fake, 2);
   expect(started.args).not.toContain("tools.update_plan.enabled=true");
+}, 60_000);
+
+test("a result block said before the last tick of the list still counts; an error after it does not hide", async () => {
+  const say = (text: string) => ({ type: "assistant", message: { content: [{ type: "text", text }] } });
+  const block = '```json\n{"status":"done","summary":"fixed it"}\n```';
+  const ends = (result: object) => fakeCli("claude", [write([["Fix it", "in_progress"]]), say(block), write([["Fix it", "completed"]]), { type: "result", num_turns: 3, ...result }]);
+  const calm = await planWhileRunning("claude", "T-0094", ends({ result: "All done." }), 1);
+  expect(parseResult(calm.out)).toMatchObject({ status: "done", summary: "fixed it" });
+  const error = await planWhileRunning("claude", "T-0095", ends({ result: "API Error: overloaded", is_error: true }), 1);
+  expect(error.out).toContain("API Error: overloaded");
+}, 60_000);
+
+test("a custom Codex command is neither asked nor changed", async () => {
+  const fake = fakeCli("codex", [], `if (args[0] === "features") require("node:fs").writeFileSync(__dirname + "/asked", "");`);
+  const custom = { ...cfg, clis: { codex: { command: ["codex", "mine"] } } } as unknown as Cfg;
+  fake.go();
+  await runAgent("codex", "hello", fake.dir, custom, P("logs", "runs", "custom.log"), false, {}, false);
+  expect(fake.started().args).toEqual(["mine"]);
+  expect(existsSync(join(fake.dir, "asked"))).toBe(false);
 }, 60_000);
