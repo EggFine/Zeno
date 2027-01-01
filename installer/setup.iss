@@ -1,5 +1,5 @@
 ; The Windows installer of Zeno, for NSH Setup (https://github.com/huacnlee/nsh-setup). build.ps1 compiles it:
-;     installer/build.ps1 -Folder <the unpacked app> -Version <version> -Output <setup.exe>
+;     installer/build.ps1 -Zip <the package of the app> -Output <setup.exe>
 ;
 ; It is the script that `nsh package --target windows` writes, with the look of Zeno (theme.json, icon.png).
 #ifndef Folder
@@ -18,8 +18,9 @@ VersionInfoVersion={#FileVersion}
 DefaultDirName={autopf}\Zeno
 DefaultGroupName=Zeno
 DisableProgramGroupPage=yes
-DisableDirPage=auto
-; The folder is there when install-client.ps1 made it: taking over from it is no reason to ask.
+; Always the folder of install-client.ps1. An update of the app itself replaces all that its folder holds, and a folder typed
+; by hand may hold somebody's files. That script's folder is there already when it ran before: no reason to ask.
+DisableDirPage=yes
 DirExistsWarning=no
 PrivilegesRequired=lowest
 ; The app is for 64-bit Windows alone. Without this, Setup is a 32-bit program.

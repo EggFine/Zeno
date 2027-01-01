@@ -77,4 +77,6 @@ jobs:
           rm sums
           sha256sum zeno-windows-x86_64-setup.exe >> sha256sums
           cat sha256sums
-          gh release upload "$TAG" zeno-windows-x86_64-setup.exe sha256sums --clobber
+          # --clobber deletes the old file first, and every installation reads sha256sums: last, and again if it fails.
+          gh release upload "$TAG" zeno-windows-x86_64-setup.exe --clobber
+          gh release upload "$TAG" sha256sums --clobber || { sleep 10; gh release upload "$TAG" sha256sums --clobber; }

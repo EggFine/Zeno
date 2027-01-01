@@ -30,7 +30,13 @@ try {
   # The uninstaller of zeno-windows-x86_64-setup.exe stays, or Settings > Apps could not remove Zeno anymore.
   $Uninstaller = Get-ChildItem -Path $Dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^unins\d{3}\.(exe|dat|msg)$' }
   if ($Uninstaller) { $Uninstaller | Copy-Item -Destination $Exe.Directory.FullName }
-  if (Test-Path $Dir) { Remove-Item -Recurse -Force $Dir }
+  if (Test-Path $Dir) {
+    try { Remove-Item -Recurse -Force $Dir } catch {
+      # Something in the folder is in use: what is left of Zeno can still be removed there.
+      if ($Uninstaller) { Copy-Item -Path (Join-Path $Exe.Directory.FullName "unins*") -Destination $Dir -ErrorAction SilentlyContinue }
+      throw
+    }
+  }
   New-Item -ItemType Directory -Force -Path (Split-Path $Dir) | Out-Null
   Move-Item -Path $Exe.Directory.FullName -Destination $Dir
 
