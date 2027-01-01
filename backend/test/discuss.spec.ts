@@ -202,26 +202,61 @@ describe("the daemon's turns", () => {
     expect(isPlain("T-9721", "继续用旧接口吗？")).toBe(false);
   });
 
-  test("nothing waits behind an open question: a control, files, an agreed step, an order after one verdict; answers keep their order", async () => {
+  test("nothing waits behind an open question: a control, files, an agreed step, an order after one verdict", async () => {
     task("T-9724", "active", { claimed_by: "pc" });
     const asked: string[] = [];
     let first = (_: Talk) => {};
     const { d, did } = daemon((t) => { asked.push(t); return t === "first?" ? new Promise<Talk>((ok) => { first = ok; }) : t.endsWith("?") ? { mode: "reply", text: `About ${t}` } : { mode: "work", text: "" }; });
     const to = { reply: "T-9724", thread: true as const, now: true };
-    const open = d.onTask("first?", { ...to, id: "h1" });
+    const open = d.onTask("first?", { ...to, id: "h0" });
     await d.onTask("stop", to);
     await d.onTask("see this", { ...to, files: true });
     await d.onTask("Skip the docs", { ...to, act: true });
     await d.onTask("use port 8080", to);
-    expect(did).toEqual(["chat T-9724: stop now", "chat T-9724: see this now", "follow T-9724: Skip the docs now", "chat T-9724: use port 8080 now"]);
+    // the question goes ahead of them, to the chat brain, and its late answer is dropped
+    expect(did).toEqual(["chat T-9724: first? now", "chat T-9724: stop now", "chat T-9724: see this now", "follow T-9724: Skip the docs now", "chat T-9724: use port 8080 now"]);
     expect(asked).toEqual(["first?", "use port 8080"]);
-    const later = d.onTask("second?", { ...to, id: "h2" });
+    await open;
+    first({ mode: "reply", text: "Too late." });
     await Bun.sleep(5);
-    expect(said("T-9724").filter((e) => e.re?.startsWith("h"))).toEqual([]);
+    expect(said("T-9724").filter((e) => e.re === "h0")).toEqual([]);
+  });
+
+  test("answers on one page keep the order of their questions, and the second knows the first", async () => {
+    task("T-9725", "active", { claimed_by: "pc" });
+    const asked: string[] = [];
+    let first = (_: Talk) => {};
+    const { d, did } = daemon((t) => { asked.push(t); return t === "first?" ? new Promise<Talk>((ok) => { first = ok; }) : { mode: "reply", text: `About ${t}` }; });
+    const to = { reply: "T-9725", thread: true as const, now: true };
+    const open = d.onTask("first?", { ...to, id: "h1" }), later = d.onTask("second?", { ...to, id: "h2" });
+    await Bun.sleep(5);
+    expect(said("T-9725")).toEqual([]);
     first({ mode: "reply", text: "About first?" });
     await Promise.all([open, later]);
-    expect(said("T-9724").filter((e) => e.re?.startsWith("h")).map((e) => [e.re, e.text])).toEqual([["h1", "About first?"], ["h2", "About second?"]]);
-    expect(asked).toEqual(["first?", "use port 8080", "second?", "second?"]); // asked again with the first answer known
+    expect(said("T-9725").map((e) => [e.re, e.text])).toEqual([["h1", "About first?"], ["h2", "About second?"]]);
+    expect(asked).toEqual(["first?", "second?", "second?"]); // asked again with the first answer known
+    expect(did).toEqual([]);
+  });
+
+  test("orders on one page stay in the order they were written, whichever verdict comes first, and ahead of a pause", async () => {
+    for (const folder of ["active", "done"]) {
+      const id = folder === "active" ? "T-9726" : "T-9727";
+      task(id, folder, { claimed_by: "pc" });
+      const verdicts = new Map<string, (t: Talk) => void>();
+      const { d, did } = daemon((t) => new Promise<Talk>((ok) => { verdicts.set(t, ok); }));
+      const to = { reply: id, thread: true as const };
+      const all = ["use port 8080", "no, use 9090", "and log it"].map((t) => d.onTask(t, to));
+      await Bun.sleep(5);
+      verdicts.get("no, use 9090")!({ mode: "work", text: "" });
+      await Bun.sleep(5);
+      expect(did).toEqual([`chat ${id}: use port 8080`, `chat ${id}: no, use 9090`]);
+      all.push(d.onTask("pause", to));
+      await Promise.all(all);
+      expect(did.slice(2)).toEqual([`chat ${id}: and log it`, `chat ${id}: pause`]);
+      verdicts.get("use port 8080")!({ mode: "work", text: "" }); // late: it went already
+      await Bun.sleep(5);
+      expect(did.length).toBe(4);
+    }
   });
 
   test("a short answer on a task that waits for a card is that answer, not something to talk about", async () => {

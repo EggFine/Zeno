@@ -266,6 +266,15 @@ export function createDiscussions(o: {
     } finally { clearTimeout(timer); }
   };
 
+  /** The messages on each page whose verdict is still open, oldest first; calling one sends it the old way without a verdict. */
+  const undecided = new Map<string, (() => Promise<void>)[]>();
+  /** Work keeps the order it was asked in ("use 8080", "no, 9090", "pause"): before a message that starts, changes or stops some,
+   *  what was written earlier and is still undecided goes its old way at once. Whoever sent those hears of their failures. */
+  const sendEarlier = (tid: string, than?: () => Promise<void>) => {
+    const open = undecided.get(tid) ?? [], n = than ? open.indexOf(than) : open.length;
+    return Promise.allSettled(open.slice(0, n).map((go) => go()));
+  };
+
   /** One message on a task's page. What needs no opinion (an agreed step, a control, files for a run) goes on at once. Any other
    *  is given to the model at once too, beside a question that is still open, so that an order never waits for its answer.
    *  Answers come in turn: a question that had to wait is asked again, now that the answer before it is known. */
@@ -278,14 +287,27 @@ export function createDiscussions(o: {
     const say = (t: string, proposal?: string) => appendEvent({ from: "hub", kind: "notice", assistant: true, ref: tid, thread: true, text: t,
       ...(said.id ? { re: said.id } : {}), ...(proposal ? { proposal } : {}), ...(said.channel ? { channel: said.channel } : {}) });
     if (said.act) {
+      await sendEarlier(tid);
       if (await o.followUp(tid, text, said.now)) return void say(L("On it.", "已开始处理。"));
       const id = await o.newTask(text, tid, said.channel);
       await keep(tid, { decision: text });
       return void say(L(`Started as ${id}.`, `已交给 ${id} 处理。`));
     }
-    if (isPlain(tid, text, said.files)) return toChat();
+    if (isPlain(tid, text, said.files)) { void sendEarlier(tid); return toChat(); }
     const waits = inTurn.busy(tid), failed = (err: unknown) => { console.error(`discuss ${tid}: ${err}`); return null; };
-    const first = verdict(tid, text).catch(failed);
+    let sent: Promise<void> | undefined, skip = () => {};
+    const gone = new Promise<null>((ok) => { skip = () => ok(null); });
+    const open = undecided.get(tid) ?? [];
+    const leave = () => { open.splice(open.indexOf(go), 1); if (!open.length) undecided.delete(tid); };
+    const go = (): Promise<void> => { if (!sent) { leave(); sent = toChat(); skip(); } return sent; };
+    undecided.set(tid, open); open.push(go);
+    const first = Promise.race([verdict(tid, text).catch(failed), gone]).then((talk) => {
+      if (sent) return null; // a later message sent it on
+      if (talk?.mode === "reply") { leave(); return talk; }
+      void sendEarlier(tid, go);
+      go().catch(() => {}); // returned below
+      return null;
+    });
     const answered = inTurn(tid, async () => {
       let talk = await first;
       if (talk?.mode !== "reply") return;
@@ -293,7 +315,7 @@ export function createDiscussions(o: {
       say(talk.text, talk.proposal);
       await keep(tid, { question: text, answer: talk.text, proposal: talk.proposal });
     });
-    return (await first)?.mode === "reply" ? answered : toChat();
+    return (await first) ? answered : sent;
   };
 
   return {

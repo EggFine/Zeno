@@ -6,7 +6,6 @@ import type { Model } from "../src/brain";
 import { ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
-import { applyOp } from "../src/server";
 
 beforeAll(() => { for (const d of ["journal", "tasks/inbox"]) mkdirSync(P(d), { recursive: true }); });
 afterEach(() => { for (const d of ["inbox", "active", "done"]) for (const f of list(P("tasks", d))) rmSync(f, { force: true }); });
@@ -53,7 +52,7 @@ test("a write over MCP beside a page's message makes its own task, and the page'
     model: brain(async () => { inBrain.free(); await go.wait; return turn("create_task", { title: "Use the new column" }); }) });
   const page = chat.onMessage("Use the new column", { id: "p2", reply: "T-9802", thread: true });
   await inBrain.wait;
-  expect(await applyOp({ tool: "create_task", title: "Write the changelog" })).toMatchObject({ ok: true });
+  expect(await chat.onOp({ tool: "create_task", title: "Write the changelog" })).toMatchObject({ ok: true });
   go.free();
   await page;
   expect(inbox().map((t) => [t.meta.title, t.meta.source])).toEqual([["Write the changelog", "owner@mcp"]]);

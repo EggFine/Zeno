@@ -1619,16 +1619,6 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     }
     return "";
   });
-  setPrTaskTalk(async (tid, text) => !!(await appendFollowUp(tid, text, false)));
-  setUpdateFleet(() => locked(async () => {
-    await _pull();
-    mkdirSync(P("fleet"), { recursive: true });
-    writeFileSync(UPDATE_REQUEST(), JSON.stringify({ at: now(), by: "owner" }, null, 2));
-    journal(host, "⬆️ owner asked every machine to update");
-    await _commitPush(`[${host}] update requested`);
-    return onlineHosts(cfg).length;
-  }));
-  setCancelTask((tid, done) => closeTask(host, tid, done));
   // A new task from the owner's chat (created by the chat brain, or by create_task over MCP). It carries the channel's
   // recent conversation and the task it continues, so terse follow-ups ("不行，…", "这个细节记下来") keep their meaning.
   // The message it comes from is handed along (`m`; null: over MCP), never kept aside: a page's message and an MCP write are handled beside it.
@@ -1678,7 +1668,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       send_message: async (op) => { await handleOwnerMessage(op.text, op.reply_to); return { ok: true }; },
     },
   });
-  setApplyOp((op) => runTool(storeFor(null), op?.tool, op));
+  const onOp = (op: any) => runTool(storeFor(null), op?.tool, op);
   // the chat model (Settings → Members → Chat assistant), then fallbacks (router.fallback: model names): a stuck or out-of-quota
   // model no longer turns the owner's message into a "chat assistant unavailable" note while another would have answered.
   // Looked up per message, so a choice made in the app applies to the next one.
@@ -1765,7 +1755,23 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     think: o.discuss,
   });
   return {
-    talks,
+    /** A write handed over by MCP. */
+    onOp,
+    /** From now on the rest of this process (the app's buttons, MCP, PRs) writes through here. Only the daemon calls it: it is process-wide. */
+    listen() {
+      setPrTaskTalk(async (tid, text) => !!(await appendFollowUp(tid, text, false)));
+      setUpdateFleet(() => locked(async () => {
+        await _pull();
+        mkdirSync(P("fleet"), { recursive: true });
+        writeFileSync(UPDATE_REQUEST(), JSON.stringify({ at: now(), by: "owner" }, null, 2));
+        journal(host, "⬆️ owner asked every machine to update");
+        await _commitPush(`[${host}] update requested`);
+        return onlineHosts(cfg).length;
+      }));
+      setCancelTask((tid, done) => closeTask(host, tid, done));
+      setApplyOp(onOp);
+      setPrDiscuss(talks!.onPr);
+    },
     onMessage: (text: string, said: Said): Promise<void> => said.thread && said.reply ? talks!.onTask(text, { ...said, reply: said.reply }) : inTurn("chat", () => chatTurn(text, said)),
   };
 }
@@ -1788,7 +1794,7 @@ async function daemon(cfg: Cfg) {
   // optional Discord community watch (Settings → Discord): one Gateway connection, no AI until a watched channel speaks (backend/src/discord.ts)
   if (isPrimary(cfg, host)) discord.superviseDiscord(host, (fn) => locked(async () => { await _pull(); if (fn() !== null) await _commitPush(`[${host}] discord batch`); }));
   const chat = ownerChat(cfg, host);
-  setPrDiscuss(chat.talks.onPr);
+  chat.listen();
   if (isPrimary(cfg, host)) startServer(cfg, chat.onMessage);
   // an answer is handled as it comes in, not after the planner and the judge of the current tick are done
   if (isPrimary(cfg, host)) onAnswer(() => void track(handleReplies(loadConfig(), host).then(wakeDaemon).catch((e) => console.error("answer failed", e))));
