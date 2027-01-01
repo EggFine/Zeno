@@ -13,6 +13,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { type Cfg, P, ROOT, hostName, isSigned, now, readDoc, signature } from "./core";
+import { withoutIcon } from "../../src/state/signature";
 import { parsePrRef } from "./merge";
 import { type HeadChange, headChange } from "./merge-queue";
 import { type GhRunner, apiSectionOf, changesNothing, compareCheckout, defaultGh, ledgerPath, parseReviewLedger, runBounded } from "./prs";
@@ -286,7 +287,7 @@ export async function prReviewCmd(cfg: Cfg, ref: string, formFile: string, o: { 
   const ledger = existsSync(file) ? readFileSync(file, "utf8") : "";
   const sec = securityOf(cfg, repo);
   const facts: ReviewFacts = {
-    repo, number, author, head: pr.headRefOid, body: pr.body ?? "", card: answeredCard, kept,
+    repo, number, author, head: pr.headRefOid, body: withoutIcon(pr.body ?? ""), card: answeredCard, kept,
     ownCall: list(cfg.review?.comment_only).includes(author),
   };
   if (sec?.tool) {

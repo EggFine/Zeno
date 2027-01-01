@@ -12,7 +12,7 @@ import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
-import { type SignedBy, signatureLine } from "../../src/state/signature";
+import { SIGNATURE_ICON, type SignedBy, signatureLine, withoutIcon } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
 /** The Zeno checkout (the repository root). */
@@ -1006,13 +1006,11 @@ export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
 export const signature = (agent: string, cfg: Cfg, model?: string, icon = true): string =>
   signed(cfg, { zeno: ZENO_LINK, ...(icon ? { mark: ZENO_MARK } : {}), owner: ownerLogin(cfg), agent, model });
 const ZENO_LINK = "[Zeno](https://zeno.eggfine.com)";
-/** `website/public/signature.png`: it has its white tile, so one picture does for light and dark, and the space before the name
- *  in it, which would be underlined as text. Comments already posted load it from there: never move or remove that file. */
-const ZENO_MARK = `[<img src="https://zeno.eggfine.com/signature.png" width="20" height="16" align="absmiddle" alt="">Zeno](https://zeno.eggfine.com)`;
+const ZENO_MARK = ZENO_LINK.replace("[", `[${SIGNATURE_ICON}`);
 /** Whether a text for GitHub already ends with the line: as it is set now, or any with Zeno's link, with or without the icon. */
 export function isSigned(text: string, line: string): boolean {
   const last = text.trimEnd().split("\n").at(-1)!.trim();
-  return last === line || last.includes(ZENO_LINK) || last.includes(ZENO_MARK);
+  return last === line || withoutIcon(last).includes(ZENO_LINK);
 }
 
 /** A member's name for people: the one the owner gave it, else what it does. Events carry the id, which the app names. */

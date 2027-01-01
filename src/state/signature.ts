@@ -5,6 +5,14 @@
  *  `mark` is `zeno` with its icon, where text holds pictures: for Zeno's own line alone, an owner's text goes out as it was written. */
 export type SignedBy = { zeno: string; mark?: string; owner: string; agent?: string; model?: string };
 
+/** Zeno's icon for a `mark` on GitHub: `website/public/signature.png`, with its white tile, so one picture does for light and dark,
+ *  and with the space before the name, which would be underlined as text. Comments already posted load it from there: never move or
+ *  remove that file. No double quotes in it: a shell takes them out of what an agent posts with `--body "…"`. The address has to
+ *  have quotes, though, or the app's Markdown shows the tag as text. */
+export const SIGNATURE_ICON = "<img src='https://zeno.eggfine.com/signature.png' width=20 height=16 align=absmiddle alt>";
+/** A text from GitHub for a place that shows no pictures, such as a commit message. */
+export const withoutIcon = (text: string): string => text.replace(/<img\b[^>]*\bzeno\.eggfine\.com\/signature\.png[^>]*>/g, "");
+
 /** What a text of the owner's own may hold, filled in for each message. */
 export const SIGNATURE_PARTS = ["{zeno}", "{owner}", "{agent}", "{model}"] as const;
 export const SIGNATURE_MAX = 200;

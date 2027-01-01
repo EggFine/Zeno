@@ -3,6 +3,7 @@ import type { PrSnapshot } from "./src/state/prs";
 import { describe, expect, open, test } from "nsh/test";
 import { openChat } from "./tests/open-chat";
 import { URL as ParsedURL } from "url";
+import { SIGNATURE_ICON } from "./src/state/signature";
 
 const URL = "http://hub.test:8787";
 // most tests start with the Channels section open; the fold tests clear "hub.channelsOpen"
@@ -1717,6 +1718,23 @@ describe("images", () => {
     await app.keyboard.press("Escape");
     await app.waitFor("id:image-viewer", { state: "gone" });
     expect(app.shows("id:prs-list-column")).toBe(false);
+  });
+
+  test("merging a pull request that Zeno signed keeps the tag of its icon out of the commit message", async () => {
+    const line = (icon: string) => `What it does.\n\nDone by [${icon}Zeno](https://zeno.eggfine.com), @you's AI team (Opus 5.6)`;
+    const prs = (await createDemoHub({ pace: 0 }).handle("GET", "/api/prs")).data as PrSnapshot;
+    const items = prs.items.map((p) => ({ ...p, body: line(SIGNATURE_ICON) })), posts: any[] = [];
+    const app = await openChat("./App.tsx", { ...desk, network: { ...hub([]), [`GET ${URL}/api/prs`]: { body: { ...prs, items } }, [`POST ${URL}/api/prs/detail`]: { status: 404, body: {} },
+      [`POST ${URL}/api/prs/merge`]: (r: any) => { posts.push(JSON.parse(r.body)); return { body: { ok: true } }; } } } as any);
+    await app.waitFor("id:page-prs-open");
+    await app.press("id:page-prs-open");
+    await app.waitFor("id:pr-merge-btn");
+    await app.press("id:pr-merge-btn");
+    await app.waitFor("id:pr-merge-confirm-btn");
+    expect(app.value("id:pr-merge-body-input")).toBe(line(""));
+    await app.press("id:pr-merge-confirm-btn");
+    await app.waitUntil(() => posts.length === 1);
+    expect(posts[0].body).toBe(line(""));
   });
 
   test("Escape closes the full-size viewer before it cancels a pending reply", async () => {
