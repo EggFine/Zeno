@@ -8,6 +8,8 @@ import { cleanup, effect, type JSX, reduceMotion, Scroll, type ScrollRef, signal
 
 /** How long the page shown has the app to itself before the ones beside it are made, one at a time. */
 const MAKE_AFTER = 400;
+/** How far a finger goes sideways before it is no tap, as the platforms have it. */
+const SIDEWAYS = 10;
 
 export function TabPager<T>(props: {
   tabs: readonly T[];
@@ -107,7 +109,12 @@ export function TabPager<T>(props: {
       onScrollEnd={({ offset }) => { x = offset.x; clearTimeout(rest); rest = setTimeout(settle, 200); }}
       style={{ flex: 1 }}
     >
-      <View style={{ flexDirection: "row", height: "100%" }}>
+      <View
+        // Past the first or the last tab nothing moves, and Android's scroll view then leaves the touch to what is under
+        // the finger: a row as wide as the page would be pressed. A finger that went sideways presses nothing.
+        onMoveShouldSetResponderCapture={(_, g) => Math.abs(g.dx) > SIDEWAYS && Math.abs(g.dx) > Math.abs(g.dy) && (g.dx > 0 ? index() === 0 : index() === props.tabs.length - 1)}
+        style={{ flexDirection: "row", height: "100%" }}
+      >
         {props.tabs.map((tab, i) => (
           <View testID={`tab-page-${i}`} accessibilityElementsHidden={index() !== i} importantForAccessibility={index() === i ? "auto" : "no-hide-descendants"}
             style={{ width: width(), height: "100%", overflow: "hidden", backgroundColor: props.background(tab) }}>
