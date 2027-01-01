@@ -399,7 +399,7 @@ const PR_INDEX_FIELDS = `
 
 /** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
 const PR_DETAIL_FIELDS = `
-  state body
+  state body headRefOid
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
   reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
   comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
@@ -767,16 +767,6 @@ function ownerAnswerOn(repo: string, number: number, cards: string[], committedA
   }).sort((a, b) => b.at.localeCompare(a.at))[0];
 }
 
-/** When the head commit of each PR was made, by PR. The list does not ask GitHub for it (slow for a hundred PRs), opening one does. */
-const headDates = new Map<string, { head: string; at: string }>();
-
-/** The card an approval of the PR's current head rests on, once the date of that head is known. */
-function ownerAcceptedOn(id: string, head: string, cards: string[], commit: any): PrItem["ownerAccepted"] {
-  if (commit?.committedDate) headDates.set(id, { head, at: String(commit.committedDate) });
-  const known = headDates.get(id), at = id.lastIndexOf("#");
-  return cards.length && known?.head === head ? ownerAnswerOn(id.slice(0, at), Number(id.slice(at + 1)), cards, known.at) : undefined;
-}
-
 export function normalizePrNode(
   node: any,
   opts: {
@@ -784,6 +774,8 @@ export function normalizePrNode(
     involvesMe: boolean;
     links: { tasks: Map<string, PrLinkedTask[] | PrLinkedTask>; reports?: Map<string, PrPrivateReport[]>; decisions: Map<string, string> };
     readLedger?: (repo: string, number: number) => string | null;
+    /** When this head was committed, if an opened PR told: the list does not ask GitHub for it (slow for a hundred PRs). */
+    headDate?: (id: string, head: string) => string | undefined;
     nowMs?: number;
   },
 ): PrItem | null {
@@ -816,7 +808,8 @@ export function normalizePrNode(
   });
 
   const commitNode = node.commits?.nodes?.[0]?.commit;
-  const ownerAccepted = ownerAcceptedOn(id, String(node.headRefOid ?? ""), parsedLedger.approvedOn, commitNode);
+  const headCommittedAt = commitNode?.committedDate ? String(commitNode.committedDate) : opts.headDate?.(id, headSha);
+  const ownerAccepted = ownerAnswerOn(repo, number, parsedLedger.approvedOn, headCommittedAt);
   const ci = normalizeCi(commitNode?.statusCheckRollup);
   const unresolvedThreads = (node.reviewThreads?.nodes ?? []).filter((t: any) => t && t.isResolved === false).length;
 
@@ -914,6 +907,7 @@ export function normalizePrNode(
     staleRcDays,
     risks,
     ledger: parsedLedger.entry,
+    ...(headCommittedAt ? { headCommittedAt } : {}),
     ...(ownerAccepted ? { ownerAccepted } : {}),
     ...(parsedLedger.rounds.length ? { ledgerRounds: parsedLedger.rounds } : {}),
     ...(ledgerRaw ? { ledgerPath: relLedger } : {}),
@@ -956,7 +950,8 @@ function loadDiskCacheOnce() {
     const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
-        items: parsed.items,
+        // details from before they came with the commit's date are fetched again when the PR is opened
+        items: parsed.items.map((x) => (x.headCommittedAt ? x : { ...x, detailFetchedAt: undefined })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
@@ -1038,7 +1033,6 @@ export function resetPrCacheForTest() {
   rateLimitedUntilMs = 0;
   inflightRefresh = null;
   inflightDetails.clear();
-  headDates.clear();
 }
 
 function recordOp(op: Omit<PrOp, "at">): PrOp {
@@ -1080,7 +1074,9 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
   const ledger = parseReviewLedger(readLedgerFile(item.repo, item.number) ?? "", item.headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
-  const ownerAccepted = ownerAcceptedOn(item.id, item.headSha, ledger.approvedOn, commitNode);
+  // of this head only: the PR may have a newer one than the list knew
+  const headCommittedAt = commitNode?.committedDate && String(detailNode.headRefOid ?? "") === item.headSha ? String(commitNode.committedDate) : undefined;
+  const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
   const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
   return {
@@ -1093,6 +1089,7 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     latestReview,
     discussions,
     risks,
+    headCommittedAt,
     ownerAccepted,
     detailFetchedAt: now(),
   };
@@ -1244,7 +1241,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
         const nodes: any[] = val?.pullRequests?.nodes ?? val?.nodes ?? [];
         const personal = alias === "mine" || alias === "reviewRequested";
         for (const n of nodes) {
-          const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links });
+          const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links,
+            headDate: (id, head) => { const p = prevById.get(id); return p?.headSha === head ? p.headCommittedAt : undefined; } });
           if (!item) continue;
           const prev = prevById.get(item.id);
           const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : (prev?.mergeable ?? "UNKNOWN");

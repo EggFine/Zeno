@@ -516,9 +516,10 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const head = "cafebabe12345678", repo = "longbridge/nsh", number = 88883, pr = `${repo}#${number}`, cfg = { github: { repos: [repo] } };
     const card = P("decisions", "closed", "D-J9983.md"), other = P("decisions", "closed", "D-J9984.md");
     const commit = { committedDate: "2026-12-31T08:00:00Z" };
+    let newer: string | undefined;
     const node = { number, state: "OPEN", title: "Give back pictures", headRefOid: head, author: { login: "contrib" }, repository: { nameWithOwner: repo } };
     // as GitHub is asked: the list has no commits, only a PR that is opened does
-    setPrRunners({ gh: async (args) => ({ code: 0, err: "", out: args[1] === "graphql" ? JSON.stringify({ data: args.some((a) => a.includes("pullRequest(number:")) ? { d0: { pullRequest: { ...node, commits: { nodes: [{ commit }] } } } } : { r0: { pullRequests: { nodes: [node] } } } })
+    setPrRunners({ gh: async (args) => ({ code: 0, err: "", out: args[1] === "graphql" ? JSON.stringify({ data: args.some((a) => a.includes("pullRequest(number:")) ? { d0: { pullRequest: { ...node, headRefOid: newer ?? node.headRefOid, commits: { nodes: [{ commit }] } } } } : { r0: { pullRequests: { nodes: [node] } } } })
       : args[1] === "view" ? JSON.stringify({ headRefOid: head, author: { login: "contrib" } }) : "" }) });
     const answered = (p: string, id: string, by: string, about: string) => writeDoc(p, { id, question: "Take it?", answer: "A", answered_by: by, answered: "2026-12-31T09:57:07Z" }, `https://github.com/${about}`);
     const approve = (sha: string) => writeFileSync(ledgerPath(repo, number), `# ${pr}\n\n## 2026-12-31 · T-0001 (reviewer) · head ${sha} · ✅ Approve · round 1\n- D-J9983 A, D-J9984 A\n- check: pass\n`);
@@ -542,8 +543,15 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
       expect(await listed()).toBe("D-J9983"); // the next sync keeps it
       node.headRefOid = "feedface12345678";
       expect(await listed()).toBeUndefined(); // a new commit, of which nothing is known yet
+      const older = { ...node };
       node.headRefOid = head;
-      expect(await listed()).toBe("D-J9983");
+      expect(await listed()).toBeUndefined(); // until it is opened again
+      expect(await seen()).toBe("D-J9983");
+      // the details are of a commit the list did not have yet: its date says nothing about the listed one
+      newer = older.headRefOid;
+      expect(await seen()).toBeUndefined();
+      newer = undefined;
+      expect(await seen()).toBe("D-J9983");
 
       await press("");
       expect(getPrSnapshot().items.find((x) => x.id === pr)?.ownerAccepted).toBeUndefined();
