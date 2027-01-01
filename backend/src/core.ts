@@ -767,7 +767,7 @@ async function _claim(path: string, host: string): Promise<string | null> {
     return existsSync(dest) && readDoc(dest).meta.claimed_by === host ? dest : null;
   }
   // undo only our claim (other pending local results stay queued); after a lost race the pull already applied the winner
-  sync.revertLocal([relative(DATA, dest), relative(DATA, path)]);
+  await sync.revertLocal([relative(DATA, dest), relative(DATA, path)]);
   // A claim of ours restored from the sync base is a stale copy: its delete never reached the Worker, so the base still
   // holds it. Keeping it makes the reaper fire on every tick and rewrite the requeued copy from it, resetting the
   // attempt and stall counters. A lost race restores the winner's claim instead, which names another host (one daemon
