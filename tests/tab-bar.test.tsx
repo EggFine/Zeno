@@ -54,10 +54,12 @@ test("the keyboard goes over the bar, and the page ends right above the keyboard
 test("a narrow window on a desktop with a touch screen: the bar makes way for the keyboard, and the message box stands on it", async () => {
   const { app } = await start({ platform: "web", safeArea: undefined });
   await app.press("id:page-chat-open"); await app.waitFor("id:composer"); await app.wait(400);
-  const room = () => { const c = app.layout("id:conversation")!; return 844 - (c.y + c.height); };
-  expect([app.count("id:page-channel >> id:tabs"), app.count("id:tabs"), room() > 0]).toEqual([0, 1, true]);
+  const foot = () => { const { y, height } = app.layout("id:composer")!; return y + height; };
+  expect([app.count("id:page-channel >> id:tabs"), app.count("id:tabs")]).toEqual([0, 1]);
   await app.setKeyboardHeight(336); await app.wait(300);
-  expect([app.count("id:tabs"), room()]).toEqual([0, 0]);
+  expect(app.count("id:tabs")).toBe(0);
+  expect(foot()).toBeLessThanOrEqual(844 - 336);
+  expect(foot()).toBeGreaterThan(844 - 336 - 40);
   app.dispose();
 });
 

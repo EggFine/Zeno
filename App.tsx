@@ -3755,12 +3755,12 @@ function Rail(props: { at: () => PageKey | null; waits: () => number; /** The co
 }
 
 /** A phone's pages, at the foot of the screen. */
-function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void; onHeight?: (h: number) => void }) {
+function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void; onHeight?: (h: number) => void; /** The keyboard lies over all of it. */ covered?: () => boolean }) {
+  const covered = () => !!props.covered?.();
   const pages: PageKey[] = ["today", "chat", "tasks", "team"];
   return (
     <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)}
-      // under the keyboard: not there for a screen reader either
-      accessibilityElementsHidden={keyboardFrame().height > 0} importantForAccessibility={keyboardFrame().height > 0 ? "no-hide-descendants" : "auto"}
+      accessibilityElementsHidden={covered()} importantForAccessibility={covered() ? "no-hide-descendants" : "auto"}
       style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
       <Each of={pages}>{(p) => <PageButton tab page={p()} on={props.at() === p()} count={(p() === "today" ? props.waits() : p() === "chat" ? props.unread() : 0) || undefined} onPress={() => props.onGo(p())} />}</Each>
     </View>
@@ -9841,7 +9841,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 {/* The keyboard slides over the bar too; this is the room it takes above it. It is under the pager, not in the
                     tabs: a scroll view it covers makes room of its own, which the system would add to the conversation's. */}
                 <View style={{ height: nav.routes().length === 1 ? Math.max(0, keyboardFrame().height - tabsHeight()) : 0 }} />
-                <Tabs at={tabShown} waits={() => queue().length} unread={() => reads.main().length} onGo={go} onHeight={tabsHeight.set} />
+                <Tabs at={tabShown} waits={() => queue().length} unread={() => reads.main().length} onGo={go} onHeight={tabsHeight.set} covered={() => keyboardFrame().height > 0 && keyboardFrame().height >= tabsHeight()} />
               </View>
             )}
           </NavPage>;
