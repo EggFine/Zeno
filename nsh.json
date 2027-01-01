@@ -1,7 +1,7 @@
 {
   "name": "Zeno",
   "id": "com.eggfine.zeno",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "build": 1,
   "minRuntime": "0.12.0",
   "features": [
