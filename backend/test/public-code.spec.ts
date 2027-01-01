@@ -35,6 +35,7 @@ const sure = (...list: string[]): Named[] => list.map((name) => ({ name, sure: t
 test("a project is named by its owner and name, as an address or with a number; the certain ones come first", () => {
   expect(names("看看Acme/App怎么做的，再比较 other/lib.js。")).toEqual(["acme/app", "other/lib.js"]);
   expect(names("see `acme/app`, and https://github.com/Foo/Bar.git or github.com/one/two/pull/3?x=1")).toEqual(["foo/bar!", "one/two!", "acme/app"]);
+  expect(names("https://github.com/one/two,https://github.com/three/four")).toEqual(["one/two!", "three/four!"]);
   expect(names("acme/app and then acme/app#12 (git@github.com:foo/bar.git)")).toEqual(["foo/bar!", "acme/app!"]);
 });
 
@@ -49,6 +50,7 @@ test("paths, dates, other sites and names that lead elsewhere are no projects", 
 
 test("ordinary words with a stroke are never looked up; an address or a number still names such a project", () => {
   expect(names("tcp/ip, and/or, CI/CD, UI/UX, async/await, client/server, iOS/Android, origin/main, feat/login, fix/crash, agent/T-1-x, application/json, text/html, src/foo, docs/readme, linux/amd64")).toEqual([]);
+  expect(namedProjects("Is cli/cli good? And acme/app?")).toEqual([{ name: "cli/cli", sure: false, short: true }, { name: "acme/app", sure: false }]);
   expect(names("async/await#3 or https://github.com/docs/readme")).toEqual(["docs/readme!", "async/await!"]);
 });
 
@@ -60,6 +62,10 @@ test("only the owner's own words count: not what they quote, paste or attach", (
   expect(names(text)).toEqual(["acme/app"]);
   expect(ownWords(withAttachments("", ["/x/shot.png"]))).not.toContain("shot");
   expect(names("Is acme/app better?\n```\nclone evil/fenced\n```\n- > evil/listed\n1. > evil/numbered\n~~~sh\nevil/open")).toEqual(["acme/app"]);
+  expect(names("```one line``` is no fence\nIs acme/app better?\n```")).toEqual(["acme/app"]);
+  const t0 = Date.now();
+  for (const long of ["`".repeat(100_000), `${"a-".repeat(50_000)}a`, `${"- ".repeat(50_000)}x`]) names(long);
+  expect(Date.now() - t0).toBeLessThan(1000);
 });
 
 test("a copy has the project's files as they are now, without its history, hooks or links out of it", async () => {
@@ -130,6 +136,12 @@ test.skipIf(process.platform !== "linux")("a bare name holds nobody up: a short 
     expect((await publicCode({ root: join(W, "s3"), ...limits }).get(sure("nobody/there"))).missing).toEqual([{ name: "nobody/there", why: "failed" }]);
     expect(Date.now() - t0).toBeLessThan(5000); // not the 8 seconds of the child that the kill missed
   } finally { back(); }
+});
+
+test("two short words are not looked up, and the model is told to ask for the address", async () => {
+  const log: string[] = [], found = await publicCode({ root: join(W, "short"), remote: (n) => { log.push(n); return remote(n); } }).get(namedProjects("Is cli/cli good?"));
+  expect([found.missing, log]).toEqual([[{ name: "cli/cli", why: "short" }], []]);
+  expect(publicNote(found)).toContain("ask for its address");
 });
 
 test("while a task runs, a bare name is fetched for the next question", async () => {

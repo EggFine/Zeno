@@ -9,13 +9,13 @@ import { pathToFileURL } from "node:url";
 import { HOME_DIR } from "./core";
 
 /** `sure`: written as an address or with a number ("owner/name#12"). Any other "a/b" may just as well be a path or two words. */
-export type Named = { name: string; sure: boolean };
+export type Named = { name: string; sure: boolean; /** Two short words (cli/cli): too often just words to look up, so the model asks. */ short?: boolean };
 export type Copy = { name: string; sha: string; dir: string };
-export type Missing = { name: string; why: "none" | "own" | "large" | "long" | "slow" | "maybe" | "failed" };
+export type Missing = { name: string; why: "none" | "short" | "own" | "large" | "long" | "slow" | "maybe" | "failed" };
 export type PublicCode = { copies: Copy[]; missing: Missing[] };
 
 const OWNER = "[A-Za-z0-9](?:-?[A-Za-z0-9]){0,38}", NAME = "[\\w.][\\w.-]{0,99}"; // as GitHub allows them; neither starts with "-"
-const URL_ = /\b[a-z][\w+.-]*:\/\/[^\s\u3000-\u9fff\uff00-\uffef<>"'`]+/gi;
+const URL_ = /\b[a-z][a-z\d+.-]{0,20}:\/\/(?:(?!,https?:\/\/)[^\s\u3000-\u9fff\uff00-\uffef<>"'`])+/gi;
 const ADDRESS = new RegExp(`^(?:https?|ssh|git)://(?:git@|www\\.)?github\\.com/(${OWNER})/(${NAME})(?![\\w.-])`, "i");
 const SHORT = new RegExp(`(?<![\\w./:=&?%-])(?:git@|www\\.)?github\\.com[/:](${OWNER})/(${NAME})(?![\\w.-])`, "gi");
 const BARE = new RegExp(`(?<![\\w./~@+\\\\#$%&=-])(${OWNER})/(${NAME})(?![\\w./\\\\-])(#\\d+\\b)?`, "g");
@@ -24,23 +24,24 @@ const PAGES = new Set("about account apps blog codespaces collections contact co
 /** What starts a branch, a remote, a folder or a media type far more often than a project. Its address still names such a project. */
 const PREFIX = new Set(("origin upstream fork remote remotes refs heads tags main master develop dev release releases feat feature features fix bugfix hotfix chore docs doc refactor test tests perf style build ci revert wip agent claude codex dependabot renovate "
   + "application audio font image message model multipart text video src lib bin app apps packages scripts dist node_modules").split(" "));
-/** Two words with a stroke between them. Pairs of up to three letters each (tcp/ip, and/or, ui/ux) are left out without a list. */
-const PAIRS = new Set("async/await input/output client/server read/write read/only true/false either/or ios/android android/ios mac/windows macos/windows windows/linux linux/macos macos/linux linux/windows iphone/ipad linux/amd64 linux/arm64 pass/fail start/stop left/right before/after push/pull front/back frontend/backend backend/frontend light/dark dark/light debug/release http/https user/password username/password success/failure success/error open/close add/remove show/hide enable/disable request/response key/value name/value https/ssh json/yaml yaml/json".split(" "));
-const MOST = 2, TRIES = 5;
+/** Two words with a stroke between them. */
+const PAIRS = new Set(("tcp/ip ip/tcp and/or ci/cd ui/ux ux/ui on/off yes/no he/she she/he his/her km/h zh/en en/zh cn/en en/cn js/ts ts/js css/js up/down in/out old/new new/old get/set get/put put/get add/del ssl/tls tls/ssl src/app npm/bun bun/npm mac/pc pc/mac ios/pc am/pm pr/mr pm/qa dev/ops arm/x86 x86/arm pdf/doc png/jpg jpg/png "
+  + "async/await input/output client/server read/write read/only true/false either/or ios/android android/ios mac/windows macos/windows windows/linux linux/macos macos/linux linux/windows iphone/ipad linux/amd64 linux/arm64 pass/fail start/stop left/right before/after push/pull front/back frontend/backend backend/frontend light/dark dark/light debug/release http/https user/password username/password success/failure success/error open/close add/remove show/hide enable/disable request/response key/value name/value https/ssh json/yaml yaml/json").split(" "));
+const MOST = 2, TRIES = 5, LONGEST = 10_000;
 
 /** The owner's message without what came with it: files, a long pasted text, code blocks, lines they quote (also in a list). */
 export const ownWords = (text: string) => text.split(/\n\n--- pasted text \(|\n*Attached files from the owner /)[0]!
-  .replace(/^[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "").replace(/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*>.*$/gm, "");
+  .replace(/^[ \t]*(`{3,}(?=[^`\n]*\n)|~{3,})[^\n]*\n[\s\S]*?(?:^[ \t]*\1[^\n]*$|(?![\s\S]))/gm, "").replace(/^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)*>.*$/gm, "");
 
 /** The projects a message names in full, the certain ones first. `here`: the code it is about; "src/app" is a folder there. */
 export function namedProjects(text: string, here?: string): Named[] {
-  const words = ownWords(text), found = new Map<string, Named>();
+  const words = ownWords(text.slice(0, LONGEST)), found = new Map<string, Named>();
   const add = (owner: string, rest: string, sure: boolean) => {
     const name = rest.replace(/\.+$/, "").replace(/\.git$/i, "");
     const full = `${owner}/${name}`.toLowerCase(); // in one spelling, or there would be a copy for each
     if (!/\w/.test(name) || sure && PAGES.has(owner.toLowerCase())) return; // "a/.."
-    if (!sure && (!/[a-z]/i.test(owner) || !/[a-z]/i.test(name) || owner.length < 4 && name.length < 4 || PAIRS.has(full) || PREFIX.has(owner.toLowerCase()))) return;
-    if (!found.get(full)?.sure) found.set(full, { name: full, sure });
+    if (!sure && (!/[a-z]/i.test(owner) || !/[a-z]/i.test(name) || owner.length < 2 || name.length < 2 || PAIRS.has(full) || PREFIX.has(owner.toLowerCase()))) return;
+    if (!found.get(full)?.sure) found.set(full, { name: full, sure, ...(!sure && owner.length < 4 && name.length < 4 ? { short: true } : {}) });
   };
   const rest = words.replace(URL_, (url) => { const m = url.match(ADDRESS); if (m) add(m[1]!, m[2]!, true); return " "; }); // an address inside another one is not theirs to us
   for (const [, owner, name] of rest.matchAll(SHORT)) add(owner!, name!, true);
@@ -177,6 +178,8 @@ export function publicCode(o: { root?: string; remote?: (name: string) => string
    *  the owner's repositories; nothing of their accounts is looked up unless it is public. `busy`: nobody may wait for a "maybe". */
   async function get(named: Named[], { known = [], busy = false }: { known?: string[]; busy?: boolean } = {}): Promise<PublicCode> {
     const found: PublicCode = { copies: [], missing: [] };
+    for (const p of named) if (p.short) found.missing.push({ name: p.name, why: "short" });
+    named = named.filter((p) => !p.short);
     if (!named.length) return found;
     mkdirSync(root, { recursive: true, mode: 0o700 });
     const maybe = busy ? named.filter((p) => !p.sure) : [], here = copies(), theirs = new Set(known.map((r) => r.toLowerCase().split("/")[0]));
@@ -215,7 +218,7 @@ export function publicCode(o: { root?: string; remote?: (name: string) => string
 }
 
 const WHY: Record<Missing["why"], string> = {
-  none: "no copy, GitHub has no public project of that name", own: "no copy, as it is not public or that could not be told; it was not looked up", large: "no copy, it is too large to be copied here",
+  none: "no copy, GitHub has no public project of that name", short: "not looked up, as two short words are mostly just words. If they seem to mean the project on GitHub, ask for its address", own: "no copy, as it is not public or that could not be told; it was not looked up", large: "no copy, it is too large to be copied here",
   long: "no copy, it takes too long to download here", failed: "no copy, it could not be fetched just now", slow: "still being fetched: say that it can be read in a minute or two, when they ask again",
   maybe: "perhaps a public project, perhaps just words. If they mean the project: it is being fetched, and can be read in a minute or two, when they ask again",
 };

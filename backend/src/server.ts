@@ -707,6 +707,10 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 /** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
 const arriving = turnsByKey();
 
+/** Whether the owner typed a message in the app: the main chat gives it a `client_id`, a task's or a PR's page says `thread`. An MCP
+ *  client can give neither: `send_message` takes a text and what it replies to (cloud/src/mcp.ts `act`). */
+export const typedInApp = (e: { client_id?: string; thread?: boolean }): boolean => !!e.client_id || e.thread === true;
+
 /** `typed`: the owner wrote it in the app. An outside program says things in their name too (MCP `send_message`), and its words fetch
  *  nothing (public-code.ts). */
 export async function handleOwnerMessage(
@@ -985,7 +989,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
         const thread = inThread === true && /^T-/.test(reply_to ?? "");
         const ev = appendEvent({ from: "owner", kind: "owner", text, ref: reply_to, ...(client_id ? { client_id: client_id as string } : {}), ...(files.length ? { attachments: files } : {}), ...(thread ? { thread } : {}), ...(thread && inAct === true ? { act: true } : {}), ...(channel ? { channel } : {}) });
-        const handled = ownerSaid(text, reply_to, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act, typed: !!client_id });
+        const handled = ownerSaid(text, reply_to, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act, typed: typedInApp(ev) });
         // a discussion answers in its own time: the message itself is in at once
         if (!thread) await handled;
         return json(ev);
