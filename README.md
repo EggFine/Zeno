@@ -126,14 +126,3 @@ Your Worker keeps its address and data: after installing Zeno on the primary, `z
 [GNU Affero General Public License v3.0](LICENSE) (`AGPL-3.0-only`), © 2026 EggFine. If you change Zeno and let others use it over a network, you must offer them your version's source.
 
 Zeno is derived from [Noop](https://github.com/huacnlee/noop), © 2026 Jason Lee, whose code stays available under the [MIT License](LICENSE-MIT). Its notice and those of other third-party parts are in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-
-## More projects
-
-From the author of Noop:
-
-- [Disktree](https://huacnlee.github.io/disktree/) — A native disk-space explorer for macOS and Linux. See what fills your disk as a nested treemap, and review every path before removing anything.
-- [Omasend](https://huacnlee.github.io/omasend/) — A native LocalSend client. Share files, folders, screenshots, and text over your local network, with no account or cloud upload.
-- [Omamail](https://huacnlee.github.io/omamail/) — A native email and calendar app with multiple accounts and keyboard navigation. Runs as an Omarchy plugin or a standalone desktop app.
-- [huacnlee/cargo](https://huacnlee.github.io/cargo/) — A drop-in Cargo fork: every git worktree of a project shares one build directory, which stays under a size limit on its own.
-- [omarchy-mihoro](https://github.com/huacnlee/omarchy-mihoro) — An Omarchy bar panel for Mihoro. Monitor your proxy, switch between Rule, Global, and Direct modes, and manage subscriptions.
-- [omarchy-which-key](https://github.com/huacnlee/omarchy-which-key) — Which Key for the desktop. Hold Super to see a shortcut guide drawn from your active Omarchy and Hyprland keybindings.

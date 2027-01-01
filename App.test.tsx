@@ -1100,7 +1100,7 @@ describe("channel", () => {
     await app.waitFor("Running");
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
-    await app.press("label:T-0005 修复登录页");
+    await app.press("id:machine-task-T-0005");
     await app.waitFor("id:task-page");
   });
 

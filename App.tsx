@@ -3282,13 +3282,13 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const row = (id: string, title: string, right: string, mark?: JSX.Element) => (
     <View
       role="button"
-      accessibilityLabel={`${id} ${title}`}
+      testID={`machine-task-${id}`}
+      accessibilityLabel={title}
       onPress={() => props.onTask(id)}
       hoverStyle={hovered()}
       style={{ minHeight: size.row, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 7 }}
     >
       {mark}
-      <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint }}>{id}</Text>
       <Text style={{ flex: 1, minWidth: 0, fontSize: 14.5, color: colors.text, numberOfLines: 1 }}>{title}</Text>
       <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{right}</Text>
     </View>

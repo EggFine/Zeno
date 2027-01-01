@@ -136,3 +136,14 @@ test("the demo can be searched too", async () => {
   await app.waitFor("id:chat-hit >> nth=0");
   app.dispose();
 });
+
+test("a machine's tasks go by their titles, not by numbers", async () => {
+  const running = [{ id: "T-0041", title: "Write the post", agent: "lead", started: ts(3) }], recent = [{ id: "T-0040", title: "Tidy the docs", state: "done", finished: ts(60) }];
+  const app = await start(net(status({ hosts: [host({ running, recent })] }), [], { [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0040", title: "Tidy the docs", agent: "lead", state: "done", runs: [], request: "Tidy the docs" } } }));
+  await app.press("text:studio >> nth=0");
+  await app.waitFor("id:machine-task-T-0041");
+  expect(app.shows("text:/T-004/")).toBe(false);
+  await app.press("id:machine-task-T-0040");
+  await app.waitFor("id:task-page");
+  app.dispose();
+});
