@@ -3180,7 +3180,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if ("activity" in row) return (
       <View style={{ marginTop: 28, gap: 8 }}>
         <SectionHead testID="task-activity-toggle" label={L("Activity", "运行记录")} count={t()!.steps?.length ?? 0} open={showActivity()} onPress={() => { const open = !showActivity(); showActivity.set(open); if (open) setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40); }} />
-        <If when={showActivity()}>
+        <Fold open={showActivity()} gap={8}>
           <View style={{ gap: 2, paddingLeft: 2 }}>
             <Each of={t()!.steps ?? []}>{(st) => (
               <View style={{ flexDirection: "row", gap: 10 }}>
@@ -3189,7 +3189,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
               </View>
             )}</Each>
           </View>
-        </If>
+        </Fold>
       </View>
     );
     if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow /></View>;
@@ -4986,7 +4986,7 @@ function MemberRows(props: { settings: Settings }) {
             <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
             <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
           </SettingsItem>
-          <If when={open() === id()}>
+          <Fold open={open() === id()}>
             <View testID={`member-choices-${id()}`} style={{ paddingLeft: 32, paddingBottom: 6 }}>
               <If when={orderOf(st.view()!, id())}><SettingsRow first label={ORDER_TITLE()} description={ORDER_HINT()} style={{ paddingBottom: 0 }} /></If>
               <MemberAi settings={st} who={id()} />
@@ -5001,7 +5001,7 @@ function MemberRows(props: { settings: Settings }) {
                 </View>
               </If>
             </View>
-          </If>
+          </Fold>
         </>
       )}
     </Each>
@@ -7283,7 +7283,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
               </View>
               <Icon name={expanded() ? "chevron-up" : "chevron-down"} size={14} tint={colors.faint} />
             </SettingsItem>
-            <If when={expanded()}>
+            <Fold open={expanded()}>
               <Each of={c().items} key={(i) => i.id}>
                 {(i) => (
                   <SettingsItem testID={`slack-check-item-${i().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingLeft: 34 }}>
@@ -7295,7 +7295,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
                   </SettingsItem>
                 )}
               </Each>
-            </If>
+            </Fold>
           </>
         )}
       </If>
@@ -8170,13 +8170,13 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
                       onPress={() => toggle(g().key)}
                       testID={`rules-more-${g().key}`}
                     />
-                    <If when={unfolded().has(g().key)}>
+                    <Fold open={unfolded().has(g().key)}>
                       <Each of={g().older} key={(it) => it.path}>
                         {(it) => (
                           <SetRow label={it().title} value={it().detail} chevron onPress={() => props.onOpen(it().path)} testID={`rule-${it().path}`} />
                         )}
                       </Each>
-                    </If>
+                    </Fold>
                   </If>
                 </If>
               </Section>

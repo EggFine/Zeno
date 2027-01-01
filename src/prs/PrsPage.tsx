@@ -412,9 +412,10 @@ export function PrsPage(props: {
   const descHeight = signal(0);
   const descLong = () => descHeight() > DESC_PREVIEW + DESC_SLACK;
   const descHover = signal(false);
-  let descCard: ViewRef | undefined;
+  let descCard: ViewRef | undefined, descText: ViewRef | undefined;
   const toggleDescription = () => {
     const open = !descExpanded();
+    unfold(descText, open);
     descExpanded.set(open);
     // Closing from the end of a long text: back to the card, not to whatever moves up into its place. In a window too low
     // for the whole card, to where it starts.
@@ -2513,7 +2514,7 @@ export function PrsPage(props: {
 
                   <PrMarkdown testID="pr-ledger-summary" text={cleanProse(pr().ledger!.summary)} compact />
 
-                  <If when={roundsExpanded() && (pr().ledgerRounds?.length ?? 0) > 1}>
+                  <If when={(pr().ledgerRounds?.length ?? 0) > 1}><Fold open={roundsExpanded()} gap={8}>
                     <View style={{ gap: 8, paddingTop: 6, borderTopWidth: 0.5, borderTopColor: colors.line }}>
                       <Each of={pr().ledgerRounds!.slice(1)} key={(r, i) => `${r.date}-${r.headSha ?? i}`}>
                         {(r) => (
@@ -2526,7 +2527,7 @@ export function PrsPage(props: {
                         )}
                       </Each>
                     </View>
-                  </If>
+                  </Fold></If>
                 </View>
               </If>
 
@@ -2561,6 +2562,7 @@ export function PrsPage(props: {
                 </View>
 
                 <View
+                  ref={(r) => { descText = r; }}
                   style={{
                     width: "100%",
                     minWidth: 0,
@@ -2769,7 +2771,7 @@ export function PrsPage(props: {
                     chevron={false}
                     onPress={ci().checks.length ? () => ciExpanded.set(!ciExpanded()) : undefined}
                   />
-                  <If when={ciExpanded() && ci().checks.length > 0}>
+                  <Fold open={ciExpanded() && ci().checks.length > 0}>
                     <View style={{ paddingHorizontal: 16, paddingBottom: 12, paddingTop: 6, gap: 6, backgroundColor: colors.inset, borderTopWidth: 0.5, borderTopColor: colors.line }}>
                       <Each of={ci().checks} key={(c, i) => `${c.name}-${i}`}>
                         {(c) => (
@@ -2789,7 +2791,7 @@ export function PrsPage(props: {
                         )}
                       </Each>
                     </View>
-                  </If>
+                  </Fold>
                 </View>
 
                 <If when={hasPrivateContent()}>

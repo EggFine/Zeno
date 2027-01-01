@@ -9,6 +9,7 @@ import { batch, createAnimatedValue, PanResponder, signal, Text, untracked, View
 import { Icon } from "./icons";
 import { cardEdge } from "./settings";
 import { alpha, colors, isDark } from "./theme";
+import { Fold } from "./motion";
 import { corner, glide, touch } from "./tokens";
 
 /** The line between the two, and the words that stand for an empty list. */
@@ -206,9 +207,9 @@ export function OrderList(props: OrderListProps) {
             </View>
           </If>
         </View>
-        <If when={on() && open() === id && !held()}>
+        <If when={on() && props.settings}><Fold open={open() === id && !held()}>
           <View testID={testID("settings")} style={{ borderTopWidth: 0.5, borderColor: cardEdge(), paddingBottom: 2 }}>{untracked(() => props.settings!(id))}</View>
-        </If>
+        </Fold></If>
       </View>
     );
   };
