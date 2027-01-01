@@ -191,11 +191,12 @@ test("an answer can be taken back where it was given; the card that takes its pl
   await app.press("id:opt-D-0001-A"); // the second press of a double one
   expect([app.count("id:ask-card-D-0001"), app.texts("id:today-undo")[0]]).toEqual([1, "Chose “Zeno”Undo"]);
   await app.press("id:today-undo-press"); await app.waitFor("id:ask-card-D-0002");
-  expect([app.count("id:today-undo"), posts.length]).toEqual([0, 0]);
+  await app.waitUntil(() => app.count("id:today-undo") === 0); // it fades
+  expect(posts).toEqual([]);
   await settled(app); await app.press("id:opt-D-0002-B"); await app.waitFor("id:today-undo");
   await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
   expect(posts[0]).toMatchObject({ text: "D-0002 B" });
-  expect(app.count("id:today-undo")).toBe(0);
+  await app.waitUntil(() => app.count("id:today-undo") === 0);
 });
 
 test("an answer that does not get through brings its card back to the front, to send again or answer otherwise", async () => {
@@ -237,7 +238,8 @@ test("it opens on what this device showed last, and on quiet places where that i
   await app.waitFor("id:today-reading");
   expect(app.count("id:welcome")).toBe(0);
   await app.waitFor("id:ask-card-D-0002");
-  expect([app.count("id:today-reading"), app.count("id:welcome")]).toEqual([0, 0]);
+  await app.waitUntil(() => app.count("id:today-reading") === 0);
+  expect(app.count("id:welcome")).toBe(0);
   await app.waitUntil(() => !!app.storage()[`hub.today:${URL}`], { timeout: 8000 });
   const saved = app.storage()[`hub.today:${URL}`]!;
   app.dispose();

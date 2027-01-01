@@ -3709,9 +3709,9 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
 /** How long a card on Today has been in place before it takes an answer. */
 const CARD_SETTLE_MS = 400;
 
-/** The thing that waits for the owner now, with room to read it and its answers to press. */
+/** The thing that waits for the owner now, with room to read it and its answers to press. The frame around it is Today's, which keeps it from one card to the next. */
 function FocusCard(props: {
-  hub: Hub; item: Waiting; nth: string; more: boolean; onNext: () => void; onRetry: (o: Outgoing) => void;
+  hub: Hub; item: Waiting; /** It is on its way out, and answers to nothing. */ left: boolean; nth: string; more: boolean; onNext: () => void; onRetry: (o: Outgoing) => void;
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; selection: Map<string, Signal<Set<string>>>;
 }) {
   const ref = props.item.ref, e = props.item.event;
@@ -3725,9 +3725,9 @@ function FocusCard(props: {
   const rec = e ? recommended(e) : null;
   const choices = e && !list ? choicesOf(e).slice(0, 12) : [];
   const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c);
-  const quiet = (testID: string, label: string, press: () => void) => <Button testID={testID} variant="ghost" size="sm" label={label} onPress={press} />;
+  const quiet = (testID: string, label: string, press: () => void) => <Button testID={props.left ? undefined : testID} variant="ghost" size="sm" label={label} onPress={press} />;
   return (
-    <View testID={`ask-card-${ref}`} style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
+    <View style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
         <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: 13.5, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
@@ -3751,7 +3751,7 @@ function FocusCard(props: {
       <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => props.onAnswer(ref, code)} /></If>
       <If when={choices.length}>
         <View style={{ gap: 8 }}>
-          <Each of={choices}>{(c) => <ChoiceRow testID={`opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => props.onAnswer(ref, c())} />}</Each>
+          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => props.onAnswer(ref, c())} />}</Each>
         </View>
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
@@ -3805,6 +3805,7 @@ function Today(props: {
     </ListRow>
   );
   const taken = () => { const o = props.last(); return o ? { o, text: choseText(o, props.hub.events().find((e) => e.ref === o.card!.ref && isAsk(e)) ?? props.hub.kept().find((e) => e.ref === o.card!.ref)) } : null; };
+  const first = firstRead(reading), undo = fading(taken, 8);
   return (
     <View style={{ flex: 1 }}>
     <Scroll testID="today" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
@@ -3818,21 +3819,20 @@ function Today(props: {
             <If when={props.hub.conn() === "unauthorized"}><Button size="sm" variant="primary" label={L("Sign in again", "重新登录")} onPress={props.onSignIn} /></If>
           </View>
         </If>
-        <If when={reading()} else={<If when={fresh()} else={
-          <If when={now()} else={
-            <View testID="all-clear" style={{ gap: 6, padding: isWide() ? 26 : 18, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
+        <View style={{ gap: 26 }}>
+        <If when={first.places()}><View style={first.left()}><Skeleton testID="today-reading" label={L("Loading", "正在读取")} card rows={3} /></View></If>
+        <If when={!reading()}><View style={{ gap: 26, opacity: first.content }}>
+        <If when={fresh()} else={
+          <Swap testID={now() ? `ask-card-${now()!.ref}` : "all-clear"} value={{ w: now(), nth: nth(), more: props.queue().length > 1 }} id={({ w }) => (w ? `${w.ref}:${w.event?.id ?? ""}` : "")} same={(a, b) => a.w?.ref === b.w?.ref} style={{ borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>{(at, left) => <If when={at().w} else={
+            <View style={{ gap: 6, padding: isWide() ? 26 : 18 }}>
               <Text style={{ fontSize: 22, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
               <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.muted }}>{active().length ? L("The team goes on. What needs you shows up here.", "团队接着干活，有要你定的事会放到这里。") : L("The team is free. Tell it what to do next.", "团队现在闲着，可以告诉它接下来做什么。")}</Text>
             </View>
           }>
-            <Each of={now() ? [now()!] : []} key={(w) => `${w.ref}:${w.event?.id ?? ""}`}>
-              {(w) => <FocusCard hub={props.hub} item={w()} nth={nth()} more={props.queue().length > 1} onRetry={props.onRetry} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
-            </Each>
-          </If>
+              {(w) => <FocusCard hub={props.hub} item={w()} left={left()} nth={at().nth} more={at().more} onRetry={props.onRetry} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
+          </If>}</Swap>
         }>
           <Welcome hub={props.hub} onAccounts={props.onAccounts} onStart={props.onStart} />
-        </If>}>
-          <Skeleton testID="today-reading" label={L("Loading", "正在读取")} card rows={3} />
         </If>
 
         <If when={active().length}>
@@ -3901,6 +3901,9 @@ function Today(props: {
           </View>
         </If>
 
+        </View></If>
+        </View>
+
         {/* a phone's tabs are four: the other two pages are reached from here */}
         <If when={!isWide()}>
           <View style={{ gap: 8 }}>
@@ -3911,10 +3914,10 @@ function Today(props: {
       </View>
     </Scroll>
     {/* the answer just given, while it can be taken back: over the page's foot, so nothing moves for it */}
-    <If when={taken()}>
+    <If when={undo.value()}>
       {(t) => (
         <View style={{ position: "absolute", left: 16, right: 16, bottom: isWide() ? 20 : 12, alignItems: "center", pointerEvents: "box-none" }}>
-          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96) }}>
+          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96), ...undo.look() }}>
             <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
             <Button testID="today-undo-press" variant="ghost" size="sm" label={L("Undo", "撤回")} onPress={() => props.onUndo(t().o)} />
           </View>
