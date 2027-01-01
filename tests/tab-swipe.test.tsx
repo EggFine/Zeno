@@ -28,6 +28,9 @@ for (const platform of ["android", "ios"]) {
     }
     await swipe(-250);
     expect(places()).toEqual([-3, -2, -1, 0]);
+    // the row under the finger is not pressed by a swipe that goes nowhere
+    await swipe(-120, 0, "id:settings-section-routines");
+    expect([places(), app.count("id:page-settings"), app.count("id:tabs")]).toEqual([[-3, -2, -1, 0], 0, 1]);
     await swipe(250);
     expect([places(), app.shows("id:page-tasks")]).toEqual([[-2, -1, 0, 1], true]);
     app.dispose();
