@@ -6,21 +6,25 @@ const URL = "http://hub.test:8787";
 const EN = "Done by Zeno, @octocat's AI team (Opus 5.6)", ZH = "由 @octocat 的 AI 团队 Zeno 完成（Opus 5.6）";
 const WIDE = { width: 1200, height: 900, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
 
-async function start(o: { lang?: "en" | "zh"; text?: string; old?: boolean; size?: typeof WIDE | typeof PHONE } = {}) {
+async function start(o: { lang?: "en" | "zh"; text?: string; old?: boolean; size?: typeof WIDE | typeof PHONE; slack?: string } = {}) {
   const puts: any[] = [], said: any[] = [];
   let answer = "";
   const owner = { language: o.lang ?? "en", signature: o.text ?? "" };
-  const view = () => ({ current: {}, options: { clis: [], autonomy: [] }, effective: {
+  // saves as the cloud does: `current` changes, `effective` stays as the primary last reported it
+  const current: any = {};
+  const slack = { state: "connected", received: 0, replied: 0, waiting: 0, user: "you", names: {}, manifest: {}, rules: { enabled: true, channels: [], daily_limit: 10, signature: o.slack ?? "" } };
+  const view = () => ({ current, options: { clis: [], autonomy: [] }, effective: {
     agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, language: owner.language, ...(o.old ? {} : { signature: { text: owner.signature, owner: "@octocat" } }),
-    work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [] },
+    work: { timeout_minutes: 90, work_dirs: ["~/work"], judge: true, idle: { enabled: false, after_minutes: 20 }, blocked: [] }, ...(o.slack === undefined ? {} : { slack }),
   } });
   const app = await open("../App.tsx", { storage: { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1", "hub.lang": o.lang ?? "en" }, ...(o.size ?? WIDE), network: {
     [`GET ${URL}/api/feed`]: { body: { events: [] } }, [`GET ${URL}/api/feed?*`]: { body: { events: [] } },
     [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [], hosts: [] } },
     [`GET ${URL}/api/settings`]: () => ({ body: view() }),
-    [`PUT ${URL}/api/settings`]: (r: any) => { const p = JSON.parse(r.body); puts.push(p); Object.assign(owner, p.owner); return { body: view() }; },
+    [`PUT ${URL}/api/settings`]: (r: any) => { const p = JSON.parse(r.body); puts.push(p); for (const k in p) current[k] = { ...current[k], ...p[k] }; return { body: view() }; },
   } } as any);
   app.onDialog((d: any) => { said.push(d); return answer; });
+  await app.waitFor("id:page-team-open");
   if (o.size === PHONE) { await app.press("id:page-team-open"); await app.press("id:settings-section-parallel"); }
   else { await app.press("id:page-team-open"); await app.press("id:settings-tab-parallel"); }
   await app.waitFor("id:work-judge");
@@ -70,6 +74,45 @@ test("one's own line fills in its blanks as it is typed; it is changed again wit
   await app.waitUntil(() => puts.length === 2);
   expect(puts[1]).toEqual({ owner: { signature: "" } });
   await app.waitUntil(() => app.texts("id:signature-line")[0] === EN);
+});
+
+for (const size of [WIDE, PHONE]) test(`${size.platform}: the way back to the default is always in sight, and works on a line that is being written`, async () => {
+  const { app, puts, press } = await start({ lang: "zh", size });
+  // dimmed while the default is in use: there is nothing to put back
+  await app.waitFor("id:signature-reset");
+  await app.press("id:signature-reset").catch(() => {}); await app.wait(50);
+  expect(puts.length).toBe(0);
+  press("继续修改");
+  await app.press("id:signature-edit"); await app.waitFor("id:signature");
+  await app.clear("id:signature"); await app.type("id:signature", "由我的团队发出");
+  expect(app.texts("id:signature-line")[0]).toBe("由我的团队发出");
+  await app.press("id:signature-reset");
+  await app.waitUntil(() => app.texts("id:signature-line")[0] === ZH);
+  // nothing is saved before Save, and then as the default, not as a copy of it
+  expect([app.value("id:signature"), app.count("id:signature-mark"), puts.length]).toEqual([signatureTemplate(true), 1, 0]);
+  await app.press("id:signature-save");
+  await app.waitUntil(() => puts.length === 1);
+  expect(puts[0]).toEqual({ owner: { signature: "" } });
+  app.dispose();
+});
+
+test("Slack goes back to the line for everywhere, and follows it again", async () => {
+  const { app, puts } = await start({ text: "Sent by {owner}'s team", slack: "Mine" });
+  await app.press("id:settings-tab-slack"); await app.waitFor("id:slack-signature-edit");
+  const line = () => app.texts("id:slack-signature-line")[0];
+  expect(line()).toBe("Mine");
+  await app.press("id:slack-signature-edit"); await app.waitFor("id:slack-signature");
+  // emptied, the preview is what goes out then
+  await app.clear("id:slack-signature");
+  await app.waitUntil(() => line() === "Sent by @you's team");
+  await app.press("id:slack-signature-reset");
+  await app.waitUntil(() => app.value("id:slack-signature") === "Sent by {owner}'s team");
+  await app.press("id:slack-save");
+  await app.waitUntil(() => puts.length === 1);
+  expect(puts[0]).toEqual({ slack: { signature: "" } });
+  await app.waitUntil(() => app.count("id:slack-signature") === 0);
+  expect(line()).toBe("Sent by @you's team");
+  app.dispose();
 });
 
 test("switching the language switches Zeno's line; a line of one's own stays", async () => {
