@@ -44,8 +44,20 @@ test("the keyboard goes over the bar, and the page ends right above the keyboard
   await app.type("id:composer", "a");
   await app.setKeyboardHeight(336); await app.wait(300);
   expect([foot(), box("tabs")]).toEqual([844 - 336, bar]);
+  const read = () => JSON.stringify(app.accessibility()).includes('"Settings"');
+  expect(read()).toBe(false);
   await app.setKeyboardHeight(0); await app.wait(300);
-  expect([foot(), box("tabs")]).toEqual([bar[0]!, bar]);
+  expect([foot(), box("tabs"), read()]).toEqual([bar[0]!, bar, true]);
+  app.dispose();
+});
+
+test("a narrow window on a desktop with a touch screen: the bar makes way for the keyboard, and the message box stands on it", async () => {
+  const { app } = await start({ platform: "web", safeArea: undefined });
+  await app.press("id:page-chat-open"); await app.waitFor("id:composer"); await app.wait(400);
+  const room = () => { const c = app.layout("id:conversation")!; return 844 - (c.y + c.height); };
+  expect([app.count("id:page-channel >> id:tabs"), app.count("id:tabs"), room() > 0]).toEqual([0, 1, true]);
+  await app.setKeyboardHeight(336); await app.wait(300);
+  expect([app.count("id:tabs"), room()]).toEqual([0, 0]);
   app.dispose();
 });
 

@@ -10,8 +10,8 @@ import { clearComposerGlass } from "./glass";
 /** A touch screen: 44-point targets. */
 export const touch = !(platform.idiom === "desktop" || platform.idiom === "mac");
 
-/** The room at the foot of a page that reaches the foot of the screen: `least`, and clear of the home indicator. */
-export const footRoom = (least: number) => Math.max(least, safeArea().bottom + 16);
+/** The room at the foot of a page that reaches the foot of the screen: `least`, and clear of the home indicator where there is one. */
+export const footRoom = (least: number) => (safeArea().bottom > 0 ? Math.max(least, safeArea().bottom + 16) : least);
 
 /**
  * Sizes: one scale for every control, as gpui-kit's `Size`: a `md` control (a button, an icon button, a field, a

@@ -3021,7 +3021,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     <If when={t()}>
       <View
         onLayout={({ bounds }) => composerHeight.set(bounds.size.height)}
-        style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : touch ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 12, pointerEvents: "box-none" }}
+        style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : touch && !props.wide ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 12, pointerEvents: "box-none" }}
       >
         <If when={note()}>
           <Text style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>
@@ -3758,7 +3758,10 @@ function Rail(props: { at: () => PageKey | null; waits: () => number; /** The co
 function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => number; onGo: (p: PageKey) => void; onHeight?: (h: number) => void }) {
   const pages: PageKey[] = ["today", "chat", "tasks", "team"];
   return (
-    <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)} style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
+    <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)}
+      // under the keyboard: not there for a screen reader either
+      accessibilityElementsHidden={keyboardFrame().height > 0} importantForAccessibility={keyboardFrame().height > 0 ? "no-hide-descendants" : "auto"}
+      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
       <Each of={pages}>{(p) => <PageButton tab page={p()} on={props.at() === p()} count={(p() === "today" ? props.waits() : p() === "chat" ? props.unread() : 0) || undefined} onPress={() => props.onGo(p())} />}</Each>
     </View>
   );
@@ -9845,7 +9848,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         }}
       </NavStack>
       {/* a narrow window on a desktop: its pages change at once, and the bar with them */}
-      <If when={!touch && !wide() && nav.routes().length === 1}>
+      <If when={!touch && !wide() && nav.routes().length === 1 && keyboardFrame().height === 0}>
         <Tabs at={page} waits={() => queue().length} unread={() => reads.main().length} onGo={go} />
       </If>
       </View>
