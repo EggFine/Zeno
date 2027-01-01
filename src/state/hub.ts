@@ -383,11 +383,15 @@ export type SettingsView = {
   current: Record<string, unknown>;
   effective: {
     /** `name`: what it is called; `custom`: the name the owner gave it, if any. Absent on a primary from before members had names. */
-    agents: { id: string; name?: string; custom?: string; title?: string; about?: string; clis: string[]; autonomy: Autonomy; use?: Record<string, RunWith> }[];
-    /** The model and thinking level of members with no choice of their own, by CLI, and the chat assistant's. */
+    agents: { id: string; name?: string; custom?: string; title?: string; about?: string; clis: string[]; /** It has no order of its own and goes by the one for all. */ follows?: boolean; autonomy: Autonomy; use?: Record<string, RunWith> }[];
+    /** The CLIs members without an order of their own run on, first choice first (absent on an older primary), and whether
+     *  nobody set that yet: the team then picks one of them by the task. */
+    clis?: string[]; clis_auto?: boolean;
+    /** The model and thinking level of members with no choice of their own, by CLI. */
     use?: Record<string, RunWith>;
-    /** `cli`: what the chat assistant runs on; absent is Claude, the only one on an older primary. */
-    assistant?: RunWith & { cli?: string };
+    /** The chat assistant's CLIs in the order they are tried, and its choice for each; an older primary has only Claude for
+     *  it and says that one's choice alone. */
+    assistant?: RunWith & { clis?: string[]; use?: Record<string, RunWith> };
     autonomy: Autonomy;
     routines: Routine[];
     /** The language the team writes in, and how it works; absent on an older primary. */
@@ -408,9 +412,8 @@ export type SettingsView = {
     /** Monitored GitHub repositories & default PR merge method (backend/src/prs.ts). */
     github?: { repos: string[]; default_merge_method: "squash" | "merge" | "rebase" };
   };
-  /** `models`: what can be chosen, and the names of the defaults; absent on a primary from before the choice existed.
-   *  `assistant_clis`: what the chat assistant can run on; absent on a primary that only knows Claude for it. */
-  options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string; assistant_clis?: string[] }; members?: MemberPreset[] };
+  /** `models`: what can be chosen, and the names of the defaults; absent on a primary from before the choice existed. */
+  options: { clis: string[][]; autonomy: string[]; models?: { claude: string[]; efforts: Record<string, string[]>; default: string; assistant: string }; members?: MemberPreset[] };
 };
 
 /** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own. */
@@ -433,26 +436,28 @@ export const effortLabel = (e: string) => EFFORT_LABELS()[e] ?? e;
 /** What each agent CLI is called; another one goes by its command. */
 const CLI_NAMES: Record<string, string> = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
 export const cliName = (cli: string) => CLI_NAMES[cli] ?? cli;
-/** What the chat assistant runs on: Claude unless the primary offers a choice and another was made. */
-export const assistantCli = (v: SettingsView) => (v.options.models?.assistant_clis?.length && v.effective.assistant?.cli) || "claude";
-/** What was chosen for `who` with one CLI. The assistant has one choice, for the CLI it runs on. */
+/** The agent CLIs the primary knows. */
+export const knownClis = (v: SettingsView): string[] => (v.options.models ? Object.keys(v.options.models.efforts) : [...new Set(v.options.clis.flat())]);
+/** The CLIs `who` runs on, in the order they are tried; undefined where an older primary has no choice of it. */
+export const orderOf = (v: SettingsView, who: string): string[] | undefined =>
+  who === ASSISTANT ? v.effective.assistant?.clis : who === EVERYONE ? v.effective.clis : v.effective.agents.find((a) => a.id === who)?.clis;
+/** What was chosen for `who` with one CLI. */
 export const runWithOf = (v: SettingsView, who: string, cli: string): RunWith =>
-  (who === ASSISTANT ? (cli === assistantCli(v) ? v.effective.assistant : undefined) : who === EVERYONE ? v.effective.use?.[cli] : v.effective.agents.find((a) => a.id === who)?.use?.[cli]) ?? {};
+  (who === ASSISTANT ? v.effective.assistant?.use?.[cli] ?? (cli === "claude" && !v.effective.assistant?.use ? v.effective.assistant : undefined) : who === EVERYONE ? v.effective.use?.[cli] : v.effective.agents.find((a) => a.id === who)?.use?.[cli]) ?? {};
 /** The Claude model `who` ends up with, by name: its own, else everyone's, else Zeno's default. */
 export function claudeModelOf(v: SettingsView, who: string): string {
   const m = v.options.models, own = runWithOf(v, who, "claude").model || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, "claude").model);
   return own ? modelName(own) : (who === ASSISTANT ? m?.assistant : m?.default) ?? "";
 }
-/** "Opus 5.6, High thinking": the Claude model and thinking level `who` ends up with. An assistant on another CLI names
- *  that first: "Codex, gpt-5.5-codex, High thinking". */
-export function runSummary(v: SettingsView, who: string): string {
+/** "Opus 5.6, High thinking": the model and thinking level `who` ends up with on one CLI. Another model than Claude's shows
+ *  only where one was chosen: the machine's own setting decides it otherwise. */
+export function runSummary(v: SettingsView, who: string, cli = orderOf(v, who)?.[0] ?? "claude"): string {
   if (!v.options.models) return "";
-  const cli = who === ASSISTANT ? assistantCli(v) : "claude", own = runWithOf(v, who, cli);
-  const effort = own.effort || (who === ASSISTANT ? "" : runWithOf(v, EVERYONE, cli).effort);
-  return [...(cli === "claude" ? [claudeModelOf(v, who)] : [cliName(cli), own.model]), effort ? L(`${effortLabel(effort)} thinking`, `思考${effortLabel(effort)}`) : ""].filter(Boolean).join(L(", ", "，"));
+  const own = runWithOf(v, who, cli), all = who === ASSISTANT ? {} : runWithOf(v, EVERYONE, cli);
+  const effort = own.effort || all.effort;
+  return [cli === "claude" ? claudeModelOf(v, who) : own.model || all.model, effort ? L(`${effortLabel(effort)} thinking`, `思考${effortLabel(effort)}`) : ""].filter(Boolean).join(L(", ", "，"));
 }
 
-export const cliKey = (clis: string[]) => clis.join(",");
 /** "Claude only", "Codex → Claude": the CLIs in the order they are used. */
 export const cliLabel = (clis: string[]) => (clis.length === 1 ? L(`${cliName(clis[0]!)} only`, `仅 ${cliName(clis[0]!)}`) : clis.map(cliName).join(" → "));
 const AUTONOMY_LABELS = (): Record<string, string> => ({ onboarding: L("Onboarding", "学习期"), assisted: L("Assisted", "协助"), autonomous: L("Autonomous", "自主") });
@@ -498,8 +503,8 @@ const useShown = (reported: Record<string, RunWith>, saved: Record<string, unkno
  *  that reads `effective` must find its saved value here, or it snaps back after "Saved". */
 export function settingsShown(v: SettingsView): SettingsView {
   const current = (v.current ?? {}) as {
-    clis?: { agents?: Record<string, string[]>; members?: Record<string, Record<string, RunWith>>; claude?: RunWith; codex?: RunWith; agy?: RunWith; timeout_minutes?: number };
-    assistant?: RunWith & { cli?: string };
+    clis?: { agents?: Record<string, string[]>; preference?: string[]; members?: Record<string, Record<string, RunWith>>; claude?: RunWith; codex?: RunWith; agy?: RunWith; timeout_minutes?: number };
+    assistant?: RunWith & { clis?: string[]; claude?: RunWith; codex?: RunWith; agy?: RunWith };
     autonomy?: { agents?: Record<string, Autonomy> };
     routines?: Record<string, Partial<Routine> & { deleted?: boolean }>;
     owner?: { language?: "en" | "zh" };
@@ -515,7 +520,12 @@ export function settingsShown(v: SettingsView): SettingsView {
     slack?: Partial<SlackRules>;
     discord?: Partial<DiscordRules>;
   };
-  const e = v.effective, assistantWas = e.assistant?.cli || "claude";
+  const e = v.effective, all = current.clis?.preference?.length ? current.clis.preference : e.clis;
+  /** A member's order: its own, or (none, or an empty one saved) the one for all. An older primary knows no such thing. */
+  const orderShown = (a: SettingsView["effective"]["agents"][number]) => {
+    const own = current.clis?.agents?.[a.id] ?? (a.follows ? [] : a.clis);
+    return own.length || !all ? { clis: own.length ? own : a.clis, follows: undefined } : { clis: all, follows: true };
+  };
   // a rule the primary knows; `cli` saved as one name (before the app had the setting) shows as the primary reads it
   const savedRule = (rules: object) => ([k, x]: [string, unknown]) => k in rules && x !== undefined && x !== null && (k !== "cli" || Array.isArray(x));
   const dsaved = current.discord ?? {};
@@ -527,11 +537,13 @@ export function settingsShown(v: SettingsView): SettingsView {
   const state = e.slack && typeof saved.enabled === "boolean" && saved.enabled !== e.slack.rules.enabled
     ? (saved.enabled ? "connecting" : "off") : e.slack?.state;
   return { ...v, effective: { ...e,
-    agents: e.agents.map((a) => ({ ...a, clis: current.clis?.agents?.[a.id] ?? a.clis, autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy,
+    ...(e.clis ? { clis: all, clis_auto: e.clis_auto && !current.clis?.preference?.length } : {}),
+    agents: e.agents.map((a) => ({ ...a, ...orderShown(a), autonomy: current.autonomy?.agents?.[a.id] ?? a.autonomy,
       ...(a.use ? { use: useShown(a.use, current.clis?.members?.[a.id]) } : {}) })),
     ...(e.use ? { use: useShown(e.use, current.clis) } : {}),
-    // a model and thinking level belong to one CLI: those reported for the one before do not carry over
-    ...(e.assistant ? { assistant: { ...((current.assistant?.cli || assistantWas) === assistantWas ? e.assistant : {}), ...current.assistant } } : {}),
+    ...(e.assistant ? { assistant: e.assistant.use
+      ? { clis: current.assistant?.clis?.length ? current.assistant.clis : e.assistant.clis, use: useShown(e.assistant.use, current.assistant) }
+      : { ...e.assistant, ...current.assistant } } : {}),
     routines: routinesShown(e.routines, current.routines),
     ...(e.language ? { language: current.owner?.language ?? e.language } : {}),
     ...(e.work ? { work: { timeout_minutes: current.clis?.timeout_minutes ?? e.work.timeout_minutes, work_dirs: current.resources?.work_dirs ?? e.work.work_dirs, judge: current.judge?.enabled ?? e.work.judge,
@@ -601,10 +613,11 @@ export function toggleDiscordChannel(guilds: DiscordGuildRule[], guild: { id: st
 export const patches = {
   discord: (rules: Partial<DiscordRules>) => ({ discord: rules }),
   slack: (rules: Partial<SlackRules>) => ({ slack: rules }),
-  clis: (agent: string, clis: string[]) => ({ clis: { agents: { [agent]: clis } } }),
-  /** The assistant's choice names its CLI, unless the primary (`v`) knows no other than Claude for it. */
+  /** Which CLIs `who` runs on, first choice first; [] goes back to the default. */
+  clis: (who: string, clis: string[]) => who === ASSISTANT ? { assistant: { clis } } : { clis: who === EVERYONE ? { preference: clis } : { agents: { [who]: clis } } },
+  /** An older primary (`v`) knows no other than Claude for the assistant. */
   runWith: (v: SettingsView, who: string, cli: string, change: RunWith) =>
-    who === ASSISTANT ? { assistant: { ...(v.options.models?.assistant_clis?.length ? { cli } : {}), ...change } } : who === EVERYONE ? { clis: { [cli]: change } } : { clis: { members: { [who]: { [cli]: change } } } },
+    who === ASSISTANT ? { assistant: v.effective.assistant?.use ? { [cli]: change } : change } : who === EVERYONE ? { clis: { [cli]: change } } : { clis: { members: { [who]: { [cli]: change } } } },
   autonomy: (agent: string, level: string) => ({ autonomy: { agents: { [agent]: level } } }),
   routine: (name: string, change: Partial<Routine> & { deleted?: boolean }) => ({ routines: { [name]: change } }),
   language: (language: "en" | "zh") => ({ owner: { language } }),

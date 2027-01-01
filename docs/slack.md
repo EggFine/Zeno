@@ -26,7 +26,7 @@ The two tokens are stored as the team's sealed shared keys (`SLACK_APP_TOKEN`, `
 3. Once a minute, if messages are waiting and the previous batch's task is closed, Zeno starts one `lead` task for all of them. No messages, no task, no tokens spent.
 4. The agent reads threads with `zeno slack thread` and never posts to Slack itself. Every reply goes through `zeno slack reply`, which checks it in code and posts with your user token — never through the Slack connector (MCP) of Claude or Codex, which appends its own footer to each message.
 
-**Agent priority** at the top of Settings → Slack picks the AI for these tasks: Claude, Codex or Antigravity only, or one first and another when the first is out of quota. By default they follow the `lead`'s own order in Members. Settings → Discord has the same setting for its answers and daily digest.
+**Which AI** at the top of Settings → Slack picks the AI for these tasks: drag one or more onto the list, and they are tried from the top. With an empty list they follow the `lead`'s own order in Members. Settings → Discord has the same setting for its answers and daily digest.
 
 Changes made in the app (turning it off, new tokens, rules) reach the primary within a minute; no restart.
 
@@ -59,7 +59,7 @@ app_token = "xapp-…"      # or ZENO_SLACK_APP_TOKEN
 user_token = "xoxp-…"     # or ZENO_SLACK_USER_TOKEN
 channels = ["C0123ABCD"]
 daily_limit = 10
-# cli = ["codex", "claude"]  # Agent priority; empty or unset = the lead's own order
+# cli = ["codex", "claude"]  # tried in this order; empty or unset = the lead's own order
 # signature = "…"       # replaces the line from `[owner] signature`, or Zeno's own; may hold {zeno}, {owner}, {agent} and {model}
 # enabled = false
 ```

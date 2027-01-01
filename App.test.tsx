@@ -2359,9 +2359,8 @@ describe("team settings", () => {
     await app.press("id:settings");
     await app.press("id:settings-tab-members");
     await app.press("id:member-reporter");
-    await app.waitFor("id:cli-reporter");
-    await app.press("id:cli-reporter");
-    await app.press("id:cli-reporter-claude");
+    await app.waitFor("id:ai-reporter");
+    await app.press("id:ai-reporter-remove-codex");
     await app.waitUntil(() => puts.length === 1);
     await app.press("id:autonomy-reporter");
     await app.press("id:autonomy-reporter-assisted");
@@ -2976,19 +2975,16 @@ describe("phones", () => {
         await app.waitFor("id:settings-tab-members");
         await app.press("id:settings-tab-members");
         await app.press("id:member-reporter");
-        await app.waitFor("id:cli-reporter");
-        await app.press("id:cli-reporter");
       } else {
         await app.press("id:settings-section-members");
         await app.press("id:member-reporter");
       }
-      await app.press("id:cli-reporter-claude");
+      await app.press("id:ai-reporter-remove-codex");
       await app.waitFor("id:settings-toast");
       expect(app.shows("id:settings-toast >> text:Saved")).toBe(true);
       expect(app.shows("id:settings-note")).toBe(false);
       await app.waitUntil(() => !app.shows("id:settings-toast"));
-      if (desktop) await app.press("id:cli-reporter");
-      await app.press("id:cli-reporter-codex");
+      await app.press("id:ai-reporter-add-codex");
       await app.waitFor("id:settings-toast");
       if (desktop) await app.keyboard.press("Escape");
       await app.waitUntil(() => !app.shows("id:settings-toast"));
@@ -3006,8 +3002,9 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(true);
+    await app.press("id:ai-reporter-remove-codex");
+    expect(app.count("id:ai-reporter-place-codex")).toBe(0);
+    expect(app.texts("id:ai-reporter-place-claude")).toEqual(["1"]);
     expect(app.shows("id:settings-note")).toBe(false);
   });
 
@@ -3023,9 +3020,9 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
+    await app.press("id:ai-reporter-remove-codex");
     await app.wait(200);
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(true);
+    expect(app.count("id:ai-reporter-place-codex")).toBe(0);
   });
 
   test("phone settings shows an error when saving fails", async () => {
@@ -3039,10 +3036,10 @@ describe("phones", () => {
     await app.waitFor("id:member-reporter");
     await app.press("id:member-reporter");
     await app.waitFor("id:phone-member");
-    await app.press("id:cli-reporter-claude");
+    await app.press("id:ai-reporter-remove-codex");
     await app.waitFor("id:settings-note");
     expect(app.shows("id:settings-note")).toBe(true);
-    expect(app.shows("id:choice-check-cli-reporter-claude")).toBe(false);
+    expect(app.texts("id:ai-reporter-place-codex")).toEqual(["1"]); // the order that is in force is back
   });
 
   test("iOS settings allows logout", async () => {
@@ -3084,12 +3081,12 @@ describe("phones", () => {
       expect(app.shows("id:member-reporter")).toBe(false);
       // iOS has the appearance as segments; Android has no such section.
       expect(app.shows(`id:phone-settings >> text:${platform === "ios" ? "Appearance & language" : "Language"}`)).toBe(true);
-      // Members: a page of members, each pushing its own page with models and autonomy as radio rows.
+      // Members: a page of members, each pushing its own page with its AIs in order and autonomy as radio rows.
       await app.press("id:settings-section-members");
       await app.waitFor("id:phone-settings-members");
       await app.press("id:member-reporter");
       await app.waitFor("id:phone-member");
-      await app.press("id:cli-reporter-claude");
+      await app.press("id:ai-reporter-remove-codex");
       await app.waitUntil(() => puts.length === 1);
       await app.press("id:autonomy-reporter-assisted");
       await app.waitUntil(() => puts.length === 2);

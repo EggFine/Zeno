@@ -603,14 +603,14 @@ export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?
     const r = await st.act({ tool: "amend_task", id: o.reply, text: o.text });
     if (r.ok) return { ok: true, id: o.reply, amended: true, why, note: L(`The chat assistant is unavailable right now, so I added this to ${o.reply}.`, `聊天助手暂时不可用，已把这句话追加到 ${o.reply}。`) };
   }
-  const noAccount = /No Claude account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
+  const noAccount = /No \w+ account available|Not logged in|ENOENT|not found in \$PATH/i.test(String(o.why)); // nothing to talk to, rather than a hiccup
   const silent = /no answer/.test(why); // the model answered, but with neither a reply nor any work
   const details = `${silent ? "The chat assistant ended without a reply or a task" : `The chat assistant was unavailable (${why})`}, so nothing triaged this message. Read the channel before it: if it continues an existing task, answer there; otherwise handle it as a new request.`;
   const r = await st.act({ tool: "create_task", title: o.text.split("\n")[0].slice(0, 80), details });
   const id = typeof r.id === "string" ? r.id : undefined;
   if (!r.ok) return { ok: false, amended: false, why, note: L("The chat assistant is unavailable and this message could not be saved as a task; please send it again.", "聊天助手暂时不可用，这句话没能保存成任务，请再发一次。") };
   if (silent) return { ok: true, id, amended: false, why, note: L(`The assistant did not act on this, so the lead has it now: ${id}.`, `助手没有处理这句话，已经交给负责人：${id}。`) };
-  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no Claude account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 Claude 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
+  if (noAccount) return { ok: true, id, amended: false, why, note: L(`The assistant has no AI account to work with, so it cannot answer yet. Your message is kept as a task for the lead: ${id}. Add an account in Settings, AI accounts.`, `助手还没有可用的 AI 账号，暂时不能回答。这句话已经存成任务交给负责人：${id}。请在 设置 的 AI 账号 里添加一个账号。`) };
   return { ok: true, id, amended: false, why, note: L(`The assistant is unavailable right now, so the lead has this: ${id}.`, `助手暂时不可用，已经交给负责人：${id}。`) };
 }
 

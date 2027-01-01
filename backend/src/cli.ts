@@ -1685,7 +1685,7 @@ async function daemon(cfg: Cfg) {
     },
   });
   setApplyOp((op) => runTool(store, op?.tool, op));
-  // the chat model (Settings → Members → Chat assistant), then fallbacks (router.fallback: model names): a stuck or out-of-quota
+  // the chat model (Settings → Members → Chat assistant), then the next on its list (assistant.ts): a stuck or out-of-quota
   // model no longer turns the owner's message into a "chat assistant unavailable" note while another would have answered.
   // Looked up per message, so a choice made in the app applies to the next one.
   let assistant: Assistant | null = null;
@@ -1713,7 +1713,7 @@ async function daemon(cfg: Cfg) {
     try {
       // nothing has been done yet when a picture is refused (too many pixels, say): the words alone still get an answer
       out = await think(m, store, assistantModel().model, post).catch((e) => {
-        if (!m.pictures.length || (assistantModel().cli !== "agy" && !/image|pixel|dimension|too large/i.test(String(e)))) throw e; // Antigravity reads none, whoever failed after it
+        if (!m.pictures.length || (!assistantModel().clis.includes("agy") && !/image|pixel|dimension|too large/i.test(String(e)))) throw e; // Antigravity reads none, whoever failed after it
         return think({ ...m, pictures: [] }, store, assistantModel().model, post);
       });
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work

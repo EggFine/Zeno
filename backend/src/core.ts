@@ -1,7 +1,7 @@
 import "./test-isolation";
 // zeno core — shared files as the world (stigmergy; synced via the owner's Worker, backend/src/sync.ts), task queue, agent runner, journal, memory.
 import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
-import { AGENT_CLIS, CLAUDE_MODELS, cliOf, type RunWith, validEffort, validModel } from "../cloud/src/models";
+import { AGENT_CLIS, CLAUDE_MODELS, cliOf, cliOrder, type RunWith, validEffort, validModel } from "../cloud/src/models";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
 import { machineName } from "./machine";
@@ -417,12 +417,13 @@ export function unshim(cmd: string[], platform: string = process.platform, find:
 /** Which CLI runs a task, strongest first:
  *  0. a Slack/Discord task: the order in Settings → Slack / Discord, when one is set;
  *  1. a CLI pinned on the task itself (`zeno add --cli …`, a routine's `cli`): the owner naming one for this task;
- *  2. the owner's per-member config (Settings → Members → `clis.agents`): policy for that agent, not a suggestion;
+ *  2. the owner's order in Settings → Members, the member's own (`clis.agents`) or the one for all (`clis.preference`):
+ *     policy, not a suggestion. Who is not in it is not used;
  *  3. `cli_hint`, what the planner (an AI call, see planInbox) suggested for this task — a hint, so it may not
  *     override policy. It used to be written into `cli`, which made every planned task look owner-pinned;
  *  4. otherwise Claude, then Codex. Antigravity only where it is the one CLI this machine has: a task's prompt carries
  *     the team's memory, and it goes to one more company only when the owner chose that.
- *  The per-member config is checked before the hint on purpose: an owner who sets a member to codex-only in the app
+ *  The owner's order is checked before the hint on purpose: an owner who sets a member to codex-only in the app
  *  must not have that silently undone by the planner picking Claude for a task it calls "hard". */
 export function allowedClis(meta: Record<string, string>, cfg: Cfg): string[] {
   const watch = watchOrder(meta, cfg);
@@ -446,12 +447,14 @@ export function watchOrder(meta: Record<string, string>, cfg: Cfg): string[] {
 }
 
 /** The CLIs the owner allows for this task, in order, or null when no setting says: the Slack / Discord setting for
- *  their tasks, else the member's own (Settings → Members → `clis.agents`). */
+ *  their tasks, else the member's own (Settings → Members → `clis.agents`), else the one for every member. */
 export function cliPolicy(meta: Record<string, string>, cfg: Cfg): string[] | null {
   const watch = watchOrder(meta, cfg);
   if (watch.length) return watch;
   const per = cfg.clis?.agents?.[meta.agent || "lead"];
-  return Array.isArray(per) && per.length ? per : null;
+  if (Array.isArray(per) && per.length) return per;
+  const all = cliOrder(cfg.clis?.preference);
+  return all.length ? all : null;
 }
 
 /** What the planner may write back about the CLI: only a `cli_hint`, and only when the task is not pinned and its
@@ -466,9 +469,7 @@ export function cliHintPatch(meta: Record<string, string>, per: unknown, suggest
 }
 
 /** The agent CLIs Zeno can run tasks with (backend/cloud/src/models.ts); the default is Claude, then Codex. */
-export { AGENT_CLIS };
-/** The known agent CLIs in a list, in its order, each once. */
-export const cliOrder = (v: unknown): string[] => Array.isArray(v) ? [...new Set(v.map((c) => String(c).trim()))].filter((c) => AGENT_CLIS.includes(c)) : [];
+export { AGENT_CLIS, cliOrder };
 /** Settings → Slack / Discord `cli`: the CLIs their tasks run on, first choice first; empty = the member's own order.
  *  settings.json written before the app had this setting holds one name: "codex" could still fall back to Claude. */
 export const watchClis = (v: unknown): string[] => (v === "codex" ? ["codex", "claude"] : cliOrder(typeof v === "string" ? [v] : v));

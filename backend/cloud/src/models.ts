@@ -19,8 +19,11 @@ export const validEffort = (cli: string, e: unknown): e is string => typeof e ==
 export const claudeModel = (m: string): boolean => CLAUDE_MODELS.includes(m) || /claude/i.test(m);
 
 export type RunWith = { model?: string; effort?: string };
-/** The chat assistant also picks its CLI; none = Claude. */
-export type AssistantWith = RunWith & { cli?: string };
+/** The chat assistant: the CLIs it answers with, in the order they are tried, and a choice for each of them. `model` and
+ *  `effort` beside them are Claude's, from before there were others. */
+export type AssistantWith = RunWith & { clis?: string[]; claude?: RunWith; codex?: RunWith; agy?: RunWith };
+/** The known agent CLIs in a list, in its order, each once. */
+export const cliOrder = (v: unknown): string[] => Array.isArray(v) ? [...new Set(v.map((c) => String(c).trim()))].filter((c) => AGENT_CLIS.includes(c)) : [];
 
 /** One CLI's choice as the app saves it; "" goes back to the default. Anything else is left out. */
 export function runWithPatch(cli: string, v: unknown): RunWith {
@@ -28,13 +31,14 @@ export function runWithPatch(cli: string, v: unknown): RunWith {
   return { ...(x.model === "" || validModel(x.model) ? { model: x.model as string } : {}), ...(x.effort === "" || validEffort(cli, x.effort) ? { effort: x.effort as string } : {}) };
 }
 
-/** The assistant's choice as the app saves it. Its model and thinking level belong to one CLI, so a switch to another one
- *  (`was`: the one saved so far) drops both unless the same save names new ones. An app from before the choice names a
- *  model alone, and means the CLI that runs it. */
-export function assistantPatch(v: unknown, was?: unknown): AssistantWith {
-  const named = (x: unknown) => { const c = (x as AssistantWith | undefined)?.cli; return AGENT_CLIS.includes(c as string) ? c : undefined; };
-  const old = named(was) ?? "claude", model = runWithPatch("", v).model, cli = named(v) ?? cliOf(model) ?? old;
-  return { ...(named(v) || cli !== old ? { cli } : {}), ...(cli !== old ? { model: "", effort: "" } : {}), ...runWithPatch(cli, v) };
+/** The assistant's choices as the app saves them. An app from before the others names a model alone, and means Claude's. */
+export function assistantPatch(v: unknown): AssistantWith {
+  const x = (v && typeof v === "object" ? v : {}) as Record<string, unknown>, out: Record<string, unknown> = {};
+  if (Array.isArray(x.clis)) out.clis = cliOrder(x.clis);
+  for (const cli of AGENT_CLIS) if (x[cli] !== undefined) out[cli] = runWithPatch(cli, x[cli]);
+  const alone = runWithPatch("claude", x);
+  if (Object.keys(alone).length) out.claude = { ...alone, ...(out.claude as RunWith | undefined) };
+  return out;
 }
 
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, where. */

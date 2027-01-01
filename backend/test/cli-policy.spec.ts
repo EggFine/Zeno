@@ -95,3 +95,16 @@ test("failover stays inside the member's configured CLIs", () => {
   expect(failoverAllowed({ agent: "lead" }, cfg())("codex")).toBe(true);
   expect(failoverAllowed({ agent: "reviewer" }, cfg({ lead: ["claude"] }))("codex")).toBe(true);
 });
+
+test("the order for every member holds where a member has none of its own, and over the planner's hint", () => {
+  const all = (preference: unknown, agents?: Record<string, unknown>) => ({ clis: { preference, ...(agents ? { agents } : {}) } }) as any;
+  expect(allowedClis({ agent: "lead", cli: "auto", cli_hint: "claude" }, all(["codex", "agy"]))).toEqual(["codex", "agy"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, all(["codex"], { lead: ["claude"] }))).toEqual(["claude"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, all(["codex"], { lead: [] }))).toEqual(["codex"]);
+  expect(allowedClis({ agent: "lead", cli: "auto" }, all([]))).toEqual(["claude", "codex"]);
+  expect(["claude", "codex", "agy"].filter(failoverAllowed({ agent: "lead" }, all(["codex", "agy"])))).toEqual(["codex", "agy"]);
+});
+
+test("three on the list run in that order", () => {
+  expect(allowedClis({ agent: "lead", cli: "auto" }, cfg({ lead: ["agy", "codex", "claude"] }))).toEqual(["agy", "codex", "claude"]);
+});

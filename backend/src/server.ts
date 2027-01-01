@@ -19,8 +19,8 @@ import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
 import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
-import { type Ask, CLAUDE_MODELS, EFFORTS, assistantPatch, runWithPatch } from "../cloud/src/models";
-import { assistantCli, assistantView } from "./assistant";
+import { type Ask, CLAUDE_MODELS, EFFORTS, assistantPatch, cliOrder, runWithPatch } from "../cloud/src/models";
+import { assistantView } from "./assistant";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
@@ -402,9 +402,11 @@ export function settingsView() {
   return {
     current: existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {},
     effective: {
-      agents: agents.map((a) => ({ id: a, ...agentRole(a), clis: allowedClis({ agent: a }, cfg), autonomy: cfg.autonomy?.agents?.[a] ?? cfg.autonomy?.level ?? "onboarding",
+      agents: agents.map((a) => ({ id: a, ...agentRole(a), clis: allowedClis({ agent: a }, cfg), ...(cfg.clis?.agents?.[a]?.length ? {} : { follows: true }), autonomy: cfg.autonomy?.agents?.[a] ?? cfg.autonomy?.level ?? "onboarding",
         use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.members?.[a]?.[c])])) })),
-      // the model and thinking level of members with no choice of their own, and of the chat assistant
+      // the AI, model and thinking level of members with no choice of their own (`follows`), and of the chat assistant.
+      // `clis_auto`: nobody set that order, so the planner may take the one of them that suits a task
+      clis: allowedClis({ agent: "*" }, cfg), ...(cliOrder(cfg.clis?.preference).length ? {} : { clis_auto: true }),
       use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
       assistant: assistantView(cfg),
       autonomy: cfg.autonomy?.level ?? "onboarding",
@@ -423,8 +425,9 @@ export function settingsView() {
       tag_glossary: TAG_GLOSSARY,
       github: { repos: configuredPrRepos(cfg), default_merge_method: defaultMergeMethodOf(cfg) },
     },
-    options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"], ["agy", "claude"], ["claude", "agy"], ["agy", "codex"], ["codex", "agy"], ["agy"]], autonomy: ["onboarding", "assisted", "autonomous"],
-      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL), assistant_clis: AGENT_CLIS }, members: memberPresets() },
+    // `clis`: the menu of an app from before the list. What can be put on the list are the CLIs in `efforts`
+    options: { clis: [["claude"], ["codex", "claude"], ["claude", "codex"], ["codex"]], autonomy: ["onboarding", "assisted", "autonomous"],
+      models: { claude: CLAUDE_MODELS, efforts: EFFORTS, default: modelLabel(DEFAULT_CLAUDE_MODEL), assistant: modelLabel(DEFAULT_ASSISTANT_MODEL) }, members: memberPresets() },
   };
 }
 
@@ -456,7 +459,9 @@ export function accountPrefsPatch(v: unknown): Record<string, unknown> {
  *  rest of [clis] (its command, permissions, timeouts) stays in config.toml: these values end up on a command line. */
 export function clisPatch(v: unknown): Record<string, unknown> {
   const x = (v && typeof v === "object" ? v : {}) as Record<string, any>, out: Record<string, unknown> = {};
-  if (x.agents && typeof x.agents === "object") out.agents = x.agents;
+  // [] = the member has no order of its own any more and follows the one for all
+  if (x.agents && typeof x.agents === "object") out.agents = Object.fromEntries(Object.entries(x.agents).filter(([id, v]) => /^[\w-]{1,40}$/.test(id) && Array.isArray(v)).map(([id, v]) => [id, cliOrder(v)]));
+  if (Array.isArray(x.preference)) out.preference = cliOrder(x.preference);
   if (minutes(x.timeout_minutes, 10, 600)) out.timeout_minutes = minutes(x.timeout_minutes, 10, 600);
   for (const cli of AGENT_CLIS) if (x[cli] !== undefined) out[cli] = runWithPatch(cli, x[cli]);
   if (x.members && typeof x.members === "object") out.members = Object.fromEntries(Object.entries(x.members as Record<string, any>).filter(([id]) => /^[\w-]{1,40}$/.test(id))
@@ -501,7 +506,7 @@ export async function saveSettings(patch: Record<string, unknown>) {
   if ("medic" in clean) clean.medic = switches("medic", "enabled", "push");
   if ("gates" in clean) clean.gates = Array.isArray(sub("gates").extra) ? { extra: blockedCommands(sub("gates").extra) } : {};
   if ("idle" in clean) clean.idle = { ...(typeof sub("idle").enabled === "boolean" ? { enabled: sub("idle").enabled } : {}), ...(minutes(sub("idle").after_minutes, 5, 1440) ? { after_minutes: minutes(sub("idle").after_minutes, 5, 1440) } : {}) };
-  if ("assistant" in clean) clean.assistant = assistantPatch(clean.assistant, { cli: assistantCli(loadConfig()) });
+  if ("assistant" in clean) clean.assistant = assistantPatch(clean.assistant);
   if ("slack" in clean) clean.slack = slackRules(clean.slack);
   if ("discord" in clean) clean.discord = discordRules(clean.discord); // rules only; the bot token is a shared key
   if ("claude_accounts" in clean) clean.claude_accounts = stampSwitchedOn(cur.claude_accounts, accountPrefsPatch(clean.claude_accounts));

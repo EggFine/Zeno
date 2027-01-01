@@ -43,7 +43,15 @@ test("a choice saved in the app is in force and shown, and can be taken back", a
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: "haiku", effort: "medium" });
     const view = settingsView();
     expect(view.effective.agents.find((a) => a.id === "lead")!.use.claude).toEqual({ model: "haiku", effort: "medium" });
-    expect(view.effective.assistant).toEqual({ cli: "claude", model: "opus" });
+    expect(view.effective.assistant).toMatchObject({ model: "opus", use: { claude: { model: "opus" }, codex: {}, agy: {} } }); // an app from before the list reads and writes Claude's alone
+    expect(view.effective.agents.find((a) => a.id === "lead")).toMatchObject({ clis: ["claude", "codex"], follows: true });
+    expect([view.effective.clis, view.effective.clis_auto]).toEqual([["claude", "codex"], true]);
+    await saveSettings({ clis: { preference: ["codex", "agy"], agents: { lead: ["claude", "sh", "claude"] } }, assistant: { clis: ["codex"], codex: { effort: "high" } } });
+    const own = settingsView().effective;
+    expect([own.clis, own.clis_auto, own.agents.find((a) => a.id === "lead")?.clis, own.agents.find((a) => a.id === "lead")?.follows]).toEqual([["codex", "agy"], undefined, ["claude"], undefined]);
+    expect(own.assistant).toMatchObject({ clis: ["codex"], use: { claude: { model: "opus" }, codex: { effort: "high" } } });
+    await saveSettings({ clis: { agents: { lead: [] } } }); // back to the one for all
+    expect(settingsView().effective.agents.find((a) => a.id === "lead")).toMatchObject({ clis: ["codex", "agy"], follows: true });
     expect(view.options.models).toMatchObject({ default: "Opus 5.6", assistant: "Sonnet 5.6" });
     await saveSettings({ clis: { members: { lead: { claude: { model: "" } } } } });
     expect(runWith(loadConfig(), { agent: "lead" }, "claude")).toEqual({ model: undefined, effort: "medium" });

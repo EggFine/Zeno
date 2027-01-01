@@ -3,47 +3,55 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { assistantChoices, assistantCli, assistantFor, assistantView, codexChatCommand, codexMcpOff } from "../src/assistant";
+import { assistantChoices, assistantFor, assistantOrder, assistantView, codexChatCommand, codexMcpOff } from "../src/assistant";
 import { BRAIN_DIR } from "../src/brain";
 import { DEFAULT_ASSISTANT_MODEL } from "../src/core";
 import { assistantPatch } from "../cloud/src/models";
 
 const on = (...clis: string[]) => (c: string) => clis.includes(c);
 const pick = (cfg: any, has = on("claude", "codex", "agy"), ready = has) => assistantChoices(cfg, has, ready).map((c) => [c.cli, c.model, c.effort].filter(Boolean).join(" "));
+const order = (cfg: any, ...here: string[]) => assistantOrder(cfg, on(...here));
+const claude = `claude ${DEFAULT_ASSISTANT_MODEL}`, haiku = "claude claude-haiku-5-5";
 
-test("the assistant runs on the CLI chosen for it, else on the first that is installed", () => {
-  expect(assistantCli({} as any, on("claude", "codex"))).toBe("claude");
-  expect(assistantCli({} as any, on("codex"))).toBe("codex");
-  expect(assistantCli({} as any, on("agy"))).toBe("agy");
-  expect(assistantCli({} as any, on())).toBe("claude");
-  expect(assistantCli({ assistant: { model: "opus" } } as any, on("codex"))).toBe("claude"); // saved before there was a choice
-  expect(assistantCli({ assistant: { cli: "codex" } } as any, on("claude"))).toBe("codex");
-  expect(assistantCli({ assistant: { cli: "sh" } } as any, on("claude"))).toBe("claude");
-  expect(assistantCli({ router: { cli: "codex" } } as any, on("claude", "codex"))).toBe("codex");
+test("the assistant answers with the list, in its order; without one with what is installed, Antigravity only where it is alone", () => {
+  expect(order({ assistant: { clis: ["codex", "agy", "claude"] } }, "claude")).toEqual(["codex", "agy", "claude"]);
+  expect(order({ assistant: { clis: ["sh", "codex", "codex"] } }, "claude")).toEqual(["codex"]);
+  expect(order({}, "claude", "codex", "agy")).toEqual(["claude", "codex"]);
+  expect(order({ assistant: { clis: [] } }, "codex", "agy")).toEqual(["codex"]);
+  expect(order({}, "agy")).toEqual(["agy"]);
+  expect(order({})).toEqual(["claude"]);
+  expect(order({ assistant: { model: "opus" } }, "codex")).toEqual(["claude", "codex"]); // saved before there was a list
+  expect(order({ router: { cli: "codex" } }, "claude", "codex")).toEqual(["codex", "claude"]);
   // a wrapper of Claude Code answers with the model named for it, as before
   expect(pick({ router: { cli: "claude-work", model: "our-model", fallback: ["our-small"] } })).toEqual(["claude our-model", "claude our-small"]);
-  expect(assistantView({ assistant: { cli: "codex", model: "gpt-6-luna", effort: "minimal" } } as any)).toEqual({ cli: "codex", model: "gpt-6-luna", effort: "minimal" });
+  const view = assistantView({ assistant: { clis: ["codex", "claude"], model: "opus", codex: { model: "gpt-6-luna", effort: "minimal" } } } as any);
+  expect(view).toEqual({ model: "opus", clis: ["codex", "claude"], use: { claude: { model: "opus" }, codex: { model: "gpt-6-luna", effort: "minimal" }, agy: {} } });
 });
 
-test("another CLI answers when the chosen one cannot, but only one somebody signed in to, and never Antigravity uninvited", () => {
-  const claude = `claude ${DEFAULT_ASSISTANT_MODEL}`, haiku = "claude claude-haiku-5-5";
-  expect(pick({})).toEqual([claude, haiku, "codex low"]);
-  expect(pick({}, on("claude"))).toEqual([claude, haiku]);
-  expect(pick({}, on("claude", "codex"), on("claude"))).toEqual([claude, haiku]); // Codex is installed, nobody signed in
-  expect(pick({ assistant: { cli: "codex" } })).toEqual(["codex low", haiku]);
-  expect(pick({ assistant: { cli: "codex", model: "gpt-6-luna", effort: "high" } })).toEqual(["codex gpt-6-luna high", haiku]);
-  expect(pick({ assistant: { cli: "agy" } })).toEqual(["agy", haiku, "codex low"]);
-  expect(pick({ assistant: { cli: "claude", model: "haiku", effort: "max" }, router: { fallback: ["gpt-6-luna", "gemini-4-neon"] } })).toEqual(["claude haiku max", "codex gpt-6-luna", "agy gemini-4-neon"]);
+test("nobody answers who is not on the list", () => {
+  expect(pick({ assistant: { clis: ["codex"] } })).toEqual(["codex low"]);
+  expect(pick({ assistant: { clis: ["agy"] } })).toEqual(["agy"]);
+  expect(pick({ assistant: { clis: ["claude"] } })).toEqual([claude, haiku]); // a small Claude is still Claude
+  expect(pick({ assistant: { clis: ["codex"] }, router: { fallback: ["haiku", "gpt-6-luna"] } })).toEqual(["codex low", "codex gpt-6-luna"]);
 });
 
-test("a switch to another CLI drops the model and thinking level of the last one", () => {
-  expect(assistantPatch({ cli: "codex" }, { cli: "claude" })).toEqual({ cli: "codex", model: "", effort: "" });
-  expect(assistantPatch({ cli: "codex", model: "gpt-6-luna", effort: "minimal" }, { cli: "claude" })).toEqual({ cli: "codex", model: "gpt-6-luna", effort: "minimal" });
-  expect(assistantPatch({ cli: "codex", effort: "high" }, { cli: "codex" })).toEqual({ cli: "codex", effort: "high" });
-  expect(assistantPatch({ model: "opus" })).toEqual({ model: "opus" }); // an app from before the choice
-  expect(assistantPatch({ model: "opus" }, { cli: "codex" })).toEqual({ cli: "claude", model: "opus", effort: "" });
-  expect(assistantPatch({ effort: "high" }, { cli: "codex" })).toEqual({ effort: "high" });
-  expect(assistantPatch({ cli: "rm -rf", effort: "minimal" })).toEqual({});
+test("each on the list is tried in turn with its own model and thinking level", () => {
+  expect(pick({ assistant: { clis: ["claude", "codex", "agy"], claude: { model: "opus", effort: "high" }, codex: { model: "gpt-6-luna" }, agy: { effort: "max" } } })).toEqual(["claude opus high", "codex gpt-6-luna low", "agy max", haiku]);
+  expect(pick({ assistant: { clis: ["codex", "claude"], claude: { model: "haiku" } } })).toEqual(["codex low", "claude haiku", haiku]);
+  // one nobody signed in to is passed over, but the first is tried: its error says what is missing
+  expect(pick({ assistant: { clis: ["claude", "codex", "agy"] } }, undefined, on("agy"))).toEqual([claude, "agy", haiku]);
+  expect(pick({ assistant: { clis: ["codex", "claude"] } }, undefined, on())).toEqual(["codex low"]);
+  expect(pick({})).toEqual([claude, "codex low", haiku]);
+  expect(pick({ assistant: { claude: { model: "haiku", effort: "max" } }, router: { fallback: ["gpt-6-luna", "gemini-4-neon"] } })).toEqual(["claude haiku max", "codex gpt-6-luna", "agy gemini-4-neon"]);
+});
+
+test("the assistant's choices as the app saves them", () => {
+  expect(assistantPatch({ clis: ["codex", "sh", "claude"] })).toEqual({ clis: ["codex", "claude"] });
+  expect(assistantPatch({ codex: { model: "gpt-6-luna", effort: "minimal" }, agy: { effort: "minimal" } })).toEqual({ codex: { model: "gpt-6-luna", effort: "minimal" }, agy: {} });
+  expect(assistantPatch({ model: "opus", effort: "high" })).toEqual({ claude: { model: "opus", effort: "high" } }); // an app from before the list
+  expect(assistantPatch({ model: "opus", claude: { model: "" } })).toEqual({ claude: { model: "" } });
+  expect(assistantPatch({ codex: { model: "rm -rf /" }, sh: { model: "x" } })).toEqual({ codex: {} });
+  expect(assistantPatch("codex")).toEqual({});
 });
 
 test("Codex answers without tools, and no picture swallows the word after it", () => {
@@ -74,9 +82,9 @@ function onMachine(clis: Record<string, string>, code: string): any {
 }
 
 posix("with Claude Code under another name, nobody else answers uninvited", () => {
-  const cli = `import { assistantCli } from "./src/assistant"; console.log(JSON.stringify(assistantCli({ router: { cli: "claude-work" } })));`;
-  expect(onMachine({ "claude-work": "", codex: "", agy: "" }, cli)).toBe("claude");
-  expect(onMachine({ claude: "", agy: "" }, cli)).toBe("claude"); // the wrapper is gone
+  const cli = `import { assistantOrder } from "./src/assistant"; console.log(JSON.stringify(assistantOrder({ router: { cli: "claude-work" } })));`;
+  expect(onMachine({ "claude-work": "", codex: "", agy: "" }, cli)).toEqual(["claude"]);
+  expect(onMachine({ claude: "", agy: "" }, cli)).toEqual(["claude"]); // the wrapper is gone
 });
 
 posix("Codex starts without the MCP servers of the owner's own work", () => {
@@ -101,7 +109,7 @@ if (a.includes("--ephemeral") && text.includes("OLD")) { console.error("error: u
 if (text.includes("LIMIT")) { console.log(JSON.stringify({ type: "turn.failed", error: { message: "a strange failure" } })); process.exit(1); }
 const pics = a.flatMap((x, i) => (a[i - 1] === "-i" ? [x] : []));
 console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_message", text: JSON.stringify({ messages: text.split("# Message").length - 1, answers: text.split("# Your answer").length - 1, system: text.startsWith("SYSTEM"), pics: pics.filter((p) => existsSync(p)).length, lean: a.includes("--ephemeral") }) } }));`);
-  const a = assistantFor({ assistant: { cli: "codex" }, router: { fallback: [] } } as any);
+  const a = assistantFor({ assistant: { clis: ["codex"] } } as any);
   const conv = await a.model.open("SYSTEM");
   const say = async (t: string, p?: any) => JSON.parse(await conv.send(t, p));
   expect(await say("one", [{ type: "image/png", data: "aGk=" }])).toEqual({ messages: 1, answers: 0, system: true, pics: 1, lean: true });
@@ -110,7 +118,7 @@ console.log(JSON.stringify({ type: "item.completed", item: { type: "agent_messag
   await expect(conv.send("LIMIT")).rejects.toThrow("a strange failure");
   conv.close();
   expect(readdirSync(join(BRAIN_DIR, "codex"))).toEqual([]);
-  expect(assistantFor({ assistant: { cli: "codex" }, router: { fallback: [] } } as any, a)).toBe(a); // nothing changed: the same one
+  expect(assistantFor({ assistant: { clis: ["codex"] } } as any, a)).toBe(a); // nothing changed: the same one
 });
 
 posix("Antigravity keeps one process per conversation, with its instructions in an agent of their own", async () => {
@@ -122,7 +130,7 @@ for await (const line of console) {
   const result = text === "FAIL" ? { status: "ERROR", response: "", error: "a strange failure" } : { status: "SUCCESS", response: JSON.stringify({ n: ++n, system: md.includes("SYSTEM") && md.includes("tools: []"), shell: !deny.includes("command(*)") }), error: "" };
   console.log(JSON.stringify({ event: "result", result }));
 }`);
-  const a = assistantFor({ assistant: { cli: "agy" }, router: { fallback: [] } } as any);
+  const a = assistantFor({ assistant: { clis: ["agy"] } } as any);
   const conv = await a.model.open("SYSTEM");
   expect(JSON.parse(await conv.send("one"))).toEqual({ n: 1, system: true, shell: false });
   expect(JSON.parse(await conv.send("two")).n).toBe(2);
@@ -133,4 +141,18 @@ for await (const line of console) {
   next.close();
   a.cool();
   expect(existsSync(join(BRAIN_DIR, "agy", ".agents", "agents", "zeno-chat.md"))).toBe(true);
+});
+
+posix("the next on the list answers what the first could not, and nobody off the list does", () => {
+  const here = {
+    codex: `await Bun.stdin.text(); console.log(JSON.stringify({ type: "turn.failed", error: { message: "codex is stuck" } })); process.exit(1);`,
+    agy: `if (process.argv[2] === "login") process.exit(0);
+for await (const line of console) console.log(JSON.stringify({ event: "result", result: { status: "SUCCESS", response: "from agy", error: "" } }));`,
+    claude: `process.exit(1);`,
+  };
+  const say = (clis: string[]) => onMachine(here, `import { mkdirSync } from "node:fs"; import { assistantFor } from "./src/assistant"; import { ROOT } from "./src/core"; mkdirSync(ROOT, { recursive: true });
+const a = assistantFor({ assistant: { clis: ${JSON.stringify(clis)} } }), c = await a.model.open("SYSTEM");
+const said = await c.send("hello").catch((e) => String(e.message)); c.close(); a.cool(); console.log(JSON.stringify([a.clis, said])); process.exit(0);`);
+  expect(say(["codex", "agy"])).toEqual([["codex", "agy"], "from agy"]);
+  expect(say(["codex"])).toEqual([["codex"], "codex is stuck"]);
 });

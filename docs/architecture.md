@@ -109,7 +109,10 @@ sentence goes depends on how often it changes:
 
 ## The agent CLIs
 
-`AGENT_CLIS` (`backend/cloud/src/models.ts`) names them. A member's order, models and thinking levels are in Settings → Members.
+`AGENT_CLIS` (`backend/cloud/src/models.ts`) names them. Settings → Members has a list for each member, for all of
+them and for the chat assistant: the CLIs on it are tried from the top, and one that is not on it is not used. Each keeps
+its own model and thinking level. In the settings these are `clis.agents.<member>`, `clis.preference` and
+`assistant.clis`; while nobody set an order for a member or for all, the planner may pick Claude or Codex by the task.
 
 | | Claude Code | Codex | Antigravity (`agy`) |
 |---|---|---|---|
@@ -126,7 +129,8 @@ sentence goes depends on how often it changes:
 Antigravity is opt-in because a task's prompt carries the team's memory, and that goes to one more company only when the
 owner says so. The chat assistant gets no tools on any of them: Claude `--tools ""`, Codex without its shell in a read-only
 sandbox, Antigravity an agent of its own with an empty tool list and every permission denied. Codex starts one process per
-answer and is sent the conversation again; pictures go to Claude and Codex only.
+answer and is sent the conversation again; pictures go to Claude and Codex only. Where Claude is on the assistant's list, a
+small Claude model is tried after everyone on it, for when only the chosen model is stuck or used up.
 
 ## Worker API
 
