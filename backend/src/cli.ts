@@ -46,6 +46,7 @@ import { type Assistant, assistantFor } from "./assistant";
 import { type Before, type Known, type Model, listed, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type OpenPrs, type ToolStore, type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
 import { githubList, openPrReader, standing } from "./github-list";
+import { chatReplayCmd, learnFrom } from "./chat-replay";
 import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, startOutbox } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, PICK, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
@@ -1939,7 +1940,9 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const where = { ...(thread ? { thread } : {}), ...(re ? { [thread ? "re" : "answers"]: re } : {}), ...(room ? { channel: room.slug } : {}) }; // the app waits for what answers this very message
     const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
     const note = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r, ...(ref ? { ref } : {}), ...where });
+    const learn = (out?: BrainOut) => { try { learnFrom(placeIn(said), { ...m, text: words }, out, undefined, re); } catch (e) { console.error(`chat question: ${e}`); } };
     if (ask) { // they chose who does it, so it is work: it starts at once, with nothing for the assistant to decide
+      learn(); // what is said next is about this one
       const { agent, host: on, ...rest } = ask;
       const member = agent && existsSync(P("agents", agent, "profile.md")) ? agent : undefined, machine = on && knownWorkers().some((h) => h.host === on) ? on : undefined;
       const made = await createOwnerTask({ title: titleOf(text), agent: member, host: machine, ...rest }, from).catch((e) => { console.error(`chat task: ${e}`); return null; });
@@ -1991,6 +1994,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     for (const k of out.looked ?? []) { const same = lookedUp.findIndex((o) => o.call === k.call); if (same >= 0) lookedUp.splice(same, 1); lookedUp.push({ ...k, when: got, at: clock }); }
     for (let size = lookedUp.reduce((n, k) => n + k.result.length, 0); size > 6000 || lookedUp.length > 6;) size -= lookedUp.shift()!.result.length;
     logBrain(m, out, got);
+    learn(out);
   };
   // one owner message at a time through the chat brain, in the order they came
   const inTurn = turnsByKey();
@@ -2000,7 +2004,10 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     inOrder: (work) => inTurn("chat", work),
     followUp: (tid, text, now) => appendFollowUp(tid, text, true, now, true),
     newTask: async (text, tid, channel) => (await createOwnerTask({ title: titleOf(text) }, { ...messageOf(text, { reply: tid, thread: true, channel }), card: undefined })).id, // its discussion says which task it became
-    answered: (text, said) => keepDone(Date.now(), text, said, []),
+    answered: (text, said) => {
+      keepDone(Date.now(), text, said, []);
+      try { learnFrom(placeIn(said), { text }, undefined, undefined, said.id); } catch (e) { console.error(`chat question: ${e}`); } // what is said next there is about this answer
+    },
     // as the chat brain's own failure: in its turn, with the message itself, so it is kept whole and goes where it was written
     unanswered: (text, why, said) => inTurn("chat", () => routeWithoutModel(storeFor(messageOf(text, said)), { text, reply: said.reply, why })),
     think: o.discuss,
@@ -2307,6 +2314,7 @@ const HELP = `Zeno — your own AI team
   zeno withdraw D-0001 "why"  take back an open card nobody needs to answer any more; approves nothing, wakes the task that asked
   zeno learn [--full] [--dry]  learn the CEO from local Claude/Codex sessions (digest stays local; principles go to memory)
   zeno metrics [days]         per-agent success, judge vs owner decisions (feeds self-evolution)
+  zeno chat-replay [--with <model>[:<thinking>],…] [--times 1] [--last 20] [--judge <model>]   ask the chat assistant again what you had to correct it on, or compare models on it; nothing is done for real
   zeno usage                  weekly usage report (also posted every Monday by the built-in routine)
   zeno agents                 list fleet members
   zeno workspaces             where task worktrees live (~/.zeno/work) and any left outside it, e.g. next to your repos (lists only)
@@ -2428,6 +2436,7 @@ async function main() {
     }
     case "usage": return void console.log(writeUsageReport().markdown);
     case "licenses": return void console.log(LICENSES.map((l) => `${l.name}, ${l.by}, ${l.license}\n${l.url}\n\n${l.text}`).join(`\n\n${"-".repeat(80)}\n\n`));
+    case "chat-replay": { process.exitCode = await chatReplayCmd(rest); return; }
     case "metrics": return void console.log(JSON.stringify(computeMetrics(Number(rest[0] ?? 7)), null, 2));
     case "agents":
       for (const p of list(P("agents"), /.*/)) {
