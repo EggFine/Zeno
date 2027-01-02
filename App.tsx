@@ -303,6 +303,7 @@ import {
   type TaskInfo,
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
+import { listChange, type ListChange } from "./src/state/lists";
 import { columns, nameOf, unmarked } from "./src/state/options";
 import { type McpServer, mcpServers, mcpProblem, sameMcp, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
 import { pairOf } from "./src/state/pair";
@@ -4518,15 +4519,15 @@ const tagsList = (text: string) => [...new Set(text.split(/[\s,]+/).map((t) => t
  *  `requires`, so the scheduler only sends Android work to a machine tagged android. Edits stay a draft until Save, which
  *  sits in the row being edited: with several machines the end of the list is out of sight. */
 function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
-  const draft = props.settings.drafts.tags;
+  const draft = props.settings.drafts.tags, from = props.settings.drafts.tagsFrom;
   const saving = signal<string[]>([]);
   const changed = (h: HostRow) => draft()[h.host] !== undefined && tagsText(tagsList(draft()[h.host])) !== tagsText(h.tags);
   const commit = async (h: HostRow) => {
     const { host } = h;
     if (!changed(h) || saving().includes(host)) return;
-    const text = draft()[host];
+    const text = draft()[host], to = tagsList(text), change = listChange(from[host] ?? h.tags ?? [], to);
     saving.update((s) => [...s, host]);
-    if (await props.settings.save({ fleet: { host_tags: { [host]: tagsList(text) } } })) dropSaved(draft, { [host]: text });
+    if (await props.settings.save((now) => ({ fleet: { host_tags: { [host]: change(now.effective.hosts?.find((x) => x.host === host)?.tags ?? []) } } }))) { from[host] = to; dropSaved(draft, { [host]: text }); }
     saving.update((s) => s.filter((x) => x !== host));
   };
   return (
@@ -4549,7 +4550,7 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
               testID={`tags-${h().host}`}
               accessibilityLabel={L(`Tags of ${h().host}`, `${h().host} 的标签`)}
               value={shown()}
-              onChange={({ value }) => { typed(value); setDraft(draft, h().host, value, tagsText(h().tags)); }}
+              onChange={({ value }) => { typed(value); if (untracked(draft)[h().host] === undefined) from[h().host] = h().tags ?? []; setDraft(draft, h().host, value, tagsText(h().tags)); }}
               submitBehavior="submit"
               onSubmit={() => void commit(h())}
               placeholder={L("e.g. android, bench, windows-vm", "例如：android, bench, windows-vm")}
@@ -4650,11 +4651,11 @@ function CliSettings(props: { settings: Settings; who: string; cli: string }) {
 }
 
 /** Which AIs do the work and in what order: whatever is on the list is used, top first, and nothing else. */
-function AiOrder(props: { id: string; order: string[]; known: string[]; onOrder: (order: string[]) => Promise<unknown>; least?: number; detail?: (cli: string) => string; settings?: (cli: string) => JSX.Element; none?: string }) {
+function AiOrder(props: { id: string; order: string[]; known: string[]; onOrder: (change: ListChange) => Promise<unknown>; least?: number; detail?: (cli: string) => string; settings?: (cli: string) => JSX.Element; none?: string }) {
   return (
     <OrderList
       testID={`ai-${props.id}`} label={L("Which AI, first choice first", "用哪个 AI，排在前面的先用")}
-      known={props.known} order={props.order} onOrder={props.onOrder} least={props.least} name={cliName} detail={props.detail} settings={props.settings} none={props.none}
+      known={props.known} order={props.order} onOrder={(to, from) => props.onOrder(listChange(from, to))} least={props.least} name={cliName} detail={props.detail} settings={props.settings} none={props.none}
       rest={props.order.length < props.known.length ? L("Not used. Drag one up to use it.", "没在用，拖上去就会用") : L("Drag one down here to leave it out.", "拖到这里就不用它")}
       words={{ drag: (n) => L(`Move ${n}`, `拖动 ${n} 调整顺序`), up: L("Move up", "上移"), down: L("Move down", "下移"), add: (n) => L(`Use ${n}`, `使用 ${n}`), remove: (n) => L(`Leave out ${n}`, `不用 ${n}`) }}
     />
@@ -4683,7 +4684,11 @@ function MemberAi(props: { settings: Settings; who: string }) {
       <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
     )}</Each>}>
       <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
-        <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(o) => st.save(patches.clis(props.who, o))}
+        <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(change) => st.save((now) => {
+          const next = change(orderOf(now, props.who) ?? []);
+          // saved empty it would go back to the default
+          return next.length ? patches.clis(props.who, next) : L("Another device took the others off the list, and one has to stay. Nothing was changed.", "别的设备已把其他几个移出，至少要留一个，什么都没改。");
+        })}
           detail={(cli) => cliDetail(v(), props.who, cli)} settings={v().options.models ? (cli) => <CliSettings settings={st} who={props.who} cli={cli} /> : undefined} />
         <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
         <If when={canReset()}>
@@ -5060,18 +5065,21 @@ function CareSettings(props: { settings: Settings; Wrap: (p: { title?: string; h
 function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap;
   const w = () => st.view()?.effective.work;
-  const dirs = signal<string | undefined>(undefined), blocked = signal<string | undefined>(undefined);
+  const dirs = listText(), blocked = listText();
   const lines = (t: string) => t.split(/[\n,，]/).map((x) => x.trim()).filter(Boolean);
   const plain = (c: string) => c.replace(/^Bash\((.*):\*\)$/, "$1");
-  const draftRow = (id: string, label: string, hint: string, draft: typeof dirs, value: () => string, placeholder: string, patch: (v: string[]) => Record<string, unknown>) => (
+  const draftRow = (id: string, label: string, hint: string, draft: ListText, listOf: (v: SettingsView) => string[], placeholder: string, patch: (v: string[]) => Record<string, unknown>) => {
+    const list = () => listOf(st.view()!), value = () => list().join("\n");
+    return (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
-      <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
+      <LongField label={label} value={draft.text() ?? value()} onChange={(t) => typeList(draft, t, list())} placeholder={placeholder} testID={id} height={64} />
       <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
-      <If when={draft() !== undefined && draft() !== value()}>
-        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void saveDraft(draft, (text) => st.save(patch(lines(text))))} />
+      <If when={draft.text() !== undefined && draft.text() !== value()}>
+        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.text.set(undefined)} onSave={() => void saveList(draft, lines, (change) => st.save((now) => patch(change(listOf(now)))))} />
       </If>
     </View>
-  );
+    );
+  };
   const MINUTES = [30, 60, 90, 120, 180, 300];
   const minutesLabel = (n: number) => (n % 60 ? L(`${n} minutes`, `${n} 分钟`) : L(n === 60 ? "1 hour" : `${n / 60} hours`, `${n / 60} 小时`));
   const minutesMenu = (id: string, label: string, value: number, options: number[], pick: (n: number) => void) => (
@@ -5102,13 +5110,13 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; h
           <Wrap title={L("Each run", "每次运行")}>
             <SettingsRow first label={L("At most", "一轮最长")} description={L("A task that needs longer saves where it is and goes on in another run.", "到时间还没做完，会先保存进度，再开一轮接着做。")}
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
-            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every computer. The team looks for your repositories there.", "每行一个，所有电脑共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
+            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every computer. The team looks for your repositories there.", "每行一个，所有电脑共用。团队会在这些文件夹里找你的仓库。"), dirs, (v) => v.effective.work!.work_dirs, "~/work", (v) => ({ resources: { work_dirs: v } }))}
           </Wrap>
           <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Whichever AI is at work, a blocked command is stopped before it runs. That catches slips, not an AI that sets out to get past it.", "不管哪个 AI 在干活，被禁止的命令都会在执行前拦下。它防失手，防不住存心绕过去的 AI。")}>
             <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
             <SettingsRow label={L("Only with your OK", "你同意才做")} description={L("Merge a pull request, publish a release or a package, change a repository’s settings, force-push, push to main or master.", "合并 PR、发布版本或软件包、改仓库设置、强制推送、推送到 main 或 master。")} />
             <SettingsRow label={L("Never", "从不")} description={L("Delete a repository, touch its secrets, wipe the disk or your home folder, kill processes by name.", "删除仓库、动仓库密钥、清空磁盘或主目录、按名字批量结束进程。")} />
-            {draftRow("work-blocked", L("Commands you forbid", "你另外禁止的命令"), L("One per line, by how the command begins, for example: kubectl delete", "每行一条，写命令的开头，例如：kubectl delete"), blocked, () => x().blocked.map(plain).join("\n"), "kubectl delete", (v) => ({ gates: { extra: v } }))}
+            {draftRow("work-blocked", L("Commands you forbid", "你另外禁止的命令"), L("One per line, by how the command begins, for example: kubectl delete", "每行一条，写命令的开头，例如：kubectl delete"), blocked, (v) => v.effective.work!.blocked.map(plain), "kubectl delete", (v) => ({ gates: { extra: v } }))}
           </Wrap>
         </>
       )}
@@ -5535,11 +5543,13 @@ function createSettings(hub: Hub) {
   /** Edits that wait for their Save. Kept here, not in the page: another tab, or closing the window, does not drop them. */
   const drafts = {
     tags: signal<Record<string, string>>({}),
+    /** Each machine's tags as they were when the typing began. */
+    tagsFrom: {} as Record<string, string[]>,
     priority: signal<Record<string, number>>({}),
     slackSignature: signal<string | undefined>(undefined),
     discordSignature: signal<string | undefined>(undefined),
     signature: signal<string | undefined>(undefined),
-    discordKeywords: signal<string | undefined>(undefined),
+    discordKeywords: listText(),
     repo: signal(""),
     /** What to add to and take off the list, not a copy of it: a copy would undo what another device changed meanwhile. */
     allowIps: signal<{ add: string[]; remove: string[] }>({ add: [], remove: [] }),
@@ -5611,8 +5621,6 @@ function takeOff(list: () => string[], item: string, save: (change: ListChange, 
     if (!list().includes(item)) void save((now) => (now.includes(item) ? now : [...now.slice(0, at), item, ...now.slice(at)]), { text: L("Put back", "已放回") });
   } });
 }
-/** What is done to a list, whatever it holds by then. */
-type ListChange = (now: string[]) => string[];
 /** Asks before something that cannot be brought back goes; `lost` says what goes with it. */
 const confirmLoss = async (title: string, lost: string, label = L("Delete", "删除")): Promise<boolean> =>
   (await showAlert({ title, description: lost, actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label, role: "destructive" }] })).action === "delete";
@@ -5642,6 +5650,18 @@ async function saveDraft(draft: Signal<string | undefined>, send: (value: string
 function dropSaved<T>(draft: Signal<Record<string, T>>, sent: Record<string, T>) {
   draft.update((d) => Object.fromEntries(Object.entries(d).filter(([k, v]) => !(k in sent) || v !== sent[k])));
 }
+/** A list edited as text. `from`: the list the typing began with; what another device changes after that is no part of the edit. */
+type ListText = { text: Signal<string | undefined>; from: string[] };
+const listText = (): ListText => ({ text: signal<string | undefined>(undefined), from: [] });
+function typeList(d: ListText, text: string, shown: string[]) {
+  if (untracked(d.text) === undefined) d.from = shown;
+  d.text.set(text);
+}
+const saveList = (d: ListText, split: (text: string) => string[], save: (change: ListChange) => Promise<boolean>) => saveDraft(d.text, async (text) => {
+  const from = d.from, to = split(text), saved = await save(listChange(from, to));
+  if (saved && d.from === from) d.from = to; // what was typed meanwhile goes on from there
+  return saved;
+});
 /** One machine's draft changed. Put back to the saved value it is no edit any more, so it must not hide a later change made elsewhere. */
 function setDraft<T>(draft: Signal<Record<string, T>>, key: string, value: T, saved: T) {
   draft.update((d) => { const { [key]: _, ...rest } = d; return value === saved ? rest : { ...rest, [key]: value }; });
@@ -7285,7 +7305,7 @@ function SetRow(props: {
 
 /** Settings → Slack / Discord: which AI handles its messages, first choice first, apart from the lead's own order in
  *  Members. Hidden while the primary is too old to report it. */
-function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; order?: string[]; hint: string; save: (cli: string[]) => Promise<unknown> }) {
+function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; order?: string[]; hint: string; save: (change: ListChange) => Promise<unknown> }) {
   const view = () => props.settings.view();
   const lead = () => view()?.effective.agents.find((a) => a.id === "lead")?.clis ?? [];
   return (
@@ -7599,7 +7619,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
   const d = st.secretDraft;
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
   const keywords = st.drafts.discordKeywords;
-  const saveKeywords = () => void saveDraft(keywords, (v) => save(patches.discord({ keywords: v.split(/[,，\n]/).map((k) => k.trim()).filter(Boolean) })));
+  const keywordsOf = (v: SettingsView | null) => v?.effective.discord?.rules.keywords ?? [];
+  const saveKeywords = () => void saveList(keywords, (t) => t.split(/[,，\n]/).map((k) => k.trim()).filter(Boolean), (change) => save((now) => patches.discord({ keywords: change(keywordsOf(now)) })));
   const open = (url: string) => void openUrl(url).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器")));
   const invite = () => { const v = dv(); if (v?.app) open(discordInviteUrl(v.app, v.permissions)); };
   const watchedIn = (g: string) => dv()?.rules.guilds.find((x) => x.id === g)?.channels ?? [];
@@ -7642,7 +7663,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
               </View>
               <Switch testID="discord-enabled" label={L("Watch Discord", "关注 Discord")} checked={v().rules.enabled} onChange={(on) => void save(patches.discord({ enabled: on }))} />
             </SettingsItem>
-            <WatchAgentRow id="discord" settings={st} order={v().rules.cli} save={(cli) => save(patches.discord({ cli }))}
+            <WatchAgentRow id="discord" settings={st} order={v().rules.cli} save={(change) => save((now) => patches.discord({ cli: change(now.effective.discord?.rules.cli ?? []) }))}
               hint={L("For answers and the daily digest", "用于解答和每日汇总")} />
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
@@ -7735,15 +7756,15 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
             <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
               <Field
                 label={L("Follow only messages containing", "只跟进包含这些关键词的消息")}
-                value={keywords() ?? (v().rules.keywords ?? []).join(", ")}
-                onChange={keywords.set}
+                value={keywords.text() ?? keywordsOf(view()).join(", ")}
+                onChange={(t) => typeList(keywords, t, keywordsOf(view()))}
                 onSubmit={saveKeywords}
                 placeholder={L("Empty: every message", "留空：所有消息")}
                 hint={L("Comma-separated, case-insensitive; mentions count as @name. Other messages are dropped before any AI reads them.", "用逗号分隔，不分大小写；@ 提及按 @名字 匹配。其余消息直接丢弃，不交给 AI 读取。")}
                 testID="discord-keywords"
               />
-              <If when={keywords() !== undefined}>
-                <DraftActions testID="discord-keywords" saveID="discord-keywords-save" busy={st.saving() > 0} onSave={saveKeywords} onDiscard={() => keywords.set(undefined)} />
+              <If when={keywords.text() !== undefined}>
+                <DraftActions testID="discord-keywords" saveID="discord-keywords-save" busy={st.saving() > 0} onSave={saveKeywords} onDiscard={() => keywords.text.set(undefined)} />
               </If>
             </View>
           </W>
@@ -7796,7 +7817,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
               </View>
               <Switch testID="slack-enabled" label={L("Watch Slack", "关注 Slack")} checked={v().rules.enabled} onChange={(on) => void save(patches.slack({ enabled: on }))} />
             </SettingsItem>
-            <WatchAgentRow id="slack" settings={st} order={v().rules.cli} save={(cli) => save(patches.slack({ cli }))}
+            <WatchAgentRow id="slack" settings={st} order={v().rules.cli} save={(change) => save((now) => patches.slack({ cli: change(now.effective.slack?.rules.cli ?? []) }))}
               hint={L("Handles your Slack messages", "处理 Slack 消息和代答")} />
             <If when={v().rules.enabled}>
               <SlackCheckRows hub={props.hub} view={v} reload={st.load} />
