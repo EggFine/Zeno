@@ -236,10 +236,11 @@ export class Mcp {
     for (const s of [...this.streams]) if (s.session === sid) s.close();
     for (const [k, f] of this.inflight) if (k.startsWith(`${sid} `)) f.ac.abort();
   }
-  /** Ends what every login has open (all were revoked): each needs to sign in to come back. Clients with the machine key go on. */
-  closeStreams() {
-    for (const s of [...this.streams]) if (s.who !== "machine") s.close();
-    for (const f of this.inflight.values()) if (f.who !== "machine") f.ac.abort();
+  /** Ends what every login has open (all were revoked), or this one: each needs to sign in to come back. Clients with the machine key go on. */
+  closeStreams(login?: string) {
+    const ended = (who: Who) => who !== "machine" && (!login || who.session === login);
+    for (const s of [...this.streams]) if (ended(s.who)) s.close();
+    for (const f of this.inflight.values()) if (ended(f.who)) f.ac.abort();
   }
 
   // -------- HTTP

@@ -1,4 +1,5 @@
-// `zeno revoke-sessions`: every login ends at once, with the codes that wait to be used and the pages that are open.
+// A login that ends (signed out, or all of them by `zeno revoke-sessions`) ends at once, with the codes that wait to be used and the
+// pages that are open; and what only the team's computers may use.
 import { Database } from "bun:sqlite";
 import { expect, mock, test } from "bun:test";
 import { initGuestSchema } from "../cloud/src/guests";
@@ -10,15 +11,15 @@ const workerModule = "../cloud/src/index";
 const { Hub } = await import(workerModule);
 
 function worker() {
-  const db = new Database(":memory:"), sockets: { tag: string; closed?: number }[] = [], ended: string[] = [];
+  const db = new Database(":memory:"), sockets: { tag: string; tags?: string[]; closed?: number }[] = [], ended: (string | undefined)[] = [];
   db.run("CREATE TABLE sessions (id TEXT, email TEXT, created INTEGER, last_seen INTEGER, ua TEXT, scope TEXT)");
   db.run("CREATE TABLE push_subs (endpoint TEXT PRIMARY KEY, session TEXT, p256dh TEXT, auth TEXT, label TEXT, created INTEGER)");
   for (const t of ["oauth_refresh (id TEXT)", "oauth_codes (id TEXT)", "auth_codes (email TEXT)", "mcp_oauth_pending (state TEXT, name TEXT, verifier TEXT, created INTEGER)", "mcp_oauth (name TEXT PRIMARY KEY, sealed TEXT, updated TEXT)", "media (id TEXT, n INTEGER, type TEXT, data BLOB)", "kv (k TEXT PRIMARY KEY, v TEXT)"]) db.run(`CREATE TABLE ${t}`);
   initGuestSchema({ exec: (q: string) => db.run(q) } as any);
   const self = Object.assign(Object.create(Hub.prototype), { // get and set are the real ones: a value lives in memory and in the table
     env: { HUB_TOKEN: "machine-key", HUB_OWNER_EMAIL: "me@example.com" }, machineIps: new Map(), revokes: 0, mem: new Map(), flushed: new Map(), level: () => "ok", alert() {}, append() {},
-    mcp: { onChanged() {}, closeStreams: () => void ended.push("mcp") },
-    ctx: { getWebSockets: (tag: string) => sockets.filter((s) => s.tag === tag).map((s) => ({ close: (code: number) => { s.closed = code; } })) },
+    mcp: { onChanged() {}, closeStreams: (login?: string) => void ended.push(login ?? "mcp") },
+    ctx: { acceptWebSocket: (_: unknown, tags: string[]) => void sockets.push({ tag: tags[0]!, tags }), getWebSockets: (tag: string) => sockets.filter((s) => (s.tags ?? [s.tag]).includes(tag)).map((s) => ({ close: (code: number) => { s.closed = code; } })) },
     sql: { exec: (q: string, ...args: any[]) => { const rows = db.query(q).all(...args) as any[]; return { toArray: () => rows, one: () => rows[0] }; } },
   });
   const send = async (token: string, path: string, body?: string | ReadableStream, method = "POST") => {
@@ -118,4 +119,41 @@ test("a file that was still being uploaded is not kept", async () => {
     expect(await send(await w.signIn())).toBe(200);
     w.db.run("DELETE FROM media");
   }
+});
+
+test("signing out ends what this login has open in every window, and nobody else's", async () => {
+  const w = worker(), real = (globalThis as any).WebSocketPair;
+  (globalThis as any).WebSocketPair = class { 0 = {}; 1 = {}; };
+  w.self.tellWatchers = () => {};
+  try {
+    const open = (token: string, between = async () => {}) => Hub.prototype.handle.call(w.self, { url: `https://hub.test/api/stream?token=${token}&v=2`, method: "GET", headers: new Headers({ upgrade: "websocket" }), get body() { return null; } } as any).catch((e: unknown) => e);
+    const one = await w.signIn(), other = await w.signIn();
+    for (const token of [one, one, other, "machine-key"]) await open(token);
+    expect(w.sockets).toHaveLength(4);
+    expect(w.sockets.every((s) => s.tags!.includes("owner") && s.tags!.includes("v2"))).toBe(true);
+    await w.call(one, "/api/auth/logout");
+    expect(w.sockets.map((s) => s.closed)).toEqual([1008, 1008, undefined, undefined]);
+    expect(w.ended).toHaveLength(1);
+    expect(w.ended[0]).not.toBe("mcp"); // the MCP streams of this login only
+    expect([(await w.call(one, "/api/host/pair")).status, (await w.call(other, "/api/host/pair")).status]).toEqual([401, 200]);
+    // a window that was just opening does not stay either
+    const opening = open(other);
+    await w.call(other, "/api/auth/logout");
+    await opening;
+    expect(w.sockets.filter((s) => s.tags!.length === 3 && !s.closed)).toEqual([]);
+  } finally { (globalThis as any).WebSocketPair = real; }
+});
+
+test("the computers' own routes take the machine key only", async () => {
+  const w = worker(), session = await w.signIn();
+  Object.assign(w.self, { append: () => ({ id: "e1" }), acked: 0, inboxWaiters: new Set(), pushStatus() {}, pushPrs() {}, tellWatchers() {} });
+  w.db.run("CREATE TABLE inbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT)");
+  w.db.run("CREATE TABLE events (seq INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT, json TEXT, ref TEXT)");
+  w.self.toInbox({ type: "update" });
+  const routes: [string, string, unknown?][] = [["POST", "/api/events", { from: "lead@desk", kind: "notice", text: "Hello" }], ["PUT", "/api/host/state", { status: { active: [] } }], ["PUT", "/api/host/prs", { items: [] }], ["GET", "/api/host/inbox?after=0"]];
+  for (const [method, path, body] of routes) {
+    const as = async (token: string) => (await w.send(token, path, body ? JSON.stringify(body) : undefined, method)).status;
+    expect([path, await as(session), await as("machine-key")]).toEqual([path, 403, 200]);
+  }
+  expect((await w.send("machine-key", "/api/host/inbox?after=0", undefined, "GET")).items).toHaveLength(1);
 });
