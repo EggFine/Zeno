@@ -178,7 +178,7 @@ Your Zeno's address works in any browser. The app adds system notifications, a t
 | System | How to get it |
 | :-- | :-- |
 | **macOS** (14+, Apple silicon) and **Linux** (x86_64, GTK 4.14+) | `curl -fsSL https://zeno.eggfine.com/install-client.sh \| bash` |
-| **Windows** | `irm https://zeno.eggfine.com/install-client.ps1 \| iex` |
+| **Windows** | [zeno-windows-x86_64-setup.exe](https://github.com/EggFine/Zeno/releases/latest/download/zeno-windows-x86_64-setup.exe), or `irm https://zeno.eggfine.com/install-client.ps1 \| iex` |
 | **Android** (9+) | [zeno-android.apk](https://github.com/EggFine/Zeno/releases/latest/download/zeno-android.apk) |
 | **iOS** (15+) | [zeno-ios-unsigned.ipa](https://github.com/EggFine/Zeno/releases/latest/download/zeno-ios-unsigned.ipa), to sign with your own Apple ID in Sideloadly or AltStore |
 

@@ -178,7 +178,7 @@ curl -fsSL https://zeno.eggfine.com/install.sh | bash -s -- --primary https://ze
 | 系统 | 怎么装 |
 | :-- | :-- |
 | **macOS**（14+，Apple 芯片）和 **Linux**（x86_64，GTK 4.14+） | `curl -fsSL https://zeno.eggfine.com/install-client.sh \| bash` |
-| **Windows** | `irm https://zeno.eggfine.com/install-client.ps1 \| iex` |
+| **Windows** | [zeno-windows-x86_64-setup.exe](https://github.com/EggFine/Zeno/releases/latest/download/zeno-windows-x86_64-setup.exe)，或者 `irm https://zeno.eggfine.com/install-client.ps1 \| iex` |
 | **Android**（9+） | [zeno-android.apk](https://github.com/EggFine/Zeno/releases/latest/download/zeno-android.apk) |
 | **iOS**（15+） | [zeno-ios-unsigned.ipa](https://github.com/EggFine/Zeno/releases/latest/download/zeno-ios-unsigned.ipa)，需要在 Sideloadly 或 AltStore 里用自己的 Apple ID 签名 |
 
