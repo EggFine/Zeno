@@ -15,6 +15,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
 import { cliOf } from "../cloud/src/models";
+import { OPINION, isOpinion } from "./prs";
 import { stopRun } from "./runner";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
 
@@ -57,7 +58,7 @@ export async function githubItem(repo: string, number: number, run = ghJson): Pr
       kind: "pr", repo, number, title: pr.title, state: pr.state, draft: pr.isDraft, merged_at: pr.mergedAt, closed_at: pr.closedAt,
       author: pr.author?.login, review_decision: pr.reviewDecision, mergeable: pr.mergeable, head: String(pr.headRefOid ?? "").slice(0, 7), updated_at: pr.updatedAt,
       checks: { total: checks.length, failed: count((c) => /FAILURE|ERROR|TIMED_OUT/.test(c.conclusion ?? c.state ?? "")), pending: count((c) => !c.conclusion && c.status && c.status !== "COMPLETED") },
-      reviews: (pr.latestReviews ?? []).map((r: any) => ({ by: r.author?.login, state: r.state, at: r.submittedAt })),
+      reviews: (pr.latestReviews ?? []).map((r: any) => ({ by: r.author?.login, state: r.state, at: r.submittedAt, ...(isOpinion(`${repo}#${number}`, r) ? { note: OPINION } : {}) })),
       last_commit_at: (pr.commits ?? []).at(-1)?.committedDate,
       last_comments: (pr.comments ?? []).slice(-2).map((c: any) => ({ by: c.author?.login, at: c.createdAt, text: String(c.body ?? "").slice(0, 400) })),
     };

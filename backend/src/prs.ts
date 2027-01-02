@@ -402,6 +402,9 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
 
 // ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
+/** How many of the reviews GitHub counts are asked for: in the list, and for one PR. */
+const LIST_REVIEWERS = 5, DETAIL_REVIEWERS = 20;
+
 /** Tier-1 fast index fields: fetches up to 100 open PRs/repo with full `body` (~2.2s, 2 points) so clicking ANY PR renders Description in 0ms; excludes slow commits/mergeable. */
 const PR_INDEX_FIELDS = `
   url number state title body isDraft createdAt updatedAt
@@ -412,15 +415,16 @@ const PR_INDEX_FIELDS = `
   headRepository { nameWithOwner }
   repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
   labels(first: 10) { nodes { name } }
-  latestOpinionatedReviews(last: 5, writersOnly: true) { nodes { state submittedAt author { login } commit { oid } } }
+  latestOpinionatedReviews(last: ${LIST_REVIEWERS}, writersOnly: true) { nodes { state submittedAt author { login } commit { oid } } }
 `;
 
 /** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
 const PR_DETAIL_FIELDS = `
-  state body headRefOid
+  state body headRefOid reviewDecision
+  latestOpinionatedReviews(last: ${DETAIL_REVIEWERS}, writersOnly: true) { nodes { state submittedAt author { login } commit { oid } } }
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
-  reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
-  comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
+  reviews(last: 15) { nodes { state submittedAt body authorCanPushToRepository author { login avatarUrl(size: 64) } } }
+  comments(last: 20) { nodes { body createdAt viewerDidAuthor author { login avatarUrl(size: 64) } } }
   commits(last: 1) {
     nodes {
       commit {
@@ -530,8 +534,19 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
   return candidates[0];
 }
 
-/** All GitHub reviews, PR comments, and inline review thread replies from everyone, strictly newest-first. */
-function collectDiscussions(node: any): PrDiscussionItem[] {
+/** Logins of everybody whose review GitHub counts: those who can push. Undefined when it did not say, or there may be more than it was `asked` for. */
+function countedReviewers(node: any, asked: number): string[] | undefined {
+  const reviews = node?.latestOpinionatedReviews?.nodes;
+  if (!Array.isArray(reviews) || reviews.length >= asked) return undefined;
+  return reviews.map((r: any) => String(r?.author?.login ?? "").toLowerCase()).filter(Boolean);
+}
+
+/** All GitHub reviews, PR comments, and inline review thread replies from everyone, strictly newest-first.
+ *  The verdict of somebody who cannot push is marked as an opinion. GitHub says it of a review; of a comment it is known from who
+ *  is `counted` and from that person's reviews (one whose approval was taken back at a push is not counted, and can push). */
+function collectDiscussions(node: any, counted?: string[]): PrDiscussionItem[] {
+  const login = (by: any) => String(by?.login ?? "").toLowerCase();
+  const pushers = new Set([...(counted ?? []), ...(node.reviews?.nodes ?? []).filter((r: any) => r?.authorCanPushToRepository).map((r: any) => login(r.author))]);
   const out: PrDiscussionItem[] = [];
   const seen = new Set<string>();
   const add = (item: PrDiscussionItem) => {
@@ -552,6 +567,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       author: String(r.author?.login ?? "unknown"),
       ...(r.author?.avatarUrl ? { avatarUrl: String(r.author.avatarUrl) } : {}),
       state,
+      ...((state === "APPROVED" || state === "CHANGES_REQUESTED") && r.authorCanPushToRepository === false ? { opinion: true as const } : {}),
       body: cutText(body, 2000),
       at: String(r.submittedAt ?? ""),
     });
@@ -566,7 +582,8 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       kind: "comment",
       author: String(c.author?.login ?? "unknown"),
       ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
-      ...(state ? { state } : {}),
+      // our own ✅ stands for the Approve that GitHub refuses on one's own PR
+      ...(state ? { state, ...(counted && c.viewerDidAuthor === false && login(c.author) && !pushers.has(login(c.author)) ? { opinion: true as const } : {}) } : {}),
       body: cutText(body, 2000),
       at: String(c.createdAt ?? ""),
     });
@@ -654,9 +671,10 @@ export function resolveReviewStatus(opts: {
   }
 
   // Pushed to since every review that says so: after Request Changes the review has the next move, an Approve is for other code.
+  // Without a commit nobody can tell what was approved, so such an Approve is not taken for this one.
   const verdict = status === "changes_requested" ? "CHANGES_REQUESTED" : status === "approved" ? "APPROVED" : "";
   const given = realReviews.filter((r) => String(r.state ?? "").toUpperCase() === verdict);
-  const pushedSince = source === "github" && given.length > 0 && given.every((r) => r.commit?.oid && r.commit.oid !== opts.headSha)
+  const pushedSince = source === "github" && given.length > 0 && given.every((r) => (r.commit?.oid ? r.commit.oid !== opts.headSha : status === "approved"))
     && !(status === "approved" && opts.ledger?.verdict === "approve" && opts.ledger.matchesHead); // the ledger has seen this commit
   const stale = Boolean(
     opts.unreviewedHead || pushedSince ||
@@ -852,6 +870,7 @@ export function normalizePrNode(
   const commitNode = node.commits?.nodes?.[0]?.commit;
   const headCommittedAt = commitNode?.committedDate ? String(commitNode.committedDate) : opts.headDate?.(id, headSha);
   const ownerAccepted = ownerAnswerOn(repo, number, parsedLedger.approvedOn, headCommittedAt);
+  const counted = countedReviewers(node, LIST_REVIEWERS);
   const ci = normalizeCi(commitNode?.statusCheckRollup);
   const unresolvedThreads = (node.reviewThreads?.nodes ?? []).filter((t: any) => t && t.isResolved === false).length;
 
@@ -960,6 +979,7 @@ export function normalizePrNode(
     reviewStale: resolved.stale,
     ...(resolved.labelUnverified ? { labelUnverified: true } : {}),
     reviewedAt: resolved.reviewedAt,
+    ...(counted ? { countedReviewers: counted } : {}),
     staleRcDays,
     risks,
     ledger: parsedLedger.entry,
@@ -968,7 +988,7 @@ export function normalizePrNode(
     ...(parsedLedger.rounds.length ? { ledgerRounds: parsedLedger.rounds } : {}),
     ...(ledgerRaw ? { ledgerPath: relLedger } : {}),
     latestReview: pickLatestReview(node),
-    discussions: collectDiscussions(node),
+    discussions: collectDiscussions(node, counted),
     unresolvedThreads,
     ci,
     activeTask,
@@ -1006,8 +1026,8 @@ function loadDiskCacheOnce() {
     const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
-        // details from before they came with the commit's date count as old: kept, and fetched again when the PR is opened
-        items: parsed.items.map((x) => (x.headCommittedAt || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
+        // details from before they came with the commit's date or with who counts are old: kept, and fetched again when the PR is opened
+        items: parsed.items.map((x) => ((x.headCommittedAt && x.countedReviewers) || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
@@ -1126,17 +1146,30 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     ? (detailNode.reviewThreads.nodes as any[]).filter((t) => t && t.isResolved === false).length
     : item.unresolvedThreads;
   const latestReview = pickLatestReview(detailNode) ?? item.latestReview;
-  const discussions = collectDiscussions(detailNode);
+  const counted = countedReviewers(detailNode, DETAIL_REVIEWERS);
+  const discussions = collectDiscussions(detailNode, counted);
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
-  const ledger = parseReviewLedger(readLedgerFile(item.repo, item.number) ?? "", item.headSha);
+  const ledgerRaw = readLedgerFile(item.repo, item.number) ?? "";
+  // the head as it is now, which the owner sees here and merges: the PR may have a newer one than the list knew
+  const headSha = String(detailNode.headRefOid ?? "") || item.headSha;
+  const ledger = parseReviewLedger(ledgerRaw, headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
-  // of this head only: the PR may have a newer one than the list knew
-  const headCommittedAt = commitNode?.committedDate && String(detailNode.headRefOid ?? "") === item.headSha ? String(commitNode.committedDate) : undefined;
+  // The verdict stays the list's until the next sync, but a push since it shows now: also where GitHub dismissed the review for it.
+  let reviewStale = item.reviewStale;
+  if (Array.isArray(detailNode.latestOpinionatedReviews?.nodes)) {
+    const live = resolveReviewStatus({
+      author: item.author, reviewDecision: detailNode.reviewDecision, opinionatedReviews: detailNode.latestOpinionatedReviews.nodes,
+      ledger: ledger.entry, unreviewedHead: ledger.unreviewedHead, headSha,
+    });
+    reviewStale = live.stale || ((headSha !== item.headSha || !!item.reviewStale) && item.reviewStatus !== "pending" && live.status !== item.reviewStatus);
+  }
+  const headCommittedAt = commitNode?.committedDate && detailNode.headRefOid ? String(commitNode.committedDate) : undefined;
   const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
   const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
   return {
     ...item,
+    headSha,
     body,
     excerpt: prExcerpt(body),
     mergeable,
@@ -1144,6 +1177,8 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     unresolvedThreads,
     latestReview,
     discussions,
+    reviewStale,
+    ...(counted ? { countedReviewers: counted } : {}),
     risks,
     headCommittedAt,
     ownerAccepted,
@@ -2044,6 +2079,21 @@ function linkDiscussion(prId: string, taskId: string) {
   notifyPrListeners(true);
 }
 
+/** Said to an AI beside a review that `isOpinion`: GitHub's own list of reviews does not tell them apart. */
+export const OPINION = "only an opinion: this person cannot push, GitHub does not count their review";
+type GhReview = { state?: string; submittedAt?: string; author?: { login?: string } | null };
+/** A review, as `gh pr view` gives it, by somebody GitHub does not count. False when that is not known: a PR that is not in the
+ *  list, a review newer than what the list knows, or, in `all` reviews, one of theirs that was dismissed: GitHub leaves out
+ *  a maintainer then too. */
+export function isOpinion(prId: string, r: GhReview, all: GhReview[] = []): boolean {
+  loadDiskCacheOnce();
+  const login = (x: GhReview) => String(x.author?.login ?? "").toLowerCase();
+  const pr = snapshot.items.find((x) => x.id === prId.toLowerCase()), who = login(r);
+  return /^(APPROVED|CHANGES_REQUESTED)$/.test(r.state ?? "") && !!pr?.countedReviewers && !!who && !pr.countedReviewers.includes(who)
+    && !all.some((x) => x.state === "DISMISSED" && login(x) === who)
+    && Date.parse(String(r.submittedAt)) <= Date.parse(pr.updatedAt);
+}
+
 const diffs = new Map<string, string>(); // by PR and head: a discussion asks for the same one again and again
 /** A PR as a discussion needs it: its facts, the review ledger and its diff, cut to size. */
 export async function prForDiscussion(pr: string, maxDiff = 70_000): Promise<string> {
@@ -2065,7 +2115,7 @@ export async function prForDiscussion(pr: string, maxDiff = 70_000): Promise<str
   try {
     const v = JSON.parse(view?.code === 0 ? view.out : "");
     const checks = (v.statusCheckRollup ?? []).map((c: any) => `${c.name ?? c.context}: ${c.conclusion || c.state || c.status}`);
-    const said = [...(v.reviews ?? []).map((r: any) => ({ at: r.submittedAt, who: r.author?.login, text: `[${r.state}] ${r.body}` })), ...(v.comments ?? []).map((c: any) => ({ at: c.createdAt, who: c.author?.login, text: c.body }))]
+    const said = [...(v.reviews ?? []).map((r: any) => ({ at: r.submittedAt, who: r.author?.login, text: `[${r.state}${isOpinion(id, r, v.reviews) ? `, ${OPINION}` : ""}] ${r.body}` })), ...(v.comments ?? []).map((c: any) => ({ at: c.createdAt, who: c.author?.login, text: c.body }))]
       .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-15).map((c) => `- ${c.at} ${c.who}: ${String(c.text).slice(0, 1200)}`);
     facts = [`${id} ${v.title}\nState: ${v.state}${v.isDraft ? " (draft)" : ""}, ${v.headRefName} → ${v.baseRefName}, by ${v.author?.login}, mergeable ${v.mergeable}, review ${v.reviewDecision || "none"}, +${v.additions} −${v.deletions}`,
       `Files: ${(v.files ?? []).slice(0, 80).map((f: any) => `${f.path} (+${f.additions} −${f.deletions})`).join(", ")}`,

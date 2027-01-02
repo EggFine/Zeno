@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, type PrLedgerEntry, sortPrs } from "../../src/state/prs";
+import { githubItem } from "../src/brain";
 import { list, newTask, P, readDoc, writeDoc } from "../src/core";
 import {
   apiSectionOf,
@@ -14,10 +15,12 @@ import {
   hydratePrDetail,
   ledgerPath,
   normalizePrNode,
+  OPINION,
   ownerMergePr,
   ownerOverridePr,
   parseProjectRepos,
   parseReviewLedger,
+  prForDiscussion,
   refreshPrSnapshot,
   resetPrCacheForTest,
   resolveReviewStatus,
@@ -261,11 +264,12 @@ describe("ledger parsing & authoritative review status", () => {
 
   test("an Approve from before the last push is marked, until somebody approves the new commit", () => {
     const review = (oid: string) => ({ state: "APPROVED", author: { login: "huacnlee" }, submittedAt: "2026-12-28T01:00:00Z", commit: { oid } });
-    const of = (reviews: ReturnType<typeof review>[], ledger?: PrLedgerEntry) =>
+    const of = (reviews: (Omit<ReturnType<typeof review>, "commit"> & { commit: { oid: string } | null })[], ledger?: PrLedgerEntry) =>
       resolveReviewStatus({ author: "alice", reviewDecision: "APPROVED", opinionatedReviews: reviews, headSha: "2222222aaaa", ...(ledger ? { ledger } : {}) });
     expect(of([review("1111111aaaa")])).toMatchObject({ status: "approved", source: "github", stale: true });
     expect(of([review("2222222aaaa")]).stale).toBe(false);
     expect(of([review("1111111aaaa"), review("2222222aaaa")]).stale).toBe(false);
+    expect(of([{ ...review(""), commit: null }]).stale).toBe(true); // nobody can tell what was approved
     const seen: PrLedgerEntry = { date: "2026-12-28", headSha: "2222222", verdict: "approve", summary: "ok", matchesHead: true };
     expect(of([review("1111111aaaa")], seen).stale).toBe(false);
   });
@@ -671,7 +675,8 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const list = (reviews: ReturnType<typeof review>[]) => setPrRunners({
       gh: async (args) => {
         const query = args.find((a) => a.startsWith("query=")) ?? "";
-        const shown = /latestOpinionatedReviews\([^)]*writersOnly: true/.test(query) ? reviews.filter((r) => r.can) : reviews; // as GitHub does
+        // GitHub leaves the others out of this list without the argument too, as measured; asking for it makes that sure
+        const shown = /latestOpinionatedReviews\([^)]*writersOnly: true/.test(query) ? reviews.filter((r) => r.can) : reviews;
         const node = {
           number: 43, url: "https://github.com/longbridge/nsh/pull/43", title: "engine: Faster text", isDraft: false, createdAt: "2026-12-27T00:00:00Z", updatedAt: "2026-12-28T05:00:00Z",
           baseRefName: "main", headRefName: "fix/text", headRefOid: "1234567890abcdef", mergeable: "MERGEABLE", reviewDecision: null, author: { login: "alice" },
@@ -685,6 +690,103 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     expect(await status()).toBe("pending");
     list([review("passer-by", false), review("huacnlee", true)]);
     expect(await status()).toBe("approved");
+  });
+
+  describe("an opened PR", () => {
+    const repo = "longbridge/nsh", id = `${repo}#44`, cfg = { github: { repos: [repo] } };
+    const listed = "1111111aaaa", pushed = "2222222bbbb";
+    const review = (login: string, state = "APPROVED", oid = listed, submittedAt = "2026-12-28T04:00:00Z") => ({ state, submittedAt, body: `said by ${login}`, author: { login }, commit: { oid } });
+    /** The list, then the PR as it is opened, and as `gh pr view` shows it. */
+    const open = async (o: { list?: unknown; detail?: Record<string, unknown>; said?: unknown[] } = {}) => {
+      const index = {
+        number: 44, url: `https://github.com/${repo}/pull/44`, title: "engine: Faster text", isDraft: false, createdAt: "2026-12-27T00:00:00Z", updatedAt: "2026-12-28T05:00:00Z",
+        baseRefName: "main", headRefName: "fix/text", headRefOid: listed, mergeable: "MERGEABLE", reviewDecision: null, author: { login: "alice" },
+        repository: { nameWithOwner: repo }, labels: { nodes: [] }, latestOpinionatedReviews: o.list ?? { nodes: [review("Maintainer")] },
+      };
+      const said = o.said ?? [review("Maintainer"), review("passer-by")];
+      const detail = { state: "OPEN", body: "", headRefOid: listed, reviewDecision: null, latestOpinionatedReviews: index.latestOpinionatedReviews, reviews: { nodes: said.map((x: any) => ({ ...x, authorCanPushToRepository: /maintainer/i.test(x.author.login) })) }, ...o.detail };
+      const answer = (data: unknown) => ({ code: 0, out: JSON.stringify(data), err: "" });
+      const queries: string[] = [];
+      setPrRunners({
+        gh: async (args) => {
+          const query = args.find((a) => a.startsWith("query="));
+          if (query) queries.push(query);
+          return query?.includes("pullRequests(") ? answer({ data: { rateLimit: { remaining: 4990 }, r0: { pullRequests: { nodes: [index] } } } })
+            : query ? answer({ data: { rateLimit: { remaining: 4990 }, d0: { pullRequest: detail } } })
+              : answer({ title: index.title, state: "OPEN", reviews: said, comments: [] });
+        },
+      });
+      await refreshPrSnapshot(cfg, { force: true });
+      const pr = (await hydratePrDetail(cfg, repo, 44))!;
+      return { pr, queries, said, opinions: (pr.discussions ?? []).filter((d) => d.opinion).map((d) => `${d.kind}:${d.author}`).sort() };
+    };
+
+    test("marks the verdict of somebody GitHub does not count as an opinion", async () => {
+      const comment = (login: string, body: string, viewerDidAuthor = false) => ({ body, createdAt: "2026-12-28T03:00:00Z", viewerDidAuthor, author: { login } });
+      const comments = { nodes: [comment("passer-by", "✅ works for me"), comment("me", "✅ Approved by owner.", true), comment("somebody", "Thanks!")] };
+      const r = await open({ detail: { comments }, said: [review("Maintainer"), review("passer-by"), review("other", "CHANGES_REQUESTED"), review("third", "COMMENTED")] });
+      expect(r.opinions).toEqual(["comment:passer-by", "review:other", "review:passer-by"]);
+      expect(r.pr.reviewStatus).toBe("approved");
+      expect(r.queries.length).toBe(2); // the list and the PR: who counts comes with them
+    });
+
+    test("marks nobody when GitHub did not say who counts, or not all of them", async () => {
+      const said = { comments: { nodes: [{ body: "✅", createdAt: "2026-12-28T03:00:00Z", viewerDidAuthor: false, author: { login: "passer-by" } }] }, reviews: { nodes: [review("passer-by")] } };
+      expect((await open({ detail: said })).opinions).toEqual(["comment:passer-by"]);
+      expect((await open({ detail: { ...said, latestOpinionatedReviews: undefined } })).opinions).toEqual([]);
+      expect((await open({ detail: { ...said, latestOpinionatedReviews: { nodes: Array.from({ length: 20 }, (_, i) => review(`m${i}`)) } } })).opinions).toEqual([]);
+    });
+
+    test("a maintainer whose approval was taken back at a push is not taken for somebody who cannot push", async () => {
+      const said = [review("Maintainer", "CHANGES_REQUESTED", listed, "2026-12-28T01:00:00Z"), review("Maintainer", "DISMISSED"), review("passer-by")];
+      const comments = { nodes: [{ body: "✅ fine now", createdAt: "2026-12-28T04:30:00Z", viewerDidAuthor: false, author: { login: "Maintainer" } }] };
+      const { opinions } = await open({ list: { nodes: [] }, detail: { comments }, said }); // GitHub names nobody who counts then
+      expect(opinions).toEqual(["review:passer-by"]);
+      const facts = await prForDiscussion(id);
+      expect(facts).toContain("Maintainer: [CHANGES_REQUESTED] said");
+      expect(facts).toContain(`passer-by: [APPROVED, ${OPINION}] said`);
+    });
+
+    test("tells an AI which reviews are only an opinion", async () => {
+      const later = review("new-maintainer", "APPROVED", listed, "2026-12-28T09:00:00Z"); // after the list was read, which cannot name them yet
+      const { said } = await open({ said: [review("Maintainer"), review("passer-by"), later] });
+      const facts = await prForDiscussion(id);
+      expect(facts).toContain("Maintainer: [APPROVED] said");
+      expect(facts).toContain(`passer-by: [APPROVED, ${OPINION}] said`);
+      expect(facts).toContain("new-maintainer: [APPROVED] said");
+      const view = async () => ({ title: "t", state: "OPEN", latestReviews: said });
+      expect((await githubItem(repo, 44, view)).reviews).toMatchObject([{ by: "Maintainer", state: "APPROVED" }, { by: "passer-by", note: OPINION }, { by: "new-maintainer" }]);
+      expect(JSON.stringify((await githubItem(repo, 44, view)).reviews).split(OPINION).length).toBe(2);
+      // a PR that is not in the list, or from a list that did not name them: as before
+      expect(JSON.stringify(await githubItem(repo, 45, view))).not.toContain(OPINION);
+      await open({ list: { nodes: Array.from({ length: 5 }, (_, i) => review(`m${i}`)) }, detail: { latestOpinionatedReviews: undefined }, said });
+      expect(JSON.stringify(await githubItem(repo, 44, view))).not.toContain(OPINION);
+    });
+
+    test("shows that it was pushed to since its approval, before the next sync of the list", async () => {
+      expect((await open()).pr.reviewStale).toBe(false);
+      // with the head it has now: "they are merged too" is what Merge then does
+      expect((await open({ detail: { headRefOid: pushed } })).pr).toMatchObject({ reviewStatus: "approved", reviewStale: true, headSha: pushed });
+      // GitHub takes the approval back at a push, where the repository wants that, and names nobody then
+      expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: { nodes: [] } } })).pr.reviewStale).toBe(true);
+      expect((await hydratePrDetail(cfg, repo, 44))!).toMatchObject({ reviewStatus: "approved", reviewStale: true }); // opened once more
+      // approved again since
+      expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: { nodes: [review("Maintainer", "APPROVED", pushed)] } } })).pr.reviewStale).toBe(false);
+      // nothing to be out of date
+      expect((await open({ list: { nodes: [] }, detail: { headRefOid: pushed } })).pr).toMatchObject({ reviewStatus: "pending", reviewStale: false });
+    });
+
+    test("details kept on disk from before they named who counts are fetched again", async () => {
+      const { pr } = await open();
+      const { countedReviewers, ...before } = pr;
+      expect(countedReviewers).toEqual(["maintainer"]);
+      writeFileSync(P("prs-cache.json"), JSON.stringify({ items: [{ ...pr, headCommittedAt: "2026-12-28T00:00:00Z" }, { ...before, id: `${repo}#45`, headCommittedAt: "2026-12-28T00:00:00Z" }], repos: [repo], updatedAt: pr.updatedAt }));
+      const started = "../src/prs?started-again"; // its own copy, which has read nothing yet
+      const items = ((await import(started)) as typeof import("../src/prs")).getPrSnapshot().items;
+      expect(items.map((x) => x.detailFetchedAt)).toEqual([pr.detailFetchedAt, new Date(0).toISOString()]);
+      expect(items[1].discussions?.length).toBe(2);
+      rmSync(P("prs-cache.json"));
+    });
   });
 
   test("2-tier incremental sync reuses unchanged PR details, sorts discussions newest-first, and supports per-repo refresh", async () => {

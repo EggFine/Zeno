@@ -91,6 +91,8 @@ export type PrDiscussionItem = {
   author: string;
   avatarUrl?: string;
   state?: string;
+  /** GitHub does not count this person's reviews (they cannot push), so their ✅ or ❌ is only an opinion. Absent when that is not known. */
+  opinion?: true;
   path?: string;
   body: string;
   at: string;
@@ -138,6 +140,8 @@ export type PrItem = {
   /** True when the PR carries an "Approved" label without authoritative approval (never promotes status). */
   labelUnverified?: boolean;
   reviewedAt?: string;
+  /** Logins (lower case) of everybody whose review GitHub counts here. Absent when GitHub did not name them all. */
+  countedReviewers?: string[];
   /** Whole days since Request Changes was given; >= 7 marks it as Stale RC. */
   staleRcDays: number;
   risks: PrRiskFlags;
