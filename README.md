@@ -126,7 +126,7 @@ A link works once, for ten minutes. `zeno pair` makes another, and so does Setti
 
 ### More computers
 
-They help while they are on. Each asks for a pairing link: run `zeno pair` on the primary and paste what it prints.
+They help while they are on. Each asks for a pairing link: run `zeno pair` on the primary and paste what it prints. One whose name the team already has (Windows and the WSL in it) is called `<name>-2` there.
 
 ```bash
 # macOS or Linux

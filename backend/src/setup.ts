@@ -56,10 +56,14 @@ export async function joinViaLogin(url: string, host: string, pairCode?: string,
  *  `hub init --primary`: the fleet's one primary: deploy your own Worker, seed templates, push them.
  *  A host already set up as the primary (or already joined) keeps its role when init runs again. */
 export async function init(opts: { worker?: string; token?: string; primary?: boolean } = {}) {
-  const { commitPush, pull, loadConfig, hostName } = await import("./core");
-  const { readHubToml, syncMode, writeHubToml } = await import("./sync");
+  const { commitPush, pull, loadConfig, hostName, nameInTeam } = await import("./core");
+  const { readHubToml, resetSyncState, syncMode, writeHubToml } = await import("./sync");
   mkdirSync(DATA, { recursive: true });
-  const me = machineName();
+  const before = existsSync(join(HOME_DIR, "sync.json")); // this computer has been in the team
+  // the data folder was deleted: everything comes anew. By the old record nothing would, and all that is missing here would
+  // go up as deleted, for the whole team
+  if (!existsSync(P("config.toml"))) resetSyncState();
+  const me = hostName(loadConfig());
   const joined = readHubToml().cloud?.url;
   const primaryHere = existsSync(P("config.toml")) && new RegExp(`^\\s*primary\\s*=\\s*"${me}"`, "m").test(readFileSync(P("config.toml"), "utf8"));
   if (!opts.primary && !primaryHere) {
@@ -78,8 +82,13 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     const synced = await pull({ progress });
     if (shown) process.stdout.write("\n");
     if (!synced) { console.error(`could not sync from ${url} (check the URL / token)`); process.exitCode = 1; return; }
-    writeLocalConfig(me);
-    console.log(`✔ joined ${url}; data mirrored to ${DATA}\n  next: hub install   (runs the daemon as a service)`);
+    const cfg = loadConfig(), name = process.env.HUB_HOST || cfg.host?.name ? me : nameInTeam(me, cfg, before && url === joined); // one that was set stays
+    if (name !== me) {
+      writeHubToml({ host: { name } }); // not in the data folder: it stays when that one is made anew
+      console.log(`! your team already has another computer named ${me}, so this one is now called ${name}\n  to call it something else, set name under [host] in ${P("config.local.toml")}`);
+    }
+    writeLocalConfig(name);
+    console.log(`✔ joined ${url} as ${name}; data mirrored to ${DATA}\n  next: hub install   (runs the daemon as a service)`);
     return;
   }
   // `init --primary <url> --token <HUB_TOKEN>`: adopt a Worker deployed with the Deploy to Cloudflare button

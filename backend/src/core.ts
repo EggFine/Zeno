@@ -4,7 +4,7 @@ import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
 import { AGENT_CLIS, CLAUDE_MODELS, cliOf, cliOrder, type RunWith, validEffort, validModel } from "../cloud/src/models";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
-import { machineName } from "./machine";
+import { machineId, machineName } from "./machine";
 import { simulatorFault, simulatorFaultSince } from "./simulator";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
@@ -527,6 +527,7 @@ export type HostBeat = { host: string; caps: string[]; seen: string; busy: numbe
   /** Why it starts none of the work that is queued; omitted while it does. */ stall?: Stall;
   /** The zeno code this host runs: its commit and that commit's page. */ rev?: string; rev_url?: string;
   /** Its private IPv4 address on the local network; absent when none can be found. */ lan?: string;
+  /** Which computer this is, whatever its name (machine.ts machineId); older heartbeats omit it. */ machine?: string;
   /** How this host is doing with the owner's latest "update every machine". */ update?: UpdateState;
   /** Per running task: when its agent last showed a sign of life and what it was doing. */ activity?: Record<string, Activity>;
   /** Its AI accounts: how each signs in, as whom, its state, and which one runs next (backend/src/accounts.ts accountsInfo). */ accounts?: unknown[] };
@@ -620,7 +621,7 @@ export function heartbeat(cfg: Cfg, busy: number, stats?: unknown) {
   const host = hostName(cfg);
   const f = P("fleet", "hosts", `${host}.json`);
   mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stall: stalled, stats, ...runningRev(), lan: lanAddress(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
+  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stall: stalled, stats, ...runningRev(), lan: lanAddress(), machine: machineId(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
 }
 
 /** Caps of every machine that has ever written a heartbeat, paused ones included. Offline hosts stay listed, so a routine
@@ -635,6 +636,27 @@ export function onlineHosts(cfg: Cfg): HostBeat[] {
   const staleMs = Math.max(cfg.fleet?.offline_after_minutes ?? 0, OFFLINE_AFTER_MINUTES) * 60_000;
   return list(P("fleet", "hosts"), /\.json$/).map((p) => JSON.parse(readFileSync(p, "utf8")) as HostBeat)
     .filter((h) => Date.now() - Date.parse(h.seen) < staleMs);
+}
+
+/** Whether the machine that reported this is the computer we are on. */
+function sameComputer(h: HostBeat, cfg: Cfg, joinedBefore: boolean): boolean {
+  const online = onlineHosts(cfg).some((x) => x.host === h.host), lan = lanAddress();
+  // copies of one disk image have one id: at work right now and elsewhere, it is a copy
+  if (h.machine && h.machine === machineId()) return joinedBefore || !online || h.lan === lan;
+  const os = (caps: string[]) => caps.find((c) => c.startsWith("os:"));
+  if (os(h.caps) !== os(hostCaps(cfg))) return false; // Windows and the WSL in it
+  const here = !!lan && h.lan === lan;
+  if (h.machine) return here && !online; // the same place, for one whose system was installed again
+  return here || joinedBefore || !online; // it reported before machines sent an id
+}
+/** The name this computer gets in the team: its own, or with a number when another computer there has that one. A machine is
+ *  known by its name alone, so two of one name would take each other's tasks, and both be the primary if one is. */
+export function nameInTeam(own: string, cfg: Cfg, joinedBefore = false): string {
+  const beats = knownHosts();
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? own : `${own}-${n}`, beat = beats.find((h) => h.host === name);
+    if (beat ? sameComputer(beat, cfg, joinedBefore) : joinedBefore || cfg.fleet?.primary !== name) return name;
+  }
 }
 
 /** When each host last sent a heartbeat, online or not (ms). */

@@ -1,0 +1,91 @@
+// The team knows a machine by its name alone, and two computers of one name are ordinary: Windows and the WSL in it, servers made
+// from one image. The second gets a name of its own; a computer that joins again keeps the one it had.
+import { afterAll, beforeEach, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { type Cfg, hostCaps, type HostBeat, lanAddress, nameInTeam, P } from "../src/core";
+import { machineId } from "../src/machine";
+
+const W = mkdtempSync(join(tmpdir(), "zeno-same-name-")), SRC = resolve(import.meta.dir, "..");
+afterAll(() => rmSync(W, { recursive: true, force: true }));
+/** Runs on one of two computers of the same name; both sync with one real Worker file store (HUB_SYNC_FAKE). */
+function on(computer: string, ...cmd: string[]) {
+  const home = join(W, computer), { HUB_SYNC: _, NODE_ENV: __, HUB_HOST: ___, ...env } = process.env;
+  mkdirSync(home, { recursive: true });
+  const r = Bun.spawnSync([process.execPath, ...cmd], { cwd: SRC, stdin: "ignore",
+    env: { ...env, HOME: home, ZENO_HOME: join(home, ".zeno"), HUB_DATA: join(home, ".zeno/data"), HUB_SYNC_FAKE: join(W, "hub.sqlite"), ZENO_MACHINE_ID: computer } });
+  const out = (r.stdout.toString() + r.stderr.toString()).trim();
+  if (r.exitCode) throw new Error(out);
+  return out;
+}
+const beat = `const core = await import("./src/core"), fs = await import("node:fs"); fs.mkdirSync(core.P("journal"), { recursive: true });
+  const cfg = core.loadConfig(), host = core.hostName(cfg); await core.pull({ force: true }); core.heartbeat(cfg, 1); await core.commitPush("beat", { force: true });`;
+const join_ = (computer: string) => on(computer, "./src/cli.ts", "init", "https://zeno.example", "--token", "t");
+/** Its name, whether it is the primary and whether it sees the team's work; it reports in, as its daemon does. */
+const role = (computer: string) => JSON.parse(on(computer, "-e", `${beat} console.log(JSON.stringify({ host, primary: core.isPrimary(cfg, host), work: fs.existsSync(core.P("tasks/active/T-0001.md")) }));`).split("\n").at(-1)!);
+
+test("a second computer with the primary's name gets its own, and neither loses its name by joining again", () => {
+  // the primary, at work on a task
+  const name = on("windows", "-e", `const { machineName } = await import("./src/machine"), { P, writeDoc } = await import("./src/core"), { mkdirSync, writeFileSync } = await import("node:fs");
+    for (const d of ["fleet/hosts", "tasks/active", "tasks/inbox"]) mkdirSync(P(d), { recursive: true });
+    writeFileSync(P("config.toml"), '[fleet]\\nprimary = "' + machineName() + '"\\n');
+    writeDoc(P("tasks/active/T-0001.md"), { id: "T-0001", title: "work", agent: "lead", claimed_by: machineName(), started: new Date(Date.now() - 1_800_000).toISOString() }, "work");
+    ${beat} console.log(host);`).split("\n").at(-1)!;
+  expect(role("windows")).toEqual({ host: name, primary: true, work: true });
+
+  const second = { host: `${name}-2`, primary: false, work: true };
+  const said = join_("wsl");
+  expect(said).toContain(`another computer named ${name}, so this one is now called ${name}-2`);
+  expect(said).toContain(`joined https://zeno.example as ${name}-2`);
+  expect(role("wsl")).toEqual(second);
+  // what each tick does: the primary's running task is not taken for one of its own that died
+  expect(on("wsl", "-e", `const { reapStale } = await import("./src/cli"), core = await import("./src/core"), { existsSync } = await import("node:fs");
+    const cfg = core.loadConfig(); reapStale(cfg, core.hostName(cfg)); console.log(existsSync(core.P("tasks/inbox/T-0001.md")));`).split("\n").at(-1)).toBe("false");
+
+  // again over what is there, after the data folder was deleted, and after all of Zeno was
+  for (const gone of [undefined, ".zeno/data", ".zeno"]) for (const [computer, was] of [["wsl", second], ["windows", { host: name, primary: true, work: true }]] as const) {
+    if (gone) rmSync(join(W, computer, gone), { recursive: true, force: true });
+    if (gone || computer === "wsl") join_(computer); // (over what is there the primary goes on as one: no join)
+    expect(role(computer)).toEqual(was);
+  }
+}, 60_000);
+
+const cfg = { fleet: { primary: "box" } } as Cfg, caps = [hostCaps(cfg).find((c) => c.startsWith("os:"))!], other = ["os:other"];
+/** The names in use: what the machine called `box` last reported, and when (minutes ago). */
+const team = (minutes: number, o: Partial<HostBeat>, name = "box") => {
+  mkdirSync(P("fleet", "hosts"), { recursive: true });
+  writeFileSync(P("fleet", "hosts", `${name}.json`), JSON.stringify({ host: name, caps, busy: 0, version: "1", seen: new Date(Date.now() - minutes * 60_000).toISOString(), ...o }));
+};
+beforeEach(() => rmSync(P("fleet", "hosts"), { recursive: true, force: true }));
+const here = () => lanAddress() ?? "none";
+
+test("a name is taken when another computer has it, at work or asleep", () => {
+  expect(nameInTeam("box", {})).toBe("box");
+  expect(nameInTeam("box", cfg)).toBe("box-2"); // the primary's, which has not reported yet
+  for (const minutes of [1, 9999]) { team(minutes, { machine: "another", lan: "10.9.9.9" }); expect(nameInTeam("box", cfg)).toBe("box-2"); }
+  team(1, { machine: "a third" }, "box-2");
+  expect(nameInTeam("box", cfg)).toBe("box-3");
+  if (!machineId()) return;
+  team(1, { machine: machineId(), lan: lanAddress() }, "box-2"); // ours from before
+  expect(nameInTeam("box", cfg)).toBe("box-2");
+  team(1, { machine: machineId(), lan: "10.9.9.9" }, "box-2"); // at work elsewhere: both were made from one disk image
+  expect(nameInTeam("box", cfg)).toBe("box-3");
+});
+
+test("where the other one runs a version that does not say which computer it is, its system, address and last sign of life tell", () => {
+  team(1, { lan: "10.9.9.9" }); // at work, elsewhere
+  expect(nameInTeam("box", cfg)).toBe("box-2");
+  expect(nameInTeam("box", cfg, true)).toBe("box"); // this computer was in the team already
+  team(9999, { lan: "10.9.9.9" }); // gone: this may well be it, installed again
+  expect(nameInTeam("box", cfg)).toBe("box");
+  for (const minutes of [1, 9999]) { team(minutes, { caps: other, lan: here() }); expect(nameInTeam("box", cfg)).toBe("box-2"); }
+  if (!lanAddress()) return;
+  team(1, { lan: here() });
+  expect(nameInTeam("box", cfg)).toBe("box");
+  // its system was installed again and has a new id: same address, and the old one is silent
+  team(9999, { machine: "before", lan: here() });
+  expect(nameInTeam("box", cfg)).toBe("box");
+  team(1, { machine: "before", lan: here() });
+  expect(nameInTeam("box", cfg)).toBe("box-2");
+});
