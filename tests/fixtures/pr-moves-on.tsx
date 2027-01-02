@@ -5,9 +5,11 @@
 import { effect, keymap, mount, signal, Text, untracked, View } from "nsh";
 import { PrsPage } from "../../src/prs/PrsPage";
 import { createDemoHub } from "../../src/state/demo";
+import { createDrafts } from "../../src/state/drafts";
 import type { PrSnapshot } from "../../src/state/prs";
 
 const hub = createDemoHub({ pace: 0 });
+const drafts = createDrafts(() => ({ list: signal<never[]>([]) }));
 const prs = signal<PrSnapshot>({ items: [], repos: [], updatedAt: "" });
 const merged = signal("");
 
@@ -38,7 +40,7 @@ function Fixture() {
         wide
         selectedId="acme/mobile#8625"
         onSelect={() => {}}
-        bridge={{ prs, configuredRepos: () => ["acme/mobile"], api, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
+        bridge={{ prs, configuredRepos: () => ["acme/mobile"], api, drafts, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
       />
     </View>
   );

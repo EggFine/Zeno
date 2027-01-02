@@ -36,6 +36,7 @@ import { GUEST_TOKEN, guestApi, guestJoin, guestWho, guestsAdmin, initGuestSchem
 import { ACCOUNT_SECRET, seal, secretProblem, unseal } from "./secrets";
 import { type OAuthState, PENDING_TTL_MS, authorizeUrl, callbackPage, discover, freshTokens, oauthVar, pkceChallenge, randomToken, register, tokenRequest } from "./mcp-oauth";
 import { mcpServers } from "../../../src/state/mcp-servers";
+import { pageAsked } from "../../../src/state/task-pages";
 
 /** The settings view with one save laid over it, until the primary reports it applied. */
 function withSettingsPatch(view: any, patch: any): any {
@@ -203,10 +204,11 @@ export const routeKey = (req: Request) => {
 
 type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 
-/** The base branch and review the app showed at the press: the host may read the message much later. */
-const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown }) => ({
+/** The base branch and review the app showed at the press, and when its list was read: the host may read the message much later. */
+const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown }) => ({
   ...(typeof b.baseRef === "string" && b.baseRef ? { baseRef: b.baseRef.slice(0, 250) } : {}),
   ...(typeof b.ledgerSeen === "string" ? { ledgerSeen: b.ledgerSeen.slice(0, 200) } : {}),
+  ...(typeof b.seenAt === "string" && Date.parse(b.seenAt) ? { seenAt: new Date(b.seenAt).toISOString() } : {}),
 });
 
 export class Hub extends DurableObject<Env> {
@@ -1070,7 +1072,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/merge" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number), headSha = String(b.headSha ?? "").trim();
       const method = typeof b.method === "string" && ["squash", "merge", "rebase"].includes(b.method) ? b.method : undefined;
       const subject = typeof b.subject === "string" ? b.subject.trim().slice(0, 256) : "";
@@ -1106,14 +1108,22 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/action" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown; client_id?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
       const allowed = new Set(["resolve_conflict", "resolve_conflict_and_merge", "followup_stale", "review", "fix_ci", "cancel_merge", "custom"]);
       const action = typeof b.action === "string" && allowed.has(b.action) ? b.action : "";
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !action)
         return json({ error: "repo, number and action required" }, 400);
       const opId = `action:${action}:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_action", repo, number, action, note: typeof b.note === "string" ? b.note.slice(0, 1200) : "",
+      // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+      if (action === "custom" && typeof b.client_id === "string" && /^[\w:-]{1,100}$/.test(b.client_id)) {
+        const said = (this.get("pr_said") ?? []) as { id: string; opId: string }[], had = said.find((x) => x.id === b.client_id);
+        if (had) return json({ ok: true, queued: true, opId: had.opId });
+        this.set("pr_said", [...said.slice(-19), { id: b.client_id, opId }]);
+      }
+      // the first words in a PR's conversation are a message, and go on as whole as one from the chat
+      const note = typeof b.note !== "string" ? "" : action === "custom" ? b.note : b.note.slice(0, 4000);
+      this.toInbox({ type: "pr_action", repo, number, action, note,
         ...(typeof b.headSha === "string" && /^[0-9a-f]{40}$/i.test(b.headSha) ? { headSha: b.headSha } : {}), ...prSeen(b), opId });
       return json({ ok: true, queued: true, opId });
     }
@@ -1204,7 +1214,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/settings" && m === "GET") return json(this.get("settings") ?? { current: {}, effective: {}, options: {} });
     if (p === "/api/tasks" && m === "GET") {
-      return json(taskHistory(this.mcp.store(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+      return json(taskHistory(this.mcp.store(), pageAsked(url.searchParams)));
     }
     if (p === "/api/tasks/get" && m === "GET") {
       const t = taskInfo(this.mcp.store(), url.searchParams.get("id") ?? "");

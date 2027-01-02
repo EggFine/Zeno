@@ -6,6 +6,7 @@
 // owner→fleet inbox — so a write has exactly one implementation, on the machine that owns the data.
 // Never exposed here: merge, release, settings, machine credentials (policies/autonomy.md hard gates).
 import { askOf, CLAUDE_MODELS, EFFORTS, validModel } from "./models";
+import { type PageAsked, taskPage } from "../../../src/state/task-pages";
 import { BUILTIN_ROUTINES } from "../../src/builtin-routines";
 
 export type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
@@ -207,8 +208,7 @@ export const HISTORY_FILTERS: Record<string, string[]> = {
   active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked", "paused"], blocked: ["blocked"], done: ["done", "discussion"], failed: ["failed", "cancelled"],
 };
 
-export function taskHistory(st: ToolStore, opts: { query?: string; offset?: number; limit?: number; state?: string; sort?: string } = {}) {
-  const key = opts.sort === "created" ? "created" : "updated"; // newest last change, or newest first created
+export function taskHistory(st: ToolStore, opts: PageAsked & { query?: string; state?: string } = {}) {
   const q = (opts.query ?? "").trim().toLowerCase();
   const states = HISTORY_FILTERS[opts.state ?? ""];
   const seen = new Set<string>();
@@ -217,10 +217,8 @@ export function taskHistory(st: ToolStore, opts: { query?: string; offset?: numb
     .map((f) => historyRow(f, s)))
     .filter((t) => !seen.has(t.id) && !!seen.add(t.id)) // a task copied in two folders mid-sync shows once
     .filter((t) => !q || `${t.id} ${t.title} ${t.agent ?? ""}`.toLowerCase().includes(q))
-    .filter((t) => !states || states.includes(String(t.state ?? "")))
-    .sort((a, b) => String(b[key] ?? b.updated ?? "").localeCompare(String(a[key] ?? a.updated ?? "")));
-  const offset = Math.max(0, Number(opts.offset) || 0), limit = Math.max(1, Math.min(Number(opts.limit) || 50, 200));
-  return { tasks: all.slice(offset, offset + limit), total: all.length };
+    .filter((t) => !states || states.includes(String(t.state ?? "")));
+  return taskPage(all, opts);
 }
 
 /** One task for the app's task page, wherever it is. */

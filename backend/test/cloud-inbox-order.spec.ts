@@ -7,6 +7,7 @@ import type { Model } from "../src/brain";
 import { closeTask, handleReplies, ownerChat } from "../src/cli";
 import { startCloudBridge } from "../src/cloud";
 import { HOME_DIR, P, inflight, list, readDoc, writeDoc } from "../src/core";
+import { resetPrCacheForTest, setPrRunners } from "../src/prs";
 import { ackInbound, feed, holdChat, onAnswer, pendingInbound, setApplyOp, setCancelTask, setOwnerTask } from "../src/server";
 
 beforeEach(() => { for (const d of [P("agents"), P("journal"), P("tasks", "inbox"), HOME_DIR]) mkdirSync(d, { recursive: true }); });
@@ -82,6 +83,26 @@ test("a cancel and an answer on a card count while the chat is still thinking", 
   await until(() => asked.length > 1);
   expect(asked[1]).toBe("And the eighth?");
 });
+
+test("what comes behind a refresh of the pull requests does not wait for GitHub, and keeps its order", async () => {
+  const { press, say } = await cloud(), github = held(), heard: string[] = [];
+  onTestFinished(() => { github.free(); setPrRunners({}); resetPrCacheForTest(); });
+  resetPrCacheForTest();
+  let reads = 0;
+  setPrRunners({ gh: async () => { reads++; await github.wait; return { code: 1, out: "", err: "HTTP 502" }; } });
+  setOwnerTask(async (text) => { heard.push(text); });
+  setCancelTask(async (id) => { heard.push(id); return ""; });
+  press({ type: "pr_refresh", force: true, repo: "acme/web" });
+  await until(() => reads === 1);
+  press({ type: "cancel", id: "T-0007" });
+  say("Is it safe to merge?");
+  press({ type: "pr_refresh", force: true, repo: "acme/web" });
+  press({ type: "cancel", id: "T-0008" });
+  await until(() => heard.length === 3);
+  expect(heard).toEqual(["T-0007", "Is it safe to merge?", "T-0008"]);
+  expect(file().after).toBe(5);
+  expect(reads).toBe(1);
+}, 60_000);
 
 test("a message that waits for its turn is answered after a restart, once, and a stop waits for the turn that runs", async () => {
   const { press, say, start, media } = await cloud(), { prompts, free, over } = chat();

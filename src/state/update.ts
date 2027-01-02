@@ -59,6 +59,8 @@ export function createUpdates(api: UpdaterApi, onChange: (state: UpdateState) =>
   let state: UpdateState = { kind: "none" };
   let shell: ShellUpdateState | null = null;
   let busy = false;
+  /** The check under way, with its download: who asks meanwhile gets its answer. */
+  let underway: Promise<void> | null = null;
   let heldPackage: (FoundPackage & { state: UpdateState }) | null = null;
   let lastPackageError: unknown = null;
   /** The same state again is not a change: the hourly check would otherwise re-render the same row. */
@@ -83,7 +85,7 @@ export function createUpdates(api: UpdaterApi, onChange: (state: UpdateState) =>
 
   /** A failed check or download stays silent and the next tick tries again: a blip is not worth a banner. */
   async function check() {
-    await run(false).catch(() => {});
+    await run().catch(() => {});
   }
 
   /**
@@ -92,9 +94,7 @@ export function createUpdates(api: UpdaterApi, onChange: (state: UpdateState) =>
    */
   async function checkNow(): Promise<"ready" | "shell" | "latest" | "failed"> {
     try {
-      if (busy) return "latest";
-      lastPackageError = null;
-      await run(true);
+      await run();
     } catch {
       return "failed";
     }
@@ -104,7 +104,9 @@ export function createUpdates(api: UpdaterApi, onChange: (state: UpdateState) =>
     return k === "link" || shell ? "shell" : "latest";
   }
 
-  async function run(manual: boolean) {
+  const run = () => (underway ??= look().finally(() => { underway = null; }));
+  async function look() {
+    lastPackageError = null;
     // A download waiting for its restart keeps being checked: a newer release replaces it, so the restart lands on
     // the latest instead of one version short (nsh/updater keeps the held download when the same version comes back).
     if (busy || state.kind === "installing" || state.kind === "failed" || shellBusy()) return;
@@ -144,7 +146,7 @@ export function createUpdates(api: UpdaterApi, onChange: (state: UpdateState) =>
       if (packageState) set(packageState);
       // A newer download that failed has already replaced the held one, so there is nothing left to restart into.
       if (downloading && state.kind === "ready") set({ kind: "none" });
-      if (manual && !packageState) throw e;
+      if (!packageState) throw e;
     } finally {
       busy = false;
     }

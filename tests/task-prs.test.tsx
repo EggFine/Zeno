@@ -115,6 +115,100 @@ test("a message about a pull request that could not be sent comes back also wher
   expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
 });
 
+for (const [name, to, linkedTasks] of [["in its task's conversation", "messages", pr.linkedTasks], ["before it has a task", "prs/action", []]] as const)
+  test(`a message about a pull request sent again after a lost reply (${name}) is the same one, the next is another`, async () => {
+    const posts: any[] = [];
+    const app = await start({ pr: { linkedTasks }, network: { [`POST ${URL}/api/${to}`]: (r: any) => {
+      const m = JSON.parse(r.body);
+      posts.push(m);
+      if (posts.length === 1) return { error: "response lost" };
+      return { body: to === "messages" ? { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } : { ok: true, queued: true } };
+    } } });
+    await go(app, "id:page-prs-open", "text:Fix login");
+    await app.waitFor("id:pr-composer-input");
+    const send = async (n: number) => { await app.press("id:pr-composer-send"); await app.waitUntil(() => posts.length === n); };
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await send(1);
+    await app.waitUntil(() => app.value("id:pr-composer-input") === "Is it safe?");
+    await send(2);
+    await app.waitUntil(() => app.value("id:pr-composer-input") === "");
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await send(3);
+    const ids = posts.map((m) => m.client_id);
+    expect([typeof ids[0], ids[1] === ids[0], ids[2] === ids[0]]).toEqual(["string", true, false]);
+  });
+
+test("words that could not be sent to one task go to the other one when that is picked, as a new message", async () => {
+  const posts: any[] = [];
+  const app = await start({ pr: { linkedTasks: [...pr.linkedTasks, { id: "T-0009", title: "Second look", state: "done", agent: "lead" }] }, network: { [`POST ${URL}/api/messages`]: (r: any) => {
+    const m = JSON.parse(r.body);
+    posts.push(m);
+    return posts.length === 1 ? { status: 500, body: {} } : { body: { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } };
+  } } });
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 1 && app.value("id:pr-composer-input") === "Is it safe?");
+  await go(app, "id:pr-chat-task-T-0009", "id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 2);
+  expect([posts.map((m) => m.reply_to), posts[1].client_id === posts[0].client_id]).toEqual([["T-0005", "T-0009"], false]);
+});
+
+test("an agreed step leaves what was being written about the pull request as it was", async () => {
+  const posts: any[] = [];
+  const app = await start({
+    said: [{ id: "x3", ts: at(5), from: "lead@studio", kind: "notice", ref: "T-0005", thread: true, re: "x2", text: "A retry would help.", proposal: "Add a retry." }],
+    network: { [`POST ${URL}/api/messages`]: (r: any) => { const m = JSON.parse(r.body); posts.push(m); return { body: { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } }; } },
+  });
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await go(app, "id:pr-act", "id:pr-act-hint >> text:Cancel");
+  expect(app.value("id:pr-composer-input")).toBe("Is it safe?");
+  await app.press("id:pr-act");
+  await app.waitFor("id:pr-act-hint");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 1);
+  expect([posts[0].text, posts[0].act]).toEqual(["Add a retry.", true]);
+  expect([app.value("id:pr-composer-input"), app.shows("id:pr-act-hint")]).toEqual(["Is it safe?", false]);
+});
+
+const second = { ...pr, id: "acme/web#8", number: 8, title: "Other thing", headRef: "other", linkedTasks: [] };
+for (const [name, linkedTasks] of [["in its task's conversation", pr.linkedTasks], ["before it has a task", []]] as const)
+  test(`a reply that comes once another pull request is open (${name}) does not turn that one's words to the first one's task`, async () => {
+    const said: any[] = [], orders: any[] = [];
+    let reply!: () => void;
+    const held = new Promise<void>((done) => (reply = done)), first = () => said.length + orders.length === 1;
+    const app = await start({ network: {
+      [`GET ${URL}/api/prs`]: { body: { items: [{ ...pr, linkedTasks }, second], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
+      [`POST ${URL}/api/messages`]: async (r: any) => { const m = JSON.parse(r.body); said.push(m); if (first()) await held; return { body: { id: `o${said.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } }; },
+      [`POST ${URL}/api/prs/action`]: async (r: any) => { const m = JSON.parse(r.body); orders.push(m); if (first()) await held; return { body: { ok: true, taskId: `T-00${m.number}` } }; },
+    } });
+    await go(app, "id:page-prs-open", "text:Fix login");
+    await app.waitFor("id:pr-composer-input");
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await app.press("id:pr-composer-send");
+    await app.waitUntil(first);
+    await app.press("text:Other thing");
+    await app.waitUntil(() => app.texts("id:pr-detail-title")[0] === "Other thing");
+    reply();
+    await app.waitUntil(() => !app.shows("id:pr-thinking"));
+    await app.type("id:pr-composer-input", "And this one?");
+    await app.press("id:pr-composer-send");
+    await app.waitUntil(() => said.length + orders.length === 2);
+    expect([orders.at(-1)?.number, orders.at(-1)?.note]).toEqual([8, "And this one?"]);
+    await app.waitFor("text:/T-008/"); // its own task is the one talked with from here
+  });
+
+test("a message about a pull request that could not be sent after its page was left is told of", async () => {
+  const { app, fail } = await failingMessage("messages", pr.linkedTasks);
+  await go(app, "id:page-tasks-open");
+  await app.waitUntil(() => !app.shows("id:pr-composer-input"));
+  fail();
+  await app.waitFor("text:/Couldn’t send what you said about acme/");
+});
+
 test("an agreed step keeps its hint on every page of the pull request, and emptied on one it is a question again on all", async () => {
   const posts: any[] = [];
   const app = await start({
