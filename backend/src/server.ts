@@ -599,10 +599,19 @@ export const applyOp = async (op: any) => {
 };
 /** The owner cancels a task, or marks it done, in the app. */
 export const ownerCancels = (id: string, done = false) => { ownerPressed(...closedWith(id)); return cancelTask(id, done); };
+/** The file of a task that is not over. */
+export const openTaskFile = (id: string) => ["inbox", "waiting", "blocked", "proposed", "active"].map((d) => P("tasks", d, `${id}.md`)).find(existsSync);
+/** A task with the parts it was split into, and theirs. */
+export function withParts(id: string, all: string[] = []): string[] {
+  if (all.includes(id)) return all;
+  all.push(id);
+  const file = openTaskFile(id);
+  for (const part of file ? String(readDoc(file).meta.children ?? "").split(",").filter(Boolean) : []) withParts(part, all);
+  return all;
+}
 /** What is closed with a task (cli.ts `closeTask`): itself, its sub-tasks, and the open cards of them all. */
 function closedWith(id: string): string[] {
-  const file = ["inbox", "waiting", "blocked", "proposed", "active"].map((d) => P("tasks", d, `${id}.md`)).find(existsSync);
-  const tasks = [id, ...(file ? String(readDoc(file).meta.children ?? "").split(",").filter(Boolean) : [])];
+  const tasks = withParts(id);
   return [...tasks, ...list(P("decisions", "open")).map((f) => readDoc(f).meta).filter((m) => tasks.includes(String(m.task))).map((m) => String(m.id))];
 }
 let updateHook: (() => Promise<number>) | null = null;

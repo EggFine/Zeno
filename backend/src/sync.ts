@@ -286,9 +286,13 @@ async function withLock<T>(fn: () => Promise<T>): Promise<T> {
   mkdirSync(HOME(), { recursive: true });
   const deadline = Date.now() + 60_000;
   for (;;) {
-    try { mkdirSync(LOCK()); break; } catch {
-      try { if (lockStale(statSync(LOCK()).mtimeMs)) { rmSync(LOCK(), { recursive: true, force: true }); continue; } } catch { continue; }
-      if (Date.now() > deadline) throw new Error(`sync: lock ${LOCK()} held for over a minute`);
+    try { mkdirSync(LOCK()); break; } catch (e) {
+      // Only somebody else's lock is worth waiting for (Windows says EPERM while theirs is being removed). On a full disk
+      // or a read-only home there is none and never will be: asking again at once kept the whole daemon from doing anything.
+      const { code } = e as NodeJS.ErrnoException, held = code === "EEXIST";
+      if (!held && !(code === "EPERM" && process.platform === "win32")) throw e;
+      try { if (lockStale(statSync(LOCK()).mtimeMs)) { rmSync(LOCK(), { recursive: true, force: true }); continue; } } catch {} // gone by now, or not ours to remove
+      if (Date.now() > deadline) throw held ? new Error(`sync: lock ${LOCK()} held for over a minute`) : e;
       await Bun.sleep(50);
     }
   }
