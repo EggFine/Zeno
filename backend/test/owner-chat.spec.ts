@@ -242,3 +242,17 @@ test("what the owner pressed after a message stands also when the message goes t
   expect(inbox()).toEqual([]);
   expect(answersTo(id).at(-1)).toContain("T-9826");
 });
+
+test("the same unclear pick in a second message is asked about again, not called settled", async () => {
+  writeDoc(P("decisions", "open", "P-9827.md"), { id: "P-9827", items: "T-9827,T-9828" }, "1. docs\n2. tests");
+  for (const n of [7, 8]) writeDoc(P("tasks", "proposed", `T-982${n}.md`), { id: `T-982${n}`, title: `t${n}`, agent: "dev" }, "x");
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain(() => turn("answer_decision", { id: "P-9827", answer: "all but 2" })) });
+  setOwnerTask(chat.onMessage);
+  for (const text of ["all but the second", "everything except the second one"]) {
+    const { id } = appendEvent({ from: "owner", kind: "owner", text });
+    await ownerSaid(text, undefined, { key: id, typed: true });
+    for (let i = 0; i < 3; i++) await handleReplies({}, "pc");
+    expect(answersTo(id).filter((t) => /is still open|还没定/.test(t))).toHaveLength(1);
+  }
+  rmSync(P("decisions", "open", "P-9827.md"));
+});
