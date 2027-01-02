@@ -517,21 +517,28 @@ function moment(wall: number, zone?: string): number {
  *  on this machine's clock; Antigravity and the APIs "Resets in 2h6m7s", "will reset after 21h34m18s", "try again in 2 days 3 hours". */
 export function statedReset(output: string, now = new Date()): Date | null {
   // Only the end of a run is its failure message, and the run's own words may name any time ("the cookie resets after 30 days"):
-  // what counts is the last line about a limit, or the one below when that names no time. What follows the exit code is another
-  // program's word, and may leave the time out.
-  const tail = output.slice(-4000), exit = tail.search(/^\[exit \d+\]/m);
-  const parts = (exit < 0 ? [tail] : [tail.slice(exit), tail.slice(0, exit)]).map((part) => {
-    const lines = part.split("\n").filter((l) => l.trim()), i = lines.findLastIndex((l) => QUOTA.test(l) || /limit|quota|credit|上限|额度/i.test(l));
-    return i < 0 ? [] : lines.slice(i, i + 2);
-  });
-  for (const line of parts.some((p) => p.length) ? parts.flat() : [tail]) {
-    const at = resetIn(line, now.getTime());
-    if (at) return new Date(at);
+  // what counts is a line about a limit, or the one below when that names no time. A CLI may add a line or two that speak of
+  // limits as well ("/upgrade to increase your usage limit"), so up to two above the last such line are looked at too, from the
+  // end on. What follows the exit code is another program's word, and may leave the time out.
+  const tail = output.slice(-4000), exit = tail.search(/^\[exit \d+\]/m), at = now.getTime();
+  let limited = false;
+  for (const part of exit < 0 ? [tail] : [tail.slice(exit), tail.slice(0, exit)]) {
+    const lines = part.split("\n").filter((l) => l.trim()), last = lines.findLastIndex((l) => ABOUT_LIMIT.test(l));
+    for (let i = last; i >= 0 && i >= last - 2; i--) {
+      const from = lines[i]!.search(ABOUT_LIMIT);
+      if (from < 0) continue;
+      limited = true;
+      // behind the limit any "in 4h" is the reset ("you can continue in 4h")
+      const reset = resetIn(lines[i]!, at) ?? resetIn(lines[i]!.slice(from), at, true) ?? resetIn(lines[i + 1] ?? "", at);
+      if (reset) return new Date(reset);
+    }
   }
-  return null;
+  const reset = limited ? undefined : resetIn(tail, at);
+  return reset ? new Date(reset) : null;
 }
-/** The reset that a text names last, two minutes of grace included. */
-function resetIn(text: string, at: number): number | undefined {
+const ABOUT_LIMIT = new RegExp(`${QUOTA.source}|limit|quota|credit|上限|额度`, "i");
+/** The reset that a text names last, two minutes of grace included. `bare`: an "in 4h" without "resets" or "again" before it counts. */
+function resetIn(text: string, at: number, bare = false): number | undefined {
   const found: { index: number; at: number }[] = [];
   /** `read` gives the moment that a match names, or several that it may mean, the likeliest first. */
   const look = (re: RegExp, read: (m: RegExpMatchArray) => number | number[] | undefined) => {
@@ -572,7 +579,7 @@ function resetIn(text: string, at: number): number | undefined {
   const LENGTH = String.raw`(?=\d)(?:(\d+)\s*d(?:ays?)?(?![a-z])[\s,]*)?(?:(\d+)\s*h(?:ours?|rs?)?(?![a-z])[\s,]*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?(?![a-z])[\s,]*)?(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?(?![a-z]))?`;
   const length = (m: RegExpMatchArray) => (m[1] || m[2] || m[3] || m[4]
     ? at + (((+(m[1] ?? 0) * 24 + +(m[2] ?? 0)) * 60 + +(m[3] ?? 0)) * 60 + +(m[4] ?? 0)) * 1000 : undefined);
-  look(new RegExp(String.raw`(?:reset(?:s|ting)?|again|retry|available|back)\s+(?:in|after)\s+${LENGTH}`, "gi"), length);
+  look(new RegExp(String.raw`${bare ? String.raw`\bin` : String.raw`(?:reset(?:s|ting)?|again|retry|available|back)\s+(?:in|after)`}\s+${LENGTH}`, "gi"), length);
   return found.sort((a, b) => a.index - b.index).at(-1)?.at;
 }
 

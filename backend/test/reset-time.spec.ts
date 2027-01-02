@@ -48,6 +48,30 @@ test("what the run says of other things is not the account's reset", () => {
   expect(wait("Monthly limit reached, resets in 30 days.", now)).toBe(30 * 24 * 60);
 });
 
+test("the time is found above and below what a CLI adds to its refusal, and in its own words on that line", () => {
+  const now = at("2027-01-02T10:00:00Z"), HOUR = 60;
+  const table: [string, number | null][] = [
+    ["Claude usage limit reached. Your limit will reset at 3pm (UTC).\n\n • /upgrade to increase your usage limit.", 5 * HOUR],
+    ["You've hit your weekly limit · resets Jan 5, 4pm (UTC)\n/extra-usage to request more credits", 78 * HOUR],
+    ["Individual quota reached. Resets in 2h6m7s.\nUpgrade for a higher quota.", 126],
+    ["Quota reached.\nResets in 2h.\nUpgrade for a higher quota.", 2 * HOUR],
+    ["ERROR: You've hit your usage limit, try again in 3h.\nERROR: turn failed: usage limit", 3 * HOUR],
+    ["You've hit your usage limit, try again in 3h.\nVisit the usage page\nto purchase more credits.", 3 * HOUR],
+    ["429 rate limit. Quota refreshes in 5h", 5 * HOUR],
+    ["Usage limit reached. You can continue in 4h 10m", 250],
+    // of two times the one nearest to the end, and none from further up
+    ["Rate limit, try again in 5m.\nUsage limit reached, resets in 4h.\nUpgrade for a higher limit.", 4 * HOUR],
+    ["The rate limit of the shop resets in 9h.\nI test that now.\nIt works.\nAPI Error: 429 Too Many Requests", null],
+    // other things that take their time
+    ["Renewed the cookie so it resets after 30 days.\nAPI Error: 429 Too Many Requests", null],
+    ["Built in 2m. Usage limit reached.", null],
+    ["The suite passed in 4m.\nUsage limit reached.\nThe build ended in 3m.", null],
+  ];
+  for (const [text, minutes] of table) expect([text, wait(text, now)]).toEqual([text, minutes]);
+  const local = statedReset("You've hit your usage limit. Try again at Jan 5th, 2027 9:05 AM.\nVisit https://example.com/usage to purchase more credits.", new Date(2027, 0, 2, 10, 0))!;
+  expect([local.getMonth(), local.getDate(), local.getHours(), local.getMinutes()]).toEqual([0, 5, 9, 7]);
+});
+
 test("a date: across New Year, with and without the year, a time or a zone", () => {
   // Claude Code names the year only when it is another one
   expect(reads("You've hit your weekly limit · resets Jan 3, 5am (Asia/Shanghai)", "2026-12-30T12:00:00Z")).toBe("2027-01-02T21:00");
