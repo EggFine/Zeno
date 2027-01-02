@@ -492,6 +492,8 @@ export function resetTime(output: string, now = new Date()): Date {
 
 /** An account is tried this long after its reset. */
 const GRACE = 2 * 60_000;
+/** The longest limits are for a month. */
+const LONGEST = 32 * 86_400_000;
 /** "7:20pm", "3:38 PM", "19:20": hour, minute, am/pm. */
 const TIME = String.raw`(\d{1,2})(?::(\d{2}))?(?::\d{2})?(?![\d:-])\s*(?:([ap]m)\b)?`;
 /** The zone right behind a time, as Claude Code names its own: "(Asia/Singapore)", "(UTC)". */
@@ -516,14 +518,28 @@ function moment(wall: number, zone?: string): number {
  *  ("resets Jan 3, 2027, 5am (…)") and for a month's limit no time; Codex "try again at 3:38 PM" or "… at Dec 10th, 2026 3:38 PM"
  *  on this machine's clock; Antigravity and the APIs "Resets in 2h6m7s", "will reset after 21h34m18s", "try again in 2 days 3 hours". */
 export function statedReset(output: string, now = new Date()): Date | null {
-  // only the end of a run is its failure message: earlier log lines ("passed in 812ms") are not reset hints
-  const text = output.slice(-4000), at = now.getTime();
+  // Only the end of a run is its failure message, and the run's own words may name any time ("the cookie resets after 30 days"):
+  // what counts is the last line about a limit, or the one below when that names no time. What follows the exit code is another
+  // program's word, and may leave the time out.
+  const tail = output.slice(-4000), exit = tail.search(/^\[exit \d+\]/m);
+  const parts = (exit < 0 ? [tail] : [tail.slice(exit), tail.slice(0, exit)]).map((part) => {
+    const lines = part.split("\n").filter((l) => l.trim()), i = lines.findLastIndex((l) => QUOTA.test(l) || /limit|quota|credit|上限|额度/i.test(l));
+    return i < 0 ? [] : lines.slice(i, i + 2);
+  });
+  for (const line of parts.some((p) => p.length) ? parts.flat() : [tail]) {
+    const at = resetIn(line, now.getTime());
+    if (at) return new Date(at);
+  }
+  return null;
+}
+/** The reset that a text names last, two minutes of grace included. */
+function resetIn(text: string, at: number): number | undefined {
   const found: { index: number; at: number }[] = [];
   /** `read` gives the moment that a match names, or several that it may mean, the likeliest first. */
   const look = (re: RegExp, read: (m: RegExpMatchArray) => number | number[] | undefined) => {
     for (const m of text.matchAll(re)) for (const t of [read(m) ?? []].flat()) {
-      // two minutes of grace; a time just gone (a late report, clock skew) is now, and one long gone is no answer
-      if (!(t + GRACE > at - 30 * 60_000)) continue;
+      // a time just gone (a late report, clock skew) is now; one long gone, or further off than any limit lasts, is no answer
+      if (!(t + GRACE > at - 30 * 60_000 && t < at + LONGEST)) continue;
       found.push({ index: m.index!, at: Math.max(t, at) + GRACE });
       break;
     }
@@ -559,13 +575,7 @@ export function statedReset(output: string, now = new Date()): Date | null {
   const length = (m: RegExpMatchArray) => (m[1] || m[2] || m[3] || m[4]
     ? at + (((+(m[1] ?? 0) * 24 + +(m[2] ?? 0)) * 60 + +(m[3] ?? 0)) * 60 + +(m[4] ?? 0)) * 1000 : undefined);
   look(new RegExp(String.raw`(?:reset(?:s|ting)?|again|retry|available|back)\s+(?:in|after)\s+${LENGTH}`, "gi"), length);
-  // the last one is the one that stopped the run
-  let last = found.sort((a, b) => a.index - b.index).at(-1);
-  if (!last) { // in other words, but on a line about a limit: "passed in 4m" is not
-    look(new RegExp(String.raw`(?<=(?:limit|quota|too many requests|429)[^\n]*)\bin\s+${LENGTH}`, "gi"), length);
-    last = found.at(-1);
-  }
-  return last ? new Date(last.at) : null;
+  return found.sort((a, b) => a.index - b.index).at(-1)?.at;
 }
 
 /** Keep concurrent failures in the same cooldown episode so they share one notification; a later failure that

@@ -29,6 +29,25 @@ test("a length of time: the one of the reset, not another number on the way", ()
   expect(statedReset("Usage limit reached. Try again later.")).toBeNull();
 });
 
+test("what the run says of other things is not the account's reset", () => {
+  const now = at("2027-01-01T10:00:00Z");
+  // no time beside the limit: the guess of an hour
+  for (const text of [
+    "Renewed the cookie so it resets after 30 days.\nAPI Error: 429 Too Many Requests",
+    "The budget resets on Jan 20, 2027.\nCredit balance is too low",
+    "You've hit your usage limit.\n[exit 1] hook: cache resets in 30 days",
+    "You've hit your usage limit.\nSee the usage page.\nThe cache resets in 30 days.",
+  ]) { expect(statedReset(text, now)).toBeNull(); expect(resetTime(text, now).getTime() - now.getTime()).toBe(60 * MIN); }
+  expect(reads("You've hit your limit · resets 3pm (UTC)\n[exit 1] hook: cache resets in 30 days", "2027-01-01T10:00:00Z")).toBe("2027-01-01T15:00");
+  expect(reads("The cookie resets after 30 days.\nYou've hit your limit · resets 3pm (UTC)\nThe cookie resets after 20 days.", "2027-01-01T10:00:00Z")).toBe("2027-01-01T15:00");
+  // the time may stand on the line below, and a program that repeats the refusal may leave it out
+  expect(wait("Usage limit reached.\n\nResets in 4h 10m.", now)).toBe(250);
+  expect(wait("ERROR: You've hit your usage limit, try again in 3h.\n\n[exit 1] request failed: 429 Too Many Requests", now)).toBe(180);
+  // further off than any limit lasts
+  for (const far of ["in 99999999 days", "in 90 days", "on Jan 1, 2028", "at 2031-01-01T00:00:00Z"]) expect(statedReset(`Usage limit reached, resets ${far}.`, now)).toBeNull();
+  expect(wait("Monthly limit reached, resets in 30 days.", now)).toBe(30 * 24 * 60);
+});
+
 test("a date: across New Year, with and without the year, a time or a zone", () => {
   // Claude Code names the year only when it is another one
   expect(reads("You've hit your weekly limit · resets Jan 3, 5am (Asia/Shanghai)", "2026-12-30T12:00:00Z")).toBe("2027-01-02T21:00");
@@ -41,7 +60,7 @@ test("a date: across New Year, with and without the year, a time or a zone", () 
   expect(statedReset("resets Dec 20, 5pm (UTC)", at("2027-01-01T00:05:00Z"))).toBeNull();
   // a limit for the month has no time of day
   expect(reads("You've hit your monthly spend limit · resets Feb 1 (UTC)", "2027-01-20T12:00:00Z")).toBe("2027-02-01T00:00");
-  expect(reads("resets Feb 1, 2027 (UTC)", "2026-12-20T12:00:00Z")).toBe("2027-02-01T00:00");
+  expect(reads("resets Feb 1, 2027 (UTC)", "2026-12-31T12:00:00Z")).toBe("2027-02-01T00:00");
   // Codex writes this machine's clock
   const local = statedReset("You've hit your usage limit. Visit https://example.com/usage or try again at Jan 2nd, 2027 12:05 AM.", new Date(2026, 11, 31, 23, 0))!;
   expect([local.getFullYear(), local.getMonth(), local.getDate(), local.getHours(), local.getMinutes()]).toEqual([2027, 0, 2, 0, 7]);
