@@ -43,7 +43,9 @@ your Zeno deployment.
 
 ## Limits
 Results are capped at 256 KB, tasks at 32 KB, 20 queued tasks per guest. Files whose changes do not fit are named in the
-result, and the whole patch stays on the guest machine as `<task>.patch` in `ZENO_GUEST_HOME`. A result that could not be
+result, and the whole patch stays on the guest machine as `<task>.patch` in `ZENO_GUEST_HOME` for 30 days. When git cannot
+take in all the changes, or the task made a repository inside the clone, the result says so and names the folder, which
+then stays too. A result that could not be
 sent is kept there too and sent at the next turn. A claimed task with no result returns to the queue after 6 hours. Anyone with access to the guest's home folder can act as that guest, which only lets them take
 the tasks assigned to it and send back results that are reviewed anyway.
 

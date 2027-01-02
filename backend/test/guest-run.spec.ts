@@ -1,13 +1,13 @@
 // What comes back from a guest machine. The agent works in a fresh clone that is deleted afterwards, so whatever is not handed in
 // then is gone.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { MAX_RESULT } from "../cloud/src/guests";
 import { fitResult } from "../src/guest";
 
-const W = mkdtempSync(join(tmpdir(), "zeno-guest-run-")), bin = join(W, "bin"), repo = join(W, "repo"), home = join(W, "guest");
+const W = mkdtempSync(join(tmpdir(), "zeno-guest-run-")), bin = join(W, "bin"), repo = join(W, "repo"), home = join(W, "guest"), empty = join(W, "empty"), scratch = join(W, "scratch");
 const posts: any[] = [], log: string[] = [];
 let answers: number[] = [], tasks: any[] = [];
 const server = Bun.serve({ port: 0, async fetch(req) {
@@ -23,11 +23,11 @@ const git = (cwd: string, ...a: string[]) => Bun.spawnSync([Bun.which("git")!, "
 /** What the agent does in the clone. */
 const agent = (script: string) => { writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\n${script}\n`); chmodSync(join(bin, "claude"), 0o755); };
 beforeAll(() => {
-  for (const d of [bin, repo, home]) mkdirSync(d, { recursive: true });
+  for (const d of [bin, repo, home, empty, scratch]) mkdirSync(d, { recursive: true });
   writeFileSync(join(repo, "a.txt"), "one\n"); writeFileSync(join(repo, ".gitignore"), "out/\n");
-  git(repo, "init", "-q"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "x");
+  git(empty, "init", "-q"); git(repo, "init", "-q"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "x");
   // the repository is an https:// one; this stands in for its server
-  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *" clone "*) exec ${Bun.which("git")} clone -q ${repo} repo;; esac\nexec ${Bun.which("git")} "$@"\n`);
+  writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *" clone "*/empty*) exec ${Bun.which("git")} clone -q ${empty} repo;; *" clone "*) exec ${Bun.which("git")} clone -q ${repo} repo;; esac\nexec ${Bun.which("git")} "$@"\n`);
   chmodSync(join(bin, "git"), 0o755);
   writeFileSync(join(home, "guest.json"), JSON.stringify({ url: server.url.origin, id: "G-1", token: "g_x" }));
 });
@@ -35,10 +35,10 @@ beforeEach(() => { posts.length = log.length = 0; answers = []; tasks = []; });
 afterAll(() => { server.stop(true); rmSync(W, { recursive: true, force: true }); });
 /** One round of `zeno guest run` as the service runs it. */
 async function round() {
-  const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "guest", "run", "--once", "--cli", "claude"], { env: { ...process.env, ZENO_GUEST_HOME: home, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "guest", "run", "--once", "--cli", "claude"], { env: { ...process.env, ZENO_GUEST_HOME: home, TMPDIR: scratch, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
   await p.exited;
 }
-const task = (id: string) => ({ id, title: "Write a test", body: "", repo: "https://127.0.0.1:1/o/r" });
+const task = (id: string, name = "r") => ({ id, title: "Write a test", body: "", repo: `https://127.0.0.1:1/o/${name}` });
 const unix = test.skipIf(process.platform === "win32"); // the stand-ins are shell scripts
 
 unix("all the agent changed comes back as a patch that applies: new files, pictures, and what it staged", async () => {
@@ -54,13 +54,38 @@ unix("all the agent changed comes back as a patch that applies: new files, pictu
   expect(readFileSync(join(copy, "test/new.spec.ts"), "utf8")).toBe("the new test\n");
   expect([...readFileSync(join(copy, "logo.png"))]).toEqual([80, 0, 1]);
   expect(existsSync(join(copy, "out"))).toBe(false); // the repository ignores it
+  expect(readdirSync(scratch)).toEqual([]); // all is in the result, so nothing of it stays here
 });
 
-unix("something git cannot add does not cost the rest of the changes", async () => {
-  tasks = [task("T-8")];
-  agent("echo two >> a.txt; git init -q inner; echo done");
-  await round();
+unix("a repository without a commit, and one that is still locked, bring their work back too", async () => {
+  tasks = [task("T-9", "empty"), task("T-10")];
+  agent("echo new > b.txt; touch .git/index.lock; echo done");
+  await round(); await round();
+  expect(posts.map((p) => [p.text, p.patch.match(/^\+\w.*/gm)])).toEqual([["done\n", ["+new"]], ["done\n", ["+new"]]]);
+});
+
+unix("what cannot be in the patch is named in the answer, and the folder stays", async () => {
+  tasks = [task("T-8"), task("T-11"), task("T-12")];
+  /** The folder the answer names. */
+  const kept = (p: any) => p.text.match(/The whole folder is still at (\S+) on this machine/)?.[1] ?? "none";
+  agent("echo two >> a.txt; git init -q inner; echo draft > inner/f; echo done");
+  await round(); // git cannot add that one
   expect(posts[0].patch).toContain("+two");
+  expect(posts[0].text).toMatch(/^done\n\n\n\[Git could not take in all the changes.*inner/);
+  expect(readFileSync(join(kept(posts[0]), "repo/inner/f"), "utf8")).toBe("draft\n");
+
+  agent(`echo two >> a.txt; git init -q inner; cd inner; echo draft > f; git add f; git -c user.name=t -c user.email=t@t commit -qm x; echo done`);
+  await round(); // of this one it would hand in only the number of the commit
+  expect(posts[1].patch).toContain("+two");
+  expect(posts[1].patch).not.toContain("Subproject");
+  expect(posts[1].text).toContain("Not in the patch, as they are repositories of their own: inner.");
+  expect(readFileSync(join(kept(posts[1]), "repo/inner/f"), "utf8")).toBe("draft\n");
+
+  agent("echo two >> a.txt; echo broken > .git/HEAD; echo done");
+  await round();
+  expect(posts[2]).toMatchObject({ id: "T-12", ok: true });
+  expect(posts[2].text).toMatch(/^done\n\n\n\[Git could not take in all the changes/);
+  expect(readFileSync(join(kept(posts[2]), "repo/a.txt"), "utf8")).toBe("one\ntwo\n");
 });
 
 unix("finished work waits for the Worker, also over a restart, and comes before new work", async () => {
@@ -95,6 +120,13 @@ unix("a patch of the usual size comes whole; what does not fit in a result is na
   expect(text).toContain(`Wrote a huge file\n\n\n[The changes are too long for one result. Not in the patch: 很长.txt. All of them are in ${join(home, "T-7.patch")}`);
   expect(patch.match(/^\+\+\+ .*/gm)).toEqual(["+++ b/a1.txt", "+++ b/z.txt"]); // whole files only
   expect(readFileSync(join(home, "T-7.patch"), "utf8").match(/^\+a line/gm)).toHaveLength(9000);
+
+  // it stays for some weeks, not for good
+  const last = Date.now() / 1000 - 31 * 86_400;
+  writeFileSync(join(home, "T-5.patch"), ""); utimesSync(join(home, "T-5.patch"), last, last);
+  tasks = [task("T-13")]; agent("echo done");
+  await round();
+  expect(readdirSync(home).filter((f) => f.endsWith(".patch"))).toEqual(["T-7.patch"]);
 });
 
 test("a result never grows over what the Worker takes, whatever is in it", () => {
