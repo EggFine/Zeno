@@ -16,6 +16,7 @@ import {
   ledgerPath,
   normalizePrNode,
   OPINION,
+  ownerEditPrTitle,
   ownerMergePr,
   ownerOverridePr,
   parseProjectRepos,
@@ -991,5 +992,70 @@ describe("what the list keeps and what it reads again", () => {
     conflicts = "CONFLICTING"; asked = unknownFor = 0;
     expect((await hydratePrDetail(cfg, repo, 7))!.mergeable).toBe("UNKNOWN");
     expect(await settled("CONFLICTING")).toBe("CONFLICTING");
+  });
+
+  test("the details of a PR opened while the list is read stay, and so does a new title", async () => {
+    await read();
+    const g = gate(); wait.list = g.wait;
+    const list = read();
+    await hydratePrDetail(cfg, repo, 7);
+    await ownerEditPrTitle(cfg, { repo, number: 7, title: "Much faster rows" });
+    g.open(); await list;
+    expect(shown()).toMatchObject({ title: "Much faster rows", ci: { state: "pending" }, discussions: [{ author: "bob" }] });
+  });
+
+  test("details asked for before a newer list do not bring the older commit back", async () => {
+    await read();
+    const g = gate(); wait.details = g.wait;
+    const details = hydratePrDetail(cfg, repo, 7);
+    node = { ...node, headRefOid: next, updatedAt: "2026-12-31T00:00:00Z", reviewDecision: "CHANGES_REQUESTED" };
+    ci = check("COMPLETED", "FAILURE");
+    await read();
+    g.open();
+    expect(await details).toMatchObject({ headSha: next, reviewStatus: "changes_requested", ci: { state: "failed" } }); // asked once more
+    expect(shown()).toMatchObject({ headSha: next, reviewStatus: "changes_requested" });
+  });
+
+  test("a commit that the details of an opened PR brought stays when an older list comes in", async () => {
+    await read();
+    const g = gate(); wait.list = g.wait;
+    const list = read();
+    await Bun.sleep(5);
+    node = { ...node, headRefOid: next, updatedAt: "2026-12-31T00:00:00Z" };
+    await hydratePrDetail(cfg, repo, 7);
+    g.open(); await list;
+    expect(shown()).toMatchObject({ headSha: next, reviewStale: true });
+  });
+
+  test("a comment made while the details were on their way is asked for", async () => {
+    ci = check("COMPLETED", "SUCCESS");
+    await read();
+    const g = gate(); wait.details = g.wait;
+    const details = hydratePrDetail(cfg, repo, 7);
+    await Bun.sleep(1_100); // times are whole seconds
+    node = { ...node, updatedAt: new Date().toISOString().replace(/\.\d+/, "") };
+    await read(); // names the comment's time
+    g.open(); await details;
+    expect(appAsks(shown())).toBe(true);
+  });
+
+  test("Request Changes pressed while the details load stays", async () => {
+    await read();
+    const g = gate(); wait.details = g.wait;
+    const details = hydratePrDetail(cfg, repo, 7);
+    expect(await ownerOverridePr(cfg, { repo, number: 7, status: "changes_requested" })).toMatchObject({ ok: true });
+    g.open(); await details;
+    expect(shown()).toMatchObject({ reviewStatus: "changes_requested", discussions: [{ author: "bob" }] });
+  });
+
+  test("a PR merged while the list is read does not come back", async () => {
+    await read();
+    const g = gate(); wait.list = g.wait;
+    const list = read();
+    await Bun.sleep(5);
+    expect(await ownerMergePr(cfg, { repo, number: 7, headSha: head })).toMatchObject({ ok: true });
+    expect(shown()).toBeUndefined();
+    g.open(); await list;
+    expect(shown()).toBeUndefined();
   });
 });

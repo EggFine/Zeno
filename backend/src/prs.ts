@@ -1189,7 +1189,6 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     risks,
     headCommittedAt,
     ownerAccepted,
-    detailFetchedAt: now(),
   };
 }
 
@@ -1253,7 +1252,8 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
   const existing = inflightDetails.get(prId);
   if (existing) return existing;
 
-  const job = (async (): Promise<PrItem | null> => {
+  const ask = async (again: boolean): Promise<PrItem | null> => {
+    const askedAt = now();
     const cur = snapshot.items.find((x) => x.id === prId);
     if (!cur) return null;
     if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return cur;
@@ -1276,7 +1276,12 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
       return null;
     }
 
-    const updated = applyDetailNode(cur, detailNode);
+    const latest = snapshot.items.find((x) => x.id === prId); // the list or the owner may have changed it while GitHub answered
+    if (!latest) return null;
+    // the list knows a commit that this answer does not: it is from before
+    if (latest.headSha !== cur.headSha && detailNode.headRefOid !== latest.headSha) return again ? ask(false) : latest;
+
+    const updated = { ...applyDetailNode(latest, detailNode), detailFetchedAt: askedAt };
     snapshot = {
       ...snapshot,
       items: snapshot.items.map((x) => (x.id === prId ? updated : x)),
@@ -1285,7 +1290,8 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
     notifyPrListeners(true);
     if (updated.mergeable === "UNKNOWN") refreshMergeableInBackground([repo]);
     return updated;
-  })().finally(() => { inflightDetails.delete(prId); });
+  };
+  const job = ask(true).finally(() => { inflightDetails.delete(prId); });
 
   inflightDetails.set(prId, job);
   return job;
@@ -1321,13 +1327,13 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       return snapshot;
     }
 
-    const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
+    const before = new Map(snapshot.items.map((x) => [x.id, x]));
     const queryRepos = targetRepo ? [targetRepo] : repos;
     // Strictly query configured repositories (never pull unrelated repos from global `author:@me` / `review-requested:@me` search when repos are configured)
     const queries = buildPrGraphqlQueries(queryRepos, queryRepos.length === 0);
-    const links = await scanLocalPrLinks();
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
     const byId = new Map<string, PrItem>();
+    const answers: any[] = [];
     const errors: string[] = [];
     let lastRateLimit = snapshot.rateLimit;
 
@@ -1342,6 +1348,14 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       const data = res.data;
       const rl = trackRateLimit(data.rateLimit);
       if (rl) lastRateLimit = rl;
+      answers.push(data);
+      if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
+    }
+
+    const links = await scanLocalPrLinks();
+    // Nothing waits from here on: details, a press or a merge that came while GitHub answered are not overwritten.
+    const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
+    for (const data of answers) {
       for (const [alias, val] of Object.entries<any>(data)) {
         if (alias === "rateLimit") continue;
         const nodes: any[] = val?.pullRequests?.nodes ?? val?.nodes ?? [];
@@ -1350,7 +1364,10 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
           const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links,
             headDate: (id, head) => { const p = prevById.get(id); return p?.headSha === head ? p.headCommittedAt : undefined; } });
           if (!item) continue;
-          const prev = prevById.get(item.id);
+          const prev = prevById.get(item.id), was = before.get(item.id);
+          if (was && !prev) continue; // merged or closed meanwhile
+          if (was && prev && prev.headSha !== was.headSha && item.headSha === was.headSha) { byId.set(prev.id, prev); continue; } // its details, opened meanwhile, know a newer commit
+          if (was && prev && prev.title !== was.title) item.title = prev.title; // renamed here meanwhile
           const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : prev?.headSha === item.headSha ? prev.mergeable : "UNKNOWN";
           // Carry forward cached Tier-2 discussions & CI checks whenever (updatedAt, headSha) are unchanged!
           const hasInlineDetail = Boolean(n.reviews?.nodes || n.comments?.nodes);
@@ -1386,7 +1403,6 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
           else if (personal && !cur.involvesMe) byId.set(merged.id, { ...cur, involvesMe: true });
         }
       }
-      if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
     }
 
     // If per-repo refresh, keep only other configured repos' cached items intact
