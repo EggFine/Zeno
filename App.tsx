@@ -600,7 +600,8 @@ function createHub(cfg: Config) {
    *  be slow or whose message late: asked for by time alone, it would never come. */
   let reached: number | undefined;
   async function loadFeed() {
-    const since = last(), query = since ? `?since=${encodeURIComponent(since)}${reached === undefined ? "" : `&after=${reached}`}` : "";
+    // until the feed was read once, all of it: a message sent or pushed before that is not where the history ends
+    const since = untracked(fed) ? last() : "", query = since ? `?since=${encodeURIComponent(since)}${reached === undefined ? "" : `&after=${reached}`}` : "";
     let status = 0;
     try {
       const r = await hubFetch(`${cfg.url}/api/feed${query}`, { headers });
