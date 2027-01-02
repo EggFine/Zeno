@@ -33,7 +33,7 @@ import { cutText } from "../../src/state/signature";
 import { type Cfg, L, P, _commitPush, fileId, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
 import { agentMergeRepos } from "./merge";
 import {
-  type MergeEntry, classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, mergeRequestView, putMergeEntry,
+  type MergeEntry, classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, mergeRequestView, onlyQueued, putMergeEntry,
   resetMergeQueueForTest, retryDelayMs,
 } from "./merge-queue";
 import { mergeCardPrs } from "./waits";
@@ -1574,12 +1574,32 @@ export async function ownerMergePr(cfg: Cfg, input: MergePrInput): Promise<Merge
   return r;
 }
 
-/** Drops the request; an agent already on the conflicts finishes and pushes, but nothing is merged. */
-export function cancelMergeRequest(id: string): boolean {
-  if (!dropMergeEntry(id)) return false;
+/** Drops the request; an agent already on the conflicts finishes and pushes, but nothing is merged. `stuck`: GitHub has it in
+ *  its own merge queue and did not take it out. */
+export async function cancelMergeRequest(id: string): Promise<{ had: boolean; stuck?: boolean }> {
+  const entry = mergeEntry(id);
+  if (!entry || !dropMergeEntry(id)) return { had: false };
   notifyPrListeners(false);
-  return true;
+  return { had: true, stuck: entry.queued && !(await leaveGithubQueue(entry)) };
 }
+
+/** Whether GitHub will merge the PR by itself; null when it does not say. */
+async function githubQueue({ repo, number }: MergeEntry): Promise<{ id: string; open: boolean; queued: boolean; auto: boolean } | null> {
+  const [owner, name] = repo.split("/");
+  const r = await runGraphql(`query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${number}) { id state isInMergeQueue autoMergeRequest { enabledAt } } } }`);
+  const pr = r.ok ? r.data.repository?.pullRequest : null;
+  return pr?.id ? { id: pr.id, open: pr.state === "OPEN", queued: !!pr.isInMergeQueue, auto: !!pr.autoMergeRequest } : null;
+}
+async function leaveGithubQueue(entry: MergeEntry): Promise<boolean> {
+  const at = await githubQueue(entry);
+  if (!at) return false;
+  const id = JSON.stringify(at.id);
+  const out = [...(at.queued ? [`queue: dequeuePullRequest(input: { id: ${id} }) { clientMutationId }`] : []), ...(at.auto ? [`auto: disablePullRequestAutoMerge(input: { pullRequestId: ${id} }) { clientMutationId }`] : [])];
+  if (!out.length) return true;
+  const r = await runGraphql(`mutation { ${out.join(" ")} }`);
+  return r.ok && !!(r.data.queue || !at.queued) && !!(r.data.auto || !at.auto);
+}
+const stillQueued = () => L("It is still in GitHub's merge queue: take it out there.", "它还在 GitHub 的合并队列里，请到 GitHub 上移出。");
 
 // One at a time per repository: every merge moves the base branch, and GitHub refuses a second one that is under way
 // ("Base branch was modified"), which is how several quick presses used to fail.
@@ -1619,12 +1639,26 @@ function advance(entry: MergeEntry, patch: Partial<MergeEntry>): MergeEntry | nu
 }
 const superseded = (id: string): MergeResult => ({ ok: true, message: L(`${id} has no merge waiting any more`, `${id} 已没有待处理的合并`), withdrawnCards: [], waiting: true });
 
+const notMerged = ({ repo, number }: MergeEntry, why: string) => L(`Not merged: https://github.com/${repo}/pull/${number}\n${why}`, `没有合并：https://github.com/${repo}/pull/${number}\n${why}`);
+
+/** The PR is not open any more. The press that waits for it is answered in the same frame: older apps take a PR that is gone,
+ *  with its press unanswered, for a merged one. */
+function leaveList(id: string, state: "done" | "error", message: string) {
+  const ops = (snapshot.ops ?? []).map((o) => (o.prId === id && o.kind === "merge" && o.state === "running" ? { ...o, state, message, at: now() } : o));
+  snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== id), ops };
+  notifyPrListeners(true);
+}
+
 /** Stops until the owner presses Merge again. */
 function hold(entry: MergeEntry, note: string, hooks: { onNotice?: (text: string) => void }): MergeResult {
   if (mergeEntry(entry.id) === entry) {
-    putMergeEntry({ ...entry, state: "held", note, taskId: undefined });
+    const held: MergeEntry = { ...entry, state: "held", note, taskId: undefined, queued: undefined };
+    putMergeEntry(held);
     notifyPrListeners(false);
-    hooks.onNotice?.(L(`Not merged: https://github.com/${entry.repo}/pull/${entry.number}\n${note}`, `没有合并：https://github.com/${entry.repo}/pull/${entry.number}\n${note}`));
+    if (entry.queued) void leaveGithubQueue(entry).then((out) => {
+      if (!out && advance(held, { note: `${note} ${stillQueued()}` })) notifyPrListeners(false);
+    });
+    hooks.onNotice?.(notMerged(entry, note));
   }
   return { ok: false, error: note };
 }
@@ -1693,10 +1727,11 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   try { live = JSON.parse(view.out); } catch { return refused("could not parse the PR state: timeout"); }
   if (live.state === "MERGED") return merged(cfg, entry, live, hooks); // by hand, or our own merge whose answer was lost
   if (live.state !== "OPEN") {
+    const error = L("The PR was closed without being merged.", "该 PR 已被关闭，没有合并。");
     dropMergeEntry(id);
-    snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== id) };
-    notifyPrListeners(true);
-    return { ok: false, error: L(`PR is already ${live.state}.`, `该 PR 当前状态为 ${live.state}，已从列表移除。`) };
+    leaveList(id, "error", error);
+    hooks.onNotice?.(notMerged(entry, error));
+    return { ok: false, error };
   }
   if (entry.ended) return hold(entry, entry.ended, hooks);
   if (live.isDraft) return hold(entry, L("The PR is a draft. Mark it ready for review, then merge again.", "该 PR 是草稿（Draft），请先转为 Ready 再合并。"), hooks);
@@ -1757,7 +1792,16 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
         : `The owner approved commit ${live.headRefOid}. If the PR's head is another commit when you start, and more than merges of the base branch came on top, stop: hand over no merge-head and say what was pushed.`,
     });
     if (!task.ok) return refused(task.error);
-    return later(entry, "resolving", note, 20_000, { taskId: task.taskId, rounds: entry.rounds + 1, tries: 0 });
+    return later(entry, "resolving", note, 20_000, { taskId: task.taskId, rounds: entry.rounds + 1, tries: 0, queued: undefined });
+  }
+
+  const inLine = (ms = Math.max(60_000, retryDelayMs(entry.tries))): MergeResult => later(entry, "waiting", L("In GitHub's merge queue", "已进入 GitHub 的合并队列"), ms, { errors: 0, queued: true });
+  if (entry.queued) {
+    const at = await githubQueue(entry);
+    if (at && !at.open) return inLine(0); // merged or closed just now
+    if (!at || at.queued || at.auto) return inLine();
+    // pressing again would only send it round again
+    return hold(entry, L("GitHub took the PR out of its merge queue, mostly because a check failed there. Look at it, then merge again.", "GitHub 把该 PR 移出了合并队列，多半是那边有检查没通过，请看过后再点一次合并。"), hooks);
   }
 
   let subject = entry.subject ?? "";
@@ -1781,16 +1825,19 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (mergeEntry(id) !== entry) return superseded(id);
   const done = await ghExec(args);
   if (done.code !== 0) return refused((done.err || done.out || "gh pr merge failed").trim());
+  if (onlyQueued(done)) {
+    if (!mergeEntry(id)) await leaveGithubQueue(entry); // canceled meanwhile
+    return inLine();
+  }
   return merged(cfg, entry, live, hooks);
 }
 
 async function merged(cfg: Cfg, entry: MergeEntry, live: { headRefOid: string; title?: string }, hooks: { onNotice?: (text: string) => void }): Promise<MergeResult> {
   const { id, repo, number, method } = entry;
   // Remove immediately from snapshot & push `$prs` before git commit/push so clients update right away
-  dropMergeEntry(id);
-  snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== id) };
-  notifyPrListeners(true);
   const message = L(`Merged ${id} (${method})`, `已合并 ${id}（${method}）`);
+  dropMergeEntry(id);
+  leaveList(id, "done", message);
   const withdrawnCards = await locked(async () => {
     const cards = withdrawMergeCardsForPr(repo, number);
     journal(hostName(cfg), `🔀 merged ${id} (--${method}, ${live.headRefOid.slice(0, 9)})`);
@@ -1938,8 +1985,8 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
     })),
   };
 
-  if (targetStatus === "changes_requested") dropMergeEntry(prId); // the owner changed their mind about merging
-  const message = targetStatus === "approved"
+  const stuck = targetStatus === "changes_requested" && (await cancelMergeRequest(prId)).stuck; // the owner changed their mind about merging
+  const message = stuck ? `${prId}: ${stillQueued()}` : targetStatus === "approved"
     ? L(`Marked ${prId} as Approved`, `已将 ${prId} 改为 Approved`)
     : L(`Marked ${prId} as Request Changes`, `已将 ${prId} 改为 Request Changes`);
   recordOp({ id: opId, prId, kind: "override", state: "done", message });
@@ -2224,7 +2271,11 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
   const opId = input.opId || `action:${action}:${prId}:${Date.now()}`;
 
   if (action === "cancel_merge") {
-    const had = cancelMergeRequest(prId);
+    const { had, stuck } = await cancelMergeRequest(prId);
+    if (stuck) {
+      recordOp({ id: opId, prId, kind: "action", state: "error", message: `${prId}: ${stillQueued()}` });
+      return { ok: false, error: `${prId}: ${stillQueued()}` };
+    }
     const message = had ? L(`Merge of ${prId} canceled`, `已取消合并 ${prId}`) : L(`${prId} has no merge request`, `${prId} 没有待处理的合并`);
     recordOp({ id: opId, prId, kind: "action", state: "done", message });
     return { ok: true, taskId: "", message };

@@ -35,6 +35,8 @@ export type MergeEntry = {
   handover?: string;
   /** Why the agent's task ended without a commit to merge: the request stops here, also after a restart. */
   ended?: string;
+  /** It is in GitHub's own merge queue, or GitHub merges it by itself once the checks pass: looked at, not pressed again. */
+  queued?: boolean;
   /** Times git could not say what changed since `headSha`. */
   unsure?: number;
   /** The branch the owner saw the PR go into. Another one means another diff, and other commits count as "its base". */
@@ -87,6 +89,9 @@ export function classifyRefusal(error: string): Refusal {
   if (/base branch was modified|try the merge again|not mergeable|merge already in progress|rate limit|timed? ?out|timeout|HTTP 5\d\d|bad gateway|service unavailable|connection|network|\bEOF\b|TLS|no such host|could not resolve host|error connecting/i.test(error)) return "temporary";
   return "unknown";
 }
+
+/** `gh pr merge` ended well, and only put the PR in line: the repository has GitHub's merge queue. */
+export const onlyQueued = (r: { out: string; err: string }): boolean => /is set by the merge queue|added to the merge queue|already queued to merge/i.test(`${r.out}\n${r.err}`);
 
 type Git = (args: string[]) => Promise<{ code: number; out: string; err: string }>;
 export type HeadChange =

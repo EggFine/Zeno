@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { filterPrs, prCounts } from "../../src/state/prs";
 import { P, list, readDoc, writeDoc } from "../src/core";
-import { classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry } from "../src/merge-queue";
-import { dispatchPrAction, getPrSnapshot, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
+import { classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, resetMergeQueueForTest } from "../src/merge-queue";
+import { dispatchPrAction, getPrSnapshot, onPrsChanged, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
 
 const work = mkdtempSync(join(tmpdir(), "zeno-mq-")); // a checkout of the repo, for its place only: git is faked below
 Bun.spawnSync(["git", "init", "-q", join(work, "nsh")]);
@@ -473,6 +473,67 @@ describe("a merge the owner asked for", () => {
     release();
     await hanging;
     expect(merged).toEqual(["b/fine", "a/stuck"]);
+  });
+
+  test("a PR that GitHub only put in its own merge queue is merged when GitHub merged it, and not put there again", async () => {
+    const at = { state: "OPEN", isInMergeQueue: true, autoMergeRequest: null }, changed: string[] = [];
+    let refuse = false;
+    setPrRunners({ gh: async (args) => {
+      const json = (data: unknown) => ({ code: 0, out: JSON.stringify(data), err: "" });
+      if (args[1] === "view") return json({ title: "Fix it", ...live });
+      if (args[1] === "merge") { merges.push(args); return { code: 0, out: "", err: "! The merge strategy for main is set by the merge queue" }; }
+      if (args[1] === "graphql" && args.at(-1)!.includes("mutation")) { changed.push(args.at(-1)!.match(/queue: dequeue\w+\(input: { id: "\w+" }\)/)![0]); return json({ data: { queue: refuse ? null : {} } }); }
+      return json({ data: { repository: { pullRequest: { id: "PR1", ...at } } } });
+    }, git: fakeGit });
+    const waiting = async (n: number) => {
+      expect(await ownerMergePr(cfg, input(n))).toMatchObject({ ok: true, waiting: true });
+      await runMergeQueue(cfg, {}, LATER());
+      expect(mergeEntry(`${REPO}#${n}`)).toMatchObject({ state: "waiting", queued: true });
+      expect(merges.length).toBe(n);
+    };
+    await waiting(1);
+    live.state = "MERGED";
+    await runMergeQueue(cfg, {}, LATER());
+    expect(mergeEntries()).toEqual([]);
+    // taken out there
+    live.state = "OPEN";
+    await waiting(2);
+    at.isInMergeQueue = false;
+    const notices: string[] = [];
+    await runMergeQueue(cfg, { onNotice: (t) => notices.push(t) }, LATER());
+    expect([mergeEntry(`${REPO}#2`)?.state, notices.length, merges.length]).toEqual(["held", 1, 2]);
+    // canceled here: GitHub must not merge it either
+    at.isInMergeQueue = true;
+    await waiting(3);
+    expect(await dispatchPrAction(cfg, { repo: REPO, number: 3, action: "cancel_merge" })).toMatchObject({ ok: true });
+    expect(changed).toEqual([`queue: dequeuePullRequest(input: { id: "PR1" })`]);
+    await waiting(4);
+    refuse = true;
+    expect(await dispatchPrAction(cfg, { repo: REPO, number: 4, action: "cancel_merge" })).toMatchObject({ ok: false });
+    // and when a review stops it
+    await waiting(5);
+    live.reviews = [{ state: "CHANGES_REQUESTED", submittedAt: "2099-01-01T00:00:00Z", author: { login: "bob" } }];
+    await runMergeQueue(cfg, {}, LATER());
+    await Bun.sleep(5);
+    expect(changed.length).toBe(3);
+    expect(mergeEntry(`${REPO}#5`)).toMatchObject({ state: "held", note: expect.stringContaining("它还在 GitHub 的合并队列里") });
+  });
+
+  test("a press is answered in the same list that its PR has left, closed or merged: an app takes one that is gone for merged", async () => {
+    const followed = { ...cfg, github: { repos: [REPO] } };
+    const node = (number: number) => ({ number, title: "Fix it", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:00Z", headRefOid: HEAD, repository: { nameWithOwner: REPO }, author: { login: "alice" } });
+    setPrRunners({ gh: async (args) => ({ code: 0, err: "", out: JSON.stringify(args[1] === "graphql" ? { data: { r0: { pullRequests: { nodes: [node(1), node(2)] } } } } : { title: "Fix it", ...live }) }), git: fakeGit });
+    await refreshPrSnapshot(followed, { force: true });
+    const seen: string[] = [], off = onPrsChanged(({ items, ops }) => { for (const op of ops ?? []) if (!items.some((x) => x.id === op.prId)) seen.push(op.state); });
+    try {
+      live.state = "CLOSED";
+      expect(await ownerMergePr(followed, input(1))).toMatchObject({ ok: false });
+      expect(new Set(seen)).toEqual(new Set(["error"]));
+      live.state = "OPEN"; seen.length = 0;
+      resetMergeQueueForTest();
+      await ownerMergePr(followed, input(2));
+      expect(new Set(seen)).toEqual(new Set(["error", "done"])); // the first one's is still there
+    } finally { off(); }
   });
 
   test("an unknown refusal is held after three tries, a PR merged by hand is settled", async () => {

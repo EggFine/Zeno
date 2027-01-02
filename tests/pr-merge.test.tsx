@@ -57,3 +57,15 @@ test("a merge says when the list was read that the owner looked at", async () =>
   await app.waitUntil(() => posts.length === 1);
   expect(posts[0]).toMatchObject({ headSha: "aaaa", baseRef: "main", ledgerSeen: "", seenAt: list.repoUpdatedAt["acme/web"] });
 });
+
+test("a PR that leaves the list before the host has answered is not called merged", async () => {
+  const list = listed(), { app, posts } = await confirming(list);
+  await app.press("id:pr-merge-confirm-btn");
+  await app.waitUntil(() => posts.length === 1);
+  const op = { id: "merge:1", prId: "acme/web#7", kind: "merge", at: at(0) };
+  const refresh = async (change: () => void, shown: string) => { change(); await app.press("id:prs-refresh"); await app.waitFor(shown); };
+  // somebody closed it: gone, and the host is still at it
+  await refresh(() => { list.items.shift(); list.items[0].title = "Faster search now"; list.ops = [{ ...op, state: "running" }]; }, "text:Faster search now");
+  expect(app.shows("text:Merged acme/web#7")).toBe(false);
+  await refresh(() => { list.ops = [{ ...op, state: "error", message: "The PR was closed without being merged." }]; }, "text:The PR was closed without being merged.");
+});
