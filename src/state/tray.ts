@@ -10,7 +10,7 @@ export type TrayChat = { pending: number; review: () => void; settings: () => vo
 /** The tray's tooltip and menu for `chat` (null while signed out); `show` brings the window to the front. */
 export function trayMenu(chat: TrayChat | null, show: () => void): { tooltip: string; menu: MenuItem[] } {
   const n = chat?.pending ?? 0;
-  const waiting = n === 1 ? L("1 decision waiting", "1 件事等你拍板") : L(`${n} decisions waiting`, `${n} 件事等你拍板`);
+  const waiting = n === 1 ? L("1 decision waiting", "1 件事等你决定") : L(`${n} decisions waiting`, `${n} 件事等你决定`);
   const items: (MenuItem | false)[] = [
     { label: L("Open Zeno", "打开 Zeno"), onSelect: show },
     n > 0 && { label: waiting, onSelect: () => { show(); chat!.review(); } },

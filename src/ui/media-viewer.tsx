@@ -4,7 +4,7 @@
  * pull request or a report.
  */
 import type { JSX, ScrollRef, VideoRef, ViewRef, ViewStyle } from "nsh";
-import { Clipboard, createAnimatedValue, effect, Image, keymap, openUrl, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, Video, View, windowSize } from "nsh";
+import { cleanup, Clipboard, createAnimatedValue, effect, Image, keymap, openUrl, platform, reduceMotion, safeArea, Scroll, signal, Text, untracked, Video, View, windowSize } from "nsh";
 import { Carousel, CarouselContent, CarouselItem, CarouselNext, CarouselPrevious, ContextMenu, Dialog } from "nsh/base";
 import { FileDialog, isAvailable as hasWindow } from "nsh/desktop";
 import fs from "fs/promises";
@@ -12,9 +12,9 @@ import { attachmentName } from "../state/files";
 import { L } from "../state/i18n";
 import { dialogLayer, showAlert } from "../state/layers";
 import { Icon, type IconName } from "./icons";
-import { menuBox, menuEnter, MenuPanel, MenuRow } from "./menu";
+import { menuBox, menuEnter, menuLeave, MenuPanel, MenuRow } from "./menu";
 import { alpha } from "./theme";
-import { touch } from "./tokens";
+import { corner, duration, glide, textSize, touch } from "./tokens";
 import { Tooltip } from "./tooltip";
 
 /** One page of the viewer. */
@@ -29,21 +29,39 @@ export type MediaItem = {
 };
 type Box = { x: number; y: number; width: number; height: number };
 
-const viewing = signal<{ items: MediaItem[]; start: number; from?: Box } | null>(null);
-const closeMedia = () => viewing.set(null);
+const viewing = signal<{ items: MediaItem[]; start: number; from?: Box; thumb?: ViewRef } | null>(null);
+/** The viewer is going: what is behind it comes back while the picture returns to its thumbnail. */
+const leaving = signal(false);
+let leave: (() => void) | null = null;
+/** From the press that closes the viewer until it is gone. */
+let closing = false, going: ReturnType<typeof setTimeout> | undefined;
+/** `leaving` stays until the next opening: taken back here, the viewer would fade out once more, on black. */
+const gone = () => { clearTimeout(going); closing = false; viewing.set(null); };
+const closeMedia = () => (leave ?? gone)();
+/** How much of the viewer's own dark is there: it goes with the picture. */
+const shade = createAnimatedValue(1);
 /** The viewer is on screen: what plays under it stops. */
 export const viewerOpen = () => !!viewing();
 
 /** Opens the viewer on `items[start]`, growing out of the thumbnail `from`. */
 export async function openMedia(items: MediaItem[], start = 0, from?: ViewRef) {
   if (!items.length) return;
-  let box: Box | undefined;
-  if (from && !reduceMotion()) {
-    // the opening waits for no answer: a thumbnail that is gone meanwhile just fades in
-    const m = await Promise.race([from.measure().catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 100))]);
-    if (m && m.bounds.size.width > 0 && m.bounds.size.height > 0) box = { x: m.pagePosition.x, y: m.pagePosition.y, width: m.bounds.size.width, height: m.bounds.size.height };
-  }
-  viewing.set({ items, start: Math.min(Math.max(0, start), items.length - 1), from: box });
+  // one is still on its way out: it is gone first, as a Dialog opens only once it was closed
+  if (closing) { gone(); await new Promise((done) => setTimeout(done, 0)); }
+  const box = await placeOf(from);
+  shade.set(1);
+  leaving.set(false);
+  viewing.set({ items, start: Math.min(Math.max(0, start), items.length - 1), from: box, thumb: from });
+}
+
+/** Where a thumbnail is on the screen; nothing when it is not there, or less motion is asked for: the picture just fades then. */
+async function placeOf(thumb?: ViewRef): Promise<Box | undefined> {
+  if (!thumb || untracked(reduceMotion)) return;
+  // the viewer waits for no answer: a thumbnail that is gone meanwhile counts as gone
+  const m = await Promise.race([thumb.measure().catch(() => null), new Promise<null>((done) => setTimeout(() => done(null), 100))]);
+  const w = untracked(windowSize);
+  if (!m || m.bounds.size.width <= 0 || m.bounds.size.height <= 0 || m.pagePosition.y + m.bounds.size.height <= 0 || m.pagePosition.y >= w.height || m.pagePosition.x + m.bounds.size.width <= 0 || m.pagePosition.x >= w.width) return;
+  return { x: m.pagePosition.x, y: m.pagePosition.y, width: m.bounds.size.width, height: m.bounds.size.height };
 }
 
 /** The desktops that have a save dialog. */
@@ -115,7 +133,7 @@ async function saveMedia({ src, name, video }: MediaItem): Promise<void> {
 export function MediaMenu(props: MediaItem & { onZoom?: () => void; children: JSX.Element }) {
   const copy = () => copies && !props.video;
   return (
-    <ContextMenu disabled={!copy() && !saves && !opens(props.src) && !props.onZoom} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} trigger={props.children}>
+    <ContextMenu disabled={!copy() && !saves && !opens(props.src) && !props.onZoom} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave} trigger={props.children}>
       <MenuPanel>
         <If when={copy()}>
           <MenuRow testID="copy-image" icon="copy" label={L("Copy", "复制")} onSelect={() => void copyImage(props.src)} />
@@ -147,14 +165,14 @@ export function MediaViewer() {
   return (
     <Dialog
       open={!!viewing()}
-      animation="fade"
+      animation={leaving() ? "none" : "fade"}
       onOpenChange={({ open }) => !open && closeMedia()}
       {...(phone
-        ? { backdropStyle: { backgroundColor: "#000000" } as ViewStyle, style: { flex: 1, padding: 0, borderWidth: 0, borderRadius: 0, boxShadow: "none", backgroundColor: "#000000" } as ViewStyle }
-        : { backdropClass: "bg-scrim", style: { flex: 1, padding: INSET, pointerEvents: "box-none" } as ViewStyle })}
+        ? { backdropStyle: { backgroundColor: "#000000", opacity: shade } as ViewStyle, style: { flex: 1, padding: 0, borderWidth: 0, borderRadius: 0, boxShadow: "none", backgroundColor: leaving() ? "transparent" : "#000000" } as ViewStyle }
+        : { backdropClass: "bg-scrim", backdropStyle: { opacity: shade } as ViewStyle, style: { flex: 1, padding: INSET, pointerEvents: "box-none" } as ViewStyle })}
     >
       {/* laid out afresh at each opening: a pager kept from an earlier, smaller window sat off-center */}
-      <If when={viewing()}>{(v) => <Pager items={v().items} start={v().start} from={v().from} />}</If>
+      <If when={viewing()}>{(v) => <Pager items={v().items} start={v().start} from={v().from} thumb={v().thumb} />}</If>
     </Dialog>
   );
 }
@@ -193,8 +211,8 @@ function RoundButton(props: { testID: string; icon: IconName; label: string; sho
  * zoom buttons and Cmd/Ctrl with + and - on desktops; zoomed in, a swipe pans it, a press zooms back out, and leaving the
  * page resets it. A video plays with the system's controls, mounted only while it is the page on screen.
  */
-function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
-  const { items, from } = untracked(() => ({ items: props.items, from: props.from }));
+function Pager(props: { items: MediaItem[]; start: number; from?: Box; thumb?: ViewRef }) {
+  const { items, from, thumb } = untracked(() => ({ items: props.items, from: props.from, thumb: props.thumb }));
   const first = untracked(() => props.start);
   const index = signal(first);
   const item = () => items[index()] ?? items[0];
@@ -225,8 +243,11 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
 
   // Quick Look's opening: the first page grows out of the thumbnail that was pressed, on the UI thread.
   const enter = createAnimatedValue(from ? 0 : 1);
-  if (from) enter.timing(1, { duration: 240, easing: "easeOut" });
+  if (from) glide(enter, 1, duration.move);
+  /** The thumbnail's place: as it was pressed, and as it is when the viewer goes. */
+  const place = signal(from);
   const grow = (): ViewStyle => {
+    const from = place();
     if (!from) return {};
     const w = untracked(windowSize);
     const pad = phone ? 0 : INSET * 2;
@@ -238,6 +259,24 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
       scale: range(Math.max(0.02, from.width / Math.max(1, fitted)), 1),
     };
   };
+
+  // ... and back into it. Zoomed in, paged on, or with its thumbnail out of sight, there is no way back to show: it fades.
+  const seen = createAnimatedValue(1);
+  leave = () => {
+    leave = () => {};
+    if (reduceMotion()) return gone();
+    closing = true;
+    void (index() === first && !zoomed() ? placeOf(thumb) : Promise.resolve(undefined)).then((to) => {
+      if (!closing) return; // another was opened meanwhile
+      leaving.set(true);
+      place.set(to);
+      if (to) glide(enter, 0);
+      else glide(seen, 0, duration.settle, "out");
+      glide(shade, 0);
+      going = setTimeout(gone, duration.settle);
+    });
+  };
+  cleanup(() => { leave = null; });
 
   const broken = signal<Set<string>>(new Set());
   const copied = signal(false);
@@ -257,12 +296,12 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
   }
 
   const side = (left: boolean): ViewStyle => ({
-    position: "absolute", top: "50%", marginTop: -20, [left ? "left" : "right"]: 8, width: 40, height: 40, borderRadius: 20,
+    opacity: shade, position: "absolute", top: "50%", marginTop: -20, [left ? "left" : "right"]: 8, width: 40, height: 40, borderRadius: corner.round,
     alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55), cursor: "pointer",
   });
   const inset = (edge: "top" | "right") => 8 + (phone ? safeArea()[edge] : 0);
   return (
-    <Carousel testID="image-viewer" index={index()} looping={loops} onChange={({ index: i }) => index.set(i)} accessibilityLabel={L("Images", "图片")} style={{ flex: 1 }}>
+    <Carousel testID="image-viewer" index={index()} looping={loops} onChange={({ index: i }) => index.set(i)} accessibilityLabel={L("Images", "图片")} style={{ flex: 1, opacity: seen }}>
       <CarouselContent style={{ flex: 1 }}>
         <Each of={items}>
           {(m, i) => (
@@ -295,7 +334,7 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
                         onPress={() => ((scales[i()]?.() ?? 1) > 1.01 ? zooms[i()]?.zoomTo({ scale: 1 }) : closeMedia())}
                         style={{ width: page().width || "100%", height: page().height || "100%", alignItems: "center", justifyContent: "center", cursor: "zoom-out" }}
                       >
-                        <If when={!broken().has(m().src)} else={<Text testID="media-broken" style={{ fontSize: 14, color: "#ffffff", paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10, backgroundColor: alpha("#000000", 0.6) }}>{L("This image can’t be shown", "这张图片无法显示")}</Text>}>
+                        <If when={!broken().has(m().src)} else={<Text testID="media-broken" style={{ fontSize: textSize.note, color: "#ffffff", paddingHorizontal: 14, paddingVertical: 8, borderRadius: corner.control, backgroundColor: alpha("#000000", 0.6) }}>{L("This image can’t be shown", "这张图片无法显示")}</Text>}>
                           <Image src={m().src} onError={() => broken.set(new Set(untracked(broken)).add(m().src))} style={{ width: "100%", height: "100%", objectFit: "contain" }} />
                         </If>
                       </View>
@@ -307,7 +346,7 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
           )}
         </Each>
       </CarouselContent>
-      <View testID="media-actions" style={{ position: "absolute", top: inset("top"), right: inset("right"), flexDirection: "row-reverse", gap: 6 }}>
+      <View testID="media-actions" style={{ opacity: shade, position: "absolute", top: inset("top"), right: inset("right"), flexDirection: "row-reverse", gap: 6 }}>
         {/* first, though it shows last: a Dialog gives the focus to its first control, which the Space bar presses */}
         <RoundButton testID="media-close" icon="close" label={L("Close", "关闭")} shortcut="Esc" onPress={closeMedia} />
         <If when={saves}>
@@ -327,15 +366,15 @@ function Pager(props: { items: MediaItem[]; start: number; from?: Box }) {
       </If>
       {/* desktops: a mouse has no pinch (only macOS zooms on Control + wheel), so zoom buttons; phones pinch */}
       <If when={!touch && !item().video}>
-        <View style={{ position: "absolute", bottom: 8, right: 8, flexDirection: "row", gap: 6 }}>
+        <View style={{ opacity: shade, position: "absolute", bottom: 8, right: 8, flexDirection: "row", gap: 6 }}>
           <RoundButton testID="image-zoom-out" icon="zoom-out" label={L("Zoom out", "缩小")} shortcut={keymap.label("mod+-")} disabled={!zoomed()} onPress={() => zoomBy(1 / ZOOM_STEP)} />
           <RoundButton testID="image-zoom-in" icon="zoom-in" label={L("Zoom in", "放大")} shortcut={keymap.label("mod+=")} disabled={atMax()} onPress={() => zoomBy(ZOOM_STEP)} />
         </View>
       </If>
       <If when={many}>
         {/* at the top: a video's controls are along the bottom */}
-        <View style={{ position: "absolute", top: inset("top") + (touch ? 8 : 4), alignSelf: "center", paddingHorizontal: 10, height: 24, borderRadius: 12, justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
-          <Text style={{ fontSize: 12, color: "#ffffff", fontVariant: ["tabular-nums"] }}>{`${index() + 1} / ${items.length}`}</Text>
+        <View style={{ opacity: shade, position: "absolute", top: inset("top") + (touch ? 8 : 4), alignSelf: "center", paddingHorizontal: 10, height: 24, borderRadius: corner.round, justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
+          <Text style={{ fontSize: textSize.small, color: "#ffffff", fontVariant: ["tabular-nums"] }}>{`${index() + 1} / ${items.length}`}</Text>
         </View>
       </If>
     </Carousel>

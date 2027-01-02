@@ -505,7 +505,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "cc66dd77e",
           verdict: "approve",
           round: 1,
-          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟无新增请求，符合 Cloudflare Free 额度约束。"),
+          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟没有多出请求，符合 Cloudflare Free 额度约束。"),
           matchesHead: true,
         },
         latestReview: { author: "acme-owner", state: "APPROVED", body: "Looks clean.", at: iso(62) },
@@ -628,7 +628,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         ci: { state: "pending", total: 12, passed: 8, failed: 0, pending: 4, checks: [{ name: "macos tests", status: "pending" }] },
         activeTask: {
           id: "T-0124",
-          title: L("Review macOS secondary window vibrancy #8640", "审查 macOS 次窗口毛玻璃 #8640"),
+          title: L("Review macOS secondary window vibrancy #8640", "评审 macOS 次窗口毛玻璃 #8640"),
           state: "active",
           agent: "reviewer",
           action: "review",
@@ -896,7 +896,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         const hit = demoPrs.find((x) => x.id === prId);
         if (!hit) return { status: 400, data: { error: "PR not found" } };
         if (hit.mergeable === "CONFLICTING") {
-          const note = L("An agent is resolving the conflicts", "Agent 正在解决冲突");
+          const note = L("A member is resolving the conflicts", "成员正在解决冲突");
           demoPrs = demoPrs.map((x) => (x.id === prId ? { ...x, merge: { state: "resolving", note, at: iso(0) } } : x));
           push({ $prs: { items: demoPrs, repos: demoRepos, updatedAt: iso(0), defaultMergeMethod: "squash", ops: demoPrOps } });
           return ok({ ok: true, waiting: true, message: `${prId}: ${note}` });
@@ -968,10 +968,10 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           ? L(`Resolve conflicts on ${prId}`, `解决 ${prId} 代码冲突`)
           : action === "followup_stale"
             ? L(`Follow up stale RC ${prId}`, `跟进滞留 RC ${prId}`)
-            : L(`Review ${prId}`, `审查 ${prId}`);
+            : L(`Review ${prId}`, `评审 ${prId}`);
         tasks.unshift({ id, title, agent: "dev", state: "active", host: "linux-box", created: iso(0), started: iso(0), updated: iso(0), cli: "claude", activity: { at: iso(0), step: "git merge origin/main", steps: 1 } });
         demoPrs = demoPrs.map((x) => x.id !== prId ? x : { ...x, activeTask: { id, title, state: "active", agent: "dev", action: action as PrActionKind, step: "git merge origin/main" },
-          ...(action === "resolve_conflict_and_merge" ? { merge: { state: "resolving" as const, note: L("An agent is resolving the conflicts", "Agent 正在解决冲突"), at: iso(0), taskId: id } } : {}) });
+          ...(action === "resolve_conflict_and_merge" ? { merge: { state: "resolving" as const, note: L("A member is resolving the conflicts", "成员正在解决冲突"), at: iso(0), taskId: id } } : {}) });
         const msg = L(`Dispatched ${id}`, `已派发任务 ${id}`);
         demoPrOps = [{ id: `action:${prId}:${Date.now()}`, prId, kind: "action" as const, state: "done" as const, message: msg, taskId: id, at: iso(0) }, ...demoPrOps].slice(0, 10);
         push({ $prs: { items: demoPrs, repos: demoRepos, updatedAt: iso(0), defaultMergeMethod: "squash", ops: demoPrOps } });
@@ -1063,7 +1063,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         return ok();
       }
       case "POST /api/fleet/update":
-        later(800, () => say({ from: "hub", kind: "system", text: L("Every machine is already on the latest version.", "所有机器都已经是最新版本。") }));
+        later(800, () => say({ from: "hub", kind: "system", text: L("Every computer is already on the latest version.", "所有电脑都已经是最新版本。") }));
         return ok();
       case "GET /api/files/list": {
         const prefix = q("prefix");

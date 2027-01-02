@@ -4,7 +4,7 @@
 /** The built-in members: their name in English and Chinese, and in Chinese what they do (profiles are written in English). */
 export const ROLES: Record<string, { en: string; zh: string; about?: string }> = {
   lead: { en: "Lead", zh: "负责人", about: "任务的默认负责人，决定一件事需要走多少流程" },
-  reviewer: { en: "Reviewer", zh: "评审", about: "仔细审查并实际验证你项目上的 PR，尤其是别人提的" },
+  reviewer: { en: "Reviewer", zh: "评审", about: "仔细评审并实际验证你项目上的 PR，尤其是别人提的" },
   "rust-maintainer": { en: "Maintainer", zh: "项目维护", about: "开发和维护你的核心项目" },
   "release-manager": { en: "Releases", zh: "发布", about: "版本号、CHANGELOG、Homebrew 和软件包发布" },
   "ops-watcher": { en: "Monitoring", zh: "线上值守", about: "盯线上告警和 CI 健康" },

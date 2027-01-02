@@ -1623,7 +1623,7 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.handover && entry.handover !== live.headRefOid && entry.tries < 4) return later(entry, "resolving", entry.note);
   if (conflicting || handResolved) {
     const other = conflicting ? findExistingPrTask(id, "resolve_conflict") : null;
-    const note = conflicting ? L("An agent is resolving the conflicts", "Agent 正在解决冲突") : L("An agent is checking how the conflicts were resolved", "Agent 正在核对冲突的解法");
+    const note = conflicting ? L("A member is resolving the conflicts", "成员正在解决冲突") : L("A member is checking how the conflicts were resolved", "成员正在核对冲突的解法");
     // someone is on it already, e.g. the daily check of the owner's PRs: look again once they have pushed
     if (other && findExistingPrTask(id, "resolve_conflict_and_merge", true) !== other) return later(entry, "resolving", note, 180_000);
     if (entry.rounds >= MAX_CONFLICT_ROUNDS) {
@@ -1990,7 +1990,7 @@ export async function dispatchPrAction(cfg: Cfg, input: DispatchPrActionInput): 
       method: !pr?.allowedMethods?.length || pr.allowedMethods.includes(usual) ? usual : pr.allowedMethods[0],
       ...(before ? { method: before.method, subject: before.subject, body: before.body, title: before.title, oldTitle: before.oldTitle, deleteBranch: before.deleteBranch } : {}),
       id, repo, number: Number(input.number), headSha: seen, state: "resolving",
-      note: L("An agent is resolving the conflicts", "Agent 正在解决冲突"), nextAt: 0, tries: 0, errors: 0, ...(other ? { rounds: 0 } : { rounds: 1, taskId: r.taskId }),
+      note: L("A member is resolving the conflicts", "成员正在解决冲突"), nextAt: 0, tries: 0, errors: 0, ...(other ? { rounds: 0 } : { rounds: 1, taskId: r.taskId }),
     });
     notifyPrListeners(false);
   }

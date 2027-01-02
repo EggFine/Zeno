@@ -24,7 +24,6 @@ import {
   keymap,
   lifecycle,
   locale,
-  LayoutAnimation,
   List,
   type ListRef,
   mount,
@@ -100,7 +99,7 @@ import {
   focusRing,
   fieldFocus,
   hovered,
-  FormSheet,
+  FormDialog,
   type FormSheetAction,
   Icon,
   type IconName,
@@ -125,6 +124,12 @@ import {
   composerGlass,
   composerRow,
   corner,
+  curve,
+  duration,
+  eases,
+  glide,
+  relayout,
+  sink,
   controlFont,
   cardFill,
   fill,
@@ -132,11 +137,24 @@ import {
   glass,
   IconButton,
   Indicator,
-  TaskMark,
+  TaskCard,
+  taskCardBox,
+  taskDot,
+  TaskLine,
+  taskStates,
+  StepBar,
+  Skeleton,
+  fading,
+  firstRead,
+  Fold,
+  Swap,
   type IndicatorStatus,
   Input as TextField,
   SearchField,
   Kbd,
+  LoadError,
+  Empty,
+  connections,
   Separator,
   size,
   statusColor,
@@ -150,10 +168,12 @@ import {
   popupSurface,
   menuBox,
   menuEnter,
+  menuLeave,
   menuPopup,
   menuRowHover,
   ListRow,
   SettingsGroup,
+  SettingsHint,
   cardEdge,
   SettingsItem,
   SettingsRow,
@@ -166,8 +186,11 @@ import {
   font,
   footRoom,
   leading,
+  SegmentGroove,
   Segmented,
+  pickedFill,
   usesFormSheet,
+  textSize,
 } from "./src/ui";
 import { OrderList } from "./src/ui/order-list";
 import {
@@ -254,6 +277,7 @@ import {
   type RuleGroup,
   RULE_PREFIXES,
   groupRules,
+  ruleTitle,
   stripFrontMatter,
   type HostInfo,
   type Command,
@@ -316,10 +340,10 @@ type Boot = { config: Config | null; suggested: string; served: boolean; email: 
 
 async function loadConfig(): Promise<Boot> {
   const page = await pageInfo();
-  if (page.theme === "light" || page.theme === "dark") setColorScheme(page.theme);
+  if (page.theme === "light" || page.theme === "dark") showTheme(page.theme);
   else {
     const saved = await Storage.getItem(KEYS.theme);
-    if (saved === "light" || saved === "dark") { setColorScheme(saved); themePref.set(saved); }
+    if (saved === "light" || saved === "dark") { showTheme(saved); themePref.set(saved); }
   }
   const saved = await Storage.getItem(LANG_KEY);
   if (saved === "en" || saved === "zh") lang.set(saved);
@@ -390,6 +414,14 @@ const STALE_AFTER = 60_000;
 
 /** Where the signed-in email of a server is kept between starts. */
 const accountKeyOf = (url: string) => `hub.account:${url}`;
+/** Where this device keeps what Today showed last, for the next start: the dashboard and the cards that waited. */
+const todayKeyOf = (url: string) => `hub.today:${url}`;
+const prsKeyOf = (url: string) => `hub.prs.cache:${url}`;
+/** What the last owner of a server saw there: none of it stays on a device they signed out of. */
+const forgetServer = (url: string) => Promise.all([accountKeyOf(url), todayKeyOf(url), prsKeyOf(url)].map((key) => Storage.removeItem(key)));
+/** A message the server answered with an error. */
+class SendError extends Error { constructor(text: string, readonly status: number) { super(text); } }
+const TODAY_SAVE_MS = 5_000;
 
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
@@ -398,6 +430,14 @@ function createHub(cfg: Config) {
   const conn = signal<Conn>("connecting");
   const blockedIp = signal("");
   const loaded = signal(false);
+  /** The dashboard was asked for once and answered, or did not come: what is missing by then is not merely late. */
+  const asked = signal(false);
+  /** Connections made so far: each new one sends again what did not get through. `conn` stays "live" over a short drop. */
+  const links = signal(0);
+  /** The cards Today showed last time, until the feed has been read. */
+  const kept = signal<HubEvent[]>([]);
+  /** The feed has been read from the server. */
+  const fed = signal(false);
   /** The signed-in email. The server tells it: a pairing link signs a device in without one being typed. The last one is
    *  kept for the next start, and the one typed at an email sign-in stands in on a server too old to tell. */
   const account = signal(isDemo(cfg.url) ? DEMO_EMAIL : "");
@@ -407,7 +447,7 @@ function createHub(cfg: Config) {
     if (saved && saved !== DEMO_EMAIL && !untracked(account)) account.set(saved);
   })();
   const headers = { Authorization: `Bearer ${cfg.token}`, "Content-Type": "application/json" };
-  const prsCacheKey = `hub.prs.cache:${cfg.url}`;
+  const prsCacheKey = prsKeyOf(cfg.url);
   let disposed = false;
   let socket: Socket | null = null;
   let retry: ReturnType<typeof setTimeout> | undefined;
@@ -460,8 +500,8 @@ function createHub(cfg: Config) {
             kind: entry.kind,
             ok: false,
             message: entry.kind === "merge"
-              ? L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请检查主机状态或刷新确认。`)
-              : L(`Review update timed out for ${id}. Check host status or refresh.`, `${id} 状态改判超时，请检查主机状态或刷新确认。`),
+              ? L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请看主机是否在线，或刷新确认。`)
+              : L(`Review update timed out for ${id}. Check host status or refresh.`, `${id} 更改评审超时，请看主机是否在线，或刷新确认。`),
             at: nowMs,
           });
         }
@@ -474,7 +514,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
     if (fromServer) settlePrOps(next);
     prs.set(next);
-    if (!isDemo(cfg.url)) {
+    if (!isDemo(cfg.url) && !disposed) {
       try {
         void Storage.setItem(prsCacheKey, JSON.stringify({ ...next, refreshing: false }));
       } catch {
@@ -520,6 +560,38 @@ function createHub(cfg: Config) {
     }).catch(() => {});
   }
 
+  // Today opens on what this device showed last, not on an empty page; what the server sends replaces it
+  const todayKey = todayKeyOf(cfg.url);
+  if (!isDemo(cfg.url)) {
+    void Storage.getItem(todayKey).then((raw) => {
+      if (disposed || !raw) return;
+      try {
+        const seen = JSON.parse(raw) as { status: Status; cards: HubEvent[] };
+        if (!Array.isArray(seen.status?.hosts) || !Array.isArray(seen.status.active) || !Array.isArray(seen.status.decisions) || !Array.isArray(seen.cards)) return;
+        if (!untracked(fed)) kept.set(seen.cards);
+        if (!untracked(status)) status.set(seen.status);
+      } catch {
+        /* corrupt cache */
+      }
+    }).catch(() => {});
+    let save: ReturnType<typeof setTimeout> | undefined;
+    const write = () => {
+      clearTimeout(save);
+      save = undefined;
+      const st = untracked(status);
+      if (disposed || !st || !untracked(fed)) return;
+      const open = new Set(st.decisions.map((d) => d.id));
+      void Storage.setItem(todayKey, JSON.stringify({ status: st, cards: untracked(events).filter((e) => isAsk(e) && open.has(e.ref!)) })).catch(() => {});
+    };
+    effect(() => {
+      if (!status() || !fed()) return;
+      events();
+      save ??= setTimeout(write, TODAY_SAVE_MS);
+    });
+    effect(() => { if (lifecycle() !== "active" && save) write(); });
+    cleanup(() => clearTimeout(save));
+  }
+
   const last = () => {
     const evs = untracked(events);
     return evs.length ? evs[evs.length - 1].ts : "";
@@ -541,6 +613,8 @@ function createHub(cfg: Config) {
       if (untracked(conn) === "blocked") conn.set("connecting");
       if (!r.ok || !Array.isArray(body.events)) throw new Error(String(r.status));
       events.update((evs) => merge(evs, body.events));
+      fed.set(true);
+      kept.set([]);
     } catch {
       trouble.set(status >= 400 ? status : 0);
       const c = untracked(conn);
@@ -560,6 +634,8 @@ function createHub(cfg: Config) {
       if (next.account && next.account !== untracked(account)) { account.set(next.account); void Storage.setItem(accountKey, next.account); }
     } catch {
       /* the feed reports the connection */
+    } finally {
+      asked.set(true);
     }
   }
 
@@ -576,7 +652,7 @@ function createHub(cfg: Config) {
           refreshing: false,
           error: L(
             "This hub doesn't support Pull Requests yet. Deploy the updated Worker & restart the primary host.",
-            "当前连接的服务端尚未支持 Pull Requests 接口，请部署新版云端 Worker 并更新主机服务。",
+            "云端的 Zeno 版本较旧，还看不了 PR。请更新云端和主机。",
           ),
         }));
       }
@@ -610,7 +686,7 @@ function createHub(cfg: Config) {
           refreshing: false,
           error: L(
             "This hub doesn't support Pull Requests yet. Deploy the updated Worker & restart the primary host.",
-            "当前连接的服务端尚未支持 Pull Requests 接口，请部署新版云端 Worker 并更新主机服务。",
+            "云端的 Zeno 版本较旧，还看不了 PR。请更新云端和主机。",
           ),
         }));
       } else {
@@ -620,7 +696,7 @@ function createHub(cfg: Config) {
       }
     } catch (e) {
       if (prsRefreshTimer) { clearTimeout(prsRefreshTimer); prsRefreshTimer = undefined; }
-      prs.update((p) => ({ ...p, refreshing: false, error: e instanceof Error ? e.message : String(e) }));
+      prs.update((p) => ({ ...p, refreshing: false, error: L("Can’t reach the server", "连不上服务器") }));
     }
   }
 
@@ -677,7 +753,8 @@ function createHub(cfg: Config) {
       met = true;
       lastFrame = Date.now();
       conn.set("live");
-      loadStatus(); // whatever changed while disconnected; from here on the hub pushes it
+      // whatever changed while disconnected; from here on the hub pushes it. What waits for the connection goes by it too.
+      void loadStatus().then(() => { if (!disposed) links.update((n) => n + 1); });
       loadPrs();
     };
     ws.onmessage = (m: { data: unknown }) => {
@@ -773,7 +850,7 @@ function createHub(cfg: Config) {
     if (r.status === 401) conn.set("unauthorized");
     if (!r.ok) {
       if (r.status === 400) for (const f of files) uploaded.delete(f); // it may be the files it does not find: a retry sends them anew
-      throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
+      throw new SendError(L(`Send failed (${r.status})`, `发送失败（${r.status}）`), r.status);
     }
     const ev = (await r.json()) as HubEvent;
     if (ev?.id) events.update((evs) => merge(evs, [ev]));
@@ -781,7 +858,8 @@ function createHub(cfg: Config) {
   }
 
   async function settings(patch?: Record<string, unknown>): Promise<SettingsView> {
-    const r = await hubFetch(`${cfg.url}/api/settings`, patch ? { method: "PUT", headers, body: JSON.stringify(patch) } : { headers });
+    const r = await hubFetch(`${cfg.url}/api/settings`, patch ? { method: "PUT", headers, body: JSON.stringify(patch) } : { headers })
+      .catch(() => { throw new Error(L("Can’t reach the server", "连不上服务器")); });
     if (r.status === 401) conn.set("unauthorized");
     if (!r.ok) throw new Error(L(`Couldn’t ${patch ? "save" : "load"} settings (${r.status})`, `设置${patch ? "保存" : "读取"}失败（${r.status}）`));
     return (await r.json()) as SettingsView;
@@ -854,7 +932,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, send, settings, api, logout, dispose, cfg };
+  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -882,9 +960,14 @@ function LangChoices() {
 /** The appearance the user chose: the system's (the default), or one of its own. */
 type ThemePref = "system" | "light" | "dark";
 const themePref = signal<ThemePref>("system");
+/** Shows it, in a browser's own bars too, which know the system's only (src/web/host.js); a phone's system bars follow by themselves. */
+function showTheme(pref: ThemePref) {
+  setColorScheme(pref);
+  void hostCall("theme", { theme: pref });
+}
 function setTheme(pref: ThemePref) {
   themePref.set(pref);
-  setColorScheme(pref);
+  showTheme(pref);
   if (pref === "system") Storage.removeItem(KEYS.theme);
   else Storage.setItem(KEYS.theme, pref);
 }
@@ -893,7 +976,7 @@ function toggleTheme() {
 }
 /** The three appearances, for the segmented controls (Auto first, as the system's own). */
 const THEME_PREFS: ThemePref[] = ["system", "light", "dark"];
-const themeTitle = (pref: ThemePref) => pref === "system" ? L("Auto", "自动") : pref === "light" ? L("Light", "浅色") : L("Dark", "深色");
+const themeTitle = (pref: ThemePref) => pref === "system" ? L("Auto", "跟随系统") : pref === "light" ? L("Light", "浅色") : L("Dark", "深色");
 /** The appearance as segments: Auto, Light, Dark. `glass`: on the account sheet. */
 function AppearanceSegments(props: { glass?: boolean; testID: string }) {
   return (
@@ -935,7 +1018,7 @@ const paneGlass = (): ViewStyle => {
   const rim = alpha(colors.text, mac ? (isDark() ? 0.08 : 0.05) : (isDark() ? 0.12 : 0.08));
   return {
     marginTop: paneInset, marginBottom: paneInset,
-    borderRadius: 24, borderTopLeftRadius: 24, borderBottomLeftRadius: 24, borderTopRightRadius: 24, borderBottomRightRadius: 24,
+    borderRadius: corner.dialog, borderTopLeftRadius: corner.dialog, borderBottomLeftRadius: corner.dialog, borderTopRightRadius: corner.dialog, borderBottomRightRadius: corner.dialog,
     borderCurve: "continuous",
     borderWidth: mac ? 0 : 1, borderLeftWidth: mac ? 0 : 1, borderColor: rim, borderLeftColor: rim,
     ...(mac ? { backgroundColor: macPaneFill(), boxShadow: paneGlassEdge() }
@@ -1158,7 +1241,7 @@ function Custom(props: { node: TextViewCustomNode; small: boolean; ink?: boolean
   const n = props.node;
   const fs = props.small ? 12 : 13;
   if (n.name === "task") {
-    const st = () => STATE_OF()[taskState(n.text!) ?? ""];
+    const st = () => taskStates()[taskState(n.text!) ?? ""];
     return (
       <View role="link" testID={`task-chip-${n.text}`} accessibilityLabel={L(`Task ${n.text}`, `任务 ${n.text}`)} onPress={() => taskLink(n.text!)}
         hoverStyle={chipHover()} style={{ ...chipFrame(), paddingHorizontal: 6 }}>
@@ -1177,7 +1260,7 @@ function Custom(props: { node: TextViewCustomNode; small: boolean; ink?: boolean
 }
 
 /** Selectable message Markdown. `classes`: of its parts (`wideTables`). */
-function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?: string; scale?: number; report?: boolean; classes?: TextViewClasses; /** On the owner's dark bubble. */ ink?: boolean }) {
+function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?: string; scale?: number; report?: boolean; classes?: TextViewClasses; /** On the owner's dark bubble. */ ink?: boolean; /** A finger held on it opens the menu of what it is in, rather than picking words. */ held?: boolean }) {
   const fg = () => (props.ink ? colors.onAccent : colors.text);
   const small = !!(props.muted || props.quiet);
   const k = () => props.scale ?? 1;
@@ -1192,7 +1275,7 @@ function Rich(props: { text: string; muted?: boolean; quiet?: boolean; context?:
     <View style={{ gap: 6 }}>
       <TextView
         document={doc()}
-        selectable
+        selectable={!props.held}
         classes={props.classes}
         renderImage={(image, context) => <MarkdownImage image={image} linked={!!context.link} ink={props.ink} doc={doc} />}
         onLinkPress={({ url }) => {
@@ -1245,7 +1328,7 @@ function Media(props: { hub: Hub; path: string; /** Every attachment of its mess
             style={{ ...frame, ...size(), objectFit: "cover", backgroundColor: "#000000", pointerEvents: "none" }}
           />
           <View style={{ position: "absolute", top: 0, left: 0, right: 0, bottom: 0, alignItems: "center", justifyContent: "center", pointerEvents: "none" }}>
-            <View style={{ width: 44, height: 44, borderRadius: 22, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
+            <View style={{ width: 44, height: 44, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
               <Icon name="play" size={20} tint="#ffffff" />
             </View>
           </View>
@@ -1259,7 +1342,7 @@ function Media(props: { hub: Hub; path: string; /** Every attachment of its mess
       when={!gone()}
       else={
         <View testID="media-gone" style={{ ...frame, ...(compact ? tile : { width: THUMB, height: 72 }), alignItems: "center", justifyContent: "center" }}>
-          <Text style={{ fontSize: 13.5, color: colors.faint }}>{L("Image expired", "图片已过期")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Image expired", "图片已过期")}</Text>
         </View>
       }
     >
@@ -1295,7 +1378,7 @@ function FileAttachment(props: { src: string; name: string; testID?: string }) {
       }}
     >
       <Icon name="document" size={18} tint={colors.muted} />
-      <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{props.name}</Text>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{props.name}</Text>
       <Icon name="download" size={14} tint={colors.faint} />
     </View>
   );
@@ -1347,14 +1430,14 @@ function AudioAttachment(props: { src: string; name: string }) {
         accessibilityLabel={playing() ? L(`Pause ${props.name}`, `暂停 ${props.name}`) : L(`Play ${props.name}`, `播放 ${props.name}`)}
         onPress={toggle}
         hoverStyle={{ opacity: 0.85 }}
-        style={{ width: 28, height: 28, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: colors.accentFill, cursor: "pointer" }}
+        style={{ width: 28, height: 28, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: colors.accentFill, cursor: "pointer" }}
       >
         <Icon name={playing() ? "pause" : "play"} size={14} tint={colors.onAccent} />
       </View>
       <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ flex: 1, minWidth: 0, fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.name}</Text>
-          <Text testID="audio-time" style={{ fontSize: 12, color: state() === "error" ? colors.danger : colors.faint, fontVariant: ["tabular-nums"] }}>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.name}</Text>
+          <Text testID="audio-time" style={{ fontSize: textSize.small, color: state() === "error" ? colors.danger : colors.faint, fontVariant: ["tabular-nums"] }}>
             {state() === "error" ? L("Can't play", "无法播放") : [playTime(time()), playTime(length())].filter(Boolean).join(" / ")}
           </Text>
         </View>
@@ -1395,7 +1478,7 @@ function MediaStrip(props: { hub: Hub; paths: string[]; gap: number }) {
   if (props.paths.length <= 1) return <Each of={props.paths}>{(a) => <Media hub={props.hub} path={a()} siblings={props.paths} />}</Each>;
   const over = signal(false);
   const side = (left: boolean): ViewStyle => ({
-    position: "absolute", top: "50%", marginTop: -14, [left ? "left" : "right"]: 6, width: 28, height: 28, borderRadius: 14,
+    position: "absolute", top: "50%", marginTop: -14, [left ? "left" : "right"]: 6, width: 28, height: 28, borderRadius: corner.round,
     alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.5), cursor: "pointer",
   });
   // as wide as its tiles (144 each), never wider than the column; past that the row scrolls
@@ -1499,8 +1582,8 @@ function FileChip(props: { file: Attachment; height: number }) {
     <View testID="pasted-doc" accessibilityLabel={props.file.name} style={{ width: 206, height: props.height, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 12, borderRadius: radius.inset, borderCurve: "continuous", borderWidth: 1, borderColor: colors.line, backgroundColor: colors.inset }}>
       <Icon name="document" size={18} tint={colors.muted} />
       <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-        <Text style={{ fontSize: 12.5, lineHeight: 17, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{shortName(props.file.name)}</Text>
-        <Text style={{ fontSize: 11.5, lineHeight: 15, color: colors.faint, numberOfLines: 1 }}>{fileSize(props.file.size)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 17, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{shortName(props.file.name)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 15, color: colors.faint, numberOfLines: 1 }}>{fileSize(props.file.size)}</Text>
       </View>
     </View>
   );
@@ -1527,7 +1610,7 @@ function AttachButton(props: { files: ReturnType<typeof createAttachments>; test
   );
   if (!touch) return button(() => pick(props.files.pick));
   return (
-    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={button()}>
+    <Menu open={open()} onOpenChange={({ open: v }) => open.set(v)} align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} popupEndingStyle={menuLeave} trigger={button()}>
       <MenuPanel>
         <MenuRow testID={`${props.testID}-photos`} icon="photos" label={L("Photos", "照片")} onSelect={() => pick(props.files.pickPhotos)} />
         <MenuRow testID={`${props.testID}-files`} icon="document" label={L("Files", "文件")} onSelect={() => pick(props.files.pick)} />
@@ -1550,13 +1633,13 @@ function DocAttachment(props: { src: string; name: string; testID?: string }) {
       style={{
         flexDirection: "row", alignItems: "center", gap: 10, width: 480, maxWidth: "100%", paddingVertical: 8, paddingHorizontal: 10,
         borderRadius: radius.inset, borderCurve: "continuous", cursor: "pointer",
-        backgroundColor: active() ? alpha(colors.info, 0.08) : alpha(colors.text, 0.04),
+        backgroundColor: active() ? pickedFill() : alpha(colors.text, 0.04), ...eases("background-color"),
       }}
     >
       <Icon name="document" size={18} tint={active() ? colors.info : colors.muted} />
       <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-        <Text style={{ fontSize: 14, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{stem()}</Text>
-        <Text style={{ fontSize: 12, lineHeight: 16, color: active() ? colors.info : colors.faint }}>
+        <Text style={{ fontSize: textSize.note, lineHeight: 19, fontWeight: "600", color: colors.text, numberOfLines: 2 }}>{stem()}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 16, color: active() ? colors.info : colors.faint }}>
           {active() ? L("Markdown, reading", "Markdown，正在阅读") : L("Markdown report", "Markdown 报告")}
         </Text>
       </View>
@@ -1625,7 +1708,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
           {btn({ id: "doc-list-toggle", icon: "contents", label: docListShut() ? L("Show report list", "显示报告列表") : L("Hide report list", "隐藏报告列表"), pop: false, onPress: () => docListShut.set(!docListShut()) })}
         </If>
         <If when={!listed() && others().length > 1} else={
-          <Text testID="doc-title" style={{ flex: 1, minWidth: 0, marginLeft: 8, marginRight: 6, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
+          <Text testID="doc-title" style={{ flex: 1, minWidth: 0, marginLeft: 8, marginRight: 6, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
         }>
           <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", marginLeft: 4, marginRight: 6 }}>
             <Menu
@@ -1633,20 +1716,20 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
               offset={4}
               margin={8}
               popupStyle={touch ? menuPopup() : { ...menuBox(), maxWidth: 420, maxHeight: 420 }}
-              popupStartingStyle={touch ? undefined : menuEnter("bottom")}
+              popupStartingStyle={touch ? undefined : menuEnter("bottom")} popupEndingStyle={menuLeave}
               trigger={
                 <View role="button" testID="doc-switch" accessibilityLabel={L("Recent reports", "最近的报告")} hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
                   style={{ flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 4, height: 28, paddingHorizontal: 6, borderRadius: radius.control, cursor: "pointer" }}>
-                  <Text testID="doc-title" style={{ flexShrink: 1, minWidth: 0, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
+                  <Text testID="doc-title" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.doc.name}</Text>
                   <Icon name="chevron-down" size={13} tint={colors.faint} />
                 </View>
               }
             >
               <MenuPanel>
                 {others().map((r) => { const d = () => r; return (
-                    <MenuRow testID="doc-switch-item" icon={d().src === props.doc.src ? "check" : "document"} onSelect={() => props.onPick?.(d())}>
-                      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: 13.5, color: colors.text, fontWeight: d().src === props.doc.src ? "600" : "400" }}>{titleOf(d().src) ?? d().name}</Text>
-                      <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+                    <MenuRow testID="doc-switch-item" icon="document" checked={d().src === props.doc.src} onSelect={() => props.onPick?.(d())}>
+                      <Text style={{ flex: 1, minWidth: 0, numberOfLines: 1, fontSize: textSize.note, color: colors.text, fontWeight: d().src === props.doc.src ? "500" : "400" }}>{titleOf(d().src) ?? d().name}</Text>
+                      <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
                     </MenuRow>
                 ); })}
               </MenuPanel>
@@ -1658,7 +1741,7 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
           {btn({ id: "doc-older", icon: "chevron-down", label: L("Older report", "较早的报告"), disabled: at() < 0 || at() >= others().length - 1, onPress: () => go(1) })}
         </If>
         {btn({ id: "doc-zoom-out", icon: "zoom-out", label: L("Smaller text", "缩小文字"), disabled: step() === 0, onPress: () => step.set(Math.max(0, step() - 1)) })}
-        <Text testID="doc-scale" style={{ width: 36, textAlign: "center", fontSize: 11.5, fontVariant: ["tabular-nums"], color: colors.faint }}>{`${Math.round(DOC_SCALES[step()] * 100)}%`}</Text>
+        <Text testID="doc-scale" style={{ width: 36, textAlign: "center", fontSize: textSize.small, fontVariant: ["tabular-nums"], color: colors.faint }}>{`${Math.round(DOC_SCALES[step()] * 100)}%`}</Text>
         {btn({ id: "doc-zoom-in", icon: "zoom-in", label: L("Larger text", "放大文字"), disabled: step() === DOC_SCALES.length - 1, onPress: () => step.set(Math.min(DOC_SCALES.length - 1, step() + 1)) })}
         {/* the hub serves Markdown as an attachment (backend/cloud/src/uploads.ts), so opening the file saves it */}
         {btn({ id: "doc-download", icon: "download", label: L("Download", "下载"), onPress: () => void openUrl(props.doc.src).catch(() => {}) })}
@@ -1675,11 +1758,11 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
         <Scroll testID="doc-list" fadingEdgeLength={LIST_FADE} style={{ width: 220, flexShrink: 0, borderRightWidth: 0.5, borderColor: surfaceEdge() }}>
           <View style={{ padding: 6, gap: 1 }}>
             {others().map((r) => { const d = () => r; const on = () => d().src === props.doc.src; return (
-              <View role="button" testID="doc-list-item" accessibilityLabel={titleOf(d().src) ?? d().name} onPress={() => { if (!on()) props.onPick?.(d()); }}
-                hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }}
-                style={{ gap: 2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.control, cursor: "default", backgroundColor: on() ? alpha(colors.text, 0.08) : "transparent" }}>
-                <Text style={{ fontSize: 13, color: colors.text, fontWeight: on() ? "600" : "400", numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
-                <Text style={{ fontSize: 11.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+              <View role="button" testID="doc-list-item" accessibilityLabel={titleOf(d().src) ?? d().name} accessibilityState={{ selected: on() }} onPress={() => { if (!on()) props.onPick?.(d()); }}
+                hoverStyle={on() ? undefined : { backgroundColor: alpha(colors.text, 0.05) }}
+                style={{ gap: 2, paddingHorizontal: 8, paddingVertical: 6, borderRadius: radius.control, cursor: "default", backgroundColor: on() ? pickedFill() : "transparent", ...eases("background-color") }}>
+                <Text style={{ fontSize: textSize.note, color: colors.text, fontWeight: "500", numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
+                <Text style={{ fontSize: textSize.small, color: on() ? colors.muted : colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
               </View>
             ); })}
           </View>
@@ -1688,15 +1771,11 @@ function DocPane(props: { doc: DocRef; wide: boolean; mode?: "dialog" | "page"; 
       <Scroll class="@container" style={{ flex: 1 }} onTouchStartCapture={releaseKeyboard}>
         <View selectable style={{ width: "100%", maxWidth: DOC_COLUMN, alignSelf: "center", gap: 12, paddingHorizontal: padding(), paddingTop: 28, paddingBottom: 48 }}>
           <If when={ready()} else={
-            <View style={{ gap: 10, alignItems: "flex-start" }}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <If when={!body().error}><Spinner size={12} tint={colors.faint} /></If>
-                <Text testID="doc-status" style={{ fontSize: 14, color: body().error ? colors.danger : colors.faint }}>{body().error || L("Loading…", "读取中…")}</Text>
-              </View>
-              <If when={body().error}>
-                <Button label={L("Retry", "重试")} onPress={() => retryDoc(props.doc.src, cell())} testID="doc-retry" />
-              </If>
-            </View>
+            <If when={body().error} else={
+              <Skeleton testID="doc-status" label={L("Loading", "正在读取")} rows={6} />
+            }>
+              <LoadError testID="doc" text={body().error} onRetry={() => retryDoc(props.doc.src, cell())} />
+            </If>
           }>
             <Rich text={body().text ?? ""} scale={DOC_SCALES[step()]} report classes={tables()} />
           </If>
@@ -1718,11 +1797,7 @@ function ReportsPage(props: { docs: (DocRef & { ts: string })[]; wide: boolean; 
   return (
     <View testID="reports" style={{ flex: 1, minWidth: 0 }}>
       <If when={props.docs.length} else={
-        <View style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 32, gap: 6 }}>
-          <Icon name="document" size={22} tint={colors.faint} />
-          <Text testID="reports-empty" style={{ fontSize: 14, color: colors.muted, textAlign: "center" }}>{L("No reports yet", "还没有报告")}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, textAlign: "center" }}>{L("Markdown reports the team attaches to messages are listed here.", "成员附在消息里的 Markdown 报告会列在这里。")}</Text>
-        </View>
+        <Empty testID="reports-empty" icon="document" style={{ flex: 1 }} text={L("No reports yet", "还没有报告")} detail={L("Markdown reports the team attaches to messages are listed here.", "成员附在消息里的 Markdown 报告会列在这里。")} />
       }>
         <If when={props.wide} else={
           <Scroll testID="reports-list" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
@@ -1733,8 +1808,8 @@ function ReportsPage(props: { docs: (DocRef & { ts: string })[]; wide: boolean; 
                   style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, paddingVertical: 10, borderRadius: radius.control }}>
                   <Icon name="document" size={17} tint={colors.muted} />
                   <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                    <Text style={{ fontSize: 14.5, color: colors.text, numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
-                    <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
+                    <Text style={{ fontSize: textSize.body, color: colors.text, numberOfLines: 2 }}>{titleOf(d().src) ?? d().name}</Text>
+                    <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{docDay(d().ts)}</Text>
                   </View>
                   <Icon name="chevron" size={14} tint={colors.faint} />
                 </View>
@@ -1762,10 +1837,9 @@ function markSent(id: string | undefined) {
 
 /** Delivery feedback shares the timestamp’s visual weight, without a badge or bounce. */
 function SentCheck() {
-  const still = reduceMotion();
-  const fade = createAnimatedValue(still ? 1 : 0);
-  if (!still) fade.timing(1, { duration: 150, easing: "easeOut" });
-  const t = setTimeout(() => fade.timing(0, { duration: still ? 0 : 300, easing: "easeOut" }), SENT_CHECK_MS - 320);
+  const fade = createAnimatedValue(0);
+  glide(fade, 1);
+  const t = setTimeout(() => glide(fade, 0, duration.quick, "out"), SENT_CHECK_MS - duration.quick);
   cleanup(() => clearTimeout(t));
   return (
     <View
@@ -1792,23 +1866,20 @@ const SEND_STATUS_MS = 1600;
  * 发送失败 when it could not be delivered), then fades away. Glass like the back-to-bottom pill; it rises in, and the check pops in.
  */
 function SendStatusPill(props: { state: SendState }) {
-  const still = reduceMotion();
-  const show = createAnimatedValue(still ? 1 : 0);
-  const rise = createAnimatedValue(still ? 0 : 8);
-  if (!still) {
-    show.timing(1, { duration: 180, easing: "easeOut" });
-    rise.timing(0, { duration: 220, easing: "easeOut" });
-  }
+  const show = createAnimatedValue(0);
+  const rise = createAnimatedValue(8);
+  glide(show, 1);
+  glide(rise, 0, duration.move);
   const pop = createAnimatedValue(0);
   let fadeTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(fadeTimer));
   effect(() => {
     const st = props.state;
     untracked(() => {
-      if (st === "failed") show.timing(1, { duration: 0 }); // it may have begun to fade as 已发送
-      if (st === "sent") pop.timing(1, { duration: still ? 0 : 200, easing: "easeOut" });
+      if (st === "failed") show.set(1); // it may have begun to fade as 已发送
+      if (st === "sent") glide(pop, 1);
       clearTimeout(fadeTimer);
-      fadeTimer = setTimeout(() => show.timing(0, { duration: still ? 0 : 260, easing: "easeIn" }), SEND_STATUS_MS - 300);
+      fadeTimer = setTimeout(() => glide(show, 0, duration.quick, "out"), SEND_STATUS_MS - duration.quick);
     });
   });
   const tint = () => (props.state === "failed" ? colors.danger : colors.text);
@@ -1831,7 +1902,7 @@ function SendStatusPill(props: { state: SendState }) {
         <View style={{ opacity: pop, transform: [{ scale: pop }] }}><Icon name="check" size={14} weight={2.2} tint={colors.text} /></View>
       </If>
       <If when={props.state === "failed"}><Icon name="close" size={14} tint={colors.danger} /></If>
-      <Text style={{ fontSize: 13, fontWeight: "500", color: tint() }}>
+      <Text style={{ fontSize: textSize.note, fontWeight: "500", color: tint() }}>
         {props.state === "sent" ? L("Sent", "已发送") : L("Failed to send", "发送失败")}
       </Text>
     </View>
@@ -1839,7 +1910,10 @@ function SendStatusPill(props: { state: SendState }) {
 }
 
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
-type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask; /** Why it failed, in the owner's words. */ why?: string };
+type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask; /** Why it failed, in the owner's words. */ why?: string; /** The card an option was pressed on, and that option; `open`: the hub listed it as open then. */ card?: { ref: string; choice: string; open?: boolean }; /** It went out once more by itself, or the server refused it: from here on only a press sends it. */ byHand?: boolean };
+
+/** The card a message on its way answers, pressed or in words. */
+const cardOf = (o: Pick<Outgoing, "text" | "ref" | "card">): string | null => o.card?.ref ?? (/^[DLP]-/.test(o.ref ?? "") ? o.ref : o.text.match(/^([DLP]-[A-Z]?\d{4}) \S/)?.[1] ?? null);
 
 /** From this window width on, the app lays out for a desktop or tablet rather than a phone. */
 const WIDE = 860;
@@ -1924,7 +1998,7 @@ function ProposalList(props: { event: HubEvent; selection: Map<string, Signal<Se
                 testID={`proposal-${e.ref}-${it().n}`}
                 onPress={props.done ? undefined : () => toggle(it().n)}
                 hoverStyle={props.done ? undefined : { backgroundColor: colors.hover }}
-                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 13, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.background, cursor: props.done ? "default" : "pointer", opacity: props.done ? 0.5 : 1 }}
+                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 13, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: colors.background, cursor: props.done ? "default" : "pointer", opacity: props.done ? 0.5 : 1 }}
               >
                 <View style={{ marginTop: 1, width: 16, height: 16, borderRadius: 4, borderWidth: on() ? 0 : 1.5, borderColor: colors.fieldBorder, backgroundColor: on() ? colors.accentFill : "transparent", alignItems: "center", justifyContent: "center" }}>
                   <If when={on()}><Icon name="check" size={12} tint={colors.onAccent} /></If>
@@ -1961,6 +2035,16 @@ function chosenText(e: HubEvent, choice: string | null): string {
   return c && /^[A-Z]$/i.test(c) ? optionText(e, c) : answerText(`${e.ref} ${choice}`);
 }
 
+/** An answer on its way, in a few words: what was chosen (`bare`: only its words), else what was written. */
+function choseText(o: Outgoing, e?: HubEvent, bare = false): string {
+  if (!o.card) return firstLine(o.text.replace(/^[DLP]-[A-Z]?\d{4} /, ""));
+  const { choice, ref } = o.card;
+  if (choice === IGNORE) return L("Left to the team", "交给团队定");
+  const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "";
+  if (words && words !== choice) return bare ? words : L(`Chose “${words}”`, `已选 ${words}`);
+  return answerText(`${ref} ${choice}`);
+}
+
 function answerText(t: string): string {
   const [, ref, rest] = t.match(/^([DLP]-[A-Z]?\d{4}) (.+)$/) ?? [, "", t];
   const a = rest.trim();
@@ -1977,9 +2061,25 @@ function askLine(text: string): string {
   return (text.split("\n").find((l) => l.trim()) ?? "").replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*`_]/g, "").replace(/\\$/, "").replace(/\s*(?:建议：|Recommended: )\s*[A-Z]\s*$/, "").trim(); // its option says that it is recommended
 }
 
-/** A message's quick actions under it (like ChatGPT's): copy its text, reply to what it is about. Shown on hover
- * on a desktop, always on a phone (no hover there). */
-function MsgActions(props: { text: string; show: () => boolean; onReply?: () => void; align?: "flex-start" | "flex-end"; id: string; unread?: () => boolean; onToggleRead?: () => void; onDiscuss?: () => void }) {
+type MsgActs = { text: string; id: string; onReply?: () => void; unread?: () => boolean; onToggleRead?: () => void; onDiscuss?: () => void };
+/** The same actions where there is no hover: behind a finger held on the message (`children`). */
+function MsgMenu(props: MsgActs & { children: JSX.Element }) {
+  return (
+    <ContextMenu disabled={!props.text.trim()} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} trigger={props.children}>
+      <MenuPanel>
+        <MenuRow testID={`copy-${props.id}`} icon="copy" label={L("Copy", "复制")} onSelect={() => void Clipboard.writeText(props.text.trim()).catch(() => {})} />
+        <If when={props.onReply}><MenuRow testID={`reply-${props.id}`} icon="reply" label={L("Reply", "回复")} onSelect={() => props.onReply?.()} /></If>
+        <If when={props.onDiscuss}><MenuRow testID={`discuss-${props.id}`} icon="chat" label={L("Discuss in its task", "在任务里讨论")} onSelect={() => props.onDiscuss?.()} /></If>
+        <If when={props.onToggleRead}><MenuRow testID={`toggle-read-${props.id}`} icon="check" label={props.unread?.() ? L("Mark as read", "标为已读") : L("Mark as unread", "标为未读")} onSelect={() => props.onToggleRead?.()} /></If>
+      </MenuPanel>
+    </ContextMenu>
+  );
+}
+/** The team's latest words in a conversation: on a phone they keep their Copy button. */
+const lastReply = (events: readonly HubEvent[]) => events.findLast((e) => e.kind !== "owner" && e.from !== "owner" && !e.thinking && !e.task && !isAsk(e) && !isHubLine(e) && !!e.text.trim())?.id;
+
+/** A message's quick actions beside its name: copy its text, reply to what it is about. Shown on hover (`MsgMenu` where there is none). */
+function MsgActions(props: MsgActs & { show: () => boolean; align?: "flex-start" | "flex-end" }) {
   const copied = signal(false);
   let t: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(t));
@@ -1991,7 +2091,7 @@ function MsgActions(props: { text: string; show: () => boolean; onReply?: () => 
     }, () => {});
   };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, transitionProperty: "opacity", transitionDuration: 120 }}>
+    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
       <If when={props.onToggleRead}>
         <Button
           testID={`toggle-read-${props.id}`}
@@ -2018,6 +2118,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
   // an answer sent from a card ("D-0015 忽略") names its card in the text, not in `ref`
   const ref = e.ref ?? e.text.match(/^([DLP]-[A-Z]?\d{4}) \S/)?.[1];
   const over = signal(false);
+  const words = /^[DLP]-[A-Z]?\d{4} \S/.test(e.text) && !e.text.includes("\n") ? answerText(e.text) : e.text;
   // a reply to an agent's message about a task quotes that message (the last one about it before this)
   const said = () => [...props.hub.events()].reverse().find((x) => x.ref === ref && x.ts <= e.ts && x.kind !== "owner" && !isHub(x.from));
   // the message the preview shows: the card it answers, else the agent's message about the task
@@ -2033,26 +2134,26 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
     const t = optionText(card, a);
     return t === choiceLabel(a) ? "" : t.replace(new RegExp(`^\\s*${a}\\s*[:：.、)]?\\s*`, "i"), "");
   };
-  return (
+  const shown = (
     <View style={{ flexDirection: "row", justifyContent: "flex-end", paddingVertical: 8 }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
       <View style={{ maxWidth: "82%", minWidth: 0, flexShrink: 1, alignItems: "flex-end", gap: 4 }}>
         <If
           when={props.out?.state === "failed"}
           else={
             <View style={{ flexDirection: "row", alignItems: "center", gap: 4, minHeight: touch ? 28 : 24 }}>
-              <If when={e.text.trim()}>
-                <MsgActions id={e.id} text={/^[DLP]-[A-Z]?\d{4} \S/.test(e.text) && !e.text.includes("\n") ? answerText(e.text) : e.text} show={() => touch || over()} align="flex-end" />
+              <If when={!touch && e.text.trim()}>
+                <MsgActions id={e.id} text={words} show={over} align="flex-end" />
               </If>
               {/* only while it can still be taken back; the row keeps its height when this goes */}
               <If when={props.out?.state === "held"}>
-                <View role="button" testID="recall-send" accessibilityLabel={L("Undo", "撤回")} onPress={() => props.onRecall?.()} hoverStyle={hovered()} style={{ height: touch ? 28 : 24, paddingHorizontal: 6, borderRadius: 6, justifyContent: "center", cursor: "pointer" }}>
+                <View role="button" testID="recall-send" accessibilityLabel={L("Undo", "撤回")} onPress={() => props.onRecall?.()} hoverStyle={hovered()} style={{ height: touch ? 28 : 24, paddingHorizontal: 6, borderRadius: corner.badge, justifyContent: "center", cursor: "pointer" }}>
                   <Text style={{ fontSize: size.tiny, fontWeight: "600", color: colors.muted }}>{L("Undo", "撤回")}</Text>
                 </View>
               </If>
               {/* The delivery mark floats left of the time, so it takes no room and never moves the header row. */}
               <View style={{ position: "relative", justifyContent: "center" }}>
                 <If when={justSent().has(e.id)}><View style={{ position: "absolute", left: -18, top: 0, bottom: 0, justifyContent: "center" }}><SentCheck /></View></If>
-                <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
               </View>
             </View>
           }
@@ -2074,6 +2175,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
             align="end"
             offset={6}
             margin={8}
+            popupEndingStyle={menuLeave}
             trigger={
               <View
                 role="button"
@@ -2084,8 +2186,8 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
               >
                 <Icon name="reply" size={13} tint={colors.faint} />
                 {/* what it answers, in words; its number only when the words are no longer loaded */}
-                <If when={asked()} else={<Text style={{ ...chipText, flexShrink: 0, fontFamily: MONO, fontSize: 12, color: colors.muted }}>{ref}</Text>}>
-                  <Text style={{ ...chipText, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontSize: 13, color: colors.faint }}>{asked()}</Text>
+                <If when={asked()} else={<Text style={{ ...chipText, flexShrink: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.muted }}>{ref}</Text>}>
+                  <Text style={{ ...chipText, flexShrink: 1, minWidth: 0, numberOfLines: 1, fontSize: textSize.note, color: colors.faint }}>{asked()}</Text>
                 </If>
               </View>
             }
@@ -2097,7 +2199,7 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
                   <Text style={{ flexShrink: 1, fontSize: size.small, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{displayName(original()!.from)}</Text>
                 </If>
                 <If when={original()}>
-                  <Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(original()!.ts)}</Text>
+                  <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(original()!.ts)}</Text>
                 </If>
                 <View style={{ flex: 1 }} />
                 <Button testID={`reply-goto-${ref}`} label={L("Go to message", "跳到原消息")} variant="ghost" size="sm" onPress={() => { peek.set(false); props.onRef?.(ref!); }} />
@@ -2122,8 +2224,8 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
           style={{
             paddingHorizontal: 16,
             paddingVertical: 10,
-            borderRadius: 20,
-            borderBottomRightRadius: 6,
+            borderRadius: corner.group,
+            borderBottomRightRadius: corner.badge,
             backgroundColor: colors.accentFill,
             gap: 4,
             // long code lines wrap or scroll inside the bubble, never widen it past the column
@@ -2134,17 +2236,18 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
         >
           {/^[DLP]-[A-Z]?\d{4} \S/.test(e.text) && !e.text.includes("\n")
             ? <>
-                <Text style={{ fontSize: size.text, lineHeight: size.line, fontWeight: "600", color: colors.onAccent, userSelect: "text" }}>{answerText(e.text)}</Text>
+                <Text style={{ fontSize: size.text, lineHeight: size.line, fontWeight: "600", color: colors.onAccent, userSelect: touch ? "none" : "text" }}>{words}</Text>
                 <If when={chosen()}>
-                  <Text testID={`answer-option-${ref}`} style={{ fontSize: size.small, lineHeight: 20, color: alpha(colors.onAccent, 0.78), userSelect: "text" }}>{chosen()}</Text>
+                  <Text testID={`answer-option-${ref}`} style={{ fontSize: size.small, lineHeight: 20, color: alpha(colors.onAccent, 0.78), userSelect: touch ? "none" : "text" }}>{chosen()}</Text>
                 </If>
               </>
-            : <Rich text={e.text} ink />}
+            : <Rich text={e.text} ink held={touch} />}
         </View>
         </If>
       </View>
     </View>
   );
+  return touch ? <MsgMenu id={e.id} text={words}>{shown}</MsgMenu> : shown;
 }
 
 function Message(props: {
@@ -2158,11 +2261,15 @@ function Message(props: {
   onAnswer: (ref: string, choice: string) => void;
   onReply: (ref: string, note?: string) => void;
   selection?: Map<string, Signal<Set<string>>>;
+  /** The team's latest words here (`lastReply`). */
+  last?: () => boolean;
   /** Unread on this device; the dot by the name and the action under the message. */
   unread?: () => boolean;
   onToggleRead?: () => void;
   /** In the main chat: a message about a task carries a light line naming the task and its state, pressed to open it. */
   taskRef?: boolean;
+  /** An answer to this card that is on its way: nobody has it yet, so the card does not say it was answered. */
+  going?: (ref: string) => Outgoing | undefined;
   /** The answer's proposed step can still be taken; pressed, it goes to the composer to be confirmed. */
   onAct?: () => ((proposal: string) => void) | undefined;
   /** It says that the owner's message could not be handled: pressed, that goes out once more. */
@@ -2187,8 +2294,8 @@ function Message(props: {
   // a card asks its own question: its options stay the only thing to press there
   const prIds = computed(() => (ask || isHub(e.from) ? [] : linkedRefs(e.text, about)));
   const body = (
-    <View selectable style={{ gap: 10 }}>
-      <Rich text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={isHubLine(e)} context={about()} />
+    <View selectable={!touch} style={{ gap: 10 }}>
+      <Rich held={touch} text={ask ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd() : e.text} muted={isHubLine(e)} context={about()} />
       <If when={e.attachments?.length}>
         <MediaRow hub={props.hub} paths={e.attachments ?? []} gap={10} />
       </If>
@@ -2196,59 +2303,63 @@ function Message(props: {
   );
   const done = () => !!e.ref && props.answered().has(e.ref);
   const picked = () => (e.ref && done() ? answerOf(props.events?.() ?? props.hub.events(), e.ref) : null);
+  const going = () => (ask && done() && !picked() ? props.going?.(e.ref!) : undefined);
   const withdrawn = () => (ask && done() ? withdrawalOf(props.events?.() ?? props.hub.events(), e.ref!) : undefined);
   if (e.task) return <NewTaskCard hub={props.hub} task={e.task} ts={e.ts} />;
   if (isHubLine(e) && !ask && !e.attachments?.length)
     // top-aligned on one shared line height: baseline alignment drifts once the text carries an inline chip
     return (
       <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8, paddingVertical: 4 }}>
-        <Text style={{ fontSize: 12, lineHeight: 19, paddingTop: 1, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
+        <Text style={{ fontSize: textSize.small, lineHeight: 19, paddingTop: 1, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
         <View selectable style={{ flex: 1, minWidth: 0 }}><Rich text={e.text} quiet /></View>
       </View>
     );
   /** The card itself, read again: what was asked, every option, and which one was taken. */
   const open = signal(false);
   const question = e.kind === "login" ? L("An AI account has to sign in", "有个 AI 账号需要登录") : askLine(e.text).replace(/[:：]$/, "") || e.ref || "";
-  return (
-    <View testID={`msg-${e.id}`} style={{ paddingVertical: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 14 }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
+  const onReply = () => (e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined);
+  const shown = (
+    <View testID={`msg-${e.id}`} style={{ paddingVertical: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: corner.item }} onMouseEnter={() => over.set(true)} onMouseLeave={() => over.set(false)}>
       <View style={{ minWidth: 0, gap: 4 }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 22 }}>
-          <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{displayName(e.from)}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
+          <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{displayName(e.from)}</Text>
+          <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{timeOf(e.ts)}</Text>
           <If when={props.unread?.()}>
-            <View testID={`unread-dot-${e.id}`} accessibilityLabel={L("Unread", "未读")} style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: colors.text }} />
+            <View testID={`unread-dot-${e.id}`} accessibilityLabel={L("Unread", "未读")} style={{ width: 7, height: 7, borderRadius: corner.round, backgroundColor: colors.text }} />
           </If>
           {tag && !ask ? <Badge label={tag} /> : null}
           <View style={{ flex: 1 }} />
-          {/* with a pointer the actions sit in the header and show on hover; a phone keeps them under the message */}
+          {/* with a pointer the actions sit in the header and show on hover; a phone has them behind a held finger (`MsgMenu`) */}
           <If when={!touch && e.text.trim()}>
-            <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} align="flex-end" />
+            <MsgActions id={e.id} text={e.text} show={over} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={onReply()} align="flex-end" />
           </If>
         </View>
         {ask ? (
           <If when={done()} else={
-            <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-              style={{ marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.onAccent, numberOfLines: 2 }}>{question}</Text>
-              <Text style={{ fontSize: 13.5, color: alpha(colors.onAccent, 0.8) }}>{L("Decide", "去决定")}</Text>
+            <View role="button" testID={`go-${e.ref}`} accessibilityLabel={L(`Decide: ${question}`, `去决定：${question}`)} onPress={() => decideLink(e.ref!, e)} hoverStyle={{ opacity: 0.9 }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
+              style={{ ...eases("transform", duration.settle), marginTop: 4, minHeight: 50, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: colors.accentFill, cursor: "pointer" }}>
+              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: colors.onAccent, numberOfLines: 2 }}>{question}</Text>
+              <Text style={{ fontSize: textSize.note, color: alpha(colors.onAccent, 0.8) }}>{L("Decide", "去决定")}</Text>
               <Icon name="chevron" size={14} tint={alpha(colors.onAccent, 0.8)} />
             </View>
           }>
             <View testID={`ask-done-${e.ref}`} style={{ marginTop: 2, gap: 6 }}>
               <View role="button" testID={`ask-open-${e.ref}`} accessibilityState={{ expanded: open() }} onPress={() => open.update((v) => !v)} hoverStyle={{ opacity: 0.8 }} style={{ gap: 4, cursor: "pointer" }}>
-                <Text style={{ fontSize: 15, lineHeight: 22, color: colors.muted }}>{question}</Text>
+                <Text style={{ fontSize: textSize.body, lineHeight: 22, color: colors.muted }}>{question}</Text>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-                  <If when={withdrawn()} else={<><Icon name="check" size={14} tint={colors.text} /><Text testID={`replied-${e.ref}`} style={{ flexShrink: 1, fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{chosenText(e, picked())}</Text></>}>
-                    <Text testID={`withdrawn-${e.ref}`} style={{ fontSize: 14, color: colors.muted }}>{L("Withdrawn", "已撤回")}</Text>
+                  <If when={withdrawn()} else={<If when={going()} else={<><Icon name="check" size={14} tint={colors.text} /><Text testID={`replied-${e.ref}`} style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{chosenText(e, picked())}</Text></>}>
+                    {(o) => <Text testID={`going-${e.ref}`} style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{L(`${choseText(o(), e)}, sending`, `${choseText(o(), e)}，正在发送`)}</Text>}
+                  </If>}>
+                    <Text testID={`withdrawn-${e.ref}`} style={{ fontSize: textSize.note, color: colors.muted }}>{L("Withdrawn", "已撤回")}</Text>
                   </If>
                   <Icon name={open() ? "chevron-up" : "chevron-down"} size={12} tint={colors.faint} />
                 </View>
               </View>
-              <If when={withdrawn()}>{(w) => <View testID={`withdrawn-reason-${e.ref}`} selectable><Rich text={w().withdrawn!} quiet /></View>}</If>
+              <If when={withdrawn()}>{(w) => <View testID={`withdrawn-reason-${e.ref}`} selectable={!touch}><Rich held={touch} text={w().withdrawn!} quiet /></View>}</If>
               <If when={open()}>
-                <View testID={`ask-record-${e.ref}`} style={{ gap: 10, padding: 14, borderRadius: 16, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.05) }}>
+                <View testID={`ask-record-${e.ref}`} style={{ gap: 10, padding: 14, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.05) }}>
                   {body}
-                  <Each of={e.options ?? []}>{(o) => <Text style={{ fontSize: 14, lineHeight: 20, color: colors.muted }}>{shortGitHubRefs(o())}</Text>}</Each>
+                  <Each of={e.options ?? []}>{(o) => <Text style={{ fontSize: textSize.note, lineHeight: 20, color: colors.muted }}>{shortGitHubRefs(o())}</Text>}</Each>
                 </View>
               </If>
             </View>
@@ -2268,12 +2379,11 @@ function Message(props: {
         <If when={props.taskRef && replyable ? taskOf(props.hub, e.ref!) : null}>
           {(t) => <TaskRefLine id={e.ref!} title={t().title} state={t().state} />}
         </If>
-        <If when={touch && e.text.trim()}>
-          <MsgActions id={e.id} text={e.text} show={() => touch || over()} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={e.ref && !(ask && !done()) && !(props.taskRef && isHub(e.from) && onDiscuss()) ? () => props.onReply(e.ref!, replyable ? firstLine(e.text) : undefined) : undefined} />
-        </If>
+        <If when={touch && props.last?.()}><MsgActions id={e.id} text={e.text} show={() => true} /></If>
       </View>
     </View>
   );
+  return touch ? <MsgMenu id={e.id} text={e.text} unread={props.unread} onToggleRead={props.onToggleRead} onDiscuss={onDiscuss()} onReply={onReply()}>{shown}</MsgMenu> : shown;
 }
 /** Where the code an AI account's sign-in page gave goes: no id to type, unlike a reply in Slack. */
 function LoginCode(props: { id: string; onSubmit: (code: string) => void }) {
@@ -2292,7 +2402,7 @@ function ThinkingRow(props: { since: string }) {
   return (
     <View testID="thinking" style={{ paddingVertical: 10, gap: 4 }}>
       <View style={{ flexDirection: "row", alignItems: "center", minHeight: 22 }}>
-        <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{displayName("hub")}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{displayName("hub")}</Text>
       </View>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><ThinkingDots /><WaitedFor since={props.since} /></View>
     </View>
@@ -2310,48 +2420,37 @@ function taskOf(hub: Hub, id: string): { title: string; state?: string } | null 
 function NewTaskCard(props: { hub: Hub; task: { id: string; title: string; agent: string }; ts: string }) {
   const live = computed(() => { const s = props.hub.status(); return [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === props.task.id) ?? null; });
   const state = () => live()?.state ?? "inbox";
-  const detail = () => [displayName(live()?.agent ?? props.task.agent), live()?.host, STATE_OF()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(L(", ", "，"));
+  const who = () => displayName(live()?.agent ?? props.task.agent);
+  const plan = () => live()?.activity?.plan ?? [];
+  const doing = () => plan().find((p) => p.state === "active")?.text ?? activityLine(live()?.activity)?.text ?? "";
   const title = () => live()?.title ?? props.task.title;
+  const detail = () => [who(), live()?.host, taskStates()[state()]?.[0], state() === "active" ? since(live()?.started) : ""].filter(Boolean).join(L(", ", "，"));
   return (
-    <View style={{ flexDirection: "row", paddingVertical: 6 }}>
-      <View role="button" testID={`new-task-${props.task.id}`} accessibilityLabel={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)}
-        onPress={() => taskLink(props.task.id)} hoverStyle={{ opacity: 0.85 }}
-        style={{ flexShrink: 1, minWidth: 0, maxWidth: 520, flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 14, paddingVertical: 10, borderRadius: radius.card, borderCurve: "continuous", backgroundColor: windowMaterial ? cardFill() : colors.surface, cursor: "pointer" }}>
-        <Indicator status={TONE[state()] ?? "idle"} />
-        <View style={{ flexShrink: 1, minWidth: 0, gap: 2 }}>
-          <Text style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: colors.text, numberOfLines: 2 }}>{title()}</Text>
-          <Text testID={`new-task-detail-${props.task.id}`} style={{ fontSize: 12.5, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{detail()}</Text>
-        </View>
-        <Icon name="chevron" size={14} tint={colors.faint} />
-      </View>
+    <View style={{ paddingVertical: 6 }}>
+      <ListRow testID={`new-task-${props.task.id}`} title={L(`Open task ${props.task.id}: ${title()}, ${detail()}`, `打开任务 ${props.task.id}：${title()}，${detail()}`)} onPress={() => taskLink(props.task.id)}
+        style={{ ...taskCardBox(), width: "100%", maxWidth: 520, paddingHorizontal: 16, paddingVertical: 12, ...(windowMaterial ? { backgroundColor: cardFill() } : {}) }}>
+        <If when={state() === "active"} else={<TaskLine state={state()} title={title()} note={who()} stacked noteTestID={`new-task-detail-${props.task.id}`} />}>
+          <TaskCard title={title()} time={since(live()?.started)} plan={plan()} note={[who(), live()?.host, doing() || taskStates().active![0]].filter(Boolean).join(L(", ", "，"))} noteTestID={`new-task-detail-${props.task.id}`} />
+        </If>
+      </ListRow>
     </View>
   );
 }
 
 /** "chat icon  Task title  Needs your decision": which task a main-chat message is about, inline and light, not a card. */
 function TaskRefLine(props: { id: string; title: string; state?: string }) {
-  const st = () => STATE_OF()[props.state ?? ""];
+  const st = () => taskStates()[props.state ?? ""];
   return (
     <View role="link" testID={`task-ref-${props.id}`} accessibilityLabel={L(`Open task ${props.id}: ${props.title}`, `打开任务 ${props.id}：${props.title}`)} onPress={() => taskLink(props.id)}
       hoverStyle={{ opacity: 0.75 }} style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", maxWidth: "100%", marginTop: 6, cursor: "pointer" }}>
       <Icon name="chat" size={13} tint={colors.faint} />
-      <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 12.5, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
+      <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
       <If when={st()}>
-        <Text style={{ flexShrink: 0, fontSize: 12.5, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{st()![0]}</Text>
+        <Text style={{ flexShrink: 0, fontSize: textSize.small, color: props.state === "blocked" ? colors.warn : props.state === "failed" ? colors.danger : colors.faint, cursor: "pointer" }}>{st()![0]}</Text>
       </If>
     </View>
   );
 }
-
-/** A task's state as a status dot: running blue, waiting yellow, done green, failed red, the rest grey. */
-const TONE: Record<string, IndicatorStatus> = { active: "running", blocked: "waiting", failed: "error", done: "done", cancelled: "idle", inbox: "queued", waiting: "waiting", nohost: "waiting", parked: "waiting", paused: "idle", discussion: "idle" };
-
-/** A task's state: its label, color (its dot's, `TONE`) and mark. */
-const STATE_OF = (): Record<string, [string, string, string]> => ({
-  discussion: [L("Discussion", "讨论"), colors.muted, "…"],
-  active: [L("In progress", "进行中"), statusColor("running"), "●"], inbox: [L("Queued", "排队中"), colors.muted, "○"], waiting: [L("Waiting on subtasks", "等子任务"), statusColor("waiting"), "○"], nohost: [L("Waiting for a machine", "等机器"), statusColor("waiting"), "○"], parked: [L("Waiting on external result", "等外部结果"), statusColor("waiting"), "○"],
-  paused: [L("Paused", "已暂停"), colors.muted, "○"], blocked: [L("Needs your decision", "等你决定"), statusColor("waiting"), "!"], failed: [L("Failed", "失败"), statusColor("error"), "✕"], done: [L("Done", "完成"), colors.muted, "✓"], cancelled: [L("Cancelled", "已取消"), colors.muted, "✕"],
-});
 
 /** A progress step's icon and color. */
 const STEP_OF = (): Record<string, [IconName, string]> => ({
@@ -2453,7 +2552,7 @@ type Channels = ReturnType<typeof createChannels>;
 /** A page whose head has scrolled out of sight: what its title bar shows in the head's place, and how to bring the head back. */
 type Folded = { title: string; detail: string; reveal: () => void };
 /** A task's own actions, carried by the page's bar instead of a band of their own: ending it as done or cancelled, or a note while it ends. */
-type TaskActs = { busy: boolean; finish: () => void; cancel: () => void };
+type TaskActs = { busy: boolean; finish: () => void; cancel: () => void; /** Which of the two it can take now, and doing it. */ can?: "pause" | "resume"; control: () => void };
 /** How far a page scrolls before its head's title row is under the bar: past a channel's 44 pt mark and name, past a task's state row and title. */
 const CHANNEL_HEAD = 52;
 const TASK_HEAD = 72;
@@ -2477,20 +2576,20 @@ function ChannelHeader(props: { channels: Channels; slug: string }) {
   };
   return (
     <View testID="channel-page" style={{ paddingTop: 8, paddingBottom: 12 }}>
-        <If when={ch()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Loading…", "读取中…")}</Text>}>
+        <If when={ch()} else={<Skeleton testID="channel-reading" label={L("Loading", "正在读取")} rows={3} />}>
           {/* header: a channel reads like a room, name and purpose together, actions out of the way */}
           <View testID="channel-header" style={{ flexDirection: "row", alignItems: "flex-start", gap: 14, paddingBottom: 8 }}>
             <View style={{ width: 44, height: 44, borderRadius: radius.card, alignItems: "center", justifyContent: "center", backgroundColor: alpha(colors.accent, 0.12) }}>
-              <Text style={{ fontSize: 22, fontWeight: "700", color: colors.accent }}>#</Text>
+              <Text style={{ fontSize: textSize.title, fontWeight: "700", color: colors.accent }}>#</Text>
             </View>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <Text style={{ flexShrink: 1, fontSize: 20, fontWeight: "700", color: colors.text, numberOfLines: 1 }}>{ch()!.name}</Text>
+                <Text style={{ flexShrink: 1, fontSize: textSize.title, fontWeight: "700", color: colors.text, numberOfLines: 1 }}>{ch()!.name}</Text>
                 <If when={ch()!.status === "archived"}><View testID="channel-archived"><Badge label={L("Archived", "已归档")} variant="warn" /></View></If>
                 <If when={ch()!.status === "active" && ch()!.stale}><View testID="channel-stale"><Badge label={L("Quiet 7 days", "7 天无动静")} /></View></If>
               </View>
               <If when={editing()} else={
-                <Text testID="channel-goal" style={{ fontSize: 14.5, lineHeight: 21, color: ch()!.goal ? colors.muted : colors.faint, userSelect: "text" }}>{ch()!.goal || L("No goal yet", "还没有目标")}</Text>
+                <Text testID="channel-goal" style={{ fontSize: textSize.body, lineHeight: 21, color: ch()!.goal ? colors.muted : colors.faint, userSelect: "text" }}>{ch()!.goal || L("No goal yet", "还没有目标")}</Text>
               }>
                 <View style={{ gap: 8, paddingTop: 4 }}>
                   <TextField
@@ -2547,23 +2646,13 @@ const historyFilterLabel = (id: string) => HISTORY_FILTER().find((f) => f[0] ===
 /** The history's order, behind a button beside the search. */
 function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
   return (
-    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
       trigger={<View role="button" testID="task-sort" accessibilityLabel={L("Sort by", "排序")} tooltip={touch ? undefined : <Tooltip label={L("Sort by", "排序")} />} hoverStyle={hovered()}
         style={{ width: size.field, height: size.field, alignItems: "center", justifyContent: "center", borderRadius: corner.field, borderCurve: "continuous" }}><Icon name="sliders" size={17} tint={colors.muted} /></View>}>
       <MenuPanel style={{ minWidth: 180 }}>
         <Each of={HISTORY_SORT()}>{(o) => <MenuRow testID={`task-sort-${o()[0] || "updated"}`} label={o()[1]} checked={o()[0] === props.sort} onSelect={() => o()[0] !== props.sort && props.onSort(o()[0])} />}</Each>
       </MenuPanel>
     </Menu>
-  );
-}
-
-/** One of a few filters, pressed on or off. */
-function FilterChip(props: { label: string; on: boolean; testID: string; onPress: () => void }) {
-  return (
-    <View role="button" testID={props.testID} accessibilityState={{ selected: props.on }} onPress={props.onPress} hoverStyle={props.on ? undefined : { backgroundColor: colors.raised }} focusVisibleStyle={focusRing()}
-      style={{ height: touch ? 40 : 36, justifyContent: "center", paddingHorizontal: 14, borderRadius: 12, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on ? colors.accentFill : colors.surface }}>
-      <Text style={{ fontSize: 14, color: props.on ? colors.onAccent : colors.text, fontWeight: props.on ? "500" : "400" }}>{props.label}</Text>
-    </View>
   );
 }
 
@@ -2579,6 +2668,7 @@ const createHistory = () => ({
   loading: signal(false),
   searching: signal(false), // a first page is on its way (the field's spinner), not a "Load more"
   asked: 0, // the newest request; an older answer that lands late is dropped
+  next: false, // the newest request was for the next page
 });
 
 /** 全部任务: every task the team has, newest first, a page at a time. */
@@ -2588,24 +2678,32 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
   async function load(reset: boolean, again = false) {
     const mine = ++kept.asked;
+    kept.next = !reset;
     loading.set(true);
     const offset = reset ? 0 : untracked(tasks).length;
     const q = reset && !again ? untracked(query).trim() : untracked(searched);
-    if (reset) { searched.set(q); searching.set(!again); }
+    if (reset) searching.set(!again);
     const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
     if (mine !== kept.asked) return;
     loading.set(false);
     searching.set(false);
     if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
     error.set("");
+    if (reset) searched.set(q); // with its answer: until then the tasks here are narrowed by what is typed
     const page = (r.data.tasks as TaskInfo[] | undefined) ?? [];
     tasks.set(reset ? page : [...untracked(tasks), ...page]);
     total.set(Number(r.data.total ?? 0));
   }
-  /** A running task's steps come with the status, not with the history. */
-  const plan = (id: string) => props.hub.status()?.active.find((a) => a.id === id)?.activity?.plan ?? [];
+  /** What a task at work is at comes with the status, not with the history. */
+  const running = (t: TaskInfo) => (now(t) === "active" ? props.hub.status()?.active.find((a) => a.id === t.id) ?? null : null);
+  const doing = (t: TaskInfo) => t.activity?.plan?.find((p) => p.state === "active")?.text ?? activityLine(t.activity)?.text ?? "";
+  /** Its state now: one ended from its row says so without the list being read again. */
+  const now = (t: TaskInfo) => taskState(t.id) ?? t.state;
+  /** What is typed narrows the tasks already here, by what the server looks at too; Return asks it for every task. */
+  const typed = () => (query().trim() === searched() ? "" : query().trim());
+  const listed = computed(() => { const q = typed().toLowerCase(); return q ? tasks().filter((t) => `${t.id} ${t.title} ${t.agent ?? ""}`.toLowerCase().includes(q)) : tasks(); });
   // a phone keeps its tabs: each time this one comes up, it reads the tasks once, as a page opened anew does
-  const on = computed(() => props.on());
+  const on = computed(() => props.on()), first = firstRead(() => total() === null && !error());
   let read = untracked(total) !== null;
   let carried = !untracked(error) && (read || untracked(loading)); // over a turn of the phone: the tasks just shown, or on their way: nothing to read
   effect(() => {
@@ -2618,7 +2716,7 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   return (
     <Scroll testID="task-history" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingVertical: 20 }}>
-        {/* searched on Return, not on every keystroke: each search reads every task on the server */}
+        {/* typing narrows what is here; the server is asked on Return only: each search reads every task on it */}
         <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
         <SearchField
           style={{ flex: 1 }}
@@ -2634,63 +2732,65 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         />
           <TaskOrder sort={sort()} onSort={(v) => { sort.set(v); void load(true); }} />
         </View>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-          <Each of={HISTORY_FILTER()}>{(f) => <FilterChip testID={`task-filter-${f()[0] || "all"}`} label={f()[0] ? f()[1] : L("All", "全部")} on={state() === f()[0]} onPress={() => { if (state() !== f()[0]) { state.set(f()[0]); void load(true); } }} />}</Each>
-        </View>
-        <If when={error()}><Text style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
-        <If when={state() && !searched() && total() !== null && !error()}>
+        <Segmented<string> testID="task-filters" bleed={props.wide ? 32 : 16} accessibilityLabel={L("Filter tasks", "筛选任务")} value={state()} onChange={(v) => { state.set(v); void load(true); }}
+          options={HISTORY_FILTER().map((f) => ({ value: f[0], label: f[0] ? f[1] : L("All", "全部"), testID: `task-filter-${f[0] || "all"}` }))} />
+        <If when={error()}><LoadError testID="task-history-error" text={error()} loading={loading()} onRetry={() => void load(!kept.next, true)} /></If>
+        <If when={typed() && total() !== null}>
+          <Text testID="task-search-here" style={{ fontSize: textSize.note, lineHeight: 18, color: colors.faint }}>
+            {listed().length
+              ? L(`${listed().length} of the ${tasks().length} tasks shown here. ${touch ? "Search" : "Return"} looks through all of them.`, `已读到的 ${tasks().length} 个里有 ${listed().length} 个，${touch ? "点键盘上的“搜索”" : "按回车"}查全部`)
+              : L(`None of the ${tasks().length} tasks shown here. ${touch ? "Search" : "Return"} looks through all of them.`, `已读到的 ${tasks().length} 个里没有，${touch ? "点键盘上的“搜索”" : "按回车"}查全部`)}
+          </Text>
+        </If>
+        {/* what was asked for, not what stands in the search field by now */}
+        <If when={!typed() && state() && !searched() && total() !== null && !error()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text testID="task-filter-count" style={{ fontSize: 13, color: colors.faint }}>
+            <Text testID="task-filter-count" style={{ fontSize: textSize.note, color: colors.faint }}>
               {total() === 0 ? L(`No ${historyFilterLabel(state()).toLowerCase()} tasks`, `没有${historyFilterLabel(state())}的任务`) : L(`${total()} ${historyFilterLabel(state()).toLowerCase()}`, `${total()} 个${historyFilterLabel(state())}`)}
             </Text>
           </View>
         </If>
-        <If when={searched() && total() !== null && !error()}>
-          <Text style={{ fontSize: 13, color: colors.faint }}>
+        <If when={!typed() && searched() && total() !== null && !error()}>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>
             {total() === 0
               ? L(`No tasks match “${searched()}”`, `没有与“${searched()}”匹配的任务`)
               : L(`${total()} ${total() === 1 ? "task matches" : "tasks match"} “${searched()}”`, `${total()} 个任务与“${searched()}”匹配`)}
           </Text>
         </If>
-        <If when={!searched() && total() === 0 && !loading()}><Text style={{ fontSize: 14, color: colors.faint }}>{L("No tasks yet", "还没有任务")}</Text></If>
-        <Each of={groupByDay(tasks(), (t) => t.updated ?? "")} key={(g) => g.key}>
+        <If when={!typed() && !searched() && !state() && total() === 0 && !loading()}><Empty testID="tasks-empty" icon="layers" text={L("No tasks yet", "还没有任务")} detail={L("What you ask the team for is listed here.", "你交给团队的事会列在这里。")} /></If>
+        <View style={{ gap: 12 }}>
+        <If when={first.places() && (loading() || total() !== null)}><View style={{ marginTop: 8, ...first.left() }}><Skeleton testID="tasks-reading" label={L("Loading", "正在读取")} rows={8} /></View></If>
+        <If when={listed().length}><View style={{ gap: 12, opacity: first.content }}>
+        <Each of={groupByDay(listed(), (t) => t.updated ?? "", 1)} key={(g) => g.key}>
           {(g) => (
         <View>
-          <Text style={{ fontSize: 13, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
+          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
           <Each of={g().items} key={(t) => t.id}>
             {(t) => (
-              <View
-                role="button"
+              <ListRow
                 testID="task-row"
-                accessibilityLabel={`${t().id} ${t().title}`}
+                title={`${t().id} ${t().title}`}
                 onPress={() => props.onTask(t().id)}
-                hoverStyle={{ backgroundColor: colors.hover }}
-                style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 18, paddingVertical: 12, marginBottom: 8, borderRadius: 16, borderCurve: "continuous", backgroundColor: colors.surface, cursor: "pointer" }}
+                menu={taskMenu(props.hub, t().id, t().state)}
+                menuOff={!canEnd(now(t()))}
+                style={running(t()) ? { ...taskCardBox(), marginVertical: 4 } : undefined}
               >
-                {/* the dot sits on the title's line, the way a list marker does */}
-                <View style={{ height: 21, justifyContent: "center" }}><TaskMark state={t().state} /></View>
-                <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 10 }}>
-                    <Text style={{ flex: 1, minWidth: 0, fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                    <Text style={{ flexShrink: 0, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(t().updated ?? "")}</Text>
-                  </View>
-                  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                    <Text style={{ flexShrink: 0, fontSize: 13, lineHeight: 18, color: STATE_OF()[t().state ?? ""]?.[1] ?? colors.muted }}>{STATE_OF()[t().state ?? ""]?.[0] ?? ""}</Text>
-                    <If when={t().summary}><Text style={{ flex: 1, minWidth: 0, fontSize: 13, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{t().summary}</Text></If>
-                  </View>
-                  <If when={plan(t().id).length}><View style={{ maxWidth: 280, paddingTop: 5, paddingBottom: 3 }}><StepBar thin plan={plan(t().id)} /></View></If>
-                </View>
-              </View>
+                <If when={running(t())} else={<TaskLine state={now(t())} title={t().title} note={t().summary} time={clock(t().updated ?? "")} />}>
+                  {(r) => <TaskCard title={t().title} time={since(r().started)} plan={r().activity?.plan} note={[displayName(r().agent), doing(r())].filter(Boolean).join(L(", ", "，"))} />}
+                </If>
+              </ListRow>
             )}
           </Each>
         </View>
           )}
         </Each>
-        <If when={total() !== null && tasks().length < total()!}>
+        <If when={!typed() && total() !== null && tasks().length < total()!}>
           <View style={{ alignSelf: "flex-start" }}>
             <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${total()! - tasks().length} left)`, `加载更多（还有 ${total()! - tasks().length} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
           </View>
         </If>
+        </View></If>
+        </View>
       </View>
     </Scroll>
   );
@@ -2730,27 +2830,28 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
     <Scroll testID="chat-search" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(20) }}>
         {/* on Return, not on every keystroke: each step reads up to a thousand messages on the server */}
-        <SearchField testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
+        <SearchField autoFocus testID="chat-search-field" value={query()} onChange={query.set} onSubmit={() => void load(true)} onClear={() => { query.set(""); void load(true); }}
           placeholder={L("Search what was said", "搜索说过的话")} clearLabel={L("Clear search", "清除搜索")} loading={loading()} hint={query().trim() !== searched()} />
-        <If when={error()}><Text testID="chat-search-error" style={{ fontSize: 14, color: colors.danger }}>{error()}</Text></If>
+        <If when={error()}><Text testID="chat-search-error" style={{ fontSize: textSize.note, color: colors.danger }}>{error()}</Text></If>
+        <If when={!searched() && !error()}><Text testID="chat-search-about" style={{ fontSize: textSize.note, color: colors.faint }}>{L("Finds what you and the team said, in the chat and about tasks.", "能搜你和团队在会话和任务里说过的话。")}</Text></If>
         <Each of={found()} key={(e) => e.id}>
           {(e) => {
             const shown = () => open().has(e().id), task = () => (/^T-[A-Z]?\d{4,}$/.test(e().ref ?? "") ? e().ref! : "");
             return (
-              <View testID="chat-hit" style={{ gap: 8, paddingHorizontal: 10, paddingVertical: 10, marginHorizontal: -10, borderRadius: 10 }}>
+              <View testID="chat-hit" style={{ gap: 8, paddingHorizontal: 10, paddingVertical: 10, marginHorizontal: -10, borderRadius: corner.control }}>
                 <View role="button" testID={`chat-hit-${e().id}`} accessibilityState={{ expanded: shown() }} onPress={() => toggle(e().id)} hoverStyle={{ opacity: 0.8 }} style={{ flexDirection: "row", gap: 10, cursor: "pointer" }}>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                     <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{e().from === "owner" ? L("You", "你") : displayName(e().from)}</Text>
-                      <Text style={{ fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(e().ts)}</Text>
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{e().from === "owner" ? L("You", "你") : displayName(e().from)}</Text>
+                      <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{clock(e().ts)}</Text>
                     </View>
-                    <If when={!shown()}><Text style={{ fontSize: 14, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{excerpt(e().text, searchWords(searched())) || (e().attachments ?? []).map(attachmentName).join(L(", ", "，"))}</Text></If>
+                    <If when={!shown()}><Text style={{ fontSize: textSize.note, lineHeight: 20, color: colors.muted, numberOfLines: 2 }}>{excerpt(e().text, searchWords(searched())) || (e().attachments ?? []).map(attachmentName).join(L(", ", "，"))}</Text></If>
                   </View>
                 </View>
                 <If when={shown()}>
                   {/* only to read: an old card takes no answer from here */}
                   <View testID={`chat-full-${e().id}`} style={{ gap: 10 }}>
-                    <Text style={{ userSelect: "text", fontSize: 14.5, lineHeight: 22, color: colors.text }}>{e().text}</Text>
+                    <Text style={{ userSelect: "text", fontSize: textSize.body, lineHeight: 22, color: colors.text }}>{e().text}</Text>
                     <View style={{ flexDirection: "row", gap: 8 }}>
                       <If when={props.here(e().id)}><Button size="sm" variant="secondary" label={L("Show in the chat", "在会话中查看")} onPress={() => props.onShow(e().id)} testID={`chat-show-${e().id}`} /></If>
                       <If when={task()}><Button size="sm" variant="secondary" label={L("Open the task", "打开任务")} onPress={() => props.onTask(task())} testID={`chat-task-${e().id}`} /></If>
@@ -2762,7 +2863,7 @@ function ChatSearch(props: { hub: Hub; wide: boolean; here: (id: string) => bool
           }}
         </Each>
         <If when={searched() && !loading() && !error()}>
-          <Text testID="chat-search-reach" style={{ fontSize: 13, color: colors.faint }}>
+          <Text testID="chat-search-reach" style={{ fontSize: textSize.note, color: colors.faint }}>
             {next() ? (found().length ? L(`Searched back to ${since()}`, `已经找到 ${since()}`) : L(`Nothing since ${since()}`, `${since()} 以来没有找到`))
               : found().length ? L("That is all of it", "全部找完了") : L(`Nobody said “${searched()}”`, `没有找到“${searched()}”`)}
           </Text>
@@ -2859,7 +2960,7 @@ function createAttachments() {
 }
 
 /** What the owner can do about a task, under its title: pause and go on, run it again, or change who does it and how. */
-function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onNote: (text: string, bad?: boolean) => void; /** Done and Cancel in words, while the talk is beside the page; else the head they are in scrolls away, and the bar has them. */ end?: TaskActs | null }) {
+function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onNote: (text: string, bad?: boolean) => void; /** Done and Cancel in words, while the talk is beside the page; else the head they are in scrolls away, and the bar has them. */ end?: Pick<TaskActs, "busy" | "finish" | "cancel"> | null }) {
   const t = () => props.task, state = () => t().state ?? "";
   const busy = signal("");
   const open = signal(false);
@@ -2921,7 +3022,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
             onPress={() => { if (!untracked(props.settings.view)) props.settings.load(); open.update((v) => !v); }} />
           </If>
           <If when={props.end}>{(a) => (
-            <If when={!a().busy} else={<Text style={{ fontSize: 13.5, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
+            <If when={!a().busy} else={<Text style={{ fontSize: textSize.note, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
               <Button testID="finish-task" icon="check" label={L("Mark as done", "标记完成")} onPress={() => a().finish()} />
               <Button testID="cancel-task" variant="danger" label={L("Cancel task", "取消任务")} onPress={() => a().cancel()} />
             </If>
@@ -2935,7 +3036,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
                 selected={priority() || (t().priority ?? "normal")} value={PRIORITY().find((o) => o.id === (priority() || (t().priority ?? "normal")))?.label ?? ""} onPick={(id) => priority.set(id)} />} />
             </If>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 8 }}>
-              <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its machine.", "会先停下，再按新的设置接着做。换机器时，还没推送的改动会留在原来那台上。") : ""}</Text>
+              <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{state() === "active" ? L("It stops where it is and goes on with the change. Work not pushed yet stays on its computer.", "会先停下，再按新的设置接着做。换电脑时，还没推送的改动会留在原来那台上。") : ""}</Text>
               <Button testID="change-apply" size="sm" pill variant="primary" label={ended() ? L("Try again", "重试") : L("Apply", "应用")} disabled={!!busy() || (!changed() && !priority())} onPress={() => void apply()} />
             </View>
           </View>
@@ -2949,7 +3050,7 @@ function TaskControls(props: { hub: Hub; settings: Settings; task: TaskInfo; onN
 function ActHint(props: { onCancel: () => void }) {
   return (
     <View testID="act-hint" style={{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 24, paddingHorizontal: 4 }}>
-      <Text style={{ flexShrink: 1, fontSize: 13, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
+      <Text style={{ flexShrink: 1, fontSize: textSize.note, color: colors.muted }}>{L("Sending starts the work. Edit it first if you like.", "发出去就开始做，可以先改。")}</Text>
       <Button testID="act-cancel" size="sm" variant="ghost" label={L("Cancel", "取消")} onPress={props.onCancel} />
     </View>
   );
@@ -2964,10 +3065,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     return [...(s?.active ?? []), ...(s?.recent ?? [])].find((x) => x.id === props.id) ?? older() ?? undefined;
   };
   // always read: the page shows the task's whole conversation, and the app only holds the newest events
-  void props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`).then((r) => {
-    if (r.ok) older.set(r.data as TaskInfo); else missing.set(true);
-  });
-  const cancellable = () => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(t()?.state ?? "");
+  const unread = signal(""); // why it could not be read; gone for good is `missing`
+  async function load() {
+    unread.set("");
+    const r = await props.hub.api("GET", `/api/tasks/get?id=${encodeURIComponent(props.id)}`);
+    if (r.ok) older.set(r.data as TaskInfo);
+    else if (r.status === 404) missing.set(true);
+    else unread.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器"));
+  }
+  void load();
+  const cancellable = () => canEnd(t()?.state);
   // it ended: talked to again, it can be ended again
   effect(() => { if (t() && !cancellable()) untracked(() => taskEnded(props.id)); });
   const cancel = () => endTask(props.hub, props.id, false, t()?.state === "active");
@@ -3012,15 +3119,20 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   });
   const lastRun = computed(() => { const r = older()?.runs ?? t()?.runs ?? []; const x = r[r.length - 1]; return x && t()?.state !== "active" && x.summary ? x : null; });
   const timeline = computed(() => rows(conversation()));
+  const latest = computed(() => lastReply(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
-  const answering = signal<ReadonlySet<string>>(new Set());
-  const settled = computed(() => new Set([...answeredIds(heard()), ...answering()]));
+  const answering = signal<ReadonlyMap<string, Outgoing>>(new Map());
+  const settled = computed(() => new Set([...answeredIds(heard()), ...answering().keys()]));
+  /** The same answer pressed again keeps its id: one whose reply was lost counts once. */
+  const answerIds = new Map<string, string>();
   function answer(ref: string, choice: string) {
     if (untracked(settled).has(ref)) return;
-    answering.update((s) => new Set(s).add(ref));
-    props.hub.send(`${ref} ${choice}`, ref, [], true)
+    const text = `${ref} ${choice}`, id = answerIds.get(text) ?? `local:${crypto.randomUUID()}`;
+    answerIds.set(text, id);
+    answering.update((m) => new Map(m).set(ref, { id, ts: new Date().toISOString(), text, ref, files: [], state: "sending", card: { ref, choice } }));
+    props.hub.send(text, ref, [], true, id)
       .catch((err) => note.set(String((err as Error)?.message ?? err)))
-      .finally(() => answering.update((s) => { const next = new Set(s); next.delete(ref); return next; }));
+      .finally(() => answering.update((m) => { const next = new Map(m); next.delete(ref); return next; }));
   }
   const text = signal("");
   // an answer still to come, looked at again when it would be overdue
@@ -3102,7 +3214,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const composerHeight = signal(0);
   const taskFocused = signal(false);
   const showActivity = signal(false);
-  const stateLabel = () => (t()!.state === "nohost" ? L(`Waiting for ${needsLabel(t()!.needs)}`, `等 ${needsLabel(t()!.needs)}`) : STATE_OF()[t()!.state ?? ""]?.[0] ?? t()!.state ?? "");
+  const stateLabel = () => (t()!.state === "nohost" ? L(`Waiting for ${needsLabel(t()!.needs)}`, `等 ${needsLabel(t()!.needs)}`) : taskStates()[t()!.state ?? ""]?.[0] ?? t()!.state ?? "");
   // Once the title has scrolled under the page's bar, the bar carries it; back at the top, the head shows it again.
   let page: ListRef | undefined;
   const headPassed = signal(false);
@@ -3117,9 +3229,10 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   cleanup(() => props.onFold?.(null));
   // Done and Cancel sit in the page's bar, with its other buttons; the state reads in the head, under the title.
   const acts = computed(() => (!cancellable() ? null : endingTasks().has(props.id) ? "busy" : "open"));
+  const can = computed(() => controlOf(t()?.state));
   effect(() => {
-    const a = acts();
-    untracked(() => props.onActions?.(a === null ? null : { busy: a === "busy", finish: () => void finish(), cancel: () => void cancel() }));
+    const a = acts(), c = can();
+    untracked(() => props.onActions?.(a === null ? null : { busy: a === "busy", finish: () => void finish(), cancel: () => void cancel(), can: c, control: () => { if (c) controlTask(props.hub, props.id, c); } }));
   });
   cleanup(() => props.onActions?.(null));
   // Top-aligned so the Task Header always sits cleanly at the top of the page (never sinking into empty space);
@@ -3131,16 +3244,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if ("head" in row) return (
       <View style={{ paddingBottom: 14, gap: 18, ...(props.beside() ? {} : { borderBottomWidth: 0.5, borderBottomColor: colors.line }) }}>
         <View testID="task-head" style={{ gap: 8 }}>
-          <Text testID="task-title" style={{ userSelect: "text", fontSize: props.wide ? 27 : 24, lineHeight: props.wide ? 35 : 31, fontWeight: "600", letterSpacing: -0.4, color: colors.text }}>{t()!.title}</Text>
+          <Text testID="task-title" style={{ userSelect: "text", fontSize: textSize.display, lineHeight: props.wide ? 35 : 31, fontWeight: "600", letterSpacing: -0.4, color: colors.text }}>{t()!.title}</Text>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            <Indicator status={TONE[t()!.state ?? ""] ?? "idle"} />
-            <Text testID="task-state" style={{ fontSize: 14, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
-            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14, lineHeight: 20, color: colors.muted }}>
+            <Indicator status={taskDot[t()!.state ?? ""] ?? "idle"} />
+            <Text testID="task-state" style={{ fontSize: textSize.note, lineHeight: 20, fontWeight: "500", color: t()!.state === "failed" ? colors.danger : colors.text }}>{stateLabel()}</Text>
+            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.muted }}>
               {[displayName(t()!.agent), t()!.host, modelName(t()!.activity?.model ?? t()!.model ?? cliName(t()!.cli ?? "")), t()!.effort && L(`${effortLabel(t()!.effort!)} thinking`, `思考${effortLabel(t()!.effort!)}`),
                 t()!.state === "active" ? L(`Running ${since(t()!.started)}`, `已运行 ${since(t()!.started)}`) : t()!.started && t()!.finished ? L(`Took ${since(t()!.started, t()!.finished)}, finished ${clock(t()!.finished!)}`, `用时 ${since(t()!.started, t()!.finished)}，${clock(t()!.finished!)} 结束`) : "",
                 Number(t()!.attempt ?? 1) > 1 ? L(`Attempt ${t()!.attempt}`, `第 ${t()!.attempt} 次`) : ""].filter(Boolean).join(L(", ", "，"))}
             </Text>
-            <Text style={{ fontFamily: MONO, fontSize: 12, color: colors.faint }}>{props.id}</Text>
+            <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint }}>{props.id}</Text>
           </View>
         </View>
         <If when={t()!.state === "active"}><RunProgress task={t()!} /></If>
@@ -3164,8 +3277,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
         <If when={t()!.state === "nohost"}>
           <View testID="task-nohost" style={{ marginTop: 16, paddingHorizontal: 14, paddingVertical: 11, borderRadius: radius.inset, backgroundColor: tints.warn }}>
-            <Text style={{ fontSize: 14, lineHeight: 21, color: colors.text }}>
-              {L(`No ${needsLabel(t()!.needs)} is online, and other idle machines can’t take it. It starts automatically once one comes online; cancel it if you no longer need it.`, `现在没有在线的 ${needsLabel(t()!.needs)}，其他机器闲着也接不了它。有 ${needsLabel(t()!.needs)} 上线后会自动开始；用不上的话可以取消。`)}
+            <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.text }}>
+              {L(`No ${needsLabel(t()!.needs)} is online, and other idle computers can’t take it. It starts automatically once one comes online; cancel it if you no longer need it.`, `现在没有在线的 ${needsLabel(t()!.needs)}，其他电脑闲着也接不了它。有 ${needsLabel(t()!.needs)} 上线后会自动开始；用不上的话可以取消。`)}
             </Text>
           </View>
         </If>
@@ -3174,26 +3287,27 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     if ("activity" in row) return (
       <View style={{ marginTop: 28, gap: 8 }}>
         <SectionHead testID="task-activity-toggle" label={L("Activity", "运行记录")} count={t()!.steps?.length ?? 0} open={showActivity()} onPress={() => { const open = !showActivity(); showActivity.set(open); if (open) setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40); }} />
-        <If when={showActivity()}>
+        <Fold open={showActivity()} gap={8}>
           <View style={{ gap: 2, paddingLeft: 2 }}>
             <Each of={t()!.steps ?? []}>{(st) => (
               <View style={{ flexDirection: "row", gap: 10 }}>
-                <Text style={{ flexShrink: 0, width: 92, fontSize: 12.5, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>{`${st().day ?? ""} ${st().time ?? ""}`.trim()}</Text>
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 13, lineHeight: 20, color: colors.muted }}>{st().text}</Text>
+                <Text style={{ flexShrink: 0, width: 92, fontSize: textSize.small, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>{`${st().day ?? ""} ${st().time ?? ""}`.trim()}</Text>
+                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.muted }}>{st().text}</Text>
               </View>
             )}</Each>
           </View>
-        </If>
+        </Fold>
       </View>
     );
     if ("thinking" in row) return <View style={{ marginTop: 14 }}><ThinkingRow since={waitingFor()?.ts ?? ""} /></View>;
     if ("unanswered" in row) return <View style={{ marginTop: 6 }}><Unanswered why={lost()?.held?.text} /></View>;
     if ("section" in row) return <View style={{ marginTop: 18 }}><SectionHead testID="task-talk-head" label={L("Conversation", "对话")} /></View>;
-    if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: 13, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
+    if ("day" in row) return <Text style={{ alignSelf: "center", fontSize: textSize.note, color: colors.faint, marginTop: 22, marginBottom: 8 }}>{dayLabel(row.day)}</Text>;
     const e = row.event;
     if (e.from === "owner") return <OwnerBubble hub={props.hub} event={e} about={props.id} />;
-    return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null}
+    return <Message hub={props.hub} event={e} answered={settled} events={heard} target={() => null} last={() => latest() === e.id}
       onAnswer={answer}
+      going={(ref) => answering().get(ref)}
       onAct={() => (proposal() === e.id ? confirmAct : undefined)}
       onRetry={() => (lost()?.told?.id === e.id ? again() : undefined)}
       onReply={() => hint.set(L("Write your instructions in the box below.", "在下面的输入框继续说。"))} />;
@@ -3205,16 +3319,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         style={{ position: "absolute", bottom: 0, width: "100%", maxWidth: size.column, alignSelf: "center", gap: 6, paddingHorizontal: props.beside() ? 16 : props.wide ? 32 : 10, paddingTop: 4, paddingBottom: props.beside() ? 16 : touch && !props.wide ? (keyboardFrame().height > 0 ? 8 : Math.max(12, safeArea().bottom + 8)) : 12, pointerEvents: "box-none" }}
       >
         <If when={note()}>
-          <Text style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.danger }}>{note()}</Text>
         </If>
         <If when={acting()}>
           <ActHint onCancel={() => { acting.set(false); text.set(""); }} />
         </If>
         <If when={hint() && !note()}>
-          <Text style={{ fontSize: 13, color: colors.muted }}>{hint()}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.muted }}>{hint()}</Text>
         </If>
         <If when={files.note()}>
-          <Text testID="task-attach-note" style={{ fontSize: 13, color: colors.danger }}>{files.note()}</Text>
+          <Text testID="task-attach-note" style={{ fontSize: textSize.note, color: colors.danger }}>{files.note()}</Text>
         </If>
         <If when={files.list().length}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, paddingHorizontal: 4 }}>
@@ -3234,7 +3348,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
                     tooltip={touch ? undefined : <Tooltip label={L("Remove", "移除")} />}
                     onPress={() => files.unattach(a().id)}
                     hoverStyle={{ opacity: 0.85 }}
-                    style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: colors.text }}
+                    style={{ position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: colors.text }}
                   >
                     <Icon name="close" size={10} tint={colors.background} />
                   </View>
@@ -3245,7 +3359,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         </If>
         <If when={t()!.state === "active" && (!!text().trim() || !!files.list().length)}>
           <View style={{ flexDirection: "row", alignItems: "center", paddingHorizontal: 4 }}>
-            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L("It is working. It hears this", "它正在干活，这句话")}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted }}>{L("It is working. It hears this", "它正在干活，这句话")}</Text>
             <Dropdown testID="hear" label={L("When it hears this", "什么时候告诉它")} value={atOnce() ? L("at once", "马上告诉它") : L("when it is done", "等它做完再说")} selected={atOnce() ? "now" : "later"} onPick={(id) => atOnce.set(id === "now")}
               options={[{ id: "now", testID: "hear-now", label: L("At once", "马上告诉它"), detail: L("It stops this step and goes on with your words; what is done is kept. A mere question does not stop it.", "停下手头这一步，带着你的话接着做，已完成的保留。只是问进展的话不会打断它。") },
                 { id: "later", testID: "hear-later", label: L("When it is done", "等它做完再说"), detail: L("It finishes this run first, then takes your words in.", "先做完这一轮，再处理你的话。") }]} />
@@ -3288,8 +3402,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     <View testID="task-talk" style={{ flex: 1, minWidth: 0 }}>
       <List testID="task-talk-list" onTouchStartCapture={releaseKeyboard} keyboardShouldPersistTaps="handled" each={talkRows()} keyExtractor={(row) => row.key} alignment="bottom" estimatedItemSize={100} ref={(r) => { talkList = r; }} style={{ flex: 1 }}
         contentStyle={{ paddingTop: 12, paddingBottom: composerHeight() + 16 }} maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
-        empty={() => <Text style={{ paddingHorizontal: 20, paddingTop: 8, fontSize: 15, lineHeight: 23, color: colors.muted }}>{L("Nothing was said about it yet.", "还没有人说过什么。")}</Text>}>
-        {(item) => <View selectable style={{ paddingHorizontal: 20 }}><Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each></View>}
+        empty={() => <Text style={{ paddingHorizontal: 20, paddingTop: 8, fontSize: textSize.body, lineHeight: 23, color: colors.muted }}>{L("Nothing was said about it yet.", "还没有人说过什么。")}</Text>}>
+        {(item) => <View selectable={!touch} style={{ paddingHorizontal: 20 }}><Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each></View>}
       </List>
       {box()}
     </View>
@@ -3325,12 +3439,14 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       contentStyle={{ paddingTop: 24, paddingBottom: composerHeight() + 24 }}
       empty={() => (
         <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24 }}>
-          <Text style={{ fontSize: 15, color: colors.muted }}>{missing() ? L("Can’t find this task.", "找不到这个任务。") : L("Loading…", "读取中…")}</Text>
+          <If when={unread()} else={<If when={missing()} else={<Skeleton testID="task-reading" label={L("Loading", "正在读取")} rows={5} />}><Empty testID="task-missing" icon="layers" text={L("Can’t find this task", "找不到这个任务")} /></If>}>
+            <LoadError testID="task-error" text={unread()} onRetry={() => void load()} />
+          </If>
         </View>
       )}
     >
       {(item) => (
-        <View selectable style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: "event" in item()! ? 14 : 0 }}>
+        <View selectable={!touch || !("event" in item()!)} style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: "event" in item()! ? 14 : 0 }}>
           <Each of={[item()!]} key={(r) => r.key}>{(r) => taskRow(r()!)}</Each>
         </View>
       )}
@@ -3368,73 +3484,60 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
     wanted.set({ cli, mode });
     await props.hub.api("POST", "/api/fleet/auth", { host: props.host, cli, mode }).catch(() => {});
   };
-  const section = (title: string) => (
-    <Text role="header" style={{ fontSize: 13, fontWeight: "600", color: colors.muted, marginTop: 24, marginBottom: 8 }}>{title}</Text>
-  );
-  const stat = (label: string, value: string, pct: number, tone: "up" | "warn" | "danger") => (
-    <View style={{ flex: 1, minWidth: 140, gap: 6, padding: 12, borderRadius: radius.control, borderWidth: 1, borderColor: colors.line }}>
-      <Text style={{ fontSize: 13, color: colors.muted }}>{label}</Text>
-      <Text style={{ fontSize: 17, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"] }}>{value}</Text>
+  /** The technical lines (version, system, address) stay folded: they matter when something is wrong, not every day. */
+  const details = signal(false);
+  const stat = (label: string, value: string, pct: number, tone: "up" | "warn" | "danger", testID: string) => (
+    <View testID={testID} style={{ flex: 1, minWidth: 0, gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 14 }}>
+      <Text style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{label}</Text>
+      <Text style={{ fontSize: props.wide ? textSize.body : textSize.note, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], numberOfLines: 2 }}>{value}</Text>
       <Meter pct={pct} tone={tone} />
     </View>
   );
+  /** One line of the details: what it is, and its value at the right. */
+  const fact = (label: string, value: JSX.Element, first = false) => (
+    <SettingsItem first={first} style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: controlFont, color: colors.muted }}>{label}</Text>
+      {value}
+    </SettingsItem>
+  );
+  const plain = (text: string) => <Text style={{ flexShrink: 1, userSelect: "text", fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{text}</Text>;
   const load = () => loadOf(h()!);
   const memUsed = () => 100 - (h()!.stats?.memFreePct ?? 100);
   const diskUsed = () => 100 - (h()!.stats?.diskFreePct ?? 100);
   const toneOf = (pct: number): "up" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 70 ? "warn" : "up");
-  const row = (id: string, title: string, right: string, mark?: JSX.Element) => (
-    <View
-      role="button"
-      testID={`machine-task-${id}`}
-      accessibilityLabel={title}
-      onPress={() => props.onTask(id)}
-      hoverStyle={hovered()}
-      style={{ minHeight: size.row, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 10, marginHorizontal: -10, borderRadius: 7 }}
-    >
-      {mark}
-      <Text style={{ flex: 1, minWidth: 0, fontSize: 14.5, color: colors.text, numberOfLines: 1 }}>{title}</Text>
-      <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 12.5, color: colors.faint, fontVariant: ["tabular-nums"] }}>{right}</Text>
-    </View>
+  /** A task on this machine: the look it has on every page, in a row of the card. */
+  const row = (id: string, title: string, first: () => boolean, body: JSX.Element) => (
+    <SettingsItem first={first()} label={title} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", minHeight: size.row, cursor: "pointer" }}>{body}</SettingsItem>
   );
+  const none = (text: string) => <SettingsItem first><Text style={{ fontSize: controlFont, color: colors.faint }}>{text}</Text></SettingsItem>;
+  /** The AI tools without an account of their own: the others are named by their accounts, once. */
+  const bareClis = () => (h()?.clis ?? []).filter((c) => !clisWithAccounts().includes(c));
   return (
     <Scroll testID="machine-page" style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24, paddingBottom: footRoom(24) }}>
-        <If when={h()} else={<Text style={{ fontSize: 15, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
-          <View style={{ gap: 8 }}>
+        <If when={h()} else={<Text style={{ fontSize: textSize.body, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
+          <View style={{ gap: 22 }}>
+          <View style={{ gap: 6, paddingHorizontal: touch ? 16 : 12 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Indicator status="online" />
-              <Text style={{ userSelect: "text", fontSize: 20, fontWeight: "600", color: colors.text }}>{h()!.host}</Text>
+              <Text style={{ flexShrink: 1, userSelect: "text", fontSize: textSize.title, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{h()!.host}</Text>
               <If when={h()!.primary}><PrimaryBadge host={h()!.host} /></If>
             </View>
-            <Text style={{ fontSize: 14, color: colors.muted }}>
-              {[L("Online", "在线"), [h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" "), h()!.seen ? L(`Seen ${ago(h()!.seen)}`, `心跳 ${ago(h()!.seen)}`) : "", L(`${h()!.busy ?? 0} running`, `${h()!.busy ?? 0} 个运行中`)].filter(Boolean).join(L(", ", "，"))}
+            <Text testID="machine-state" style={{ fontSize: textSize.note, color: colors.muted }}>
+              {[L("Online", "在线"), h()!.busy ? L(`${h()!.busy} running`, `${h()!.busy} 个任务进行中`) : L("idle", "空闲")].join(L(", ", "，"))}
             </Text>
-            <If when={h()!.rev}>
-              <RevLink host={h()!} />
-            </If>
-            <If when={h()!.lan}>
-              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-                <Text style={{ fontSize: 14, color: colors.muted }}>{L("LAN IP", "局域网 IP")}</Text>
-                <Text testID={`lan-${h()!.host}`} style={{ userSelect: "text", fontFamily: MONO, fontSize: 13, color: colors.text }}>{priv(h()!.lan!)}</Text>
-              </View>
-            </If>
           </View>
-          {section(L("Resources", "资源"))}
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-            {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()))}
-            {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()))}
-            {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()))}
-          </View>
+          <SettingsGroup title={L("Resources", "资源")} testID="machine-resources">
+            <View style={{ flexDirection: "row" }}>
+              {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores && props.wide ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()), "machine-load")}
+              {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()), "machine-memory")}
+              {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()), "machine-disk")}
+            </View>
+          </SettingsGroup>
           <If when={h()!.clis?.length || h()!.accounts?.length}>
-            {section(L("Tools & accounts", "工具与账号"))}
-            <View style={{ gap: 8 }}>
-              <If when={h()!.clis?.length}>
-                <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-                  <Each of={h()!.clis ?? []}>{(c) => <Badge label={cliName(c())} />}</Each>
-                </View>
-              </If>
+            <SettingsGroup title={L("AI", "AI")} testID="machine-ai">
               <Each of={clisWithAccounts()} key={(c) => c}>
-                {(c) => {
+                {(c, i) => {
                   const list = () => (h()!.accounts ?? []).filter((a) => a.cli === c());
                   // show the owner's click at once: until the machine reports it, the pin they asked for is the one shown
                   const mode = () => (pending() === c() ? wanted()!.mode : list()[0]?.mode) ?? "auto";
@@ -3444,10 +3547,12 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                   const pinned = (a: { name: string; auth?: string; state?: string }) => mode() !== "auto" && a.state !== "off" && pinOf(a) === mode();
                   // a pin on an account that cannot run leaves the machine without this CLI: say so instead of looking idle
                   const stuck = () => mode() !== "auto" && pending() !== c() && !list().some((a) => a.active);
+                  // the AI's own name once: an account called the same as its AI says only how it signs in
+                  const named = (a: { cli: string; name: string; label?: string }) => accountTitle(a) !== cliName(a.cli).toLowerCase();
                   return (
-                    <View testID={`auth-${c()}`} style={{ gap: 6, marginTop: 4 }}>
-                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                        <Text style={{ flex: 1, fontSize: 14.5, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
+                    <SettingsItem first={i() === 0} testID={`auth-${c()}`} style={{ gap: 2, paddingVertical: 10 }}>
+                      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: touch ? 32 : 26 }}>
+                        <Text style={{ flex: 1, fontSize: controlFont, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
                         <If when={list().length > 1}>
                           <Button size="sm" variant={mode() === "auto" ? "secondary" : "ghost"} disabled={mode() === "auto"}
                             label={mode() === "auto" ? L("Auto switching", "自动切换中") : L("Switch automatically", "改回自动切换")}
@@ -3456,10 +3561,12 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                       </View>
                       <Each of={list()}>
                         {(a) => (
-                          <View testID={`auth-row-${c()}-${a().name}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 40 }}>
+                          <View testID={`auth-row-${c()}-${a().name}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: named(a()) ? 42 : 28 }}>
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                              <Text style={{ fontSize: 14, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
-                              <Text style={{ userSelect: "text", fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>
+                              <If when={named(a())}>
+                                <Text style={{ fontSize: controlFont, color: a().state === "off" ? colors.muted : colors.text, numberOfLines: 1 }}>{accountTitle(a())}</Text>
+                              </If>
+                              <Text style={{ userSelect: "text", fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>
                                 {[a().auth === "api" ? "API Key" : L("Subscription", "订阅"), a().identity ? (a().identity!.includes("@") ? priv(a().identity!) : a().identity) : "", a().model].filter(Boolean).join(L(", ", "，"))}
                               </Text>
                             </View>
@@ -3473,34 +3580,54 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                         )}
                       </Each>
                       <If when={pending() === c()}>
-                        <Text style={{ fontSize: 12.5, color: colors.muted }}>{L("Switching… the machine picks it up with its next sync.", "切换中…机器下次同步时生效。")}</Text>
+                        <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("Switching… the computer picks it up with its next sync.", "切换中…电脑下次同步时生效。")}</Text>
                       </If>
                       <If when={stuck()}>
-                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: 12.5, color: colors.danger }}>{L("The pinned account can't run right now, so this machine runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台机器不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
+                        <Text testID={`auth-stuck-${c()}`} style={{ fontSize: textSize.note, color: colors.danger }}>{L("The pinned account can't run right now, so this computer runs no tasks on it. Switch automatically or use another account.", "已固定的账号现在用不了，这台电脑不会用它跑任务。可以改回自动切换，或换一个账号。")}</Text>
                       </If>
-                    </View>
+                    </SettingsItem>
                   );
                 }}
               </Each>
-            </View>
+              <Each of={bareClis()} key={(c) => c}>
+                {(c, i) => (
+                  <SettingsItem first={i() === 0 && !clisWithAccounts().length} testID={`machine-cli-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
+                    <Text style={{ flex: 1, fontSize: controlFont, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Installed", "已安装")}</Text>
+                  </SettingsItem>
+                )}
+              </Each>
+            </SettingsGroup>
           </If>
-          {section(L("Running", "运行中"))}
-          <If when={h()!.running?.length} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("Idle", "空闲")}</Text>}>
-            <View>
+          <SettingsGroup title={L("Running", "进行中")} testID="machine-running">
+            <If when={h()!.running?.length} else={none(L("Nothing right now", "现在没有任务"))}>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
-                {(t) => row(t().id, t().title, [displayName(t().agent), t().activity?.model, since(t().started), activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，")), <Indicator status="running" />)}
+                {(t, i) => row(t().id, t().title, () => i() === 0, <TaskCard title={t().title} time={since(t().started)} plan={t().activity?.plan} note={[displayName(t().agent), t().activity?.model, activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，"))} />)}
               </Each>
-            </View>
-          </If>
-          {section(L("Recent", "最近"))}
-          <If when={h()!.recent?.length} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("No finished tasks yet", "还没有完成的任务")}</Text>}>
-            <View>
+            </If>
+          </SettingsGroup>
+          <SettingsGroup title={L("Recent", "最近")} testID="machine-recent">
+            <If when={h()!.recent?.length} else={none(L("No finished tasks yet", "还没有完成的任务"))}>
               <Each of={h()!.recent ?? []} key={(t) => t.id}>
-                {(t) => row(t().id, t().title, t().finished ? ago(t().finished) : "",
-                  <TaskMark state={t().state} />)}
+                {(t, i) => row(t().id, t().title, () => i() === 0, <TaskLine state={t().state} title={t().title} time={t().finished ? ago(t().finished) : ""} />)}
               </Each>
+            </If>
+          </SettingsGroup>
+          <View style={{ gap: 7 }}>
+            <View style={{ paddingHorizontal: touch ? 16 : 12 }}>
+              <SectionHead testID="machine-details" label={L("Details", "详细信息")} open={details()} onPress={() => details.set(!details())} />
             </View>
-          </If>
+            <If when={details()}>
+              <SettingsGroup title="" testID="machine-facts">
+                {fact(L("System", "系统"), plain([h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" ")), true)}
+                <If when={h()!.rev}>{fact(L("Version", "版本"), <RevLink host={h()!} />)}</If>
+                <If when={h()!.seen}>{fact(L("Last seen", "最近在线"), plain(ago(h()!.seen)))}</If>
+                <If when={h()!.stats?.cores}>{fact(L("CPU cores", "处理器核心"), plain(String(h()!.stats?.cores ?? "")))}</If>
+                <If when={h()!.lan}>{fact(L("LAN IP", "局域网 IP"), <Text testID={`lan-${h()!.host}`} style={{ userSelect: "text", fontFamily: MONO, fontSize: textSize.note, color: colors.text }}>{priv(h()!.lan!)}</Text>)}</If>
+              </SettingsGroup>
+            </If>
+          </View>
+          </View>
         </If>
       </View>
     </Scroll>
@@ -3517,7 +3644,7 @@ const whyQueued = (hub: Hub): QueueReason | null => queueReason(hub.status(), la
 function QueueNote(props: { reason: QueueReason; small?: boolean; onAccounts: () => void; testID: string }) {
   return (
     <View testID={props.testID} style={{ gap: props.small ? 4 : 8 }}>
-      <Text style={{ fontSize: props.small ? 12.5 : 14, lineHeight: props.small ? 18 : 21, color: props.small ? colors.warn : colors.text }}>{props.reason.text}</Text>
+      <Text style={{ fontSize: props.small ? textSize.small : textSize.note, lineHeight: props.small ? 18 : 21, color: props.small ? colors.warn : colors.text }}>{props.reason.text}</Text>
       <If when={props.reason.fix}>
         <View style={{ flexDirection: "row" }}><Button size="sm" variant="secondary" label={L("Open AI accounts", "打开 AI 账号")} onPress={props.onAccounts} testID={`${props.testID}-fix`} /></View>
       </If>
@@ -3550,13 +3677,13 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
       act: { label: L("Add an account", "添加账号"), run: props.onAccounts } },
   ] as { id: string; done: string; label: string; hint: string; act?: { label: string; run: () => void } }[];
   const setup = () => !!status() && missing().length > 0;
-  const text = { fontSize: 16, lineHeight: 24, color: colors.muted, textAlign: "center" } as const;
+  const text = { fontSize: textSize.body, lineHeight: 24, color: colors.muted, textAlign: "center" } as const;
   return (
     <View testID="welcome" style={{ alignItems: "center", paddingTop: isWide() ? 120 : 64, paddingBottom: 32, gap: 12 }}>
       <Mark size={44} />
-      <Text style={{ fontSize: 30, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
+      <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
       <Text style={text}>{lost() ? (props.hub.trouble() >= 500 ? L("The server answers with an error. Your messages show here once it works again.", "服务器返回了错误，恢复后这里会显示你的消息。") : L("Check this device’s network. Your messages show here once it is connected.", "请检查这台设备的网络，连上后这里会显示你的消息。"))
-        : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。需要你拍板时，会在这里问你。")}</Text>
+        : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。等你决定时，会在这里问你。")}</Text>
       <If when={setup()}>
         <View testID="setup-steps" style={{ width: "100%", maxWidth: 460, marginTop: 12, borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
           <Each of={steps()} key={(x) => x.id}>
@@ -3565,12 +3692,12 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
               const next = () => missing()[0] === x().id;
               return (
                 <View testID={`setup-${x().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingHorizontal: 16, paddingVertical: 14, borderTopWidth: i() ? 0.5 : 0, borderTopColor: surfaceEdge() }}>
-                  <View style={{ width: 20, height: 20, marginTop: 1, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: done() ? tints.up : alpha(colors.text, 0.08) }}>
-                    <If when={done()} else={<Text style={{ fontSize: 12, fontWeight: "600", color: next() ? colors.text : colors.faint }}>{String(i() + 1)}</Text>}><Icon name="check" size={12} tint={colors.up} /></If>
+                  <View style={{ width: 20, height: 20, marginTop: 1, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: done() ? tints.up : alpha(colors.text, 0.08) }}>
+                    <If when={done()} else={<Text style={{ fontSize: textSize.small, fontWeight: "600", color: next() ? colors.text : colors.faint }}>{String(i() + 1)}</Text>}><Icon name="check" size={12} tint={colors.up} /></If>
                   </View>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: 15, lineHeight: 21, fontWeight: "500", color: done() || next() ? colors.text : colors.muted }}>{x().label}</Text>
-                    <Text style={{ fontSize: 13, lineHeight: 19, color: colors.muted }}>{done() ? x().done : x().hint}</Text>
+                    <Text style={{ fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: done() || next() ? colors.text : colors.muted }}>{x().label}</Text>
+                    <Text style={{ fontSize: textSize.note, lineHeight: 19, color: colors.muted }}>{done() ? x().done : x().hint}</Text>
                   </View>
                   <If when={!done() && next() && x().act}><Button size="sm" label={x().act?.label ?? ""} onPress={() => x().act?.run()} testID={`setup-${x().id}-go`} /></If>
                 </View>
@@ -3584,8 +3711,8 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
           <Each of={STARTERS()} key={(x) => x}>
             {(x, i) => (
               <View testID={`starter-${i()}`} role="button" onPress={() => props.onStart(x())} hoverStyle={{ backgroundColor: alpha(colors.text, isDark() ? 0.09 : 0.06) }}
-                style={{ paddingHorizontal: 14, paddingVertical: 11, borderRadius: 12, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032), cursor: "pointer" }}>
-                <Text style={{ fontSize: 14, lineHeight: 20, color: colors.text }}>{x().replace(/[:：]\s*$/, "")}</Text>
+                style={{ paddingHorizontal: 14, paddingVertical: 11, borderRadius: corner.control, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032), cursor: "pointer" }}>
+                <Text style={{ fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{x().replace(/[:：]\s*$/, "")}</Text>
               </View>
             )}
           </Each>
@@ -3594,10 +3721,10 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
       <If when={!touch && !lost()}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: 6, marginTop: 8 }}>
           <Kbd keys="/" />
-          <Text style={{ fontSize: 14, color: colors.faint }}>{L("Start typing", "开始输入")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Start typing", "开始输入")}</Text>
           <View style={{ width: 12 }} />
           <Kbd keys="?" />
-          <Text style={{ fontSize: 14, color: colors.faint }}>{L("All shortcuts", "全部快捷键")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("All shortcuts", "全部快捷键")}</Text>
         </View>
       </If>
     </View>
@@ -3609,17 +3736,17 @@ async function confirmEndTask(id: string, done: boolean, running: boolean): Prom
   const r = done
     ? await showAlert({
       title: L("Mark this task as done?", "把这个任务标记为完成？"),
-      description: running ? L("The running agent will be stopped and the task marked done.", "正在运行的 agent 会被停下，任务记为完成。") : L("The task will be marked done and won’t run again.", "任务记为完成，不再执行。"),
+      description: running ? L("Whoever works on it stops, and the task is marked done.", "正在做的成员会停下，任务记为完成。") : L("The task will be marked done and won’t run again.", "任务记为完成，不再执行。"),
       actions: [
-        { id: "keep", label: L("Back", "返回"), role: "cancel" },
+        { id: "keep", label: L("Cancel", "取消"), role: "cancel" },
         { id: "end", label: L("Mark as done", "标记完成") },
       ],
     })
     : await showAlert({
       title: L("Cancel this task?", "取消这个任务？"),
-      description: running ? L("The running agent will be stopped. Changes it already made stay in the repository.", "正在运行的 agent 会被停下，已经做了的改动保留在仓库里。") : L("This task won’t run again.", "这个任务不会再执行。"),
+      description: running ? L("Whoever works on it stops. Changes already made stay in the repository.", "正在做的成员会停下，已经做了的改动保留在仓库里。") : L("This task won’t run again.", "这个任务不会再执行。"),
       actions: [
-        { id: "keep", label: L("Keep", "不取消"), role: "cancel" },
+        { id: "keep", label: L("Don’t cancel", "不取消"), role: "cancel" },
         { id: "end", label: L("Cancel task", "取消任务"), role: "destructive" },
       ],
     });
@@ -3662,34 +3789,32 @@ const desktopChrome = hasWindow && (platform.os === "macos" || platform.os === "
 let decideLink: (ref: string, card?: HubEvent) => void = () => {};
 
 /** One thing that waits for the owner: the card the team sent, or only its question where that is older than the app's feed. */
-type Waiting = { ref: string; question: string; event?: HubEvent; task?: string };
+type Waiting = { ref: string; question: string; event?: HubEvent; task?: string; /** The answer given to it, which did not get through. */ unsent?: Outgoing };
 
-/** A task's right-click menu: pause it, go on, or end it, without opening it. */
-function taskMenu(hub: Hub, id: string): JSX.Element {
-  const s = hub.status(), state = [...(s?.active ?? []), ...(s?.recent ?? [])].find((t) => t.id === id)?.state ?? "";
-  const control = (action: "pause" | "resume") => void hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
-    if (!r.ok) void showAlert({ title: action === "pause" ? L("Could not pause the task", "没能暂停任务") : L("The task could not go on", "任务没能继续"), description: r.status ? String(r.data.error ?? r.status) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
-  });
+/** The states a task can be ended in: its page offers it then, and only then has its row in a list a menu. */
+const canEnd = (state?: string) => ["active", "inbox", "nohost", "waiting", "parked", "paused", "blocked", "proposed"].includes(state ?? "");
+
+/** Pauses a task, or lets a paused one go on. */
+const controlTask = (hub: Hub, id: string, action: "pause" | "resume") => void hub.api("POST", "/api/tasks/act", { tool: "control_task", id, action }).then((r) => {
+  if (!r.ok) void showAlert({ title: action === "pause" ? L("Could not pause the task", "没能暂停任务") : L("The task could not go on", "任务没能继续"), description: r.status ? String(r.data.error ?? r.status) : L("Can’t reach the server. Try again.", "连不上服务器，请重试。"), actions: [{ id: "ok", label: L("OK", "好") }] });
+});
+/** What of the two a task in this state can take. */
+const controlOf = (state?: string) => (state === "paused" ? "resume" as const : ["active", "inbox", "nohost", "waiting", "parked"].includes(state ?? "") ? "pause" as const : undefined);
+
+/** A task's right-click menu: pause it, go on, or end it, without opening it. `was`: its state as the list has it, for one past the status's newest few. */
+function taskMenu(hub: Hub, id: string, was = ""): JSX.Element {
+  const state = taskState(id) ?? was;
   const end = (done: boolean) => void endTask(hub, id, done, state === "active");
   return (
     <>
-      <If when={state === "paused"}><MenuRow testID={`side-resume-${id}`} icon="play" label={L("Go on", "继续")} onSelect={() => control("resume")} /></If>
-      <If when={["active", "inbox", "nohost", "waiting", "parked"].includes(state)}><MenuRow testID={`side-pause-${id}`} icon="pause" label={L("Pause", "暂停")} onSelect={() => control("pause")} /></If>
+      <If when={controlOf(state) === "resume"}><MenuRow testID={`side-resume-${id}`} icon="play" label={L("Go on", "继续")} onSelect={() => controlTask(hub, id, "resume")} /></If>
+      <If when={controlOf(state) === "pause"}><MenuRow testID={`side-pause-${id}`} icon="pause" label={L("Pause", "暂停")} onSelect={() => controlTask(hub, id, "pause")} /></If>
       <MenuRow testID={`side-done-${id}`} icon="check" label={L("Mark as done", "标记完成")} disabled={endingTasks().has(id)} onSelect={() => end(true)} />
       <MenuRow testID={`side-cancel-${id}`} icon="close" danger label={L("Cancel task", "取消任务")} disabled={endingTasks().has(id)} onSelect={() => end(false)} />
     </>
   );
 }
 
-/** How far a run is in its own plan: a part per step, filled up to the one in progress. */
-function StepBar(props: { plan: { state: "done" | "active" | "todo" }[]; thin?: boolean; testID?: string }) {
-  const at = () => props.plan.filter((p) => p.state !== "todo").length;
-  return (
-    <View testID={props.testID} accessibilityLabel={L(`Step ${at()} of ${props.plan.length}`, `第 ${at()} 步，共 ${props.plan.length} 步`)} style={{ flexDirection: "row", gap: props.plan.length > 12 ? 2 : 4 }}>
-      <Each of={props.plan}>{(p) => <View style={{ flex: 1, height: props.thin ? 4 : 5, borderRadius: 3, backgroundColor: p().state === "todo" ? colors.track : colors.text }} />}</Each>
-    </View>
-  );
-}
 const stepText = (plan: { state: string }[]) => { const at = plan.filter((p) => p.state !== "todo").length; return L(`Step ${at} of ${plan.length}`, `第 ${at} 步，共 ${plan.length} 步`); };
 
 /** One choice of a decision, the whole width of its card. The one the team recommends is filled. */
@@ -3697,21 +3822,27 @@ function ChoiceRow(props: { letter: string; text: string; main: boolean; note?: 
   const ink = () => (props.main ? colors.onAccent : colors.text);
   return (
     <View role="button" testID={props.testID} accessibilityLabel={[props.letter, props.text, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
-      hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={{ transform: [{ scale: 0.99 }] }} focusVisibleStyle={focusRing(2, true)}
-      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background }}>
-      <If when={props.letter}><Text style={{ fontSize: 15, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
-      <Text style={{ flex: 1, minWidth: 0, fontSize: 15.5, lineHeight: 22, color: ink() }}>{props.text}</Text>
-      <If when={props.note}><Text style={{ fontSize: 13, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
+      hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
+      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background, ...eases("transform", duration.settle) }}>
+      <If when={props.letter}><Text style={{ fontSize: textSize.body, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
+      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 22, color: ink() }}>{props.text}</Text>
+      <If when={props.note}><Text style={{ fontSize: textSize.note, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
     </View>
   );
 }
 
-/** The thing that waits for the owner now, with room to read it and its answers to press. */
+/** How long a card on Today has been in place before it takes an answer. */
+const CARD_SETTLE_MS = 400;
+
+/** The thing that waits for the owner now, with room to read it and its answers to press. The frame around it is Today's, which keeps it from one card to the next. */
 function FocusCard(props: {
-  hub: Hub; item: Waiting; nth: string; more: boolean; onNext: () => void;
+  hub: Hub; item: Waiting; /** It is on its way out, and answers to nothing. */ left: boolean; nth: string; more: boolean; onNext: () => void; onRetry: (o: Outgoing) => void;
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; selection: Map<string, Signal<Set<string>>>;
 }) {
   const ref = props.item.ref, e = props.item.event;
+  /** On its way out it takes no press; the keyboard can still be on one of its buttons. */
+  const here = <A extends unknown[]>(press: (...a: A) => void) => (...a: A) => { if (!untracked(() => props.left)) press(...a); };
+  const onAnswer = here((to: string, choice: string) => props.onAnswer(to, choice)), onReply = here((to: string) => props.onReply(to));
   const list = !!e && (e.kind === "proposals" || e.kind === "menu") && menuItems(e).length > 0, login = e?.kind === "login";
   const text = e ? e.text.replace(/\n*^(?:建议：|Recommended: ).*$/m, "").trimEnd().replace(/[ \t]*(?:建议：|Recommended: )\*?[A-Z]\*?$/, "") : ""; // the option itself says that it is recommended
   const first = text.split("\n").find((l) => l.trim()) ?? "";
@@ -3722,31 +3853,38 @@ function FocusCard(props: {
   const rec = e ? recommended(e) : null;
   const choices = e && !list ? choicesOf(e).slice(0, 12) : [];
   const words = (c: string) => optionText(e!, c).replace(new RegExp(`^\\s*${c}\\s*[:：.、)]?\\s*`, "i"), "") || choiceLabel(c);
-  const quiet = (testID: string, label: string, press: () => void) => <Button testID={testID} variant="ghost" size="sm" label={label} onPress={press} />;
+  const quiet = (testID: string, label: string, press: () => void) => <Button testID={props.left ? undefined : testID} variant="ghost" size="sm" label={label} onPress={here(press)} />;
   return (
-    <View testID={`ask-card-${ref}`} style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
+    <View style={{ gap: 14, padding: isWide() ? 26 : 18, paddingBottom: isWide() ? 18 : 12 }}>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
-        <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: 13.5, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
+        <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{e ? `${displayName(e.from)}${L(", ", "，")}${clock(e.ts)}` : L("Needs your decision", "等你决定")}</Text>
+        <If when={props.nth}><Text testID="focus-nth" style={{ fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.nth}</Text></If>
       </View>
-      <Text testID="focus-title" style={{ userSelect: "text", fontSize: title.length > 48 ? 20 : isWide() ? 26 : 23, lineHeight: title.length > 48 ? 28 : isWide() ? 34 : 30, fontWeight: "600", letterSpacing: -0.3, color: colors.text }}>{title}</Text>
+      <If when={props.item.unsent}>{(o) => (
+        <View testID={`unsent-${ref}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 14, paddingRight: 6, paddingVertical: 6, borderRadius: corner.item, borderCurve: "continuous", backgroundColor: tints.danger }}>
+          <Icon name="alert-triangle" size={15} tint={colors.danger} />
+          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.text, numberOfLines: 2 }}>{L(`Not sent: ${choseText(o(), e, true)}`, `没发出去：${choseText(o(), e, true)}`)}</Text>
+          <Button testID={`resend-${ref}`} size="sm" variant="secondary" label={L("Retry", "重试")} onPress={here(() => props.onRetry(o()))} />
+        </View>
+      )}</If>
+      <Text testID="focus-title" style={{ userSelect: "text", fontSize: title.length > 48 ? textSize.title : textSize.display, lineHeight: title.length > 48 ? 28 : isWide() ? 34 : 30, fontWeight: "600", letterSpacing: -0.3, color: colors.text }}>{title}</Text>
       <If when={refs.length}>
         <View testID="focus-links" style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 16, rowGap: 4, marginTop: -6 }}>
-          <Each of={refs}>{(x) => <Text role="link" onPress={() => void openUrl(x()[0]).catch(() => {})} style={{ fontSize: 14, lineHeight: 20, color: colors.text, textDecorationLine: "underline", textDecorationColor: colors.faint, cursor: "pointer" }}>{x()[1]}</Text>}</Each>
+          <Each of={refs}>{(x) => <Text role="link" onPress={() => void openUrl(x()[0]).catch(() => {})} style={{ fontSize: textSize.note, lineHeight: 20, color: colors.text, textDecorationLine: "underline", textDecorationColor: colors.faint, cursor: "pointer" }}>{x()[1]}</Text>}</Each>
         </View>
       </If>
       <If when={body}><View selectable testID="focus-body"><Rich text={body} context={(e?.options ?? []).join("\n")} /></View></If>
       <If when={e?.attachments?.length}><MediaRow hub={props.hub} paths={e?.attachments ?? []} gap={10} /></If>
-      <If when={list}><ProposalList event={e!} selection={props.selection} done={false} onAnswer={props.onAnswer} onReply={props.onReply} /></If>
-      <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => props.onAnswer(ref, code)} /></If>
+      <If when={list}><ProposalList event={e!} selection={props.selection} done={false} onAnswer={onAnswer} onReply={onReply} /></If>
+      <If when={login && /<code>|<授权码>/.test(text)}><LoginCode id={ref} onSubmit={(code) => onAnswer(ref, code)} /></If>
       <If when={choices.length}>
         <View style={{ gap: 8 }}>
-          <Each of={choices}>{(c) => <ChoiceRow testID={`opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => props.onAnswer(ref, c())} />}</Each>
+          <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => onAnswer(ref, c())} />}</Each>
         </View>
       </If>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
-        {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => props.onReply(ref))}
-        <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => props.onAnswer(ref, IGNORE))}</If>
+        {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => onReply(ref))}
+        <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => onAnswer(ref, IGNORE))}</If>
         <If when={props.item.task}>{quiet(`discuss-${ref}`, L("Talk it over first", "先聊聊"), () => discussTask(props.item.task!))}</If>
         <If when={props.item.task}>{quiet(`ask-task-${ref}`, L("See the task", "看任务"), () => props.onTask(props.item.task!))}</If>
         <If when={props.more}>{quiet("focus-next", L("Next one first", "先看下一件"), props.onNext)}</If>
@@ -3758,8 +3896,8 @@ function FocusCard(props: {
 /** A heading between the parts of a page, quiet. */
 const PartHead = (props: { text: string; detail?: string }) => (
   <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
-    <Text style={{ fontSize: 14, color: colors.muted }}>{props.text}</Text>
-    <If when={props.detail}><Text style={{ fontSize: 13, color: colors.faint, fontVariant: ["tabular-nums"] }}>{props.detail}</Text></If>
+    <Text style={{ fontSize: textSize.note, color: colors.muted }}>{props.text}</Text>
+    <If when={props.detail}><Text style={{ fontSize: textSize.note, color: colors.faint, fontVariant: ["tabular-nums"] }}>{props.detail}</Text></If>
   </View>
 );
 
@@ -3768,6 +3906,7 @@ function Today(props: {
   hub: Hub; /** The conversation, whose message box says what is wrong with the connection, is not on screen. */ alone: () => boolean; queue: () => Waiting[]; target: () => string | null; onNext: () => void; selection: Map<string, Signal<Set<string>>>;
   onAnswer: (ref: string, choice: string) => void; onReply: (ref: string) => void; onTask: (id: string) => void; onMachine: (host: string) => void;
   onAccounts: () => void; onStart: (text: string) => void; onPrs: () => void; onReports: () => void; onSignIn: () => void;
+  /** The answer that can still be taken back. */ last: () => Outgoing | undefined; onUndo: (o: Outgoing) => void; onRetry: (o: Outgoing) => void;
 }) {
   const s = () => props.hub.status();
   const at = () => Math.max(0, props.queue().findIndex((w) => w.ref === props.target()));
@@ -3781,60 +3920,60 @@ function Today(props: {
   const lately = () => (today().length ? today() : ended()).slice(0, 6);
   const waitsFor = computed(() => whyQueued(props.hub));
   /** Nothing has been done here yet, or something the team needs is missing. */
+  /** Nothing is known yet: no page kept on this device, and the server has not answered. */
+  const reading = () => !now() && !s() && !(props.hub.loaded() && props.hub.asked());
   const fresh = () => !now() && (!s() || setupMissing(s()).length > 0 || (!active().length && !rest().length));
   const trouble = () => ["offline", "unauthorized", "blocked"].includes(props.hub.conn());
   const ready = () => prCounts(props.hub.prs().items);
-  const gap = { borderRadius: 18, borderCurve: "continuous", backgroundColor: colors.surface } as const;
+  const gap = { borderRadius: corner.group, borderCurve: "continuous", backgroundColor: colors.surface } as const;
   const more = (testID: string, icon: IconName, label: string, value: string, press: () => void) => (
     <ListRow testID={testID} onPress={press} title={label} style={{ ...gap, minHeight: 52, paddingHorizontal: 16 }}>
-      <Icon name={icon} size={18} tint={colors.text} /><Text style={{ flex: 1, fontSize: 15.5, color: colors.text }}>{label}</Text>
-      <Text style={{ fontSize: 13.5, color: colors.muted }}>{value}</Text><Icon name="chevron" size={14} tint={colors.faint} />
+      <Icon name={icon} size={18} tint={colors.text} /><Text style={{ flex: 1, fontSize: textSize.body, color: colors.text }}>{label}</Text>
+      <Text style={{ fontSize: textSize.note, color: colors.muted }}>{value}</Text><Icon name="chevron" size={14} tint={colors.faint} />
     </ListRow>
   );
+  const taken = () => { const o = props.last(); return o ? { o, text: choseText(o, props.hub.events().find((e) => e.ref === o.card!.ref && isAsk(e)) ?? props.hub.kept().find((e) => e.ref === o.card!.ref)) } : null; };
+  const first = firstRead(reading), undo = fading(taken, 8);
   return (
+    <View style={{ flex: 1 }}>
     <Scroll testID="today" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 26, paddingHorizontal: isWide() ? 32 : 16, paddingTop: isWide() ? 4 : 12, paddingBottom: 32 }}>
         <If when={props.alone() && trouble()}>
           <View testID="today-connection" style={{ ...gap, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12 }}>
-            <Text style={{ flex: 1, fontSize: 14, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
-              : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在允许名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
+            <Text style={{ flex: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
+              : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在 IP 白名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
                 : troubleText(props.hub)}</Text>
             <If when={props.hub.conn() === "blocked"}><Button size="sm" label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(props.hub.blockedIp())} /></If>
             <If when={props.hub.conn() === "unauthorized"}><Button size="sm" variant="primary" label={L("Sign in again", "重新登录")} onPress={props.onSignIn} /></If>
           </View>
         </If>
+        <View style={{ gap: 26 }}>
+        <If when={first.places()}><View style={first.left()}><Skeleton testID="today-reading" label={L("Loading", "正在读取")} card rows={3} /></View></If>
+        <If when={!reading()}><View style={{ gap: 26, opacity: first.content }}>
         <If when={fresh()} else={
-          <If when={now()} else={
-            <View testID="all-clear" style={{ gap: 6, padding: isWide() ? 26 : 18, borderRadius: 24, borderCurve: "continuous", backgroundColor: colors.surface }}>
-              <Text style={{ fontSize: 22, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
-              <Text style={{ fontSize: 14.5, lineHeight: 21, color: colors.muted }}>{active().length ? L("The team goes on. What needs you shows up here.", "团队接着干活，有要你定的事会放到这里。") : L("The team is free. Tell it what to do next.", "团队现在闲着，可以告诉它接下来做什么。")}</Text>
+          <Swap testID={now() ? `ask-card-${now()!.ref}` : "all-clear"} value={{ w: now(), nth: nth(), more: props.queue().length > 1 }} id={({ w }) => (w ? `${w.ref}:${w.event?.id ?? ""}` : "")} same={(a, b) => a.w?.ref === b.w?.ref} style={{ borderRadius: corner.dialog, borderCurve: "continuous", backgroundColor: colors.surface }}>{(at, left) => <If when={at().w} else={
+            <View style={{ gap: 6, padding: isWide() ? 26 : 18 }}>
+              <Text style={{ fontSize: textSize.title, lineHeight: 29, fontWeight: "600", letterSpacing: -0.2, color: colors.text }}>{L("Nothing waits for you", "没有等你决定的事")}</Text>
+              <Text style={{ fontSize: textSize.body, lineHeight: 21, color: colors.muted }}>{active().length ? L("The team goes on. What needs you shows up here.", "团队接着干活，有要你定的事会放到这里。") : L("The team is free. Tell it what to do next.", "团队现在闲着，可以告诉它接下来做什么。")}</Text>
             </View>
           }>
-            <Each of={now() ? [now()!] : []} key={(w) => `${w.ref}:${w.event?.id ?? ""}`}>
-              {(w) => <FocusCard hub={props.hub} item={w()} nth={nth()} more={props.queue().length > 1} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
-            </Each>
-          </If>
+              {(w) => <FocusCard hub={props.hub} item={w()} left={left()} nth={at().nth} more={at().more} onRetry={props.onRetry} onNext={props.onNext} onAnswer={props.onAnswer} onReply={props.onReply} onTask={props.onTask} selection={props.selection} />}
+          </If>}</Swap>
         }>
           <Welcome hub={props.hub} onAccounts={props.onAccounts} onStart={props.onStart} />
         </If>
 
         <If when={active().length}>
           <View testID="today-active">
-            <PartHead text={L("In progress", "正在做")} />
+            <PartHead text={L("In progress", "进行中")} />
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
               <Each of={active()} key={(t) => t.id}>{(t) => {
                 const plan = () => t().activity?.plan ?? [];
                 const doing = () => plan().find((p) => p.state === "active")?.text ?? activityLine(t().activity)?.text ?? "";
                 return (
                   <ListRow testID={`doing-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title} menu={taskMenu(props.hub, t().id)}
-                    style={{ ...gap, flexDirection: "column", alignItems: "stretch", gap: 10, paddingHorizontal: 18, paddingVertical: 15, flexGrow: 1, flexShrink: 1, flexBasis: 250, minWidth: 0 }}>
-                    <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                      <If when={!plan().length}><Indicator status="running" /></If>
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: 15, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                      <Text style={{ fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{since(t().started)}</Text>
-                    </View>
-                    <If when={plan().length}><StepBar plan={plan()} /></If>
-                    <Text style={{ fontSize: 13.5, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>{[displayName(t().agent), doing()].filter(Boolean).join(L(", ", "，"))}</Text>
+                    style={{ ...taskCardBox(), flexGrow: 1, flexShrink: 1, flexBasis: 250, minWidth: 0 }}>
+                    <TaskCard title={t().title} time={since(t().started)} plan={plan()} note={[displayName(t().agent), doing()].filter(Boolean).join(L(", ", "，"))} />
                   </ListRow>
                 );
               }}</Each>
@@ -3844,13 +3983,11 @@ function Today(props: {
 
         <If when={queued().length}>
           <View testID="today-queued">
-            <PartHead text={L("Queued", "排队")} detail={String(queued().length)} />
+            <PartHead text={L("Queued", "排队中")} detail={String(queued().length)} />
             <If when={waitsFor()}>{(r) => <View style={{ ...gap, paddingHorizontal: 18, paddingVertical: 14, marginBottom: 6 }}><QueueNote testID="side-queue-why" reason={r()} onAccounts={props.onAccounts} /></View>}</If>
             <Each of={queued()} key={(t) => t.id}>{(t) => (
               <ListRow testID={`queued-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title} menu={taskMenu(props.hub, t().id)}>
-                <TaskMark state={t().state} />
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 15, color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                <Text style={{ maxWidth: "50%", minWidth: 0, flexShrink: 1, numberOfLines: 1, fontSize: 13, color: colors.muted }}>{t().state === "nohost" ? L(`Waiting for ${needsLabel(t().needs)}`, `等 ${needsLabel(t().needs)}`) : STATE_OF()[t().state ?? ""]?.[0] ?? ""}</Text>
+                <TaskLine quiet state={t().state} title={t().title} note={t().state === "nohost" ? L(`Waiting for ${needsLabel(t().needs)}`, `等 ${needsLabel(t().needs)}`) : t().state === "inbox" ? "" : taskStates()[t().state ?? ""]?.[0] ?? ""} />
               </ListRow>
             )}</Each>
           </View>
@@ -3861,10 +3998,7 @@ function Today(props: {
             <PartHead text={today().length ? L("Finished today", "今天做完的") : L("Finished lately", "最近做完的")} />
             <Each of={lately()} key={(t) => t.id}>{(t) => (
               <ListRow testID={`ended-${t().id}`} onPress={() => props.onTask(t().id)} title={t().title}>
-                <If when={t().state === "failed"} else={<Icon name="check" size={16} tint={colors.muted} />}><View style={{ width: 16, alignItems: "center" }}><Indicator status="error" /></View></If>
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 15, color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: t().state === "failed" ? colors.danger : colors.muted, numberOfLines: 1 }}>{t().state === "failed" ? L("Failed", "没做成") : t().summary ?? displayName(t().agent)}</Text>
-                <Text style={{ fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{clock(t().finished ?? t().updated ?? "")}</Text>
+                <TaskLine state={t().state} title={t().title} note={t().state === "failed" ? "" : t().summary ?? displayName(t().agent)} time={clock(t().finished ?? t().updated ?? "")} />
               </ListRow>
             )}</Each>
           </View>
@@ -3876,23 +4010,38 @@ function Today(props: {
             <Each of={s()?.hosts ?? []} key={(h) => h.host}>{(h) => (
               <ListRow testID={`machine-${h().host}`} onPress={() => props.onMachine(h().host)} title={h().host}>
                 <View style={{ width: 16, alignItems: "center" }}><Indicator status="online" /></View>
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 15, color: colors.text, numberOfLines: 1 }}>{h().host}</Text>
-                <Text style={{ flex: 1, minWidth: 0, fontSize: 13.5, color: colors.muted, numberOfLines: 1 }}>{(h().busy ?? 0) > 0 ? L(`${h().busy} running`, `${h().busy} 个任务在跑`) : L("Free", "空闲")}</Text>
-                <Text style={{ fontSize: 13, color: colors.muted, fontVariant: ["tabular-nums"] }}>{L(`Load ${loadOf(h())}%`, `负载 ${loadOf(h())}%`)}</Text>
+                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, color: colors.text, numberOfLines: 1 }}>{h().host}</Text>
+                <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{(h().busy ?? 0) > 0 ? L(`${h().busy} running`, `${h().busy} 个任务在跑`) : L("Free", "空闲")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{L(`Load ${loadOf(h())}%`, `负载 ${loadOf(h())}%`)}</Text>
               </ListRow>
             )}</Each>
           </View>
         </If>
 
+        </View></If>
+        </View>
+
         {/* a phone's tabs are four: the other two pages are reached from here */}
         <If when={!isWide()}>
           <View style={{ gap: 8 }}>
-            {more("today-prs", "git-pr", "Pull Requests", ready().ready ? L(`${ready().ready} ready`, `${ready().ready} 个可合并`) : "", props.onPrs)}
+            {more("today-prs", "git-pr", "PR", ready().ready ? L(`${ready().ready} ready`, `${ready().ready} 个可合并`) : "", props.onPrs)}
             {more("today-reports", "document", L("Reports", "报告"), "", props.onReports)}
           </View>
         </If>
       </View>
     </Scroll>
+    {/* the answer just given, while it can be taken back: over the page's foot, so nothing moves for it */}
+    <If when={undo.value()}>
+      {(t) => (
+        <View style={{ position: "absolute", left: 16, right: 16, bottom: isWide() ? 20 : 12, alignItems: "center", pointerEvents: "box-none" }}>
+          <View testID="today-undo" style={{ maxWidth: "100%", flexDirection: "row", alignItems: "center", gap: 6, minHeight: size.control, paddingLeft: 16, paddingRight: 6, ...noticeGlass(size.control / 2), backgroundColor: alpha(colors.popover, 0.96), ...undo.look() }}>
+            <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 20, color: colors.text, numberOfLines: 1 }}>{t().text}</Text>
+            <Button testID="today-undo-press" variant="ghost" size="sm" label={L("Undo", "撤回")} onPress={() => props.onUndo(t().o)} />
+          </View>
+        </View>
+      )}
+    </If>
+    </View>
   );
 }
 
@@ -3908,12 +4057,12 @@ function PageButton(props: { page: PageKey; on: boolean; count?: number; onPress
   return (
     <View role={props.tab ? "tab" : "button"} testID={`page-${props.page}-open`} accessibilityLabel={props.count ? `${look()[0]}${L(", ", "，")}${props.count}` : look()[0]} accessibilityState={{ selected: props.on }} onPress={props.onPress}
       hoverStyle={props.on || props.tab ? undefined : { backgroundColor: colors.glassHover }} activeStyle={{ opacity: 0.7 }} focusVisibleStyle={focusRing()}
-      style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: 16, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? colors.raised : "transparent" }}>
+      style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? pickedFill() : "transparent", ...eases("background-color") }}>
       <View style={{ position: "relative" }}>
         <Icon name={look()[1]} size={props.tab ? 23 : 21} weight={props.on ? 2 : 1.75} tint={props.on ? colors.text : colors.muted} />
         <If when={props.count}><View style={{ position: "absolute", left: 14, top: -8 }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
       </View>
-      <Text style={{ fontSize: 12, lineHeight: 16, fontWeight: props.on ? "600" : "400", color: props.on ? colors.text : colors.muted, numberOfLines: 1 }}>{look()[0]}</Text>
+      <Text style={{ fontSize: textSize.small, lineHeight: 16, fontWeight: props.on ? "600" : "400", color: props.on ? colors.text : colors.muted, numberOfLines: 1 }}>{look()[0]}</Text>
     </View>
   );
 }
@@ -3961,7 +4110,7 @@ function ChannelPicker(props: { channels: Channels; reads: MessageReads; at: () 
     <MenuRow testID={`channel-${slug ?? "main"}`} label={label} checked={props.at() === slug} detail={unread(slug) ? L(`${unread(slug)} unread`, `${unread(slug)} 条未读`) : undefined} onSelect={() => props.onPick(slug)} />
   );
   return (
-    <Menu align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} trigger={props.children}>
+    <Menu align="start" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter("top")} popupEndingStyle={menuLeave} trigger={props.children}>
       <MenuPanel>
         {row(null, L("Everything", "全部"))}
         <Each of={list()} key={(c) => c.slug}>{(c) => row(c().slug, `# ${c().name}`)}</Each>
@@ -3982,7 +4131,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
   /** iOS shows the system's own pull-down menu (`MenuButton`'s UIMenu) instead of the drawn one below. */
   const ios = platform.os === "ios";
   const m = touch
-    ? { row: 52, padX: 16, gap: 12, icon: 20, label: 16, value: 14, avatar: 44, name: 20, mail: 14, seg: 44, segH: 44, sepX: 12 }
+    ? { row: 52, padX: 16, gap: 12, icon: 20, label: textSize.body, value: textSize.note, avatar: 44, name: textSize.title, mail: textSize.note, seg: 44, segH: 44, sepX: 12 }
     // desktops: the shared menu row's measures (`menuRow`)
     : { row: menuRow.height, padX: menuRow.padX, gap: menuRow.gap, icon: menuRow.icon, label: menuRow.label.fontSize, value: font.xs, avatar: 30, name: font.sm, mail: font.xs, seg: 26, segH: 22, sepX: menuRow.padX };
   const sheet = (): ViewStyle => ({ left: 12, right: 12, bottom: Math.max(12, safeArea().bottom), padding: 12 });
@@ -3991,26 +4140,23 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
     ? { backgroundColor: colors.raised, borderRadius: corner.sheet, borderCurve: "continuous", boxShadow: "0 10px 40px rgba(0,0,0,0.18)", ...sheet() }
     // No minWidth here: the language submenu takes this same style and should fit its rows; the menu gets its width from its header.
     // Windows: a popup's layer does not see the window under it, so its blur has nothing to blur; it stays all but opaque.
-    : { ...glass(colors.surface, 12), ...(platform.os === "windows" ? { backgroundColor: alpha(colors.surface, 0.96) } : {}), padding: 5 };
-  const row = (): ViewStyle => ({ flexDirection: "row", alignItems: "center", gap: m.gap, ...(touch ? { minHeight: m.row, paddingVertical: 12 } : { height: m.row }), paddingHorizontal: m.padX, borderRadius: touch ? 12 : 7, borderCurve: "continuous" });
+    // The web: the blur left the page's text readable through the menu, so that one is all but opaque too.
+    : { ...glass(colors.surface, 12), ...(platform.os === "windows" ? { backgroundColor: alpha(colors.surface, 0.96) } : platform.os === "web" ? { backgroundColor: alpha(colors.popover, 0.985) } : {}), padding: 5 };
+  const row = (): ViewStyle => ({ flexDirection: "row", alignItems: "center", gap: m.gap, ...(touch ? { minHeight: m.row, paddingVertical: 12 } : { height: m.row }), paddingHorizontal: m.padX, borderRadius: touch ? corner.control : corner.badge, borderCurve: "continuous" });
   const label = (text: string) => <Text style={{ flex: 1, minWidth: 0, fontSize: m.label, color: colors.text, ...(touch ? {} : { numberOfLines: 1 }) }}>{text}</Text>;
   const lead = (name: IconName) => <Icon name={name} size={m.icon} tint={colors.muted} />;
   const sep = () => <MenuSep />;
   /** A group of rows on the drawn sheet. */
   const group = () => colors.surface;
-  /** The current appearance's segment: a raised field (iOS shows the system menu's checks instead). */
-  const selectedSegment = (): ViewStyle => ({ backgroundColor: colors.field, boxShadow: "0 1px 2px rgba(0,0,0,0.14)" });
-  /** One of the two appearances, as a segment whose raised thumb marks the current one. */
   /** One appearance of the account menu's segments: Auto (the system's, as it switches), Light or Dark. */
   const appearance = (pref: ThemePref, icon: IconName) => (
     <MenuItem testID={`theme-${pref}`} accessibilityLabel={themeTitle(pref)}
       role="menuitemradio" checked={themePref() === pref} closeOnSelect={false}
       onSelect={() => { if (themePref() !== pref) setTheme(pref); }}
-      activeStyle={hovered()}
-      style={{ ...(touch ? { flex: 1, minHeight: m.segH, flexDirection: "row", gap: 8, padding: 8 } : { width: m.seg, height: m.segH }), alignItems: "center", justifyContent: "center", borderRadius: touch ? 8 : 6, borderCurve: "continuous",
-        ...(themePref() === pref ? selectedSegment() : {}) }}>
+      activeStyle={themePref() === pref ? undefined : hovered()}
+      style={{ ...(touch ? { flex: 1, minHeight: m.segH, flexDirection: "row", gap: 8, padding: 8 } : { width: m.seg, height: m.segH }), alignItems: "center", justifyContent: "center", borderRadius: corner.round, borderCurve: "circular" }}>
       <Icon name={icon} size={touch ? 20 : 14} tint={themePref() === pref ? colors.text : colors.muted} />
-      <If when={touch}><Text style={{ fontSize: 16, color: themePref() === pref ? colors.text : colors.muted }}>{themeTitle(pref)}</Text></If>
+      <If when={touch}><Text style={{ fontSize: textSize.body, color: themePref() === pref ? colors.text : colors.muted }}>{themeTitle(pref)}</Text></If>
     </MenuItem>
   );
   const radio = (text: string, on: () => boolean, pick: () => void, testID: string) => (
@@ -4028,12 +4174,12 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
   const menuShown = signal(false);
   /** Exact laid-out width of the trigger, so that the popup lines up with its edges. */
   const triggerWidth = signal(220);
-  const triggerStyle = (): ViewStyle => ({ ...(menuShown() ? hovered() : {}), width: "100%", flexDirection: "row", alignItems: "center", gap: 8, minHeight: touch ? 44 : 36, paddingLeft: 10, paddingRight: 10, borderRadius: radius.control, borderCurve: "continuous", ...(props.column ? { flexDirection: "column", justifyContent: "center", gap: 3, minHeight: 56, paddingLeft: 4, paddingRight: 4, borderRadius: 16 } : {}) });
+  const triggerStyle = (): ViewStyle => ({ ...(menuShown() ? hovered() : {}), width: "100%", flexDirection: "row", alignItems: "center", gap: 8, minHeight: touch ? 44 : 36, paddingLeft: 10, paddingRight: 10, borderRadius: radius.control, borderCurve: "continuous", ...(props.column ? { flexDirection: "column", justifyContent: "center", gap: 3, minHeight: 56, paddingLeft: 4, paddingRight: 4, borderRadius: corner.item } : {}) });
   const triggerContent = () => props.column ? <>
     <Icon name="user" size={20} tint={colors.muted} />
-    <Text testID="user-account" style={{ maxWidth: "100%", fontSize: 12, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
+    <Text testID="user-account" style={{ maxWidth: "100%", fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
   </> : <>
-    <Text testID="user-account" style={{ flex: 1, fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
+    <Text testID="user-account" style={{ flex: 1, fontSize: textSize.note, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{account() || L("Account", "账号")}</Text>
     <Icon name="chevron-up" size={12} tint={colors.faint} />
   </>;
   if (ios) {
@@ -4050,7 +4196,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
     const then = (work: () => void) => () => { open.set(false); work(); };
     const icon = (name: IconName) => <Icon name={name} size={20} tint={colors.muted} />;
     // A component, so its color follows the appearance as it is switched on the sheet itself.
-    const Heading = (p: { text: string }) => <Text style={{ fontSize: 20, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.text}</Text>;
+    const Heading = (p: { text: string }) => <Text style={{ fontSize: textSize.title, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.text}</Text>;
     return (
       <>
         <View role="button" testID="user-menu" accessibilityLabel={menuLabel()} onPress={show} activeStyle={hovered()} style={triggerStyle()}>
@@ -4074,7 +4220,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
                 <View style={{ gap: 2, paddingHorizontal: 20, paddingTop: 4 }}>
                   <Heading text={account() || L("Account", "账号")} />
                   <If when={email()}>
-                    <Text style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{email()}</Text>
                   </If>
                 </View>
                 <View style={{ paddingHorizontal: 16 }}><AppearanceSegments glass testID="theme" /></View>
@@ -4092,7 +4238,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
                 <View style={{ gap: 12 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 8, paddingRight: 20 }}>
                     <View role="button" testID="menu-language-back" accessibilityLabel={L("Back", "返回")} onPress={() => page.set("menu")} activeStyle={hovered()}
-                      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: 22 }}>
+                      style={{ width: 44, height: 44, alignItems: "center", justifyContent: "center", borderRadius: corner.round }}>
                       <Icon name="back" size={20} tint={colors.text} />
                     </View>
                     <Heading text={L("Language", "语言")} />
@@ -4122,7 +4268,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       margin={8}
       // On a desktop the popup box carries the glass and its shadow, which a surface inside it would have clipped.
       popupStyle={touch ? surface() : menuBox(surface())}
-      popupStartingStyle={touch ? undefined : menuEnter("top")}
+      popupStartingStyle={touch ? undefined : menuEnter("top")} popupEndingStyle={menuLeave}
       backdropClass="bg-scrim"
       trigger={
         <View
@@ -4147,7 +4293,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
         </View>
       </View>
       <If when={!touch}>{sep()}</If>
-      <View style={touch ? { backgroundColor: group(), borderRadius: 12, borderCurve: "continuous" } : {}}>
+      <View style={touch ? { backgroundColor: group(), borderRadius: corner.control, borderCurve: "continuous" } : {}}>
         <MenuItem testID="mark-all-read" disabled={!props.reads.main().length} onSelect={props.reads.all} hoverStyle={menuRowHover()} activeStyle={menuRowHover()} disabledStyle={{ opacity: 0.4 }} style={row()}>
           {lead("check")}{label(L("Mark all as read", "全部已读"))}
         </MenuItem>
@@ -4157,7 +4303,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
         <MenuItem testID="settings" onSelect={props.onSettings} hoverStyle={menuRowHover()} activeStyle={menuRowHover()} style={row()}>
           {lead("settings")}
           {label(L("Settings…", "设置…"))}
-          <If when={touch} else={<Text style={{ fontSize: 12, color: colors.faint }}>{keymap.label("mod+,")}</Text>}><Icon name="chevron" size={14} tint={colors.faint} /></If>
+          <If when={touch} else={<Text style={{ fontSize: textSize.small, color: colors.faint }}>{keymap.label("mod+,")}</Text>}><Icon name="chevron" size={14} tint={colors.faint} /></If>
         </MenuItem>
         <Submenu offset={4}
           trigger={<View testID="menu-language" hoverStyle={menuRowHover()} activeStyle={menuRowHover()} style={row()}>
@@ -4174,12 +4320,12 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
       </View>
       <View style={touch ? { gap: 8, paddingTop: 16, paddingHorizontal: 4 } : { ...row(), height: 34 }}>
         <If when={!touch}>{lead(isDark() ? "moon" : "sun")}</If>
-        <Text style={{ ...(touch ? { paddingHorizontal: 12 } : { flex: 1 }), fontSize: touch ? 14 : m.label, color: touch ? colors.muted : colors.text }}>{L("Appearance", "外观")}</Text>
-        <View style={{ flexDirection: "row", gap: touch ? 4 : 2, padding: touch ? 4 : 2, borderRadius: touch ? 12 : 8, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.07) }}>
+        <Text style={{ ...(touch ? { paddingHorizontal: 12 } : { flex: 1 }), fontSize: textSize.note, color: touch ? colors.muted : colors.text }}>{L("Appearance", "外观")}</Text>
+        <SegmentGroove at={THEME_PREFS.indexOf(themePref())} of={THEME_PREFS.length} gap={touch ? 4 : 2}>
           {appearance("system", "sun-moon")}
           {appearance("light", "sun")}
           {appearance("dark", "moon")}
-        </View>
+        </SegmentGroove>
       </View>
       </View>
     </Menu>
@@ -4255,10 +4401,10 @@ function UpdateRow(props: { onRestart: () => void }) {
           <If when={state().kind === "installing"}>
             <Spinner size={12} tint={colors.muted} />
           </If>
-          <Text style={{ flexShrink: 1, fontSize: 13.5, color: state().kind === "installing" ? colors.muted : colors.info, numberOfLines: 1 }}>{label()}</Text>
+          <Text style={{ flexShrink: 1, fontSize: textSize.note, color: state().kind === "installing" ? colors.muted : colors.info, numberOfLines: 1 }}>{label()}</Text>
         </View>
         <If when={state().kind === "failed"}>
-          <Text style={{ fontSize: 12, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{(state() as { message?: string }).message}</Text>
+          <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{(state() as { message?: string }).message}</Text>
         </If>
       </View>
     </If>
@@ -4266,37 +4412,6 @@ function UpdateRow(props: { onRestart: () => void }) {
 }
 
 // ---------------------------------------------------------------- team settings
-
-function Chip(props: { label: string; on: boolean; onPress: () => void; testID?: string; accessibilityLabel?: string }) {
-  return (
-    <View
-      role="button"
-      testID={props.testID}
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={{ selected: props.on }}
-      onPress={props.onPress}
-      hoverStyle={props.on ? undefined : { backgroundColor: colors.glassHover }}
-      focusVisibleStyle={focusRing()}
-      style={{
-        minHeight: touch ? 36 : 26,
-        minWidth: 32,
-        justifyContent: "center",
-        alignItems: "center",
-        paddingHorizontal: 11,
-        borderRadius: 999,
-        borderCurve: "circular",
-        borderWidth: props.on ? 0 : 0.5,
-        borderColor: colors.glassRim,
-        backgroundColor: props.on ? colors.accentFill : "transparent",
-        cursor: "default",
-        transitionProperty: "background-color, border-color",
-        transitionDuration: 120,
-      }}
-    >
-      <Text style={{ textAlign: "center", fontSize: 12.5, fontWeight: props.on ? "600" : "500", color: props.on ? colors.onAccent : colors.text }}>{props.label}</Text>
-    </View>
-  );
-}
 
 /** A stepper for one machine's task priority: higher takes tasks first, 0 is the default, negative only when others can't. */
 function PriorityInput(props: { host: string; value: number; onChange: (value: number) => void }) {
@@ -4374,7 +4489,7 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
       {(h, i) => (
         <SettingsItem testID={`tags-row-${h().host}`} first={i() === 0} style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
-            <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text, marginRight: 4 }}>{h().host}</Text>
+            <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, marginRight: 4 }}>{h().host}</Text>
             <Each of={hostAbilities(h())}>{(t) => <Badge label={t()} variant="neutral" size="sm" pill />}</Each>
           </View>
           <View style={{ flexDirection: touch ? "column" : "row", gap: 8 }}>
@@ -4391,7 +4506,7 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
               class="placeholder:text-faint"
               hoverStyle={fieldHover()}
               focusStyle={fieldFocus()}
-              style={{ ...fieldLook(), ...(touch ? {} : { flex: 1, minWidth: 0 }), height: touch ? size.field : 28, fontSize: 12.5, borderRadius: 6 }}
+              style={{ ...fieldLook(), ...(touch ? {} : { flex: 1, minWidth: 0 }), height: touch ? size.field : 28, fontSize: textSize.small, borderRadius: corner.badge }}
             />
             <If when={changed(h())}>
               <DraftActions testID={`tags-${h().host}`} busy={saving().includes(h().host)} onSave={() => void commit(h())}
@@ -4404,12 +4519,12 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
   );
 }
 const TAGS_HINT = () => L(
-  "Badges show what each machine reported (detected: android, ios, xcode, docker). Add tags it can't detect, comma-separated; tasks that require a tag only run on machines that have it. \"-tag\" hides a wrong detected one.",
-  "标签是机器实际上报的能力（自动探测 android、ios、xcode、docker）。探测不到的能力在输入框里补，逗号分隔；要求某个标签的任务只派给有这个标签的机器。写 \"-标签\" 可去掉误判的探测结果。",
+  "Badges show what each computer reported (detected: android, ios, xcode, docker). Add tags it can't detect, comma-separated; tasks that require a tag only run on computers that have it. \"-tag\" hides a wrong detected one.",
+  "标签是电脑实际上报的能力（自动探测 android、ios、xcode、docker）。探测不到的能力在输入框里补，逗号分隔；要求某个标签的任务只派给有这个标签的电脑。写 \"-标签\" 可去掉误判的探测结果。",
 );
 const PRIORITY_HINT = () => L(
-  "Higher takes tasks first. While a higher machine is online, can run the task and isn't overloaded, others wait up to 10 minutes. 0 by default; a task's required or named machine still wins.",
-  "数字大的机器先接任务：它在线、能跑这个任务且不忙时，其他机器最多等 10 分钟。默认 0；任务指定的机器或硬性要求仍然优先。",
+  "Higher takes tasks first. While a higher computer is online, can run the task and isn't overloaded, others wait up to 10 minutes. 0 by default; a task's required or named computer still wins.",
+  "数字大的电脑先接任务：它在线、能跑这个任务且不忙时，其他电脑最多等 10 分钟。默认 0；任务指定的电脑或硬性要求仍然优先。",
 );
 
 /** A shared stepper for the per-machine parallel limit. */
@@ -4417,7 +4532,7 @@ function ParallelInput(props: { value: number; onChange: (value: number) => void
   return (
     <NumberField
       testID="parallel"
-      accessibilityLabel={L("Tasks each machine runs at once", "每台机器同时运行的任务数")}
+      accessibilityLabel={L("Tasks each computer runs at once", "每台电脑同时运行的任务数")}
       value={props.value}
       min={1}
       max={32}
@@ -4472,7 +4587,7 @@ function CliSettings(props: { settings: Settings; who: string; cli: string }) {
   return (
     <>
       <If when={props.who === ASSISTANT && ASSISTANT_NOTE()[props.cli]}>
-        {(note) => <Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 10, fontSize: touch ? 12.5 : 11.5, lineHeight: 17, color: colors.muted }}>{note()}</Text>}
+        {(note) => <Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 10, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{note()}</Text>}
       </If>
       <If when={props.cli !== "claude"}><ModelField settings={props.settings} who={props.who} cli={props.cli} /></If>
       <Each of={cliChoices(props.settings, props.who, props.cli)} key={(c) => c.key}>
@@ -4514,12 +4629,12 @@ function MemberAi(props: { settings: Settings; who: string }) {
   const canReset = () => !!v().effective.clis && !follows() && props.who !== ASSISTANT;
   return (
     <If when={order()} else={<Each of={knownClis(v()).filter((c) => props.who !== ASSISTANT || c === "claude")} key={(c) => c}>{(c) => (
-      <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: 13, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
+      <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
     )}</Each>}>
       <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
         <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(o) => st.save(patches.clis(props.who, o))}
           detail={(cli) => cliDetail(v(), props.who, cli)} settings={v().options.models ? (cli) => <CliSettings settings={st} who={props.who} cli={cli} /> : undefined} />
-        <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: touch ? 12.5 : 11.5, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
+        <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
         <If when={canReset()}>
           <View style={{ flexDirection: "row", paddingTop: 6 }}>
             <Button testID={`ai-reset-${props.who}`} size="sm" pill variant="ghost" label={props.who === EVERYONE ? L("Let the team pick", "交给团队按任务挑") : L("Follow the default for members", "改回跟随默认设置")} onPress={() => void st.save(patches.clis(props.who, []))} />
@@ -4560,12 +4675,14 @@ function RunChoices(props: { settings: Settings; hub: Hub; value: Ask; onChange:
       row("agent", L("Member", "谁来做"), v.effective.agents.map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about ?? a.title }))),
       ...(m ? [row("model", L("Model", "模型"), m.claude.map((id) => ({ id, label: modelName(id) }))), row("effort", L("Thinking", "思考等级"), (m.efforts.claude ?? []).map((id) => ({ id, label: effortLabel(id) })))] : []),
       ...(props.repo && repos.length ? [row("repo", L("Repository", "仓库"), repos.map((id) => ({ id, label: id })))] : []),
-      ...(hosts.length > 1 ? [row("host", L("Machine", "机器"), hosts.map((h) => ({ id: h.host, label: h.host })))] : []),
+      ...(hosts.length > 1 ? [row("host", L("Computer", "电脑"), hosts.map((h) => ({ id: h.host, label: h.host })))] : []),
     ];
   };
   const text = (r: { key: keyof Ask; options: DropdownOption[] }) => r.options.find((o) => o.id === (props.value[r.key] ?? ""))?.label ?? props.value[r.key]!;
   return (
-    <If when={props.settings.view()} else={<Text style={{ padding: 12, fontSize: 13, color: colors.faint }}>{props.settings.error() || L("Loading…", "读取中…")}</Text>}>
+    <If when={props.settings.view()} else={
+      <If when={props.settings.loadError()} else={<View style={{ padding: 12 }}><Skeleton label={L("Loading", "正在读取")} rows={2} /></View>}><SettingsLoadError settings={props.settings} style={{ padding: 12 }} /></If>
+    }>
       <Each of={rows()} key={(r) => r.key}>
         {(r, i) => (
           <SettingsRow first={i() === 0} label={r().label}
@@ -4590,7 +4707,7 @@ function ModelField(props: { settings: Settings; who: string; cli: string }) {
   return (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
       <Field label={L("Model", "模型")} value={draft() ?? saved()} onChange={draft.set} onSubmit={() => void submit()} testID={id()}
-        placeholder={L(`Default: what ${name()} uses on the machine`, `默认：跟随机器上 ${name()} 的设置`)}
+        placeholder={L(`Default: what ${name()} uses on the computer`, `默认：跟随电脑上 ${name()} 的设置`)}
         hint={!ok() ? L("Letters, digits and . : / @ - _ only", "只能用字母、数字和 . : / @ - _")
           : props.cli === "agy" ? L("A model id, as agy models lists it", "填模型 ID，和 agy models 列出的写法一样") : L("A model id, as codex -m takes it", "填模型 ID，和 codex -m 的写法一样")} />
       <If when={draft() !== undefined && draft() !== saved()}>
@@ -4675,8 +4792,8 @@ function MemberEditor(props: { settings: Settings; id: string | null; onClose: (
     props.onClose();
   }
   return (
-    <FormDialog testID="member-editor" open={props.id !== null} onClose={props.onClose} width={600} scroll small
-      title={isNew() ? L("New member", "新增成员") : L(`Edit ${displayName(props.id ?? "")}`, `编辑「${displayName(props.id ?? "")}」`)}
+    <FormDialog testID="member-editor" open={props.id !== null} onClose={props.onClose} width={600} scroll
+      title={isNew() ? L("New member", "添加成员") : L(`Edit ${displayName(props.id ?? "")}`, `编辑「${displayName(props.id ?? "")}」`)}
       action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "member-save" }}
       note={note()}>
       <If when={isNew() && presets().length}>
@@ -4700,7 +4817,7 @@ async function removeMember(settings: Settings, id: string) {
   const r = await showAlert({
     title: L(`Remove ${displayName(id)}?`, `移除「${displayName(id)}」？`),
     description: L("Its instructions and memory are deleted. Tasks it has go to the lead, and its routines need another member.", "它的工作说明和记忆会删除。它手上的任务交给负责人，由它执行的例行任务需要换人。"),
-    actions: [{ id: "remove", label: L("Remove", "移除"), role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }],
+    actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "remove", label: L("Remove", "移除"), role: "destructive" }],
   });
   if (r.action !== "remove") return;
   const text = await readFile(settings.hub, `agents/${id}/profile.md`);
@@ -4712,9 +4829,9 @@ async function removeMember(settings: Settings, id: string) {
 async function confirmLearning(): Promise<boolean> {
   const r = await showAlert({
     title: L("Let it read your AI history?", "允许读取你的 AI 对话记录？"),
-    description: L("On every machine of the team it reads what you typed in Claude Code (~/.claude/projects) and Codex (~/.codex/sessions), from all projects. Keys and tokens are masked, and the extract stays on that machine. What it learns, such as how you decide and what you like, goes into the team's memory, which syncs through your own Cloudflare account and is sent to the AI with each task.",
-      "它会在团队的每台机器上，读取你在 Claude Code（~/.claude/projects）和 Codex（~/.codex/sessions）里输入过的内容，包括所有项目。密钥和令牌会打码，摘录只留在那台机器上。学到的东西，比如你怎么判断、喜欢什么，会写进团队记忆：记忆经过你自己的 Cloudflare 账号同步，并随每个任务发给 AI。"),
-    actions: [{ id: "on", label: L("Turn on", "开启") }, { id: "no", label: L("Not now", "先不开"), role: "cancel" }],
+    description: L("On every computer of the team it reads what you typed in Claude Code (~/.claude/projects) and Codex (~/.codex/sessions), from all projects. Keys and tokens are masked, and the extract stays on that computer. What it learns, such as how you decide and what you like, goes into the team's memory, which syncs through your own Cloudflare account and is sent to the AI with each task.",
+      "它会在团队的每台电脑上，读取你在 Claude Code（~/.claude/projects）和 Codex（~/.codex/sessions）里输入过的内容，包括所有项目。密钥和令牌会打码，摘录只留在那台电脑上。学到的东西，比如你怎么判断、喜欢什么，会写进团队记忆：记忆经过你自己的 Cloudflare 账号同步，并随每个任务发给 AI。"),
+    actions: [{ id: "on", label: L("Turn on", "开启") }, { id: "no", label: L("Cancel", "取消"), role: "cancel" }],
   });
   return r.action === "on";
 }
@@ -4784,17 +4901,16 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
     if (saved) props.onClose(); else note.set(st.error() || L("Couldn’t save. Try again.", "没能保存，请重试。"));
   }
   async function remove() {
-    const r = await showAlert({ title: L(`Delete “${routine()?.title}”?`, `删除「${routine()?.title}」？`), description: L("It will not run again.", "以后不会再运行。"),
-      actions: [{ id: "delete", label: L("Delete", "删除"), role: "destructive" }, { id: "keep", label: L("Keep", "保留"), role: "cancel" }] });
-    if (r.action === "delete" && (await st.save(patches.routine(props.name!, { deleted: true })))) props.onClose();
+    if ((await confirmLoss(L(`Delete “${routine()?.title}”?`, `删除「${routine()?.title}」？`), L("It will not run again.", "以后不会再运行。")))
+      && (await st.save(patches.routine(props.name!, { deleted: true }), { text: L("Deleted", "已删除") }))) props.onClose();
   }
   return (
-    <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580} small
-      title={isNew() ? L("New routine", "新建例行任务") : routine()?.title ?? L("Routine", "例行任务")}
+    <FormDialog testID="routine-editor" open={props.name !== null} onClose={props.onClose} width={580}
+      title={isNew() ? L("New routine", "添加例行任务") : routine()?.title ?? L("Routine", "例行任务")}
       subtitle={isNew() ? L("Something the team does by itself, again and again.", "让团队自己定期去做的事。") : fixed() ? routine()?.desc : undefined}
       aside={isNew() || fixed() ? undefined : routine()?.custom
-        ? <Button size="sm" pill label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="routine-delete" />
-        : <Button size="sm" pill label={L("Restore the original", "恢复默认")} variant="ghost" onPress={() => void st.save(patches.routine(props.name!, { title: "", prompt: "", agent: "", every: "" })).then((done) => done && props.onClose())} testID="routine-restore" />}
+        ? <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="routine-delete" />
+        : <Button label={L("Restore the original", "恢复默认")} variant="ghost" onPress={() => void st.save(patches.routine(props.name!, { title: "", prompt: "", agent: "", every: "" })).then((done) => done && props.onClose())} testID="routine-restore" />}
       action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "routine-save" }}
       note={note() || (clock() ? undefined : L("Write the time as 09:00", "时间写成 09:00 这样"))}>
       <If when={!fixed()}>
@@ -4825,13 +4941,13 @@ function RoutineRows(props: { settings: Settings }) {
           <SettingsItem first={i() === 0} style={{ flexDirection: "row", alignItems: "center", minHeight: 48 }}>
             <View testID={`routine-edit-${r().name}`} role={canEditTeam(st) ? "button" : undefined} onPress={canEditTeam(st) ? () => editing.set(r().name) : undefined} hoverStyle={{ opacity: 0.8 }} style={{ flex: 1, minWidth: 0, gap: 2 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 6 }}>
-                <Text style={{ fontSize: 13, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
+                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: r().enabled ? colors.text : colors.muted, numberOfLines: 1 }}>{r().title ?? r().name}</Text>
                 <If when={r().kind !== "usage-report" && routineMember(r())}>
-                  <Text style={{ fontSize: 11.5, color: colors.faint, numberOfLines: 1 }}>{routineMember(r())}</Text>
+                  <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{routineMember(r())}</Text>
                 </If>
               </View>
               <If when={r().desc}>
-                <Text testID={`routine-desc-${r().name}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
+                <Text testID={`routine-desc-${r().name}`} style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
               </If>
             </View>
             <Dropdown
@@ -4847,7 +4963,7 @@ function RoutineRows(props: { settings: Settings }) {
         )}
       </Each>
       <If when={canEditTeam(st)}>
-        <SetRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "新建例行任务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="routine-add" />
+        <SetRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "添加例行任务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="routine-add" />
       </If>
       <RoutineEditor settings={st} name={editing()} onClose={() => editing.set(null)} />
     </>
@@ -4856,17 +4972,17 @@ function RoutineRows(props: { settings: Settings }) {
 
 /** Settings → How it works: the limits and habits of the whole team, for both layouts (`Wrap` draws a group). */
 /** Whether the machines keep themselves up to date and repair themselves. */
-function CareSettings(props: { settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function CareSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap, w = () => st.view()?.effective.work;
   return (
     <If when={w()?.update && w()?.medic}>
       <Wrap title={L("On their own", "自动更新和修复")}>
-        <SettingsRow first label={L("Update automatically", "自动更新")} description={L("When idle, a machine looks for a new version of Zeno and installs it. Off: only when you press Update all machines.", "机器空闲时自己检查并安装新版 Zeno。关掉后，只在你点「更新所有机器」时更新。")}
+        <SettingsRow first label={L("Update automatically", "自动更新")} description={L("When idle, a computer looks for a new version of Zeno and installs it. Off: only when you press Update all computers.", "电脑空闲时自己检查并安装新版 Zeno。关掉后，只在你点「更新所有电脑」时更新。")}
           control={<Switch testID="care-update" label={L("Update automatically", "自动更新")} checked={w()!.update!.auto} onChange={(on) => void st.save({ update: { auto: on } })} />} />
-        <SettingsRow label={L("Repair automatically", "自动修复")} description={L("When an update, a start or a run of Zeno itself fails, an AI looks for the cause on that machine and fixes it. It uses your AI quota.", "Zeno 自己更新、启动或运行失败时，让 AI 在那台机器上找原因并修好。会用你的 AI 额度。")}
+        <SettingsRow label={L("Repair automatically", "自动修复")} description={L("When an update, a start or a run of Zeno itself fails, an AI looks for the cause on that computer and fixes it. It uses your AI quota.", "Zeno 自己更新、启动或运行失败时，让 AI 在那台电脑上找原因并修好。会用你的 AI 额度。")}
           control={<Switch testID="care-repair" label={L("Repair automatically", "自动修复")} checked={w()!.medic!.enabled} onChange={(on) => void st.save({ medic: { enabled: on } })} />} />
         <If when={w()!.medic!.enabled}>
-          <SettingsRow label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} description={L("A fix to Zeno’s own code also becomes a branch and a pull request there, in your GitHub name. Off: it stays on the machine until the next update.", "修了 Zeno 自己的代码时，用你的 GitHub 身份推分支、开 PR。关掉则只留在本机，到下次更新为止。")}
+          <SettingsRow label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} description={L("A fix to Zeno’s own code also becomes a branch and a pull request there, in your GitHub name. Off: it stays on the computer until the next update.", "修了 Zeno 自己的代码时，用你的 GitHub 身份推分支、开 PR。关掉则只留在本机，到下次更新为止。")}
             control={<Switch testID="care-push" label={L("Send fixes to Zeno’s repository", "把修复提交到 Zeno 仓库")} checked={w()!.medic!.push} onChange={(on) => void st.save({ medic: { push: on } })} />} />
         </If>
       </Wrap>
@@ -4874,7 +4990,7 @@ function CareSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
   );
 }
 
-function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap;
   const w = () => st.view()?.effective.work;
   const dirs = signal<string | undefined>(undefined), blocked = signal<string | undefined>(undefined);
@@ -4883,7 +4999,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
   const draftRow = (id: string, label: string, hint: string, draft: typeof dirs, value: () => string, placeholder: string, patch: (v: string[]) => Record<string, unknown>) => (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
       <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
-      <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
+      <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
       <If when={draft() !== undefined && draft() !== value()}>
         <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void st.save(patch(lines(draft()!))).then((done) => done && draft.set(undefined))} />
       </If>
@@ -4901,8 +5017,8 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <Wrap title={L("How the team works with you", "团队怎么配合你")}>
             <SettingsRow first label={L("Language", "团队用的语言")} description={L("What the team writes to you in. It follows the app’s language when you change that.", "团队写给你的内容用什么语言。切换应用语言时会一起改。")}
               control={<Segmented<string> accessibilityLabel={L("The team’s language", "团队用的语言")} value={st.view()!.effective.language ?? "zh"} onChange={(id) => void st.save(patches.language(id as "en" | "zh"))} options={LANGS.map((l) => ({ value: l.id, label: l.label, testID: `team-lang-${l.id}` }))} />} />
-            <SettingsRow label={L("Decide small things for me", "小事替我拍板")} description={L("An AI answers a member’s question when your past decisions make the answer clear. Off: every question comes to you.", "成员的问题，如果从你以前的决定能看出答案，就由 AI 代答。关掉后，每个问题都来问你。")}
-              control={<Switch testID="work-judge" label={L("Decide small things for me", "小事替我拍板")} checked={x().judge} onChange={(on) => void st.save({ judge: { enabled: on } })} />} />
+            <SettingsRow label={L("Decide small things for me", "小事替我决定")} description={L("An AI answers a member’s question when your past decisions make the answer clear. Off: every question comes to you.", "成员的问题，如果从你以前的决定能看出答案，就由 AI 代答。关掉后，每个问题都来问你。")}
+              control={<Switch testID="work-judge" label={L("Decide small things for me", "小事替我决定")} checked={x().judge} onChange={(on) => void st.save({ judge: { enabled: on } })} />} />
             <SettingsRow label={L("Suggest next steps when idle", "没事做时建议下一步")} description={L("With nothing left to do, it sends you a short list to pick from. Each list uses some quota.", "手上没活时，列几件可以直接开干的事让你选。每次会用一些额度。")}
               control={<Switch testID="work-idle" label={L("Suggest next steps when idle", "没事做时建议下一步")} checked={x().idle.enabled} onChange={(on) => void st.save({ idle: { enabled: on } })} />} />
             <If when={x().idle.enabled}>
@@ -4919,7 +5035,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title: string; hi
           <Wrap title={L("Each run", "每次运行")}>
             <SettingsRow first label={L("At most", "一轮最长")} description={L("A task that needs longer saves where it is and goes on in another run.", "到时间还没做完，会先保存进度，再开一轮接着做。")}
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
-            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every machine. The team looks for your repositories there.", "每行一个，所有机器共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
+            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every computer. The team looks for your repositories there.", "每行一个，所有电脑共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
           </Wrap>
           <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Whichever AI is at work, a blocked command is stopped before it runs. That catches slips, not an AI that sets out to get past it.", "不管哪个 AI 在干活，被禁止的命令都会在执行前拦下。它防失手，防不住存心绕过去的 AI。")}>
             <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
@@ -4945,13 +5061,13 @@ function MemberRows(props: { settings: Settings }) {
         <>
           <SettingsItem testID={`member-${id()}`} first={i() === 0} onPress={() => open.set(open() === id() ? "" : id())} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: 52 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
-              <Text testID={`member-about-${id()}`} style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
+              <Text style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{memberName(id())}</Text>
+              <Text testID={`member-about-${id()}`} style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{SHARED_MEMBERS()[id()]?.about ?? st.view()!.effective.agents.find((a) => a.id === id())?.about ?? ""}</Text>
             </View>
-            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
+            <Text testID={`member-summary-${id()}`} style={{ flexShrink: 0, maxWidth: 300, fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{memberSummary(st.view()!, id())}</Text>
             <Icon name={open() === id() ? "chevron-down" : "chevron"} size={14} tint={colors.faint} />
           </SettingsItem>
-          <If when={open() === id()}>
+          <Fold open={open() === id()}>
             <View testID={`member-choices-${id()}`} style={{ paddingLeft: 32, paddingBottom: 6 }}>
               <If when={orderOf(st.view()!, id())}><SettingsRow first label={ORDER_TITLE()} description={ORDER_HINT()} style={{ paddingBottom: 0 }} /></If>
               <MemberAi settings={st} who={id()} />
@@ -4966,12 +5082,12 @@ function MemberRows(props: { settings: Settings }) {
                 </View>
               </If>
             </View>
-          </If>
+          </Fold>
         </>
       )}
     </Each>
     <If when={canEditTeam(st)}>
-      <SetRow label={L("Add a member", "新增成员")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="member-add" />
+      <SetRow label={L("Add a member", "添加成员")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="member-add" />
     </If>
     <MemberEditor settings={st} id={editing()} onClose={() => editing.set(null)} />
     </>
@@ -4999,7 +5115,7 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
       align="end"
       offset={6}
       margin={8}
-      popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+      popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
       trigger={
         <View
           role="button"
@@ -5007,10 +5123,10 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
           accessibilityLabel={`${props.label}${L(": ", "：")}${props.value}`}
           hoverStyle={{ backgroundColor: colors.glassHover }}
           activeStyle={{ backgroundColor: colors.glassPressed }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: 14, borderCurve: "circular", cursor: "default", transitionProperty: "background-color", transitionDuration: 120 }}
+          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: corner.item, borderCurve: "circular", cursor: "default", ...eases("background-color") }}
         >
-          <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
-          <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
+          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
+          <View style={{ width: 20, height: 20, borderRadius: corner.round, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
             <Icon name="chevron-down" size={11} tint={colors.muted} />
           </View>
         </View>
@@ -5139,10 +5255,10 @@ function Steps(props: { steps: string[] }) {
       <Each of={props.steps}>
         {(s, i) => (
           <View style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
-            <View style={{ width: 22, height: 22, borderRadius: 11, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
-              <Text style={{ fontSize: 12.5, fontWeight: "700", color: colors.accent }}>{String(i() + 1)}</Text>
+            <View style={{ width: 22, height: 22, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
+              <Text style={{ fontSize: textSize.small, fontWeight: "700", color: colors.accent }}>{String(i() + 1)}</Text>
             </View>
-            <Text style={{ flex: 1, fontSize: 15, lineHeight: 22, color: colors.text }}>{s()}</Text>
+            <Text style={{ flex: 1, fontSize: textSize.body, lineHeight: 22, color: colors.text }}>{s()}</Text>
           </View>
         )}
       </Each>
@@ -5157,14 +5273,14 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
     <View style={{ gap: 22 }}>
       <Group
         title={L("This device", "本设备通知")}
-        hint={systemNotifications() ? L("While Zeno is running, decisions that need you appear as system notifications. Click one to jump to it.", "Zeno 运行时，需要你拍板的事会发系统通知，点开直接到这一条。") : L("Decisions that need you are pushed to your phone. You can pick an option right from the notification.", "需要你拍板的事推送到手机；通知上可以直接选择选项。")}
+        hint={systemNotifications() ? L("While Zeno is running, decisions that need you appear as system notifications. Click one to jump to it.", "Zeno 运行时，等你决定的事会发系统通知，点开直接到这一条。") : L("Decisions that need you are pushed to your phone. You can pick an option right from the notification.", "等你决定的事推送到手机；通知上可以直接选择选项。")}
       >
         <SettingsItem first style={{ gap: 10 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Indicator status={push.info()?.subscribed ? "online" : push.info()?.permission === "denied" ? "error" : "idle"} />
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 13, fontWeight: "500", color: colors.text }}>{push.info()?.device ?? L("This device", "本设备")}</Text>
-              <Text testID="push-state" style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted }}>{state()}</Text>
+              <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text }}>{push.info()?.device ?? L("This device", "本设备")}</Text>
+              <Text testID="push-state" style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted }}>{state()}</Text>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <If
@@ -5177,16 +5293,16 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
             </View>
           </View>
           <If when={push.needsHomeScreen()}>
-            <View style={{ gap: 8, padding: 12, borderRadius: 8, backgroundColor: colors.inset }}>
-              <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}</Text>
+            <View style={{ gap: 8, padding: 12, borderRadius: corner.badge, backgroundColor: colors.inset }}>
+              <Text style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}</Text>
               <Steps steps={[L("In Safari, tap the Share button at the bottom", "在 Safari 里点底部的「分享」按钮"), L("Choose “Add to Home Screen”, then tap “Add”", "选「添加到主屏幕」，再点「添加」"), L("Open Zeno from the Home Screen, sign in, and tap “Turn on notifications” here", "从主屏幕打开 Zeno，登录后回到这里点「开启通知」")]} />
             </View>
           </If>
           <If when={push.info()?.permission === "denied" && !push.needsHomeScreen()}>
-            <Text style={{ fontSize: 12, lineHeight: 17, color: colors.muted }}>{systemNotifications() ? L("Allow Zeno in System Settings → Notifications, then come back and turn them on.", "在系统设置 → 通知里允许 Zeno，再回来开启。") : L("Allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn them on.", "在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。")}</Text>
+            <Text style={{ fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{systemNotifications() ? L("Allow Zeno in System Settings → Notifications, then come back and turn them on.", "在系统设置 → 通知里允许 Zeno，再回来开启。") : L("Allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn them on.", "在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。")}</Text>
           </If>
           <If when={push.note()}>
-            <Text testID="push-note" style={{ fontSize: 12, lineHeight: 17, color: colors.danger }}>{push.note()}</Text>
+            <Text testID="push-note" style={{ fontSize: textSize.small, lineHeight: 17, color: colors.danger }}>{push.note()}</Text>
           </If>
         </SettingsItem>
       </Group>
@@ -5245,6 +5361,8 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
 function createSettings(hub: Hub) {
   const view = signal<SettingsView | null>(null);
   const error = signal("");
+  /** Why they could not be read. Apart from `error`, which a change left: that one is not for a Retry to settle. */
+  const loadError = signal("");
   const toast = createSettingsToast();
   const saving = signal(0);
   let writes = Promise.resolve();
@@ -5271,6 +5389,7 @@ function createSettings(hub: Hub) {
     if (loading) return;
     loading = true;
     error.set("");
+    loadError.set("");
     const started = revision;
     hub.settings()
       .then((v) => {
@@ -5286,14 +5405,15 @@ function createSettings(hub: Hub) {
         }
       })
       .catch((e) => {
-        if (started === revision && !saving()) error.set(String((e as { message?: unknown })?.message ?? e));
+        if (started === revision && !saving()) loadError.set(String((e as { message?: unknown })?.message ?? e));
       })
       .finally(() => {
         loading = false;
       });
   };
-  /** Whether it was saved. What a control was editing must stay in it until this says so. */
-  async function save(patch: Record<string, unknown>): Promise<boolean> {
+  /** Whether it was saved. What a control was editing must stay in it until this says so. `said`: what the toast says instead of
+   *  "Saved", and what takes it back. */
+  async function save(patch: Record<string, unknown>, said?: { text: string; undo?: () => void }): Promise<boolean> {
     revision++;
     error.set("");
     toast.dismiss();
@@ -5305,6 +5425,7 @@ function createSettings(hub: Hub) {
       const request = writes.then(() => hub.settings(patch));
       writes = request.then(() => {}, () => {});
       confirmed = await request;
+      loadError.set("");
       return true;
     } catch (e) {
       error.set(e instanceof Error ? e.message : String(e));
@@ -5315,7 +5436,7 @@ function createSettings(hub: Hub) {
       refresh();
       saving.update((n) => n - 1);
       if (!saving() && !error()) {
-        toast.show(L("Saved", "已保存"));
+        toast.show(said?.text ?? L("Saved", "已保存"), "success", said?.undo);
       }
     }
   }
@@ -5333,7 +5454,8 @@ function createSettings(hub: Hub) {
   };
   // the command being added in 常用指令 (kept here: the settings page may be laid out again while typing)
   /** The command editor: `editing` is undefined when closed, "" for a new command, else the name being edited. */
-  const commandDraft = { name: signal(""), text: signal(""), editing: signal<string | undefined>(undefined), note: signal("") };
+  /** `left`: what was typed in a dialog closed without Save or Cancel, there again when it opens for the same one (`of`; "": a new one). */
+  const commandDraft = { name: signal(""), text: signal(""), editing: signal<string | undefined>(undefined), note: signal(""), left: signal<{ of: string; name: string; text: string } | null>(null) };
   /** The section the wide settings page shows (its list picks it). */
   const tab = signal<SettingsTab>("notify");
   /** The MCP server editor: `editing` as for commands. */
@@ -5344,11 +5466,11 @@ function createSettings(hub: Hub) {
     const r = await hub.api("GET", "/api/secrets");
     if (r.ok && Array.isArray(r.data.secrets)) secrets.set(r.data.secrets as { name: string; updated: string }[]);
   };
-  const putSecret = async (name: string, value: string | null) => {
+  const putSecret = async (name: string, value: string | null, said = value === null ? L("Deleted", "已删除") : L("Saved", "已保存")) => {
     saving.update((n) => n + 1);
     const r = await hub.api("PUT", "/api/secrets", { name, value });
     saving.update((n) => n - 1);
-    if (r.ok && Array.isArray(r.data.secrets)) { secrets.set(r.data.secrets as { name: string; updated: string }[]); toast.show(L("Saved", "已保存")); return true; }
+    if (r.ok && Array.isArray(r.data.secrets)) { secrets.set(r.data.secrets as { name: string; updated: string }[]); toast.show(said); return true; }
     error.set(String(r.data.error ?? L(`Couldn’t save the key (${r.status})`, `密钥保存失败（${r.status}）`)));
     return false;
   };
@@ -5385,10 +5507,38 @@ function createSettings(hub: Hub) {
   const signOut = async (name: string) => {
     const r = await hub.api("DELETE", `/api/mcp-oauth?name=${encodeURIComponent(name)}`);
     if (r.ok && Array.isArray(r.data.servers)) { oauth.set(r.data.servers as never); toast.show(L("Signed out", "已退出登录")); }
+    else error.set(String(r.data.error ?? L(`Couldn’t sign out (${r.status})`, `没能退出登录（${r.status}）`)));
   };
-  return { hub, view, error, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
+  return { hub, view, error, loadError, toast, saving, load, save, drafts, commandDraft, mcpDraft, tab, secrets, loadSecrets, putSecret, revealSecrets, hostAccounts, secretDraft, oauth, oauthBusy, loadOAuth, signIn, signOut };
 }
 type Settings = ReturnType<typeof createSettings>;
+/** Takes one entry off a saved list, with an Undo that puts it back where it was, in the list as it is by then. */
+function takeOff(list: () => string[], item: string, save: (next: string[], said: { text: string; undo?: () => void }) => Promise<boolean>) {
+  const at = list().indexOf(item);
+  void save(list().filter((x) => x !== item), { text: L("Removed", "已移除"), undo: () => {
+    const now = list();
+    if (!now.includes(item)) void save([...now.slice(0, at), item, ...now.slice(at)], { text: L("Put back", "已放回") });
+  } });
+}
+/** Asks before something that cannot be brought back goes; `lost` says what goes with it. */
+const confirmLoss = async (title: string, lost: string, label = L("Delete", "删除")): Promise<boolean> =>
+  (await showAlert({ title, description: lost, actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label, role: "destructive" }] })).action === "delete";
+/** Signing this device out, after asking. */
+async function confirmSignOut(signOut: () => void) {
+  const r = await showAlert({
+    title: L("Sign out?", "退出登录？"),
+    description: L("Notifications will be turned off on this device, and you’ll need to sign in again next time.", "这台设备会关闭通知，下次打开需要重新登录。"),
+    actions: [
+      { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
+      { id: "logout", label: L("Sign out", "退出登录"), role: "destructive" },
+    ],
+  });
+  if (r.action === "logout") signOut();
+}
+/** The settings could not be read. */
+function SettingsLoadError(props: { settings: Settings; style?: ViewStyle }) {
+  return <If when={props.settings.loadError()}><LoadError testID="settings-load-error" text={props.settings.loadError()} onRetry={props.settings.load} style={props.style} /></If>;
+}
 
 /** Send a field's draft. It leaves the field only once it was saved, and only if nothing was typed meanwhile. */
 async function saveDraft(draft: Signal<string | undefined>, send: (value: string) => Promise<boolean>) {
@@ -5411,7 +5561,7 @@ const confirmSignature = async (): Promise<boolean> => (await showAlert({
     "这行字会告诉对方内容出自 AI，也顺便介绍一下 Zeno。如果你觉得 Zeno 好用，欢迎留着它。",
   ),
   actions: [
-    { id: "keep", label: L("Not now", "先不换"), role: "cancel" },
+    { id: "keep", label: L("Cancel", "取消"), role: "cancel" },
     { id: "edit", label: L("Continue", "继续修改") },
   ],
 })).action === "edit";
@@ -5447,8 +5597,8 @@ function SignatureEditor(props: {
   return (
     <View style={{ gap: 12, paddingHorizontal: touch ? 16 : 14, paddingVertical: 12 }}>
       <View testID={`${props.testID}-preview`} style={{ gap: 4, paddingLeft: 12, borderLeftWidth: 3, borderColor: colors.border }}>
-        <Text style={{ fontSize: touch ? 15 : 13.5, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
-        <Text testID={`${props.testID}-line`} style={{ fontSize: touch ? 13 : 12, lineHeight: touch ? 19 : 17, color: colors.muted }}>
+        <Text style={{ fontSize: controlFont, lineHeight: touch ? 21 : 19, color: colors.text }}>{props.sample}</Text>
+        <Text testID={`${props.testID}-line`} style={{ fontSize: textSize.small, lineHeight: touch ? 19 : 17, color: colors.muted }}>
           {parts()[0]}
           <If when={parts().length > 1}><View testID={`${props.testID}-mark`} style={{ verticalAlign: "middle", width: touch ? 18 : 17 }}><Mark size={touch ? 14 : 13} /></View></If>
           {parts()[1] ?? ""}
@@ -5456,7 +5606,7 @@ function SignatureEditor(props: {
       </View>
       <If when={props.draft() !== undefined} else={
         <View style={{ flexDirection: touch ? "column" : "row", alignItems: touch ? "stretch" : "center", gap: 8 }}>
-          <Text style={{ ...(touch ? {} : { flex: 1, minWidth: 0 }), fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
+          <Text style={{ ...(touch ? {} : { flex: 1, minWidth: 0 }), fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{props.hint}</Text>
           <View style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 6 }}>
             {reset(() => !props.saved().trim(), () => void props.save(""))}
             <Button testID={`${props.testID}-edit`} size="sm" pill variant="secondary" label={L("Change", "修改")} onPress={() => void start()} />
@@ -5464,7 +5614,7 @@ function SignatureEditor(props: {
         </View>
       }>
         <LongField autoFocus testID={props.testID} height={touch ? 84 : 64} label={L("Signature", "尾部标注")} value={props.draft() ?? ""} onChange={(v) => props.draft.set(v)} placeholder={standard()} />
-        <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
+        <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{L(
           "Filled in for each message: {zeno} with its link, {owner} you, {agent} the member, {model} the AI model.",
           "这几处会自动填上：{zeno} 是 Zeno 和链接，{owner} 是你，{agent} 是成员，{model} 是 AI 模型。",
         )}</Text>
@@ -5503,7 +5653,7 @@ const SETTINGS_TABS = () => [
   ["version", L("Version", "版本"), "package"],
   ["rules", L("Rules & memory", "规则与记忆"), "scroll"],
   ["licenses", L("Open source licenses", "开源许可"), "document"],
-  ["account", L("Account", "账号与连接"), "user"],
+  ["account", L("Account", "账号"), "user"],
 ] as const;
 type SettingsTab = ReturnType<typeof SETTINGS_TABS>[number][0];
 
@@ -5522,9 +5672,9 @@ const SETTINGS_GROUPS: SettingsTab[][] = [["notify"], ["members", "routines", "p
 /** Words that find a section in the settings search besides its name (what is on its page), in both languages. */
 const TAB_WORDS: Record<SettingsTab, string> = {
   notify: "push quiet hours alerts 推送 免打扰 提醒",
-  members: "agents model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex agy antigravity 角色 模型 自主 思考 等级 助手",
+  members: "agents members model autonomy roles cli effort thinking reasoning assistant opus sonnet haiku fable codex agy antigravity 角色 模型 自主 思考 等级 助手",
   routines: "schedule cron timer 定时 计划",
-  parallel: "machines priority tags concurrency hosts android ios 机器 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
+  parallel: "machines computers priority tags concurrency hosts android ios 机器 电脑 优先级 标签 并发 language judge idle timeout folders permissions 语言 拍板 决定 空闲 时长 文件夹 权限 signature footer attribution 尾部标注 署名 签名",
   commands: "slash prompts 指令 斜杠",
   mcp: "servers tools keys secrets oauth 服务 工具 密钥",
   claude: "token api key subscription account codex agy antigravity 令牌 订阅 账号",
@@ -5532,8 +5682,8 @@ const TAB_WORDS: Record<SettingsTab, string> = {
   discord: "community server bot channels forum digest questions 社区 服务器 机器人 频道 论坛 汇总 问题",
   github: "pull requests pr repos repositories merge squash 仓库 合并 评审 项目",
   storage: "images media retention 图片 保留 媒体",
-  version: "update upgrade machines code 更新 升级 代码",
-  rules: "memory preferences decisions 记忆 偏好 决策",
+  version: "update upgrade machines computers code 电脑 更新 升级 代码",
+  rules: "memory preferences decisions 记忆 偏好 决策 决定",
   licenses: "legal copyright notices third party mit apache 法律 版权 声明 第三方",
   account: "sign out logout server connection language ip allow privacy hide show email address url 退出 登录 服务器 连接 语言 白名单 隐私 隐藏 显示 邮箱 地址",
 };
@@ -5583,7 +5733,7 @@ const connLabel = (c: string) => c === "live" ? L("Connected", "已连接") : c 
 const connStatus = (c: string): IndicatorStatus => c === "live" ? "online" : c === "unauthorized" || c === "blocked" ? "error" : "waiting";
 
 /** The wide (desktop, tablet, wide browser) settings page. */
-function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: boolean; onRules: () => void; onConnection: () => void; onDisconnect: () => void; onMachine: (host: string) => void }) {
+function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: boolean; onRule: (path: string) => void; onConnection: () => void; onDisconnect: () => void; onMachine: (host: string) => void }) {
   const { view, error, save } = props.settings;
   props.settings.load();
   const eff = () => view()?.effective;
@@ -5591,31 +5741,19 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
   const on = (k: SettingsTab) => tab() === k;
   const query = signal("");
   const found = () => query().trim() ? matchTabs(query()) : new Set(SETTINGS_TABS().map((t) => t[0]));
-  const cmdEditing = () => on("commands") && props.settings.commandDraft.editing() !== undefined;
-  const goTab = (next: SettingsTab) => {
-    const cur = untracked(tab);
-    if (next === cur) return props.settings.commandDraft.editing.set(undefined); // back to the list
-    tab.set(next);
-  };
+  const goTab = (next: SettingsTab) => tab.set(next);
   let detailScroll: ScrollRef | undefined;
   effect(() => {
     tab();
-    cmdEditing();
     untracked(() => detailScroll?.scrollTo({ y: 0, animated: false }));
   });
-  const activeTitle = () => {
-    if (cmdEditing()) {
-      const ed = props.settings.commandDraft.editing();
-      return ed === "" ? L("New command", "新建指令") : `/${ed}`;
-    }
-    return SETTINGS_TABS().find((t) => t[0] === tab())?.[1] ?? L("Settings", "设置");
-  };
+  const activeTitle = () => SETTINGS_TABS().find((t) => t[0] === tab())?.[1] ?? L("Settings", "设置");
   const item = (k: SettingsTab, title: string, detail: string) => (
     <View role="tab" testID={`settings-tab-${k}`} accessibilityLabel={title} accessibilityState={{ selected: on(k) }} onPress={() => goTab(k)}
-      hoverStyle={on(k) ? undefined : { backgroundColor: colors.hover }} focusVisibleStyle={focusRing()}
-      style={{ gap: 1, paddingHorizontal: 14, paddingVertical: 9, borderRadius: 14, borderCurve: "continuous", cursor: "pointer", backgroundColor: on(k) ? colors.surface : "transparent" }}>
-      <Text style={{ fontSize: 14.5, lineHeight: 20, fontWeight: on(k) ? "600" : "500", color: colors.text, numberOfLines: 1 }}>{title}</Text>
-      <Text style={{ fontSize: 12.5, lineHeight: 17, color: colors.muted, numberOfLines: 1 }}>{detail}</Text>
+      hoverStyle={on(k) ? undefined : { backgroundColor: colors.glassHover }} focusVisibleStyle={focusRing()}
+      style={{ gap: 1, paddingHorizontal: 14, paddingVertical: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: on(k) ? pickedFill() : "transparent", ...eases("background-color") }}>
+      <Text style={{ fontSize: textSize.body, lineHeight: 20, fontWeight: on(k) ? "600" : "500", color: colors.text, numberOfLines: 1 }}>{title}</Text>
+      <Text style={{ fontSize: textSize.small, lineHeight: 17, color: colors.muted, numberOfLines: 1 }}>{detail}</Text>
     </View>
   );
   return (
@@ -5639,7 +5777,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Each>
             <If when={found().has("account")}>{item("account", L("Account", "账号"), `${props.hub.conn() === "live" ? "" : connLabel(props.hub.conn()) + L(", ", "，")}${accountTitleOf(props.hub)}`)}</If>
             <If when={found().size === 0}>
-              <Text testID="settings-search-empty" style={{ paddingHorizontal: 14, fontSize: 13, color: colors.faint }}>{L("No settings match", "没有匹配的设置")}</Text>
+              <Empty testID="settings-search-empty" style={{ paddingHorizontal: 14, paddingVertical: 20 }} text={L("No settings match", "没有匹配的设置")} />
             </If>
           </View>
         </Scroll>
@@ -5648,27 +5786,27 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
         <Scroll ref={(r) => { detailScroll = r; }} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
           <View style={{ width: "100%", maxWidth: 620, alignSelf: "center", gap: 22, paddingHorizontal: 28, paddingTop: 2, paddingBottom: 76 /* clears a toast */ }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-              <If when={cmdEditing()}><IconButton icon="back" label={L("Back", "返回")} onPress={() => props.settings.commandDraft.editing.set(undefined)} testID="settings-back" /></If>
-              <Text role="header" testID="settings-page-title" style={{ flex: 1, minWidth: 0, fontSize: 24, lineHeight: 32, fontWeight: "600", letterSpacing: -0.3, color: colors.text, numberOfLines: 1 }}>{activeTitle()}</Text>
+              <Text role="header" testID="settings-page-title" style={{ flex: 1, minWidth: 0, fontSize: textSize.display, lineHeight: 32, fontWeight: "600", letterSpacing: -0.3, color: colors.text, numberOfLines: 1 }}>{activeTitle()}</Text>
             </View>
             <If when={error()}>
-              <Text testID="settings-note" style={{ alignSelf: "flex-end", fontSize: 12.5, color: error() ? colors.danger : colors.up }}>{error()}</Text>
+              <Text testID="settings-note" style={{ alignSelf: "flex-end", fontSize: textSize.small, color: error() ? colors.danger : colors.up }}>{error()}</Text>
             </If>
+            <SettingsLoadError settings={props.settings} />
             <If when={on("notify")}>
               <NotifySettings push={props.push} view={view()} save={save} wide={props.wide} />
             </If>
             <If when={on("members") || on("routines") || on("parallel")}>
-            <If when={eff()} else={<Text style={{ fontSize: 13, color: colors.faint }}>{error() ? "" : L("Loading…", "读取中…")}</Text>}>
+            <If when={eff()} else={<If when={!props.settings.loadError()}><Skeleton testID="settings-reading" label={L("Loading", "正在读取")} boxed rows={5} /></If>}>
               {(e) => (
                 <View style={{ gap: 22 }}>
                   <If when={on("members")}>
-                  <Group title={L("Members", "团队成员")} hint={L("Press one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
+                  <Group hint={L("Press one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
                     <MemberRows settings={props.settings} />
                   </Group>
                   </If>
 
                   <If when={on("routines")}>
-                  <Group title={L("Routines", "例行任务")} hint={ROUTINES_HINT()}>
+                  <Group hint={ROUTINES_HINT()}>
                     <RoutineRows settings={props.settings} />
                   </Group>
                   </If>
@@ -5678,19 +5816,19 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                   <Group title={L("Concurrency", "任务并发")}>
                     <SettingsRow
                       first
-                      label={L("Tasks each machine runs at once", "每台机器同时运行的任务数")}
+                      label={L("Tasks each computer runs at once", "每台电脑同时运行的任务数")}
                       control={<ParallelInput value={e().max_parallel ?? 2} onChange={(value) => save(patches.maxParallel(value))} />}
                     />
                   </Group>
                   <If when={(e().hosts ?? []).length > 0}>
-                  <Group title={L("Machine tags", "机器标签")} hint={TAGS_HINT()}>
+                  <Group title={L("Computer tags", "电脑标签")} hint={TAGS_HINT()}>
                     <HostTagRows hosts={e().hosts ?? []} settings={props.settings} />
                   </Group>
-                  <Group title={L("Machine priority", "机器优先级")} hint={PRIORITY_HINT()}>
+                  <Group title={L("Computer priority", "电脑优先级")} hint={PRIORITY_HINT()}>
                     <HostPriorityRows hosts={e().hosts ?? []} settings={props.settings} row={(host, i, input, primary) => (
                       <SettingsItem first={i === 0} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}>
-                          <Text style={{ flexShrink: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{host}</Text>
+                          <Text style={{ flexShrink: 1, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{host}</Text>
                           <If when={primary}><PrimaryBadge host={host} /></If>
                         </View>
                         {input}
@@ -5704,16 +5842,9 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </If>
             </If>
             <If when={on("commands")}>
-              <If
-                when={cmdEditing()}
-                else={
-                  <Group title={L("Commands", "常用指令")} hint={L("Type / in the message box to use one. Built-in commands perform an action; ones you add send a message to the team.", "在输入框里输入 / 选用。内置指令执行操作，你添加的指令把一段话发给团队。")}>
-                    <CommandRows settings={props.settings} inlineEditor />
-                  </Group>
-                }
-              >
-                <CommandEditorPage settings={props.settings} />
-              </If>
+              <Group hint={L("Type / in the message box to use one. Built-in commands perform an action; ones you add send a message to the team.", "在输入框里输入 / 选用。内置指令执行操作，你添加的指令把一段话发给团队。")}>
+                <CommandRows settings={props.settings} />
+              </Group>
             </If>
             <If when={on("mcp")}>
             <Group title={L("MCP servers", "MCP 服务")} hint={MCP_HINT()}>
@@ -5721,7 +5852,7 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("claude")}>
-            <Group title={L("AI accounts", "AI 账号")} hint={ACCOUNTS_HINT()}>
+            <Group hint={ACCOUNTS_HINT()}>
               <AccountRows settings={props.settings} />
             </Group>
             </If>
@@ -5756,24 +5887,14 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
             </Group>
             </If>
             <If when={on("version")}>
-            <Group title={L("Version", "版本")} hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主机同时重新发布线上。")}>
+            <Group hint={L("The code each computer runs. Updating makes every computer pull the latest code, and the primary also redeploys the server.", "每台电脑运行的代码。更新会让所有电脑拉取最新代码，主机同时重新发布线上。")}>
               <VersionRows hub={props.hub} onMachine={props.onMachine} />
             </Group>
             <CareSettings settings={props.settings} Wrap={Group} />
             </If>
-            <If when={on("rules")}>
-            <Group title={L("Memory", "规则与记忆")} hint={L("The rules the team works by, your preferences, member profiles and past decisions. You can change them.", "团队做事依据的规则、你的偏好、成员档案和决策先例。可以修改。")}>
-              <SettingsRow
-                first
-                label={L("View rules & memory", "查看规则与记忆")}
-                onPress={props.onRules}
-                testID="settings-rules"
-                control={<Icon name="chevron" size={14} tint={colors.faint} />}
-              />
-            </Group>
-            </If>
+            <If when={on("rules")}><RulesList inline hub={props.hub} onOpen={props.onRule} /></If>
             <If when={on("licenses")}>
-            <Group title={L("Open source licenses", "开源许可")} hint={LICENSES_HINT()}>
+            <Group hint={LICENSES_HINT()}>
               <LicenseRows />
             </Group>
             </If>
@@ -5792,15 +5913,15 @@ function TeamSettings(props: { hub: Hub; push: Push; settings: Settings; wide: b
                 }
               />
             </Group>
-            <Group title={L("Account", "账号与连接")} hint={L("You stay signed in on this device and reconnect automatically next time.", "登录状态保存在这台设备上，下次打开自动连接。")}>
+            <Group title={L("This device", "这台设备")} hint={L("You stay signed in on this device and reconnect automatically next time.", "登录状态保存在这台设备上，下次打开自动连接。")}>
               <SettingsItem first style={{ flexDirection: props.wide ? "row" : "column", alignItems: props.wide ? "center" : "stretch", gap: 10 }}>
                 <View style={{ flex: props.wide ? 1 : undefined, flexDirection: "row", alignItems: "center", gap: 8 }}>
                   <Indicator status={props.hub.conn() === "live" ? "online" : props.hub.conn() === "unauthorized" || props.hub.conn() === "blocked" ? "error" : "waiting"} />
-                  <Text testID="account-email" style={{ flex: 1, fontSize: 13, color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
+                  <Text testID="account-email" style={{ flex: 1, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
                 </View>
                 <View style={{ flexDirection: "row", gap: 6 }}>
                   <Button size="sm" pill label={demoLabel(props.hub.cfg)} variant="secondary" onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" />
-                  <Button size="sm" pill label={L("Sign out", "退出登录")} variant="danger" onPress={props.onDisconnect} testID="logout" />
+                  <Button size="sm" pill label={L("Sign out", "退出登录")} variant="danger" onPress={() => void confirmSignOut(props.onDisconnect)} testID="logout" />
                 </View>
               </SettingsItem>
               <AddressRow url={props.hub.cfg.url} />
@@ -5841,13 +5962,13 @@ function PairDevice(props: { hub: Hub }) {
   return (
     <>
       <SetRow first label={link() ? L("Make a new link", "重新生成链接") : L("Make a pairing link", "生成配对链接")} tone="accent" disabled={busy()} onPress={() => void make()} testID="pair-make" />
-      <If when={note()}><Text testID="pair-note" style={{ paddingHorizontal: touch ? 16 : 12, paddingBottom: 10, fontSize: 13, color: colors.danger }}>{note()}</Text></If>
+      <If when={note()}><Text testID="pair-note" style={{ paddingHorizontal: touch ? 16 : 12, paddingBottom: 10, fontSize: textSize.note, color: colors.danger }}>{note()}</Text></If>
       <If when={link()}>
         {(l) => (
           <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 12 }}>
-            <Text testID="pair-url" style={{ userSelect: "text", fontFamily: MONO, fontSize: 12.5, lineHeight: 18, color: colors.text }}>{l().url}</Text>
+            <Text testID="pair-url" style={{ userSelect: "text", fontFamily: MONO, fontSize: textSize.small, lineHeight: 18, color: colors.text }}>{l().url}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-              <Text style={{ flex: 1, fontSize: 13, color: colors.muted }}>{L(`Or enter the code ${l().code.slice(0, 4)}-${l().code.slice(4)} in the app`, `或者在应用里填配对码 ${l().code.slice(0, 4)}-${l().code.slice(4)}`)}</Text>
+              <Text style={{ flex: 1, fontSize: textSize.note, color: colors.muted }}>{L(`Or enter the code ${l().code.slice(0, 4)}-${l().code.slice(4)} in the app`, `或者在应用里填配对码 ${l().code.slice(0, 4)}-${l().code.slice(4)}`)}</Text>
               <Button testID="pair-copy" size="sm" pill label={copied() ? L("Copied", "已复制") : L("Copy the link", "复制链接")} onPress={() => void Clipboard.writeText(l().url).then(() => copied.set(true)).catch(() => {})} />
             </View>
           </View>
@@ -5896,7 +6017,7 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
   return (
     <View testID={props.testID} style={{ gap: 7 }}>
       <If when={props.title}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, fontWeight: "500", color: colors.muted }}>{props.title}</Text>
+        <Text style={{ paddingHorizontal: 32, fontSize: textSize.note, fontWeight: "500", color: colors.muted }}>{props.title}</Text>
       </If>
       {/* Phones draw a grouped card with no edge, as the system's Settings; elsewhere a hairline, as the composer's. */}
       <View style={{ marginHorizontal: 16, borderRadius: radius.card, borderCurve: "continuous", overflow: "hidden",
@@ -5904,7 +6025,7 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
           : touch ? { backgroundColor: groupedCard() }
           : { borderWidth: 0.5, borderColor: alpha(colors.text, 0.12), backgroundColor: colors.surface }) }}>{props.children}</View>
       <If when={props.hint}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.faint }}>{props.hint}</Text>
+        <SettingsHint text={props.hint!} style={{ paddingHorizontal: 32, fontSize: textSize.note, lineHeight: 19, color: colors.faint }} />
       </If>
     </View>
   );
@@ -5915,18 +6036,15 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
 function RevLink(props: { host: HostInfo }) {
   const short = () => (props.host.rev ?? "").slice(0, 7);
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-      <Text style={{ fontSize: 14, color: colors.muted }}>{L("Version", "版本")}</Text>
-      <Text
-        role={props.host.rev_url ? "link" : undefined}
-        testID={`rev-${props.host.host}`}
-        accessibilityLabel={L(`Version ${short()}`, `版本 ${short()}`)}
-        onPress={props.host.rev_url ? () => void openUrl(props.host.rev_url!).catch(() => {}) : undefined}
-        style={{ fontFamily: MONO, fontSize: 13, color: props.host.rev_url ? linkColor() : colors.muted }}
-      >
-        {short()}
-      </Text>
-    </View>
+    <Text
+      role={props.host.rev_url ? "link" : undefined}
+      testID={`rev-${props.host.host}`}
+      accessibilityLabel={L(`Version ${short()}`, `版本 ${short()}`)}
+      onPress={props.host.rev_url ? () => void openUrl(props.host.rev_url!).catch(() => {}) : undefined}
+      style={{ fontFamily: MONO, fontSize: textSize.note, color: props.host.rev_url ? linkColor() : colors.muted }}
+    >
+      {short()}
+    </Text>
   );
 }
 
@@ -5939,8 +6057,8 @@ const fleetLine = (hub: Hub, now = Date.now()): { text: string; busy: boolean; t
 async function updateAllMachines(hub: Hub) {
   if (fleetLine(hub)?.busy) return;
   const r = await showAlert({
-    title: L("Update all machines?", "更新所有机器？"),
-    description: L("Each machine pulls the latest code and restarts. Idle machines update now; busy ones restart when their tasks finish. The primary also redeploys the server.", "每台机器拉取最新代码后重启：空闲的马上更新，有任务在跑的等跑完再重启。主机同时重新发布线上。"),
+    title: L("Update all computers?", "更新所有电脑？"),
+    description: L("Each computer pulls the latest code and restarts. Idle computers update now; busy ones restart when their tasks finish. The primary also redeploys the server.", "每台电脑拉取最新代码后重启：空闲的马上更新，有任务在跑的等跑完再重启。主机同时重新发布线上。"),
     actions: [
       { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
       { id: "update", label: L("Update", "更新") },
@@ -5954,20 +6072,21 @@ async function updateAllMachines(hub: Hub) {
 
 /** One row per online machine with the commit it runs, then the button that updates them all. */
 /** The commands typed after "/" in the composer: the built-ins, the saved ones (deletable), and a form to add one. */
-function CommandRows(props: { settings: Settings; inlineEditor?: boolean }) {
+function CommandRows(props: { settings: Settings }) {
   const { view } = props.settings;
   const saved = () => savedCommands(view());
-  const { name, text, editing, note } = props.settings.commandDraft;
+  const { name, text, editing, note, left } = props.settings.commandDraft;
   const open = (c?: Command) => {
-    name.set(c?.name ?? ""); text.set(c?.text ?? ""); note.set("");
+    const from = left()?.of === (c?.name ?? "") ? left()! : c;
+    name.set(from?.name ?? ""); text.set(from?.text ?? ""); note.set("");
     editing.set(c?.name ?? "");
   };
   return (
     <>
       <SettingsRow
         first
-        label={L("/Update all machines", "/更新所有机器")}
-        description={L("Make every machine pull the latest code and restart", "让所有机器拉取最新代码并重启")}
+        label={L("/Update all computers", "/更新所有电脑")}
+        description={L("Make every computer pull the latest code and restart", "让所有电脑拉取最新代码并重启")}
         testID="command-row-builtin"
         control={<Badge label={L("Built-in", "内置")} size="sm" pill />}
       />
@@ -5983,25 +6102,27 @@ function CommandRows(props: { settings: Settings; inlineEditor?: boolean }) {
         )}
       </Each>
       <SettingsRow
-        label={L("New command", "新建指令")}
+        label={L("New command", "添加指令")}
         leading={<Icon name="plus" size={15} tint={colors.info} />}
         onPress={() => open()}
         testID="command-new"
         control={<Icon name="chevron" size={14} tint={colors.faint} />}
       />
-      <If when={!props.inlineEditor}>
-        <CommandEditor settings={props.settings} />
-      </If>
+      <CommandEditor settings={props.settings} />
     </>
   );
 }
 
-/** Shared command editor logic for both desktop sub-page (`CommandEditorPage`) and mobile dialog (`CommandEditor`). */
+/** What the command's dialog holds and does. */
 function useCommandEditor(settings: Settings) {
   const { view, save } = settings;
-  const { name, text, editing, note } = settings.commandDraft;
+  const { name, text, editing, note, left } = settings.commandDraft;
   const isNew = () => editing() === "";
-  const close = () => editing.set(undefined);
+  const close = (done = false) => {
+    const of = editing() ?? "", was = savedCommands(view()).find((c) => c.name === of);
+    left.set(done || (name() === (was?.name ?? "") && text() === (was?.text ?? "")) ? null : { of, name: name(), text: text() });
+    editing.set(undefined);
+  };
   const others = () => savedCommands(view()).filter((c) => c.name !== editing());
   const clean = () => name().trim().replace(/^\//, "").replace(/\s+/g, "-");
   const ok = () => !!clean() && !!text().trim() && !settings.saving();
@@ -6016,96 +6137,34 @@ function useCommandEditor(settings: Settings) {
     const next = i < 0 ? [...list, { name: n, text: t }] : list.map((c, j) => (j === i ? { name: n, text: t } : c));
     const was = editing(), saved = await save({ commands: next });
     if (editing() !== was || clean() !== n || text().trim() !== t) return; // closed meanwhile, or another one is open
-    if (saved) close(); else note.set(settings.error());
+    if (saved) close(true); else note.set(settings.error());
   };
   const remove = async () => {
     const n = editing();
-    close();
-    await save({ commands: savedCommands(view()).filter((c) => c.name !== n) });
+    if (!(await confirmLoss(L(`Delete “/${n}”?`, `删除「/${n}」？`), L("The message it sends is deleted with it.", "它要发的那段话会一起删除。")))) return;
+    close(true);
+    await save({ commands: savedCommands(view()).filter((c) => c.name !== n) }, { text: L("Deleted", "已删除") });
   };
   return { name, text, editing, note, isNew, close, clean, ok, submit, remove };
 }
 
-/** Desktop Nex-style Settings sub-page for creating or editing a slash command (navigated via top NavPill). */
-function CommandEditorPage(props: { settings: Settings }) {
-  const ed = useCommandEditor(props.settings);
-  dialogLayer(() => ed.editing() !== undefined, ed.close, true);
-  return (
-    <View testID="command-editor" style={{ gap: 20 }}>
-      <Group
-        title={L("Command name", "指令名称")}
-        hint={ed.clean() ? L(`Type /${ed.clean()} in the message box to run it.`, `在输入框里输入 /${ed.clean()} 即可选用。`) : L("Type / and the name in the message box to run it.", "在输入框里输入 / 加名称即可选用。")}
-      >
-        <SettingsItem first style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-          <Text style={{ fontSize: 13, fontFamily: MONO, color: colors.faint }}>/</Text>
-          <View style={{ flex: 1, minWidth: 0 }}>
-            <Input
-              autoComplete="off"
-              autoCorrect={false}
-              testID="command-name"
-              autoFocus={ed.isNew()}
-              value={ed.name()}
-              onChange={({ value }) => { ed.name.set(value); ed.note.set(""); }}
-              placeholder={L("e.g. daily-report", "例如：日报")}
-              class="placeholder:text-faint"
-              style={{ height: 28, fontSize: 13, color: colors.text, backgroundColor: "transparent", borderWidth: 0, paddingHorizontal: 0 }}
-            />
-          </View>
-        </SettingsItem>
-      </Group>
-
-      <Group
-        title={L("Message to the team", "发给团队的话")}
-        hint={L("Supports multiple lines. Sent directly when you pick this command from /.", "支持多行文本；在输入框用 / 触发时会直接发出这段指令。")}
-      >
-        {/* Zero vertical padding on multiline Input so scrolled text reaches right to the container edge cleanly */}
-        <View style={{ paddingHorizontal: 12, paddingVertical: 6 }}>
-          <Input
-            autoComplete="off"
-            testID="command-text"
-            multiline
-            value={ed.text()}
-            onChange={({ value }) => { ed.text.set(value); ed.note.set(""); }}
-            placeholder={L("e.g. Summarize today’s progress on each project as a daily report,\none section per project, conclusion first.", "例如：把今天各项目的进展整理成日报发给我，\n按项目分段，每段先说结论。")}
-            class="placeholder:text-faint"
-            style={{ width: "100%", height: 220, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontSize: 13, lineHeight: 20, color: colors.text }}
-          />
-        </View>
-      </Group>
-
-      <If when={ed.note()}>
-        <Text testID="command-note" style={{ fontSize: 12.5, color: colors.danger, paddingHorizontal: 4 }}>{ed.note()}</Text>
-      </If>
-
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-        <If when={!ed.isNew()}>
-          <Button size="sm" pill label={L("Delete", "删除")} variant="danger" onPress={() => void ed.remove()} testID="command-delete" />
-        </If>
-        <View style={{ flex: 1 }} />
-        <Button size="sm" pill label={L("Cancel", "取消")} variant="ghost" onPress={ed.close} testID="command-cancel" />
-        <Button size="sm" pill label={ed.isNew() ? L("Add", "添加") : L("Save", "保存")} variant="primary" disabled={!ed.ok()} onPress={() => void ed.submit()} testID="command-save" />
-      </View>
-    </View>
-  );
-}
-
-/** New / edit / delete one saved command, in a dialog on mobile. */
+/** New / edit / delete one saved command. */
 function CommandEditor(props: { settings: Settings }) {
   const ed = useCommandEditor(props.settings);
   return (
     <FormDialog
       testID="command-editor"
       open={ed.editing() !== undefined}
-      onClose={ed.close}
+      onClose={() => ed.close()}
+      onCancel={() => ed.close(true)}
       width={540}
-      title={ed.isNew() ? L("New command", "新建指令") : L("Edit command", "编辑指令")}
+      title={ed.isNew() ? L("New command", "添加指令") : L("Edit command", "编辑指令")}
       subtitle={ed.isNew() ? L("A message you send often, one / away in the message box.", "常发的一段话，在输入框里输入 / 即可选用。") : `/${ed.editing()}`}
       aside={
         <If when={!ed.isNew()}>
-          <Button size="sm" pill label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void ed.remove()} testID="command-delete" />
+          <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void ed.remove()} testID="command-delete" />
         </If>
       }
-      small
       action={{ label: ed.isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ed.ok(), onPress: () => void ed.submit(), testID: "command-save" }}
       note={ed.note()}
     >
@@ -6130,8 +6189,8 @@ function CommandEditor(props: { settings: Settings }) {
 }
 
 const MCP_HINT = () => L(
-  "Tools every agent on every machine can use. A remote server that uses OAuth: Sign in once here. Never paste a key into a server: add it under Keys below and write ${NAME} where it goes.",
-  "所有机器上的每个成员都能用的工具。用 OAuth 的远程服务，在这里登录一次即可。不要把密钥直接填进服务：在下方「密钥」里添加，再在需要的位置写 ${NAME}。",
+  "Tools every member can use, on every computer.\n\nA remote server that uses OAuth: sign in once here. Never paste a key into a server: add it under Keys below and write ${NAME} where it goes.",
+  "每个成员在每台电脑上都能用的工具。\n\n用 OAuth 的远程服务，在这里登录一次即可。不要把密钥直接填进服务：在下方「密钥」里添加，再在需要的位置写 ${NAME}。",
 );
 /** Shared keys the task runner reads itself (backend/src/accounts.ts), shown as their own section rather than as MCP keys. */
 const CLAUDE_KEYS = [
@@ -6140,8 +6199,8 @@ const CLAUDE_KEYS = [
   { name: "ANTHROPIC_BASE_URL", label: () => "Base URL", hint: () => L("Optional, for a gateway or proxy", "可选，用于网关或代理") },
 ];
 const ACCOUNTS_HINT = () => L(
-  "Every AI account the machines can use: Claude, Codex and Antigravity alike. Higher priority is used first; when one runs out of quota the next takes over, and it is used again as soon as it resets. Turn off “Use this account” in its editor to pause it on every machine. Claude accounts are entered once here and shared by every machine (get a subscription token with claude setup-token); Codex and Antigravity use each machine's own sign-in (codex login, agy login). A task that does not ask for a CLI uses Claude accounts before Codex; Antigravity is only used where you chose it.",
-  "这里管理各机器能用的所有 AI 账号，Claude、Codex 和 Antigravity 同级。优先级数字大的先用，额度用完换下一个，恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可暂停它，所有机器都不再用它。Claude 账号在这里填一次，所有机器共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各机器自己的登录（codex login、agy login）。任务未指定 CLI 时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
+  "The AI accounts the team works with. The one with the highest priority goes first; when its quota runs out, the next takes over.\n\nAn account is used again as soon as its quota resets. Turn off “Use this account” in its editor to pause it on every computer. Claude accounts are entered once here and shared by every computer (get a subscription token with claude setup-token); Codex and Antigravity use each computer's own sign-in (codex login, agy login). A task that does not ask for one uses Claude accounts before Codex; Antigravity is only used where you chose it.",
+  "团队干活用的 AI 账号。优先级数字大的先用，额度用完就换下一个。\n\n额度恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可以暂停它，所有电脑都不再用。Claude 账号在这里填一次，所有电脑共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各电脑自己的登录（codex login、agy login）。任务没有指定时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
 );
 
 /** One row of the Accounts list. `pref` is its key in settings.json (claude_accounts): "default" / "api" for the
@@ -6210,8 +6269,8 @@ function AccountRows(props: { settings: Settings }) {
     void st.revealSecrets(names).then((v) => { if (peeked !== stamp) return; peek.set(v); if (names.length && !Object.keys(v).length) peeked = ""; });
   });
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
-  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each machine's own login", "Codex，各机器自己的登录")
-    : r.cli === "agy" ? L("Antigravity, each machine's own sign-in", "Antigravity，各机器自己的登录")
+  const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each computer's own login", "Codex，各电脑自己的登录")
+    : r.cli === "agy" ? L("Antigravity, each computer's own sign-in", "Antigravity，各电脑自己的登录")
     : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
   /** "Claude, API Key, Host" for an API account with its own host. */
   const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
@@ -6220,7 +6279,7 @@ function AccountRows(props: { settings: Settings }) {
   const statusOf = (r: AccountRow): { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] => {
     if (!on(r)) return [{ label: L("Paused", "已暂停"), variant: "neutral", testID: "paused" }];
     const xs = st.hostAccounts().filter((a) => a.cli === r.cli && (a.cli === "claude" ? a.name : `${a.cli}.${a.name}`) === r.pref);
-    const where = (hs: string[]) => (hs.length === 1 ? hs[0] : L(`${hs.length} machines`, `${hs.length} 台`));
+    const where = (hs: string[]) => (hs.length === 1 ? hs[0] : L(`${hs.length} computers`, `${hs.length} 台`));
     const hostsOf = (f: (a: (typeof xs)[number]) => boolean) => [...new Set(xs.filter(f).map((a) => a.host))];
     const out: { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] = [];
     const login = hostsOf((a) => a.state === "login");
@@ -6324,7 +6383,7 @@ function AccountRows(props: { settings: Settings }) {
       if (!v || !(await st.putSecret(plain, v))) return !v;
       values.update((m) => ({ ...m, [plain]: v }));
     }
-    for (const x of extra) if (!(await st.putSecret(x.name, null))) return false;
+    for (const x of extra) if (!(await st.putSecret(x.name, null, L("Saved", "已保存")))) return false;
     return true;
   };
   /** The stored secret name of the edited account's key (or host): the plain name, else an old numbered one. */
@@ -6334,7 +6393,7 @@ function AccountRows(props: { settings: Settings }) {
     if (!r) return;
     const res = await showAlert({
       title: L("Delete Host?", "删除 Host？"),
-      description: L("Machines call the official Anthropic API with this key within a minute.", "各机器一分钟内改用这个 Key 直连 Anthropic 官方 API。"),
+      description: L("Computers call the official Anthropic API with this key within a minute.", "各电脑一分钟内改用这个 Key 直连 Anthropic 官方 API。"),
       actions: [{ id: "cancel", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label: L("Delete", "删除"), role: "destructive" }],
     });
     if (res.action !== "delete") return;
@@ -6345,7 +6404,7 @@ function AccountRows(props: { settings: Settings }) {
   const remove = async (r: AccountRow) => {
     const res = await showAlert({
       title: L(`Delete account ${shown(r)}?`, `删除账号 ${shown(r)}？`),
-      description: L("Machines stop using it at their next key refresh (within a minute).", "各机器在下次刷新密钥时（一分钟内）停止使用它。"),
+      description: L("Computers stop using it at their next key refresh (within a minute).", "各电脑在下次刷新密钥时（一分钟内）停止使用它。"),
       actions: [{ id: "cancel", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label: L("Delete", "删除"), role: "destructive" }],
     });
     if (res.action === "delete") { open.set(false); for (const k of r.keys) await st.putSecret(k, null); }
@@ -6355,7 +6414,7 @@ function AccountRows(props: { settings: Settings }) {
     <CredentialRow title={title} masked={masked} value={values() ? values()![secret] ?? null : undefined} at={savedAt(secret)}
       draft={drafts()[secret]} onDraft={(v) => drafts.update((d) => ({ ...d, [secret]: v }))} onDelete={del} testID={`account-cred-${secret.toLowerCase()}`} />
   );
-  const heading = (t: string) => <Text style={{ fontSize: 13, fontWeight: "600", color: colors.text }}>{t}</Text>;
+  const heading = (t: string) => <Text style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{t}</Text>;
   return (
     <>
       <Each of={list()} key={(r) => r.pref}>
@@ -6363,12 +6422,12 @@ function AccountRows(props: { settings: Settings }) {
           <SettingsItem first={i() === 0} testID={`account-${r().pref}`} onPress={() => edit(r())} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, fontWeight: "500", color: on(r()) ? colors.text : colors.muted, flexShrink: 1, numberOfLines: 1 }}>{shown(r())}</Text>
+                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: on(r()) ? colors.text : colors.muted, flexShrink: 1, numberOfLines: 1 }}>{shown(r())}</Text>
                 <If when={peekOf(r())}>
-                  <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: 11.5, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
+                  <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
                 </If>
               </View>
-              <Text style={{ fontSize: 11.5, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(L(", ", "，"))}</Text>
+              <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 1 }}>{[kindText(r()), L(`priority ${prioOf(r())}`, `优先级 ${prioOf(r())}`)].join(L(", ", "，"))}</Text>
               <If when={statusOf(r()).length > 0}>
                 <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6, marginTop: 2 }}>
                   <Each of={statusOf(r())} key={(b) => b.testID}>
@@ -6388,7 +6447,7 @@ function AccountRows(props: { settings: Settings }) {
         open={open()}
         onClose={() => open.set(false)}
         title={editing() ? L("Edit account", "编辑账号") : L("Add account", "添加账号")}
-        subtitle={cur() ? kindText(cur()!) : L("Every machine can use it; pick it on a machine's page.", "所有机器都能使用，在机器详情页选择。")}
+        subtitle={cur() ? kindText(cur()!) : L("Every computer can use it; pick it on a computer's page.", "所有电脑都能使用，在电脑详情页选择。")}
         aside={
           <If when={cur()?.keys.length}>
             <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => { const r = cur(); if (r) void remove(r); }} testID="account-delete" />
@@ -6432,7 +6491,7 @@ function AccountRows(props: { settings: Settings }) {
                 {credential(storedOf("base")!, "Host", false, () => void removeHost())}
               </If>
               <If when={!storedOf("base") && !addingHost()}>
-                <Text style={{ fontSize: 13, color: colors.faint }}>{L("None: the official Anthropic API", "未设置：使用 Anthropic 官方 API")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("None: the official Anthropic API", "未设置：使用 Anthropic 官方 API")}</Text>
                 <Button size="sm" variant="ghost" label={L("Set Host", "设置 Host")} onPress={() => addingHost.set(true)} testID="account-add-base" />
               </If>
               <If when={!storedOf("base") && addingHost()}>
@@ -6442,10 +6501,10 @@ function AccountRows(props: { settings: Settings }) {
             </View>
           </If>
           <If when={cur()?.cli === "codex"}>
-            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Codex signs in on each machine with codex login; nothing to paste here.", "Codex 在各机器上用 codex login 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Codex signs in on each computer with codex login; nothing to paste here.", "Codex 在各电脑上用 codex login 登录，这里不需要填写令牌。")}</Text>
           </If>
           <If when={cur()?.cli === "agy"}>
-            <Text style={{ fontSize: 13, color: colors.faint }}>{L("Antigravity signs in on each machine with agy login; nothing to paste here.", "Antigravity 在各机器上用 agy login 登录，这里不需要填写令牌。")}</Text>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Antigravity signs in on each computer with agy login; nothing to paste here.", "Antigravity 在各电脑上用 agy login 登录，这里不需要填写令牌。")}</Text>
           </If>
         </If>
         <Field label={L("Priority", "优先级")} value={prio()} onChange={(v) => { prio.set(v); note.set(""); }} placeholder="0" keyboardType="number-pad" maxLength={3} testID="account-priority"
@@ -6453,8 +6512,8 @@ function AccountRows(props: { settings: Settings }) {
         <If when={editing()}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: 13.5, color: colors.text }}>{L("Use this account", "使用这个账号")}</Text>
-              <Text style={{ fontSize: 12.5, color: colors.faint }}>{L("Off pauses it on every machine until switched back on.", "关闭后所有机器暂停使用，直到重新打开。")}</Text>
+              <Text style={{ fontSize: textSize.note, color: colors.text }}>{L("Use this account", "使用这个账号")}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.faint }}>{L("Off pauses it on every computer until switched back on.", "关闭后所有电脑暂停使用，直到重新打开。")}</Text>
             </View>
             <Switch testID="account-enabled" label={L("Use this account", "使用这个账号")} checked={enabledDraft()} onChange={enabledDraft.set} />
           </View>
@@ -6486,8 +6545,8 @@ function CredentialRow(props: { title: string; masked: boolean; value: string | 
         hint={L("Saved when you press Save; left empty, the stored value stays.", "点保存后生效；清空则保持原值。")} />
     }>
       <View testID={props.testID} style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 30 }}>
-        <Text style={{ fontSize: 13.5, color: colors.text }}>{props.title}</Text>
-        <Text testID={`${props.testID}-value`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: 12.5, color: colors.muted, numberOfLines: 1, userSelect: show() || !props.masked ? "text" : "none" }}>{text()}</Text>
+        <Text style={{ fontSize: textSize.note, color: colors.text }}>{props.title}</Text>
+        <Text testID={`${props.testID}-value`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.muted, numberOfLines: 1, userSelect: show() || !props.masked ? "text" : "none" }}>{text()}</Text>
         <If when={props.masked && typeof props.value === "string"}>
           <IconButton icon={show() ? "eye-off" : "eye"} size="sm" label={show() ? L(`Hide ${props.title}`, `隐藏 ${props.title}`) : L(`Show ${props.title}`, `显示 ${props.title}`)}
             onPress={() => show.update((x) => !x)} testID={`${props.testID}-show`} />
@@ -6505,20 +6564,20 @@ function CredentialRow(props: { title: string; masked: boolean; value: string | 
 function SetSecretMark() {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-      <Text style={{ fontFamily: MONO, fontSize: 13, color: colors.faint }}>••••••</Text>
+      <Text style={{ fontFamily: MONO, fontSize: textSize.note, color: colors.faint }}>••••••</Text>
       <Icon name="chevron" size={14} tint={colors.faint} />
     </View>
   );
 }
 
 const SECRETS_HINT = () => L(
-  "Entered once here, used by every machine. Stored encrypted in your own cloud, never in the team's data; this app can replace or delete a key but never show it again. A machine's own environment variable is used when no key here has that name.",
-  "在这里填一次，所有机器都能用。加密保存在你自己的云端，不进团队数据；客户端只能替换或删除，无法再查看。这里没有的名字，才使用机器自己的同名环境变量。",
+  "Entered once here, used by every computer. A saved key can be replaced or deleted, never shown again.\n\nStored encrypted in your own cloud, never in the team's data. A computer's own environment variable is used when no key here has that name.",
+  "在这里填一次，所有电脑都能用。保存后只能替换或删除，不能再查看。\n\n加密保存在你自己的云端，不进团队数据。这里没有的名字，才使用电脑自己的同名环境变量。",
 );
 
 const ALLOW_HINT = () => L(
-  "Only these networks can open Zeno (the app, the web page and the machines). Edit, then Save: the primary updates the server within a minute. A range such as 1.2.3.0/24 covers a whole network; phones on mobile data often change IPv6 addresses, so add their /64.",
-  "只有这些网络能打开 Zeno（客户端、网页和各台机器）。编辑后点保存，主机会在一分钟内更新线上。可以写网段，如 1.2.3.0/24；手机流量的 IPv6 地址常变，写它的 /64 网段。",
+  "Only these networks can open Zeno: the app, the web page and the computers. A change takes up to a minute after Save.\n\nA range such as 1.2.3.0/24 covers a whole network. Phones on mobile data often change IPv6 addresses, so add their /64.",
+  "只有这些网络能打开 Zeno，包括客户端、网页和各台电脑。点保存后一分钟内生效。\n\n可以写网段，如 1.2.3.0/24。手机流量的 IPv6 地址常变，写它的 /64 网段。",
 );
 
 type AllowView = { entries: { value: string; mine: boolean }[]; on: boolean; ip: string; machines: string[]; pending: { value: string; at: number; error?: string } | null };
@@ -6569,7 +6628,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
     const msg = String(r?.data.error ?? L(`Couldn’t save (${r?.status ?? "offline"})`, `保存失败（${r?.status ?? "离线"}）`));
     if (r?.data.code === "machines") {
       const a = await showAlert({
-        title: L("Shut out a machine?", "要挡住机器吗？"), description: msg,
+        title: L("Shut out a computer?", "要挡住电脑吗？"), description: msg,
         actions: [{ id: "cancel", label: L("Cancel", "取消"), role: "cancel" }, { id: "save", label: L("Save anyway", "仍然保存"), role: "destructive" }],
       });
       if (a.action === "save") return save(true);
@@ -6586,7 +6645,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
       <Each of={list()} key={(v) => v}>
         {(v, i) => (
           <SettingsItem first={i() === 0} testID={`allow-row-${v()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Text style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{priv(v())}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{priv(v())}</Text>
             <If when={mine(v())}>
               <Badge label={L("This device", "本设备")} variant="info" />
             </If>
@@ -6608,7 +6667,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
         <View style={{ gap: 8, paddingHorizontal: 16, paddingVertical: 12 }}>
           <Separator top />
           <If when={note()}>
-            <Text testID="allow-note" style={{ fontSize: 13, color: colors.danger, userSelect: "text" }}>{note()}</Text>
+            <Text testID="allow-note" style={{ fontSize: textSize.note, color: colors.danger, userSelect: "text" }}>{note()}</Text>
           </If>
           <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
             <Button label={L("Discard", "放弃修改")} variant="ghost" disabled={busy() || !dirty()} onPress={() => { clear(); note.set(""); }} testID="allow-discard" />
@@ -6664,6 +6723,9 @@ function McpRows(props: { settings: Settings }) {
   // a remote server with its own Authorization header does not sign in
   const canSignIn = (s: McpServer) => s.type === "http" && !Object.keys(s.headers ?? {}).some((k) => k.toLowerCase() === "authorization");
   const signedIn = (name: string) => (st.oauth() ?? []).find((o) => o.name === name && o.signed_in);
+  const signOut = async (name: string) => {
+    if (await confirmLoss(L(`Sign out of “${name}”?`, `退出「${name}」的登录？`), L("No computer can use its tools until you sign in again.", "重新登录之前，所有电脑都不能用它的工具。"), L("Sign out", "退出登录"))) await st.signOut(name);
+  };
   return (
     <>
       <Each of={list()} key={(s) => s.name}>
@@ -6676,15 +6738,15 @@ function McpRows(props: { settings: Settings }) {
               style={{ flex: 1, minWidth: 0, gap: 3 }}
             >
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-                <Text style={{ fontSize: touch ? 15 : 13, fontWeight: "500", color: s().enabled === false ? colors.faint : colors.text, numberOfLines: 1 }}>{s().name}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint }}>{s().type === "http" ? "HTTP" : "stdio"}</Text>
+                <Text style={{ fontSize: controlFont, fontWeight: "500", color: s().enabled === false ? colors.faint : colors.text, numberOfLines: 1 }}>{s().name}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint }}>{s().type === "http" ? "HTTP" : "stdio"}</Text>
               </View>
-              <Text style={{ fontFamily: MONO, fontSize: 12.5, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{s().type === "http" ? s().url : joinCommand([s().command ?? "", ...(s().args ?? [])])}</Text>
+              <Text style={{ fontFamily: MONO, fontSize: textSize.small, lineHeight: 18, color: colors.muted, numberOfLines: 1 }}>{s().type === "http" ? s().url : joinCommand([s().command ?? "", ...(s().args ?? [])])}</Text>
               <If when={missingKeys(s()).length}>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L(`Not in Keys (each machine needs it set): ${missingKeys(s()).join(", ")}`, `「密钥」里没有，需各机器自行设置：${missingKeys(s()).join("、")}`)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Not in Keys (each computer needs it set): ${missingKeys(s()).join(", ")}`, `「密钥」里没有，需各电脑自行设置：${missingKeys(s()).join("、")}`)}</Text>
               </If>
               <If when={canSignIn(s()) && signedIn(s().name)}>
-                <Text testID={`mcp-oauth-state-${s().name}`} style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L("Signed in for every machine", "已登录，所有机器共用")}</Text>
+                <Text testID={`mcp-oauth-state-${s().name}`} style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Signed in for every computer", "已登录，所有电脑共用")}</Text>
               </If>
             </View>
             <If when={canSignIn(s())}>
@@ -6692,7 +6754,7 @@ function McpRows(props: { settings: Settings }) {
                 when={signedIn(s().name)}
                 else={<Button label={L("Sign in", "登录")} size="sm" variant="secondary" loading={st.oauthBusy() === s().name} onPress={() => void st.signIn(s().name)} testID={`mcp-signin-${s().name}`} />}
               >
-                <Button label={L("Sign out", "退出")} size="sm" variant="ghost" onPress={() => void st.signOut(s().name)} testID={`mcp-signout-${s().name}`} />
+                <Button label={L("Sign out", "退出")} size="sm" variant="ghost" onPress={() => void signOut(s().name)} testID={`mcp-signout-${s().name}`} />
               </If>
             </If>
             <Switch testID={`mcp-enabled-${s().name}`} label={s().name} checked={s().enabled !== false} onChange={(on) => toggle(s().name, on)} />
@@ -6720,7 +6782,7 @@ function PairsField(props: { label: string; value: string; onChange: (v: string)
           onChange={({ value }) => props.onChange(value)}
           placeholder={props.placeholder}
           class="placeholder:text-faint"
-          style={{ width: "100%", height: 92, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontFamily: MONO, fontSize: 12.5, lineHeight: 20, color: colors.text }}
+          style={{ width: "100%", height: 92, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontFamily: MONO, fontSize: textSize.small, lineHeight: 20, color: colors.text }}
         />
       </View>
       <FieldHint text={props.hint} />
@@ -6765,8 +6827,9 @@ function McpEditor(props: { settings: Settings }) {
   };
   const remove = async () => {
     const n = d.editing();
+    if (!(await confirmLoss(L(`Delete “${n}”?`, `删除「${n}」？`), L("Its settings are deleted, and the team can’t use its tools any more.", "它的设置会删除，团队不能再用它的工具。")))) return;
     close();
-    await save({ mcp_servers: list().filter((s) => s.name !== n) });
+    await save({ mcp_servers: list().filter((s) => s.name !== n) }, { text: L("Deleted", "已删除") });
   };
   const edit = (f: (v: string) => void) => (v: string) => { f(v); d.note.set(""); };
   return (
@@ -6777,7 +6840,7 @@ function McpEditor(props: { settings: Settings }) {
       width={540}
       scroll
       title={isNew() ? L("Add MCP server", "添加 MCP 服务") : L("Edit MCP server", "编辑 MCP 服务")}
-      subtitle={isNew() ? L("Every agent on every machine can use its tools.", "所有机器上的成员都能使用它的工具。") : d.editing()}
+      subtitle={isNew() ? L("Every member can use its tools, on every computer.", "所有电脑上的成员都能使用它的工具。") : d.editing()}
       aside={
         <If when={!isNew()}>
           <Button label={L("Delete", "删除")} variant="ghost" tone="danger" onPress={() => void remove()} testID="mcp-delete" />
@@ -6797,7 +6860,7 @@ function McpEditor(props: { settings: Settings }) {
         when={d.type() === "http"}
         else={
           <>
-            <Field label={L("Command", "命令")} value={d.command()} onChange={edit(d.command.set)} placeholder="npx -y @modelcontextprotocol/server-github" testID="mcp-command" hint={L("Each machine runs it, so it must be installed there.", "每台机器各自运行，需要在机器上可用。")} />
+            <Field label={L("Command", "命令")} value={d.command()} onChange={edit(d.command.set)} placeholder="npx -y @modelcontextprotocol/server-github" testID="mcp-command" hint={L("Each computer runs it, so it must be installed there.", "每台电脑各自运行，需要在电脑上可用。")} />
             <PairsField label={L("Environment", "环境变量")} value={d.env()} onChange={edit(d.env.set)} placeholder={"GITHUB_PERSONAL_ACCESS_TOKEN=${GITHUB_TOKEN}"} hint={L("One KEY=value per line.", "每行一个 KEY=value。")} testID="mcp-env" />
           </>
         }
@@ -6822,8 +6885,8 @@ function SecretRows(props: { settings: Settings }) {
         {(k, i) => (
           <SettingsItem first={i() === 0} testID={`secret-row-${k().name}`} onPress={() => open(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
             <View accessibilityLabel={L(`Replace key ${k().name}`, `替换密钥 ${k().name}`)} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-              <Text style={{ fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{k().name}</Text>
-              <Text style={{ fontSize: 12.5, color: colors.faint }}>{L(`Set ${dayLabel(dayKey(k().updated))}`, `${dayLabel(dayKey(k().updated))}设置`)}</Text>
+              <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{k().name}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.faint }}>{L(`Set ${dayLabel(dayKey(k().updated))}`, `${dayLabel(dayKey(k().updated))}设置`)}</Text>
             </View>
             <SetSecretMark />
           </SettingsItem>
@@ -6852,7 +6915,12 @@ function SecretEditor(props: { settings: Settings }) {
     if (await st.putSecret(name, want ? d.value().trim() : d.value())) { d.value.set(""); close(); }
     else d.note.set(st.error()); // the settings page's own line is behind the editor
   };
-  const remove = async () => { const n = d.editing()!; close(); await st.putSecret(n, null); };
+  const remove = async () => {
+    const n = d.editing()!, name = known()?.label() ?? n;
+    if (!(await confirmLoss(L(`Delete “${name}”?`, `删除「${name}」？`), L("Nobody can see its value again: to use it later you need to get a new one. What uses it now may stop working.", "它的内容再也看不到，以后要用只能重新申请一个。正在用它的地方可能会停止工作。")))) return;
+    close();
+    await st.putSecret(n, null);
+  };
   const edit = (f: (v: string) => void) => (v: string) => { f(v); d.note.set(""); };
   // a Claude credential is edited under its friendly name, with the variable it sets underneath
   const known = () => [...CLAUDE_KEYS, ...SLACK_KEYS, ...DISCORD_KEYS].find((k) => k.name === d.editing());
@@ -6864,7 +6932,7 @@ function SecretEditor(props: { settings: Settings }) {
       open={d.editing() !== undefined}
       onClose={close}
       title={isNew() ? L("Add key", "添加密钥") : known() ? (stored() ? L(`Replace ${known()!.label()}`, `替换 ${known()!.label()}`) : L(`Set ${known()!.label()}`, `设置 ${known()!.label()}`)) : L("Replace key", "替换密钥")}
-      subtitle={isNew() ? L("Every machine can use it; it is never shown again after saving.", "所有机器都能使用，保存后不再显示。") : d.editing()}
+      subtitle={isNew() ? L("Every computer can use it; it is never shown again after saving.", "所有电脑都能使用，保存后不再显示。") : d.editing()}
       mono={!isNew()}
       aside={
         <If when={!isNew() && stored()}>
@@ -6935,7 +7003,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
     <>
       <SetRow first label={L("This app", "本机客户端")} value={client} testID="version-client"
         trailing={<Button label={checking() ? L("Checking…", "检查中…") : L("Check for updates", "检查更新")} size="sm" variant="secondary" loading={checking()} disabled={checking()} onPress={() => void checkNow()} testID="check-update" />}
-        below={<If when={checked()}><Text testID="check-update-result" style={{ fontSize: 13, lineHeight: 18, color: checked() === "failed" ? colors.danger : colors.muted }}>{checkedText()}</Text></If>} />
+        below={<If when={checked()}><Text testID="check-update-result" style={{ fontSize: textSize.note, lineHeight: 18, color: checked() === "failed" ? colors.danger : colors.muted }}>{checkedText()}</Text></If>} />
       <If when={shell}>
         <SetRow label={L("App shell", "外壳")} value={shell?.tone === "ok" ? shellText : undefined} detail={shell?.tone === "bad" ? shellText : undefined} tone={shell?.tone === "bad" ? "danger" : undefined} testID="version-shell" below={<ShellUpdate state={shellUpdate()} onUpdate={() => void (promptForUpdate ? askForUpdate(false) : updates.installShell())} />} />
       </If>
@@ -6956,7 +7024,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
                     <If when={line()!.busy}>
                       <Spinner size={12} tint={colors.muted} />
                     </If>
-                    <Text style={{ flexShrink: 1, fontSize: 13, lineHeight: 18, color: toneColor(line()!.tone) }}>{line()!.text}</Text>
+                    <Text style={{ flexShrink: 1, fontSize: textSize.note, lineHeight: 18, color: toneColor(line()!.tone) }}>{line()!.text}</Text>
                   </View>
                 </If>
               }
@@ -6966,9 +7034,9 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
       </Each>
       <SetRow
         first={!hosts().length}
-        label={summary()?.busy ? L("Updating…", "正在更新…") : L("Update all machines", "更新所有机器")}
+        label={summary()?.busy ? L("Updating…", "正在更新…") : L("Update all computers", "更新所有电脑")}
         detail={summary()?.tone === "bad" ? undefined : summary()?.text}
-        below={<If when={summary()?.tone === "bad"}><Text testID="update-fleet-error" style={{ fontSize: 13, lineHeight: 18, color: colors.danger }}>{summary()!.text}</Text></If>}
+        below={<If when={summary()?.tone === "bad"}><Text testID="update-fleet-error" style={{ fontSize: textSize.note, lineHeight: 18, color: colors.danger }}>{summary()!.text}</Text></If>}
         tone="accent"
         disabled={!!summary()?.busy}
         onPress={() => void updateAllMachines(props.hub)}
@@ -6997,7 +7065,7 @@ function LicenseRows() {
             testID={`license-${i()}`}
           />
           <If when={open() === l().name}>
-            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: 12, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
+            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: textSize.small, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
           </If>
         </>
       )}
@@ -7048,7 +7116,7 @@ function SetRow(props: {
           style={{
             flexShrink: 1,
             flexGrow: props.badge ? 0 : 1,
-            fontSize: touch ? 16 : 13,
+            fontSize: controlFont,
             fontWeight: props.tone === "accent" ? "500" : "400",
             textAlign: props.tone === "danger" && props.onPress && !props.trailing && !props.chevron ? "center" : "left",
             color: props.disabled ? colors.faint : props.tone === "danger" ? colors.danger : props.tone === "accent" ? colors.info : colors.text,
@@ -7060,12 +7128,12 @@ function SetRow(props: {
         {props.badge}
         </View>
         <If when={props.detail}>
-          <Text style={{ fontSize: 13, lineHeight: 18, color: colors.muted }}>{props.detail}</Text>
+          <Text style={{ fontSize: textSize.note, lineHeight: 18, color: colors.muted }}>{props.detail}</Text>
         </If>
         {props.below}
       </View>
       <If when={props.value}>
-        <Text style={{ flexShrink: 1, fontSize: touch ? 15 : 13, color: props.glass ? alpha(colors.text, 0.85) : colors.faint, numberOfLines: 1 }}>{props.value}</Text>
+        <Text style={{ flexShrink: 1, fontSize: controlFont, color: props.glass ? alpha(colors.text, 0.85) : colors.faint, numberOfLines: 1 }}>{props.value}</Text>
       </If>
       {props.trailing}
       <If when={props.chevron}>
@@ -7083,8 +7151,8 @@ function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; ord
   return (
     <If when={view() && props.order}>
       <SettingsItem testID={`${props.id}-agent`} style={{ gap: 6 }}>
-        <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
-        <Text style={{ fontSize: 12.5, color: colors.faint }}>{props.hint}</Text>
+        <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
+        <Text style={{ fontSize: textSize.small, color: colors.faint }}>{props.hint}</Text>
         <AiOrder id={props.id} order={props.order!} known={knownClis(view()!)} onOrder={props.save} least={0}
           none={L(`Same as ${displayName("lead")}${lead().length ? `: ${cliLabel(lead())}` : ""}`, `跟随${displayName("lead")}${lead().length ? `：${cliLabel(lead())}` : ""}`)} />
       </SettingsItem>
@@ -7118,7 +7186,7 @@ const SLACK_LIMITS = [0, 5, 10, 20];
 const slackLimitLabel = (n: number) => n === 0 ? L("Never, ask me", "不代答，全部问我") : L(`${n} replies`, `${n} 条`);
 
 /** The channels Zeno may answer in: DMs first (always), one row per channel with Remove, then Add. Each change saves. */
-function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (list: string[]) => Promise<boolean> }) {
+function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (list: string[]) => Promise<boolean>; onRemove: (channel: string) => void }) {
   const adding = signal(false), entry = signal(""), note = signal(""), busy = signal(false);
   const parsed = () => slackChannels(entry());
   const openAdd = () => { entry.set(""); note.set(""); adding.set(true); };
@@ -7137,22 +7205,22 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
     <>
       <SettingsItem first testID="slack-channel-dm" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Direct messages", "私信")}</Text>
-          <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L("Always allowed", "始终允许")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Direct messages", "私信")}</Text>
+          <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Always allowed", "始终允许")}</Text>
         </View>
       </SettingsItem>
       <Each of={props.channels} key={(c) => c}>
         {(c) => (
           <SettingsItem testID={`slack-channel-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <If when={props.names?.[c()]} else={
-              <Text testID={`slack-channel-name-${c()}`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: touch ? 14 : 12.5, color: colors.text, numberOfLines: 1 }}>{`#${c()}`}</Text>
+              <Text testID={`slack-channel-name-${c()}`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{`#${c()}`}</Text>
             }>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text testID={`slack-channel-name-${c()}`} style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`#${props.names![c()]}`}</Text>
-                <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{c()}</Text>
+                <Text testID={`slack-channel-name-${c()}`} style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`#${props.names![c()]}`}</Text>
+                <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{c()}</Text>
               </View>
             </If>
-            <IconButton testID={`slack-channel-remove-${c()}`} icon="close" label={L(`Remove #${props.names?.[c()] ?? c()}`, `移除 #${props.names?.[c()] ?? c()}`)} size="sm" onPress={() => void props.save(props.channels.filter((x) => x !== c()))} />
+            <IconButton testID={`slack-channel-remove-${c()}`} icon="close" label={L(`Remove #${props.names?.[c()] ?? c()}`, `移除 #${props.names?.[c()] ?? c()}`)} size="sm" onPress={() => props.onRemove(c())} />
           </SettingsItem>
         )}
       </Each>
@@ -7213,7 +7281,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     const r = await props.hub.api("POST", "/api/slack/check");
     if (!r.ok) {
       checking.set(false);
-      note.set(r.status === 404 ? L("The server runs an older Zeno: update all machines to check", "服务端的 Zeno 版本较旧：更新所有机器后才能检查")
+      note.set(r.status === 404 ? L("The server runs an older Zeno: update all computers to check", "服务端的 Zeno 版本较旧：更新所有电脑后才能检查")
         : L(`Could not start the check (${r.status || "offline"})`, `无法开始检查（${r.status || "离线"}）`));
       return;
     }
@@ -7221,15 +7289,15 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     // through the cloud: the primary checks and pushes the result with the settings; read them again until it is there
     for (let i = 0; i < 20 && (props.view().check?.at ?? "") <= before; i++) { await new Promise((ok) => setTimeout(ok, 1500)); props.reload(); }
     checking.set(false);
-    if ((props.view().check?.at ?? "") <= before) note.set(L("The primary machine did not answer. Is it online?", "主机没有回应，它在线吗？"));
+    if ((props.view().check?.at ?? "") <= before) note.set(L("The primary computer did not answer. Is it online?", "主机没有回应，它在线吗？"));
   };
   const time = (at: string) => new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   return (
     <>
       <SettingsItem testID="slack-check" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Check permissions", "检查权限")}</Text>
-          <Text testID="slack-check-note" style={{ fontSize: 12.5, color: note() ? colors.danger : colors.faint, numberOfLines: 2 }}>
+          <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Check permissions", "检查权限")}</Text>
+          <Text testID="slack-check-note" style={{ fontSize: textSize.small, color: note() ? colors.danger : colors.faint, numberOfLines: 2 }}>
             {note() || L("Asks Slack whether the tokens, permissions and channels work", "向 Slack 确认令牌、权限和频道是否正常")}
           </Text>
         </View>
@@ -7241,26 +7309,26 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
             <SettingsItem testID="slack-check-summary" onPress={() => open.set(!expanded())} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <Indicator status={bad().some((i) => i.status === "fail") ? "error" : bad().length ? "waiting" : "online"} />
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text testID="slack-check-result" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
+                <Text testID="slack-check-result" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
                   {bad().length ? L(`${bad().length} of ${c().items.length} checks need attention`, `${c().items.length} 项检查中 ${bad().length} 项有问题`) : L(`All ${c().items.length} checks passed`, `${c().items.length} 项检查全部通过`)}
                 </Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{L(`Checked at ${time(c().at)}`, `检查于 ${time(c().at)}`)}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Checked at ${time(c().at)}`, `检查于 ${time(c().at)}`)}</Text>
               </View>
               <Icon name={expanded() ? "chevron-up" : "chevron-down"} size={14} tint={colors.faint} />
             </SettingsItem>
-            <If when={expanded()}>
+            <Fold open={expanded()}>
               <Each of={c().items} key={(i) => i.id}>
                 {(i) => (
                   <SettingsItem testID={`slack-check-item-${i().id}`} style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, paddingLeft: 34 }}>
                     <Icon name={i().status === "ok" ? "check" : "close"} size={14} tint={i().status === "ok" ? colors.up : i().status === "warn" ? colors.warn : colors.danger} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-                      <Text style={{ fontSize: 13.5, color: colors.text, fontFamily: slackCheckLine(i(), props.view().names).mono ? MONO : undefined, numberOfLines: 1 }}>{slackCheckLine(i(), props.view().names).title}</Text>
-                      <Text style={{ fontSize: 12.5, color: i().status === "ok" ? colors.faint : i().status === "warn" ? colors.warn : colors.danger, numberOfLines: 3 }}>{slackCheckLine(i(), props.view().names).text}</Text>
+                      <Text style={{ fontSize: textSize.note, color: colors.text, fontFamily: slackCheckLine(i(), props.view().names).mono ? MONO : undefined, numberOfLines: 1 }}>{slackCheckLine(i(), props.view().names).title}</Text>
+                      <Text style={{ fontSize: textSize.small, color: i().status === "ok" ? colors.faint : i().status === "warn" ? colors.warn : colors.danger, numberOfLines: 3 }}>{slackCheckLine(i(), props.view().names).text}</Text>
                     </View>
                   </SettingsItem>
                 )}
               </Each>
-            </If>
+            </Fold>
           </>
         )}
       </If>
@@ -7292,7 +7360,7 @@ const DISCORD_PORTAL = "https://discord.com/developers/applications";
 
 /** Settings → Discord: connect a bot of your own in four steps, pick the channels Zeno watches, and the reply rules.
  *  Like Settings → Slack, but Zeno speaks as its own bot to a community, not as the owner. */
-function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const { view, save } = props.settings;
   const draft = props.settings.drafts.repo;
   const currentRepos = () => {
@@ -7308,10 +7376,10 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     return m === "merge" || m === "rebase" ? m : "squash";
   };
   /** Shows the list at once; a refused save puts the previous one back. */
-  const setRepos = async (next: string[]) => {
+  const setRepos = async (next: string[], said?: { text: string; undo?: () => void }) => {
     const before = currentRepos();
     props.hub.setPrRepos(next);
-    const saved = await save({ github: { repos: next } });
+    const saved = await save({ github: { repos: next } }, said);
     if (!saved) { props.hub.setPrRepos(before); void props.hub.loadPrs(); } // with the pull requests taken off with it
     return saved;
   };
@@ -7326,15 +7394,17 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
     if (await setRepos(next)) void props.hub.refreshPrs(true, slug);
     else if (!untracked(draft)) draft.set(typed);
   };
-  const removeRepo = (slug: string) => {
-    void setRepos(currentRepos().filter((x) => x !== slug.toLowerCase()));
-  };
+  const removeRepo = (slug: string) => takeOff(currentRepos, slug, async (next, said) => {
+    const saved = await setRepos(next, said);
+    if (saved && next.includes(slug)) void props.hub.refreshPrs(true, slug); // put back: with its pull requests
+    return saved;
+  });
   const Wrap = props.Wrap;
   return (
     <View style={{ gap: 22 }}>
       <Wrap
         title={L("Repositories", "关联仓库")}
-        hint={L("Only open PRs from these repositories are tracked and shown in the Pull Requests switcher (in this order).", "仅跟踪以下仓库的 Open PR，并按此顺序显示在 Pull Requests 的项目切换菜单中。")}
+        hint={L("Only open PRs from these repositories are tracked and shown in the Pull Requests switcher (in this order).", "只看这些仓库里打开的 PR，并按这个顺序排在 PR 页的仓库菜单里。")}
       >
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
           <View style={{ flex: 1, minWidth: 0 }}>
@@ -7351,8 +7421,8 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
         <Each of={currentRepos()} key={(r) => r}>
           {(r) => (
             <SettingsItem style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-              <Text style={{ fontSize: 13, fontFamily: MONO, color: colors.text }}>{r()}</Text>
-              <IconButton icon="close" size="sm" label={L(`Remove ${r()}`, `移除 ${r()}`)} onPress={() => removeRepo(r())} />
+              <Text style={{ fontSize: textSize.note, fontFamily: MONO, color: colors.text }}>{r()}</Text>
+              <IconButton testID={`github-repo-remove-${r()}`} icon="close" size="sm" label={L(`Remove ${r()}`, `移除 ${r()}`)} onPress={() => removeRepo(r())} />
             </SettingsItem>
           )}
         </Each>
@@ -7360,7 +7430,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
 
       <Wrap title={L("Pull Requests", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Zeno.", "在 Zeno 中直接合并已通过 PR 时的默认合并方式。")}>
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontSize: 13.5, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
+          <Text style={{ fontSize: textSize.note, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
           <Segmented<"squash" | "merge" | "rebase">
             accessibilityLabel={L("Default merge method", "默认合并方式")}
             value={mergeMethod()}
@@ -7377,7 +7447,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
   );
 }
 
-function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings;
   const { view, save } = st;
   void st.loadSecrets();
@@ -7405,10 +7475,10 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
     { id: "intent", title: L("2. Turn on Message Content Intent", "2. 开启 Message Content Intent"), hint: L("Bot page → Privileged Gateway Intents. Without it Zeno cannot read questions", "Bot 页 → Privileged Gateway Intents，不开就读不到消息内容"), action: L("Open Portal", "打开 Portal"), run: () => open(DISCORD_PORTAL) },
   ];
   return (
-    <If when={dv()} else={<W title="Discord"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={dv()} else={<W><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary computer runs an older Zeno: update it to use Discord.", "主机的 Zeno 版本较旧，更新后才能使用 Discord。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
-          <W title="Discord" hint={L(
+          <W hint={L(
             "Zeno joins your community servers as a bot. It reads the channels you pick, answers technical questions with a cited source, and sends you a daily digest of topics, feedback, open questions and likely bugs. No AI runs while the channels are quiet.",
             "Zeno 以 Bot 身份加入你的社区服务器，只读取你选定的频道：技术问题附上出处直接解答，每天给你一份汇总，包括讨论话题、反馈、未回答的问题和可能的 Bug。频道没有新消息时不运行 AI。",
           )}>
@@ -7416,15 +7486,15 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <Indicator status={DISCORD_STATE(v(), saved()).status} />
-                  <Text testID="discord-state" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
+                  <Text testID="discord-state" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
                 </View>
                 <If when={v().state === "connected" && v().bot}>
-                  <Text testID="discord-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
+                  <Text testID="discord-account" style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
                 </If>
-                <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
+                <Text style={{ fontSize: textSize.small, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，解答 ${v().replied} 条`)
                     : v().state === "error" ? discordError(v().error)
-                    : v().state === "setup" && saved() ? L("Token saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
+                    : v().state === "setup" && saved() ? L("Token saved. The primary computer connects within a minute or two", "令牌已保存，主机一两分钟内连上")
                     : v().state === "setup" ? L("Finish steps 1–4 below", "完成下方第 1–4 步")
                     : L("Turn it on, then connect your bot below", "开启后，在下方连接你的 Bot")}
                 </Text>
@@ -7435,15 +7505,15 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
               hint={L("For answers and the daily digest", "用于解答和每日汇总")} />
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
-            "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your machines; Zeno never shows it again.",
-            "在你自己的开发者账号下建一个 Bot，只加入你邀请它的服务器。权限只要查看频道、读取消息历史、发送消息和在子区发送消息。令牌加密保存，只给你的机器使用，保存后不再显示。",
+            "A bot of your own, in the servers you invite it to. It only asks for View Channels, Read Message History, Send Messages and Send Messages in Threads. The token is sealed and stays with your computers; Zeno never shows it again.",
+            "在你自己的开发者账号下建一个 Bot，只加入你邀请它的服务器。权限只要查看频道、读取消息历史、发送消息和在子区发送消息。令牌加密保存，只给你的电脑使用，保存后不再显示。",
           )}>
             <Each of={steps()} key={(s) => s.id}>
               {(s, i) => (
                 <SettingsItem first={i() === 0} testID={`discord-step-${s().id}`} onPress={s().run} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{s().title}</Text>
-                    <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{s().hint}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{s().title}</Text>
+                    <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{s().hint}</Text>
                   </View>
                   <Button label={s().action} size="sm" variant="secondary" onPress={s().run} testID={`discord-step-${s().id}-open`} />
                 </SettingsItem>
@@ -7451,8 +7521,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             </Each>
             <SettingsItem testID="discord-key-DISCORD_BOT_TOKEN" onPress={() => openKey("DISCORD_BOT_TOKEN")} style={{ flexDirection: "row", alignItems: "center" }}>
               <View accessibilityLabel={L("Bot token", "Bot 令牌")} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}`, `${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}设置`) : DISCORD_KEYS[0]!.hint()}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}`, `${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}设置`) : DISCORD_KEYS[0]!.hint()}</Text>
               </View>
               <If when={has("DISCORD_BOT_TOKEN")} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey("DISCORD_BOT_TOKEN")} testID="discord-key-set" />}>
                 <SetSecretMark />
@@ -7460,8 +7530,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             </SettingsItem>
             <SettingsItem testID="discord-step-invite" onPress={invite} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("4. Invite the bot to your servers", "4. 邀请 Bot 加入服务器")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{v().app ? L("Opens Discord with the minimum permissions filled in: pick a server, then Authorize", "打开 Discord，最小权限已填好：选择服务器，点 Authorize") : L("Available once the bot is connected", "Bot 连上之后可用")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("4. Invite the bot to your servers", "4. 邀请 Bot 加入服务器")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{v().app ? L("Opens Discord with the minimum permissions filled in: pick a server, then Authorize", "打开 Discord，最小权限已填好：选择服务器，点 Authorize") : L("Available once the bot is connected", "Bot 连上之后可用")}</Text>
               </View>
               <Button label={L("Invite", "邀请")} size="sm" variant="secondary" disabled={!v().app} onPress={invite} testID="discord-invite" />
             </SettingsItem>
@@ -7471,13 +7541,13 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
             "Messages in these channels, their threads and forum posts reach Zeno. Pick help, questions and feedback channels; leave out chatter.",
             "这些频道及其子区、论坛帖子里的消息会交给 Zeno。建议选帮助、提问、反馈类频道，闲聊频道不要选。",
           )}>
-            <If when={servers().length} else={<SettingsItem first testID="discord-no-servers"><Text style={{ fontSize: 13.5, color: colors.faint }}>{L("No servers yet. Connect the bot and invite it (step 4); its servers show up here.", "还没有服务器。连上 Bot 并邀请它（第 4 步）后，服务器会出现在这里。")}</Text></SettingsItem>}>
+            <If when={servers().length} else={<SettingsItem first testID="discord-no-servers"><Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("No servers yet. Connect the bot and invite it (step 4); its servers show up here.", "还没有服务器。连上 Bot 并邀请它（第 4 步）后，服务器会出现在这里。")}</Text></SettingsItem>}>
               <Each of={servers()} key={(g) => g.id}>
                 {(g, gi) => (
                   <>
                     <SettingsItem first={gi() === 0} testID={`discord-guild-${g().id}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                       <Icon name="layers" size={16} tint={colors.muted} />
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{g().name}</Text>
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{g().name}</Text>
                       <Dropdown
                         testID={`discord-add-${g().id}`}
                         label={L("Watch", "关注")}
@@ -7490,7 +7560,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
                     <Each of={watchedIn(g().id)} key={(c) => c}>
                       {(c) => (
                         <SettingsItem testID={`discord-channel-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 40 }}>
-                          <Text style={{ flex: 1, minWidth: 0, fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`#${chName(g(), c())}`}</Text>
+                          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`#${chName(g(), c())}`}</Text>
                           <IconButton testID={`discord-channel-remove-${c()}`} icon="close" label={L(`Stop watching #${chName(g(), c())}`, `不再关注 #${chName(g(), c())}`)} size="sm" onPress={() => setChannel(g(), c(), false)} />
                         </SettingsItem>
                       )}
@@ -7506,8 +7576,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
           )}>
             <SettingsItem first testID="discord-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Answers per day", "每天解答上限")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, questions wait for the digest", "超过上限后，问题留到每日汇总")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Answers per day", "每天解答上限")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, questions wait for the digest", "超过上限后，问题留到每日汇总")}</Text>
               </View>
               <Dropdown
                 testID="discord-limit-menu"
@@ -7544,7 +7614,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title: string;
 
 /** Settings → Slack: turn it on, connect the workspace in three steps, and set what Zeno may answer by itself.
  *  `Wrap` is the page's section (Group on wide pages, Section on phones). */
-function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
+function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings;
   const { view, save } = st;
   void st.loadSecrets();
@@ -7557,27 +7627,27 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
   const create = () => { const m = sv()?.manifest; if (m) void openUrl(slackCreateUrl(m)).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器"))); };
   return (
-    <If when={sv()} else={<W title="Slack"><Text style={{ padding: 14, fontSize: 14, color: colors.faint }}>{view() ? L("The primary machine runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
+    <If when={sv()} else={<W><Text style={{ padding: 14, fontSize: textSize.note, color: colors.faint }}>{view() ? L("The primary computer runs an older Zeno: update it to use Slack.", "主机的 Zeno 版本较旧，更新后才能使用 Slack。") : L("Loading…", "读取中…")}</Text></W>}>
       {(v) => (
         <>
-          <W title="Slack" hint={L(
+          <W hint={L(
             "Zeno watches your DMs, @mentions and threads you replied in. It answers facts it can check by itself and brings everything else to you as a decision with a drafted reply. No AI runs while Slack is quiet.",
-            "Zeno 关注你的私信、@你的消息和你回复过的讨论串。能查证的事实它直接代答，其余的整理成决策卡，附上建议回复交给你选。Slack 没有新消息时不运行 AI。",
+            "Zeno 关注你的私信、@你的消息和你回复过的讨论串。能查证的事实它直接代答，其余的整理成卡片，附上建议回复交给你选。Slack 没有新消息时不运行 AI。",
           )}>
             <SettingsItem first testID="slack-status" style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <Indicator status={SLACK_STATE(v(), saved()).status} />
-                  <Text testID="slack-state" style={{ fontSize: touch ? 14.5 : 13, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{SLACK_STATE(v(), saved()).label}</Text>
+                  <Text testID="slack-state" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{SLACK_STATE(v(), saved()).label}</Text>
                 </View>
                 {/* Connected: who on one line (the handle first, a long workspace name truncates), today's count on the next, so neither wraps mid-phrase. */}
                 <If when={v().state === "connected"}>
-                  <Text testID="slack-account" style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 1 }}>{`@${v().user}${L(", ", "，")}${v().team}`}</Text>
+                  <Text testID="slack-account" style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{`@${v().user}${L(", ", "，")}${v().team}`}</Text>
                 </If>
-                <Text style={{ fontSize: 12.5, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
+                <Text style={{ fontSize: textSize.small, color: v().state === "error" ? colors.danger : colors.faint, numberOfLines: 2 }}>
                   {v().state === "connected" ? L(`Today: ${v().received} messages, ${v().replied} answered`, `今天 ${v().received} 条消息，代答 ${v().replied} 条`)
                     : v().state === "error" ? slackError(v().error)
-                    : v().state === "setup" && saved() ? L("Tokens saved. The primary machine connects within a minute or two", "令牌已保存，主机一两分钟内连上")
+                    : v().state === "setup" && saved() ? L("Tokens saved. The primary computer connects within a minute or two", "令牌已保存，主机一两分钟内连上")
                     : v().state === "setup" ? L("Finish steps 1–3 below", "完成下方第 1–3 步")
                     : L("Turn it on, then connect your workspace below", "开启后，在下方连接你的工作区")}
                 </Text>
@@ -7591,13 +7661,13 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
             </If>
           </W>
           <W title={L("Connect your workspace", "连接工作区")} hint={L(
-            "A Slack app of your own, created from Zeno's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your machines; Zeno never shows them again.",
-            "用 Zeno 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的机器使用，保存后不再显示。",
+            "A Slack app of your own, created from Zeno's template. It reads and replies as you and only sees conversations you are in. The tokens are sealed and stay with your computers; Zeno never shows them again.",
+            "用 Zeno 的模板在你的工作区创建一个专属 Slack App，以你的身份读消息和回复，只能看到你所在的对话。令牌加密保存，只给你的电脑使用，保存后不再显示。",
           )}>
             <SettingsItem first testID="slack-step-create" onPress={create} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("1. Create the Slack app", "1. 创建 Slack App")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{L("Opens Slack with everything filled in: pick your workspace, then Create", "打开 Slack，配置已填好：选择工作区，点 Create")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("1. Create the Slack app", "1. 创建 Slack App")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Opens Slack with everything filled in: pick your workspace, then Create", "打开 Slack，配置已填好：选择工作区，点 Create")}</Text>
               </View>
               <Button label={L("Open Slack", "打开 Slack")} size="sm" variant="secondary" onPress={create} testID="slack-create" />
             </SettingsItem>
@@ -7605,8 +7675,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
               {(k, i) => (
                 <SettingsItem testID={`slack-key-${k().name}`} onPress={() => openKey(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View accessibilityLabel={k().label()} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
-                    <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${dayLabel(dayKey(has(k().name)!.updated))}`, `${dayLabel(dayKey(has(k().name)!.updated))}设置`) : k().hint()}</Text>
+                    <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
+                    <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${dayLabel(dayKey(has(k().name)!.updated))}`, `${dayLabel(dayKey(has(k().name)!.updated))}设置`) : k().hint()}</Text>
                   </View>
                   <If when={has(k().name)} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey(k().name)} testID={`slack-key-set-${k().name}`} />}>
                     <SetSecretMark />
@@ -7618,12 +7688,12 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           </W>
           <W title={L("Automatic replies", "自动代答")} hint={L(
             "Zeno answers by itself only with facts it checked or decisions you already made, never agreeing, promising, naming dates or money for you, once per thread, and not after you replied. These rules are enforced in code. Everything else waits for you.",
-            "只有查证过的事实或你已有的决策先例才会代答；不替你同意、承诺，不提日期和金额；每个讨论串最多一次，你回复过就不再代答。这些规则由程序强制执行，其余一律等你决定。",
+            "只有查证过的事实或你以前的决定才会代答；不替你同意、承诺，不提日期和金额；每个讨论串最多一次，你回复过就不再代答。这些规则由程序强制执行，其余一律等你决定。",
           )}>
             <SettingsItem first testID="slack-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: touch ? 14.5 : 13, color: colors.text, numberOfLines: 1 }}>{L("Replies per day", "每天代答上限")}</Text>
-                <Text style={{ fontSize: 12.5, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, every message waits for you", "超过上限后，消息都等你处理")}</Text>
+                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Replies per day", "每天代答上限")}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, every message waits for you", "超过上限后，消息都等你处理")}</Text>
               </View>
               <Dropdown
                 testID="slack-limit-menu"
@@ -7637,9 +7707,10 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title:
           </W>
           <W title={L("Where it may answer", "允许代答的地方")} hint={L(
             "DMs are always allowed. Add the channels where Zeno may also answer for you; anywhere else it only brings you a decision.",
-            "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成决策卡交给你。",
+            "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成卡片交给你。",
           )}>
-            <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))} />
+            <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))}
+              onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, (list, said) => save(patches.slack({ channels: list }), said))} />
           </W>
           <W title={L("Signature", "尾部标注")}>
             <SignatureEditor testID="slack-signature" saveID="slack-save" settings={st} draft={st.drafts.slackSignature} saved={() => v().rules.signature} shared={() => st.view()?.effective.signature?.text ?? ""}
@@ -7686,7 +7757,10 @@ const pageColor = (r: Route) => (isGrouped(r) ? groupedPage() : colors.backgroun
 function Grouped(props: { testID?: string; settings?: Settings; children: JSX.Element }) {
   return (
     <View testID="grouped-page" style={{ flex: 1, backgroundColor: groupedPage() }}>
-      <If when={props.settings}><SaveNote settings={props.settings!} /></If>
+      <If when={props.settings}>
+        <SaveNote settings={props.settings!} />
+        <SettingsLoadError settings={props.settings!} style={{ paddingHorizontal: 32, paddingVertical: 8 }} />
+      </If>
       <Scroll testID={props.testID} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
         <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
       </Scroll>
@@ -7697,7 +7771,7 @@ function Grouped(props: { testID?: string; settings?: Settings; children: JSX.El
 function SaveNote(props: { settings: Settings }) {
   return (
     <If when={props.settings.error()}>
-      <Text testID="settings-note" style={{ paddingHorizontal: 32, paddingVertical: 8, fontSize: 13, color: props.settings.error() ? colors.danger : colors.up }}>
+      <Text testID="settings-note" style={{ paddingHorizontal: 32, paddingVertical: 8, fontSize: textSize.note, color: props.settings.error() ? colors.danger : colors.up }}>
         {props.settings.error()}
       </Text>
     </If>
@@ -7708,7 +7782,7 @@ const routineValue = (r: { enabled: boolean; every: string }) => (r.enabled ? ev
 
 /** The pages the phone's settings index pushes: the wide page's tabs, plus 通用 (appearance and language). */
 type PhoneSection = SettingsTab | "general";
-const phoneSectionTitle = (s: PhoneSection) => s === "general" ? (platform.os === "ios" ? L("Appearance & language", "外观与语言") : L("Language", "语言")) : SETTINGS_TABS().find((t) => t[0] === s)?.[1] ?? s;
+const phoneSectionTitle = (s: PhoneSection) => s === "general" ? L("Appearance & language", "外观与语言") : SETTINGS_TABS().find((t) => t[0] === s)?.[1] ?? s;
 const phoneSectionIcon = (s: PhoneSection): IconName => s === "general" ? "globe" : SETTINGS_TABS().find((t) => t[0] === s)?.[2] ?? "settings";
 
 /**
@@ -7752,7 +7826,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
             <Text testID="settings-account" style={{ fontSize: Math.max(12, Math.min(17, Math.floor((windowSize().width - 158) / (0.6 * accountTitleOf(props.hub).length)))), fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
-              <Text testID="settings-conn" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号与连接")}</Text>
+              <Text testID="settings-conn" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号")}</Text>
             </View>
           </View>
           <Icon name="chevron" size={16} tint={colors.faint} />
@@ -7790,31 +7864,18 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
 
 /** One section of 设置 on a phone, pushed from the index. */
 function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Push; settings: Settings; onOpen: (r: Route) => void; onDisconnect: () => void }) {
-  const { view, error, save } = props.settings;
+  const { view, save } = props.settings;
   props.settings.load();
   const eff = () => view()?.effective;
   const is = (s: PhoneSection) => props.section === s;
   const adding = signal<"member" | "routine" | null>(null);
-  async function logout() {
-    const r = await showAlert({
-      title: L("Sign out?", "退出登录？"),
-      description: L("Notifications will be turned off on this device, and you’ll need to sign in again next time.", "这台设备会关闭通知，下次打开需要重新登录。"),
-      actions: [
-        { id: "cancel", label: L("Cancel", "取消"), role: "cancel" },
-        { id: "logout", label: L("Sign out", "退出登录"), role: "destructive" },
-      ],
-    });
-    if (r.action === "logout") props.onDisconnect();
-  }
-  const loading = () => <Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{error() ? L("Couldn’t load settings", "设置读取失败") : L("Loading…", "读取中…")}</Text>;
+  const loading = () => <If when={!props.settings.loadError()}><View style={{ paddingHorizontal: 16 }}><Skeleton testID="settings-reading" label={L("Loading", "正在读取")} boxed rows={5} /></View></If>;
   return (
     <Grouped testID={`phone-settings-${props.section}`} settings={props.settings}>
       <If when={is("general")}>
-        <If when={platform.os === "ios"}>
-          <Section title={L("Appearance", "外观")}>
-            <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}><AppearanceSegments testID="settings-appearance" /></View>
-          </Section>
-        </If>
+        <Section title={L("Appearance", "外观")}>
+          <View style={{ paddingHorizontal: 16, paddingVertical: 12 }}><AppearanceSegments testID="settings-appearance" /></View>
+        </Section>
         <Section title={L("Language", "语言")}>
           <LangChoices />
         </Section>
@@ -7837,7 +7898,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
-                  <If when={canEditTeam(props.settings)}><SetRow label={L("Add a member", "新增成员")} tone="accent" onPress={() => adding.set("member")} testID="member-add" /></If>
+                  <If when={canEditTeam(props.settings)}><SetRow label={L("Add a member", "添加成员")} tone="accent" onPress={() => adding.set("member")} testID="member-add" /></If>
                 </Section>
               </If>
               <If when={is("routines")}>
@@ -7855,14 +7916,14 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
-                  <If when={canEditTeam(props.settings)}><SetRow first={!e().routines.length} label={L("Add a routine", "新建例行任务")} tone="accent" onPress={() => adding.set("routine")} testID="routine-add" /></If>
+                  <If when={canEditTeam(props.settings)}><SetRow first={!e().routines.length} label={L("Add a routine", "添加例行任务")} tone="accent" onPress={() => adding.set("routine")} testID="routine-add" /></If>
                 </Section>
               </If>
               <MemberEditor settings={props.settings} id={adding() === "member" ? "" : null} onClose={() => adding.set(null)} />
               <RoutineEditor settings={props.settings} name={adding() === "routine" ? "" : null} onClose={() => adding.set(null)} />
               <If when={is("parallel")}>
                 <WorkSettings settings={props.settings} Wrap={Section} />
-                <Section hint={L("Tasks each machine runs at once, 1 to 32.", "每台机器同时运行的任务数，1 到 32。")}>
+                <Section hint={L("Tasks each computer runs at once, 1 to 32.", "每台电脑同时运行的任务数，1 到 32。")}>
                   <SetRow
                     first
                     label={L("At once", "同时运行")}
@@ -7870,10 +7931,10 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                   />
                 </Section>
                 <If when={(e().hosts ?? []).length > 0}>
-                  <Section title={L("Machine tags", "机器标签")} hint={TAGS_HINT()}>
+                  <Section title={L("Computer tags", "电脑标签")} hint={TAGS_HINT()}>
                     <HostTagRows hosts={e().hosts ?? []} settings={props.settings} />
                   </Section>
-                  <Section title={L("Machine priority", "机器优先级")} hint={PRIORITY_HINT()}>
+                  <Section title={L("Computer priority", "电脑优先级")} hint={PRIORITY_HINT()}>
                     <HostPriorityRows hosts={e().hosts ?? []} settings={props.settings} row={(host, i, input, primary) => <SetRow first={i === 0} label={host} badge={primary ? <PrimaryBadge host={host} /> : undefined} trailing={input} />} />
                   </Section>
                 </If>
@@ -7915,7 +7976,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
         </Section>
       </If>
       <If when={is("version")}>
-        <Section hint={L("The code each machine runs. Updating makes every machine pull the latest code, and the primary also redeploys the server.", "每台机器运行的代码。更新会让所有机器拉取最新代码，主机同时重新发布线上。")}>
+        <Section hint={L("The code each computer runs. Updating makes every computer pull the latest code, and the primary also redeploys the server.", "每台电脑运行的代码。更新会让所有电脑拉取最新代码，主机同时重新发布线上。")}>
           <VersionRows hub={props.hub} onMachine={(host) => props.onOpen({ name: "host", host })} />
         </Section>
         <CareSettings settings={props.settings} Wrap={Section} />
@@ -7946,7 +8007,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
           <SetRow first label={PRIVATE_LABEL()} trailing={<PrivateSwitch />} />
         </Section>
         <Section>
-          <SetRow first label={L("Sign out", "退出登录")} tone="danger" onPress={() => void logout()} testID="logout" />
+          <SetRow first label={L("Sign out", "退出登录")} tone="danger" onPress={() => void confirmSignOut(props.onDisconnect)} testID="logout" />
         </Section>
       </If>
     </Grouped>
@@ -7961,7 +8022,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
   return (
     <Grouped testID="phone-notify" settings={props.settings}>
       <Section title={L("This device", "本设备")} hint={L("When on, important messages are pushed to this device.", "开启后，重要消息会推送到这台设备。")}>
-        <SetRow first label={push.info()?.device ?? L("This device", "本设备")} trailing={<Text testID="push-state" style={{ fontSize: 16, color: colors.muted }}>{notify.short()}</Text>} />
+        <SetRow first label={push.info()?.device ?? L("This device", "本设备")} trailing={<Text testID="push-state" style={{ fontSize: textSize.body, color: colors.muted }}>{notify.short()}</Text>} />
         <If
           when={push.info()?.subscribed}
           else={<SetRow label={L("Turn on notifications", "开启通知")} tone="accent" disabled={!push.canAsk() || push.busy()} onPress={push.enable} testID="push-enable" />}
@@ -7971,7 +8032,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
         </If>
       </Section>
       <If when={push.note()}>
-        <Text testID="push-note" style={{ marginTop: -20, paddingHorizontal: 32, fontSize: 13, color: colors.danger }}>{push.note()}</Text>
+        <Text testID="push-note" style={{ marginTop: -20, paddingHorizontal: 32, fontSize: textSize.note, color: colors.danger }}>{push.note()}</Text>
       </If>
       <If when={push.needsHomeScreen()}>
         <Section title={L("Turn on notifications on iPhone", "在 iPhone 上开启通知")}>
@@ -7981,7 +8042,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
         </Section>
       </If>
       <If when={push.info()?.permission === "denied" && !push.needsHomeScreen()}>
-        <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L(`${notify.state()}: allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn it on.`, `${notify.state()}：在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。`)}</Text>
+        <Text style={{ paddingHorizontal: 32, fontSize: textSize.note, lineHeight: 18, color: colors.muted }}>{L(`${notify.state()}: allow Zeno in the browser’s site settings (or System Settings → Notifications), then reload and turn it on.`, `${notify.state()}：在浏览器的网站设置（或系统设置 → 通知）里允许 Zeno，然后刷新页面再开启。`)}</Text>
       </If>
       <If when={view()}>
         <Section title={L("What to push", "推送哪些")}>
@@ -8022,7 +8083,7 @@ function PhoneMember(props: { id: string; settings: Settings }) {
   const editing = signal(false);
   return (
     <Grouped testID="phone-member" settings={props.settings}>
-      <If when={known()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such member", "没有这个成员")}</Text>}>
+      <If when={known()} else={<Empty text={L("No such member", "没有这个成员")} />}>
         <Section title={orderOf(view()!, props.id) ? ORDER_TITLE() : undefined} hint={orderOf(view()!, props.id) ? ORDER_HINT() : undefined}>
           <MemberAi settings={props.settings} who={props.id} />
         </Section>
@@ -8050,7 +8111,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
   const routine = () => view()?.effective.routines.find((r) => r.name === props.name);
   return (
     <Grouped testID="phone-routine" settings={props.settings}>
-      <If when={routine()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: colors.faint }}>{L("No such routine", "没有这个例行任务")}</Text>}>
+      <If when={routine()} else={<Empty text={L("No such routine", "没有这个例行任务")} />}>
         {(r) => (
           <>
             <Section hint={[r().desc, routineMember(r()) && L(`Done by ${routineMember(r())}.`, `由「${routineMember(r())}」执行。`)].filter(Boolean).join("\n")}>
@@ -8080,7 +8141,10 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
 // ---------------------------------------------------------------- the team's rules and memory
 
 /** 记忆: policies, the owner's memory, each agent's profile and memory, closed decisions. */
-function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
+function RulesList(props: { hub: Hub; /** In the settings window, whose page scrolls and has the title. */ inline?: boolean; onOpen: (path: string) => void }) {
+  const Page = (p: { children: JSX.Element }) => (props.inline ? <View testID="rules" style={{ gap: 22 }}>{p.children}</View> : <Grouped testID="rules">{p.children}</Grouped>);
+  const Part: (p: { title: string; hint?: string; testID?: string; children: JSX.Element }) => JSX.Element = props.inline ? Group : Section;
+  const inset = props.inline ? 12 : 32;
   const groups = signal<RuleGroup[] | null>(null);
   const error = signal("");
   /** Groups whose history is open; folded by default so the files in force are what the page shows. */
@@ -8098,27 +8162,31 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
     note.set(w.error);
     if (!w.error) { saying.set(""); adding.set(false); props.onOpen(path); }
   }
-  void (async () => {
+  async function load() {
+    error.set("");
     const lists: Record<string, DataFile[]> = {};
     for (const pre of RULE_PREFIXES) {
       const r = await props.hub.api("GET", `/api/files/list?prefix=${encodeURIComponent(pre)}`);
       if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
       lists[pre] = (r.data.files as DataFile[] | undefined) ?? [];
     }
-    groups.set(groupRules(lists));
-  })();
+    groups.set(groupRules(lists, displayName));
+  }
+  void load();
   return (
-    <Grouped testID="rules">
-      <Text style={{ paddingHorizontal: 32, fontSize: 13, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
-      <If when={groups()} else={<Text style={{ paddingHorizontal: 32, fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
+    <Page>
+      <Text style={{ paddingHorizontal: inset, fontSize: textSize.note, lineHeight: 18, color: colors.muted }}>{L("The rules and memory the team works by. The team keeps them up as it works, and you can change any of them.", "团队做事依据的规则和记忆。它们会边做边更新，你也可以随时改。")}</Text>
+      <If when={groups()} else={
+        <If when={error()} else={<Skeleton testID="knowledge-reading" label={L("Loading", "正在读取")} boxed rows={5} />}><LoadError text={error()} onRetry={() => void load()} style={{ paddingHorizontal: inset }} /></If>
+      }>
         {(gs) => (
           <>
-          <Section>
+          <Part title="">
             <SetRow first label={L("Tell the team something to keep in mind", "告诉团队一件要一直记住的事")} tone="accent" onPress={() => { note.set(""); adding.set(true); }} testID="rule-add" />
-          </Section>
+          </Part>
           <Each of={gs()} key={(g) => g.key}>
             {(g) => (
-              <Section title={g().title} hint={g().hint} testID={`rules-${g().key}`}>
+              <Part title={g().title} hint={g().hint} testID={`rules-${g().key}`}>
                 <If when={g().items.length || g().older.length} else={<SetRow first label={L("Nothing yet", "暂无内容")} disabled />}>
                   <Each of={g().items} key={(it) => it.path}>
                     {(it, i) => (
@@ -8135,28 +8203,28 @@ function RulesList(props: { hub: Hub; onOpen: (path: string) => void }) {
                       onPress={() => toggle(g().key)}
                       testID={`rules-more-${g().key}`}
                     />
-                    <If when={unfolded().has(g().key)}>
+                    <Fold open={unfolded().has(g().key)}>
                       <Each of={g().older} key={(it) => it.path}>
                         {(it) => (
                           <SetRow label={it().title} value={it().detail} chevron onPress={() => props.onOpen(it().path)} testID={`rule-${it().path}`} />
                         )}
                       </Each>
-                    </If>
+                    </Fold>
                   </If>
                 </If>
-              </Section>
+              </Part>
             )}
           </Each>
           </>
         )}
       </If>
-      <FormDialog testID="rule-add-editor" open={adding()} onClose={() => adding.set(false)} width={520} small title={L("Something to keep in mind", "要一直记住的事")}
+      <FormDialog testID="rule-add-editor" open={adding()} onClose={() => adding.set(false)} width={520} title={L("Something to keep in mind", "要一直记住的事")}
         subtitle={L("Every member reads it before each task.", "每个成员开工前都会读到。")}
         action={{ label: L("Add", "添加"), disabled: !saying().trim() || busy(), onPress: () => void add(), testID: "rule-add-save" }} note={note()}>
         <LongField label={L("What", "内容")} value={saying()} onChange={(v) => { saying.set(v); note.set(""); }} testID="rule-add-text" height={110} autoFocus
           placeholder={L("e.g. Write commit messages in English. Never touch the payment code without asking me.", "例如：提交说明用中文写。没问过我不要动支付相关的代码。")} />
       </FormDialog>
-    </Grouped>
+    </Page>
   );
 }
 
@@ -8165,13 +8233,16 @@ const editableDoc = (path: string) => /^(?:memory\/.+|policies\/[^/]+|agents\/[\
 /** One rules or memory file, rendered as markdown; the owner's own ones open for editing in place. */
 function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
   const file = signal<string | null>(null);
-  const error = signal(""), note = signal(""), busy = signal(false);
+  const error = signal(""), gone = signal(false), note = signal(""), busy = signal(false);
   /** The text being edited, front matter and all; undefined while reading. */
   const draft = signal<string | undefined>(undefined);
   const text = () => (file() === null ? null : stripFrontMatter(file()!));
-  void readFile(props.hub, props.path).then((r) => {
-    if ("error" in r) error.set(r.error); else if (r.text === null) error.set(L("This file no longer exists.", "这个文件已经不在了。")); else file.set(r.text);
-  });
+  async function load() {
+    error.set("");
+    const r = await readFile(props.hub, props.path);
+    if ("error" in r) error.set(r.error); else if (r.text === null) gone.set(true); else file.set(r.text);
+  }
+  void load();
   async function save() {
     if (draft() === undefined || busy()) return;
     busy.set(true);
@@ -8186,17 +8257,17 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 12, paddingHorizontal: props.wide ? 32 : 16, paddingTop: 20, paddingBottom: footRoom(32) }}>
         <PageHeader style={{ marginBottom: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
-            <Text style={{ flex: 1, minWidth: 0, fontSize: 20, fontWeight: "600", color: colors.text }}>{props.path.split("/").pop()!.replace(/\.md$/, "")}</Text>
+            <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.title, fontWeight: "600", color: colors.text }}>{ruleTitle(props.path, displayName)}</Text>
             <If when={file() !== null && editableDoc(props.path) && draft() === undefined}>
               <Button testID="rule-edit" size="sm" pill icon="pencil" label={L("Edit", "编辑")} onPress={() => { note.set(""); draft.set(file()!); }} />
             </If>
           </View>
-          <Text style={{ fontFamily: MONO, fontSize: 12.5, color: colors.faint }}>{props.path}</Text>
+          <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint }}>{props.path}</Text>
         </PageHeader>
         <If when={draft() !== undefined}>
           <View style={{ gap: 10 }}>
             <LongField label={L("Text", "内容")} value={draft() ?? ""} onChange={(v) => { draft.set(v); note.set(""); }} testID="rule-text" height={Math.max(260, windowSize().height - 360)} autoFocus />
-            <If when={note()}><Text testID="rule-note" style={{ fontSize: 13, lineHeight: 19, color: colors.danger }}>{note()}</Text></If>
+            <If when={note()}><Text testID="rule-note" style={{ fontSize: textSize.note, lineHeight: 19, color: colors.danger }}>{note()}</Text></If>
             <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
               <Button testID="rule-cancel" size="sm" pill variant="ghost" label={L("Cancel", "取消")} onPress={() => { draft.set(undefined); note.set(""); }} />
               <Button testID="rule-save" size="sm" pill variant="primary" label={busy() ? L("Saving…", "保存中…") : L("Save", "保存")} disabled={busy() || (draft() === file() && !note())} onPress={() => void save()} />
@@ -8204,8 +8275,12 @@ function RuleDoc(props: { hub: Hub; path: string; wide: boolean }) {
           </View>
         </If>
         <If when={draft() === undefined || !!note()}>
-          <If when={text() !== null} else={<Text style={{ fontSize: 14, color: error() ? colors.danger : colors.faint }}>{error() || L("Loading…", "读取中…")}</Text>}>
-            <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: 14, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
+          <If when={text() !== null} else={
+            <If when={error() || gone()} else={<Skeleton label={L("Loading", "正在读取")} rows={5} />}>
+              <LoadError text={error() || L("This file no longer exists.", "这个文件已经不在了。")} onRetry={gone() ? undefined : () => void load()} />
+            </If>
+          }>
+            <If when={(text() ?? "").trim()} else={<Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("(Empty file)", "（空文件）")}</Text>}>
               <Rich text={text() ?? ""} />
             </If>
           </If>
@@ -8266,30 +8341,29 @@ function CommandList(props: {
                 gap: 9,
                 height: props.touch ? 40 : 32,
                 paddingHorizontal: 10,
-                borderRadius: 8,
+                borderRadius: corner.badge,
                 borderCurve: "continuous",
-                backgroundColor: sel() ? colors.info : "transparent",
+                backgroundColor: sel() ? pickedFill() : "transparent",
                 cursor: "default",
-                transitionProperty: "background-color",
-                transitionDuration: 100,
+                ...eases("background-color"),
               }}
             >
-              <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.onAccent : colors.muted} />
-              <Text style={{ flexShrink: 0, maxWidth: 180, fontSize: 13, fontWeight: "600", color: sel() ? colors.onAccent : colors.text, numberOfLines: 1 }}>{`/${c().name}`}</Text>
-              <Text style={{ flex: 1, minWidth: 0, fontSize: 12, color: sel() ? alpha(colors.onAccent, 0.82) : colors.muted, numberOfLines: 1 }}>{c().detail}</Text>
+              <Icon name={c().id.startsWith("builtin:") ? "refresh" : "terminal"} size={14} tint={sel() ? colors.text : colors.muted} />
+              <Text style={{ flexShrink: 0, maxWidth: 180, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{`/${c().name}`}</Text>
+              <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{c().detail}</Text>
               <If when={sel() && !props.touch}>
-                <Text style={{ fontSize: 11.5, fontWeight: "600", color: alpha(colors.onAccent, 0.85) }}>↵</Text>
+                <Text style={{ fontSize: textSize.small, fontWeight: "600", color: colors.muted }}>↵</Text>
               </If>
             </View>
           );
         }}
       </Each>
       <If when={!props.items.length}>
-        <Text style={{ paddingHorizontal: 10, paddingVertical: 10, fontSize: 13, color: colors.muted }}>{L("No matching commands", "没有匹配的指令")}</Text>
+        <Text style={{ paddingHorizontal: 10, paddingVertical: 10, fontSize: textSize.note, color: colors.muted }}>{L("No matching commands", "没有匹配的指令")}</Text>
       </If>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 10, height: 30, paddingHorizontal: 10, marginTop: 4, borderTopWidth: 0.5, borderTopColor: cardEdge() }}>
         <If when={!props.touch}>
-          <Text style={{ flex: 1, fontSize: 11.5, color: colors.faint }}>{L("↑↓ Select, ↵ Run, Esc Close", "↑↓ 选择，↵ 执行，Esc 关闭")}</Text>
+          <Text style={{ flex: 1, fontSize: textSize.small, color: colors.faint }}>{L("↑↓ Select, ↵ Run, Esc Close", "↑↓ 选择，↵ 执行，Esc 关闭")}</Text>
         </If>
         <View
           testID="manage-commands"
@@ -8299,7 +8373,7 @@ function CommandList(props: {
           style={{ marginLeft: props.touch ? 0 : undefined, flexDirection: "row", alignItems: "center", gap: 4, cursor: "default" }}
         >
           <Icon name="sliders" size={12} tint={colors.info} />
-          <Text style={{ fontSize: 12, fontWeight: "500", color: colors.info }}>{L("Manage…", "管理指令…")}</Text>
+          <Text style={{ fontSize: textSize.small, fontWeight: "500", color: colors.info }}>{L("Manage…", "管理指令…")}</Text>
         </View>
       </View>
     </View>
@@ -8313,15 +8387,15 @@ const SHORTCUTS = (): [string, string][] => [
   ["Shift+Enter", L("New line", "换行")],
   [`${keymap.label("mod+enter")}`, L("Send (anytime)", "发送（任何时候）")],
   [`/ | ${keymap.label("mod+k")}`, L("Focus the message box", "聚焦输入框")],
-  [`1 – 9 | ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选择当前决策的选项")],
-  [`J / K | ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一个 / 上一个待决策")],
-  [`R | ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前决策（其他指示）")],
+  [`1 – 9 | ${keymap.label("alt+1")}…`, L("Pick an option on the current decision", "选当前这件事的选项")],
+  [`J / K | ${keymap.label("alt+j")} / ${keymap.label("alt+k")}`, L("Next / previous pending decision", "下一件 / 上一件等你决定的事")],
+  [`R | ${keymap.label("alt+r")}`, L("Reply to the current decision (other instructions)", "回复当前这件事（其他指示）")],
   [`G | ${keymap.label("alt+g")}`, L("Back to bottom", "回到底部")],
   ["Esc", L("Cancel reply / leave the message box / close", "取消回复 / 离开输入框 / 关闭")],
   [keymap.label("shift+escape"), L("Maximize / restore report reader", "放大 / 还原阅读栏")],
   [keymap.label("mod+,"), L("Team settings", "团队设置")],
-  [keymap.label("mod+shift+f"), L("Search messages", "搜索聊天记录")],
-  [keymap.label("mod+shift+p"), "Pull Requests"],
+  [keymap.label("mod+shift+f"), L("Search messages", "搜索会话")],
+  [keymap.label("mod+shift+p"), "PR"],
   [keymap.label("mod+b"), L("Show / hide the conversation", "显示 / 隐藏右边的会话")],
   [keymap.label("mod+shift+l"), L("Toggle light / dark", "切换浅色 / 深色")],
   ["?", L("All keyboard shortcuts", "快捷键一览")],
@@ -8346,7 +8420,7 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
         style={{
           width: "100%",
           maxWidth: 520,
-          borderRadius: 16,
+          borderRadius: corner.item,
           borderWidth: 1,
           borderColor: colors.border,
           backgroundColor: colors.surface,
@@ -8354,14 +8428,14 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
         }}
       >
         <View style={{ flexDirection: "row", alignItems: "center", paddingLeft: 20, paddingRight: 14, height: 56, borderBottomWidth: 0.5, borderBottomColor: surfaceEdge() }}>
-          <Text style={{ flex: 1, fontSize: 17, fontWeight: "600", color: colors.text }}>{L("Keyboard shortcuts", "键盘快捷键")}</Text>
+          <Text style={{ flex: 1, fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L("Keyboard shortcuts", "键盘快捷键")}</Text>
           <CloseButton label={L("Close", "关闭")} shortcut="Esc" onPress={props.onClose} />
         </View>
         <View style={{ paddingVertical: 8 }}>
           <Each of={SHORTCUTS()}>
             {(s) => (
               <View style={{ flexDirection: "row", alignItems: "center", minHeight: 38, paddingHorizontal: 20, gap: 12 }}>
-                <Text style={{ flex: 1, fontSize: 15, color: colors.text }}>{s()[1]}</Text>
+                <Text style={{ flex: 1, fontSize: textSize.body, color: colors.text }}>{s()[1]}</Text>
                 <View style={{ flexDirection: "row", gap: 4 }}>
                   <Each of={s()[0].split(" | ")}>{(k) => <Kbd keys={k()} />}</Each>
                 </View>
@@ -8369,7 +8443,7 @@ function HelpSheet(props: { open: boolean; onClose: () => void }) {
             )}
           </Each>
         </View>
-        <Text style={{ fontSize: 13, color: colors.faint, paddingHorizontal: 20, paddingBottom: 16 }}>{L("Single-key shortcuts work outside the message box; while typing, use the Alt (⌥) combinations.", "单键快捷键在输入框外生效；打字时用带 Alt（⌥）的组合键。")}</Text>
+        <Text style={{ fontSize: textSize.note, color: colors.faint, paddingHorizontal: 20, paddingBottom: 16 }}>{L("Single-key shortcuts work outside the message box; while typing, use the Alt (⌥) combinations.", "单键快捷键在输入框外生效；打字时用带 Alt（⌥）的组合键。")}</Text>
       </View>
     </Dialog>
   );
@@ -8467,7 +8541,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const talkOpen = signal(true);
   const setTalkOpen = (open: boolean) => {
     if (open === untracked(talkOpen)) return;
-    if (!reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(200, "easeInEaseOut"));
+    relayout();
     talkOpen.set(open);
   };
   const sideTalk = signal<SideTalk | null>(null);
@@ -8608,10 +8682,19 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const t = setTimeout(() => thinkingTick.update((n) => n + 1), Math.max(0, w.until - Date.now()) + 50);
     cleanup(() => clearTimeout(t));
   });
+  const opening = firstRead(() => !hub.loaded(), true);
+  const bottom = fading(() => !atEnd() && shown().length > 0 && { fresh: unseen() });
+  const lost = fading(() => { const c = hub.conn(); return (c === "offline" || c === "unauthorized") && c; });
+  /** What did not get through. An answer among it has settled nothing: its card waits again. */
+  const unsent = computed(() => outbox().filter((o) => o.state === "failed"));
+  const latest = computed(() => lastReply(shown()));
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
-  const answered = computed(() => answeredIds(merge(hub.events(), shown())));
+  const answered = computed(() => {
+    const lost = new Set(unsent().map((o) => o.id));
+    return answeredIds(merge(hub.events(), lost.size ? shown().filter((e) => !lost.has(e.id)) : shown()));
+  });
   // every view's pending replies, not just this one's: the Today page takes cards from all channels
-  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox(), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))]));
+  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))]));
   // a different hub or a sign-out starts with no reports kept from the last one
   cleanup(clearDocCache);
   const readerWide = signal(false);
@@ -8658,7 +8741,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   dialogLayer(() => !!shownDoc(), () => reading.set(null));
   /** Every report the team attached to a message (main chat, channels and tasks), newest first, for the Reports page. */
   const allReports = computed(() => recentDocs(hub.events(), Date.now(), Infinity).map((d) => ({ src: mediaUrl(hub.cfg.url, hub.cfg.token, d.path), name: d.name, ts: d.ts })));
-  const toggleReaderWide = () => { if (!reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut")); readerWide.set(!untracked(readerWide)); };
+  const toggleReaderWide = () => { relayout(); readerWide.set(!untracked(readerWide)); };
   // Shift+Esc maximizes or restores the open reader dialog
   keymap.bind("shift+escape", () => { if (!touch && untracked(shownDoc)) toggleReaderWide(); }, { when: "always" });
   const readerPane = () => {
@@ -8758,12 +8841,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const queue = computed((): Waiting[] => {
     const done = answeredAll(), cards = new Map<string, HubEvent>(), own = carried();
     if (own?.ref && !done.has(own.ref)) cards.set(own.ref, own);
-    for (const e of pending()) if (!done.has(e.ref!)) cards.set(e.ref!, e);
+    for (const e of [...hub.kept(), ...pending()]) if (!done.has(e.ref!)) cards.set(e.ref!, e);
     const st = hub.status(), open = waiting(st).filter((d) => !done.has(d.id)), ids = new Set(open.map((d) => d.id));
     const recent = Date.now() - 10 * 60_000;
     const out: Waiting[] = [...cards.values()].filter((e) => !st || ids.has(e.ref!) || e.ref === own?.ref || e.kind === "login" || Date.parse(e.ts) > recent)
       .map((e) => ({ ref: e.ref!, event: e, question: askLine(e.text) || e.ref!, task: open.find((d) => d.id === e.ref)?.task }));
-    return [...out.reverse(), ...open.filter((d) => !cards.has(d.id)).map((d) => ({ ref: d.id, question: d.question || d.id, task: d.task })).reverse()];
+    const all: Waiting[] = [...out.reverse(), ...open.filter((d) => !cards.has(d.id)).map((d) => ({ ref: d.id, question: d.question || d.id, task: d.task })).reverse()];
+    // an answer that did not get through is the first thing to see to
+    const lost = new Map(unsent().flatMap((o) => { const ref = cardOf(o); return ref ? [[ref, o] as const] : []; }));
+    return lost.size ? [...all.filter((w) => lost.has(w.ref)), ...all.filter((w) => !lost.has(w.ref))].map((w) => ({ ...w, unsent: lost.get(w.ref) })) : all;
   });
   /** The one the Today page shows and the keys act on: the one picked, else the newest. */
   const target = computed(() => { const q = queue(), c = chosen(); return q.find((w) => w.ref === c)?.ref ?? q[0]?.ref ?? null; });
@@ -8890,13 +8976,26 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const { [prBarKey(r)]: _, ...rest } = m;
     return bar ? { ...rest, [prBarKey(r)]: bar } : rest;
   }) : null;
+  /** A phone's bar has one button for them, and its menu says them in words: a check and a square alone read as a box to tick. */
+  const ActsMenu = (p: { acts: TaskActs }) => (
+    <Menu align="end" offset={6} margin={8} popupStyle={menuBox()} popupStartingStyle={menuEnter()}
+      trigger={<View role="button" testID="task-menu" accessibilityLabel={L("More", "更多")} hoverStyle={hovered()} style={{ width: size.control, height: size.control, borderRadius: corner.icon, alignItems: "center", justifyContent: "center" }}><Icon name="ellipsis" size={20} tint={colors.text} /></View>}>
+      <MenuPanel>
+        <If when={p.acts.can}><MenuRow testID="control-task" icon={p.acts.can === "resume" ? "play" : "pause"} label={p.acts.can === "resume" ? L("Go on", "继续") : L("Pause", "暂停")} onSelect={() => p.acts.control()} /></If>
+        <MenuRow testID="finish-task" icon="check" label={L("Mark as done", "标记完成")} onSelect={() => p.acts.finish()} />
+        <MenuRow testID="cancel-task" icon="close" danger label={L("Cancel task", "取消任务")} onSelect={() => p.acts.cancel()} />
+      </MenuPanel>
+    </Menu>
+  );
   /** A task's Done and Cancel, as the bar's other small buttons. */
   const TaskActButtons = (p: { acts: TaskActs }) => (
-    <If when={!p.acts.busy} else={<Text style={{ fontSize: 13, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: macHead() ? 4 : 6 }}>
-        <IconButton testID="finish-task" label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
-        <IconButton testID="cancel-task" label={L("Cancel task", "取消任务")} icon="stop" onPress={() => p.acts.cancel()} />
-      </View>
+    <If when={!p.acts.busy} else={<Text style={{ fontSize: textSize.note, color: colors.muted, paddingHorizontal: 6 }}>{L("Working…", "处理中…")}</Text>}>
+      <If when={touch || !wide()} else={
+        <View style={{ flexDirection: "row", alignItems: "center", gap: macHead() ? 4 : 6 }}>
+          <IconButton testID="finish-task" label={L("Done", "完成")} icon="check" onPress={() => p.acts.finish()} />
+          <IconButton testID="cancel-task" label={L("Cancel task", "取消任务")} icon="stop" onPress={() => p.acts.cancel()} />
+        </View>
+      }><ActsMenu acts={p.acts} /></If>
     </If>
   );
   const folded = (r: Route): Folded | null => {
@@ -8934,10 +9033,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
   // Back at the end, the message itself is in sight.
   effect(() => { if (atEnd()) untracked(() => statusId.set(null)); });
-  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false, who?: Ask) {
+  function send(text: string, ref: string | null, id = `local:${crypto.randomUUID()}`, files: Attachment[] = [], silent = false, who?: Ask, card?: Outgoing["card"]) {
     const ts = sentAt(untracked(shown));
     const channel = untracked(scope) ?? undefined;
-    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel, ...(who ? { ask: who } : {}) }]);
+    outbox.update((o) => [...o.filter((x) => x.id !== id), { id, ts, text, ref, files, state: "held", channel, ...(who ? { ask: who } : {}), ...(card ? { card } : {}) }]);
     // answering a card is a quiet act: the reader stays where the card is. Reading further up, the
     // reader stays too, and a status above the composer says at once that the message is in the timeline.
     if (!silent) {
@@ -8977,6 +9076,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     clearTimeout(holds.get(o.id));
     holds.delete(o.id);
     outbox.update((list) => list.filter((x) => x.id !== o.id));
+    if (o.card) chosen.set(o.card.ref); // back on the page, wherever it stood in the queue
     if (!/^[DLP]-[A-Z]?\d{4} \S+$/.test(o.text) || o.ref || o.files.length) {
       draft.set(o.text);
       replyNote.set(null);
@@ -8990,7 +9090,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   async function deliver(id: string) {
     const o = outbox().find((x) => x.id === id);
     if (!o || o.state === "sending") return;
-    const { text, ref, files, channel, ask: who } = o;
+    const { text, ref, files, channel, ask: who, card } = o;
+    // pressed on a card settled elsewhere meanwhile (another device, a withdrawal): nothing is left to answer
+    const st = untracked(hub.status);
+    if (card && (answeredIds(untracked(hub.events)).has(card.ref) || (card.open && st && !waiting(st).some((d) => d.id === card.ref)))) return void outbox.update((l) => l.filter((x) => x.id !== id));
     if (o.state === "failed" && untracked(statusId) === id) statusId.set(null); // retried: nothing to say until it is known
     outbox.update((l) => l.map((x) => (x.id === id ? { ...x, state: "sending" } : x)));
     try {
@@ -8998,11 +9101,28 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       delivered.update((d) => [...d.slice(-50), o]); // until the hub's own event arrives
       outbox.update((o) => o.filter((x) => x.id !== id));
     } catch (e) {
-      outbox.update((o) => o.map((x) => (x.id === id ? { ...x, state: "failed", why: e instanceof Error ? e.message : undefined } : x)));
+      const refused = e instanceof SendError && e.status >= 400 && e.status < 500;
+      outbox.update((o) => o.map((x) => (x.id === id ? { ...x, state: "failed", why: e instanceof Error ? e.message : undefined, ...(refused ? { byHand: true } : {}) } : x)));
       // its bubble says so too, but the reader up in the history cannot see it
       if (!untracked(atEnd) && untracked(outbox).some((x) => x.id === id) && (channel ?? null) === untracked(scope)) statusId.set(id);
     }
   }
+  // Connected again: an answer that did not get through goes out once more by itself, and only once. The hub knows each
+  // message by its id, so none counts twice. Files would be stored anew with every try: those wait for a press.
+  effect(() => {
+    if (!hub.links()) return;
+    untracked(() => {
+      const done = answeredIds(hub.events()), open = new Set(waiting(hub.status()).map((d) => d.id));
+      const again = unsent().filter((o) => {
+        const ref = cardOf(o);
+        if (!ref || o.files.length || o.byHand || ref === replyTo()) return false; // or the owner is writing another answer to it
+        return !!o.card || (open.has(ref) && !done.has(ref)); // a pressed one whose card was settled meanwhile is let go by `deliver`
+      }).map((o) => o.id);
+      if (!again.length) return;
+      outbox.update((l) => l.map((o) => (again.includes(o.id) ? { ...o, byHand: true } : o)));
+      for (const id of again) void deliver(id);
+    });
+  });
   // Commands: a draft of "/<query>" lists the built-in and saved commands; Return runs the first one.
   const slash = () => slashQuery(draft());
   const commands = () => { const q = slash(); return q == null ? [] : commandItems(settings.view(), q).slice(0, 8); };
@@ -9018,6 +9138,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     else if (c.text) void send(c.text, null);
   }
 
+  /** The card on screen as the message was begun: a bare "B" is for that one, also when another came up before it was sent. */
+  let begunOn: string | null = null;
+  effect(() => { begunOn = draft() ? begunOn ?? untracked(target) : null; });
+  effect(() => { chosen(); begunOn = untracked(draft) ? untracked(target) : null; }); // turned to another card: it is for that one
+  /** An answer that did not get through is replaced by the next one to the same card, not sent as well. */
+  const replaceUnsent = (ref: string | null) => { if (ref) outbox.update((l) => l.filter((o) => o.state !== "failed" || cardOf(o) !== ref)); };
+
   function submit() {
     if (speech() !== "off") stopDictation(true);
     if (slash() != null && commands().length && !attachments().length) return runCommand(pickedCommand()!);
@@ -9026,7 +9153,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (!v && !files.length) return;
     const who = !replyTo() && askSummary(ask()) ? ask() : undefined;
     // A bare choice ("1", "B", "1,3", "全部") answers the decision the keyboard is on, never becomes a new task.
-    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? target() : null);
+    const r = replyTo() ?? (!files.length && !who && /^([1-9](\s*[,，]\s*[1-9])*|[A-Za-z]|全部|都不要)$/.test(v) ? (queue().some((w) => w.ref === begunOn) ? begunOn : target()) : null);
     draft.set("");
     replyTo.set(null);
     attachments.set([]);
@@ -9035,9 +9162,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     askOpen.set(false);
     inputHeight.set(28);
     const id = `local:${crypto.randomUUID()}`;
+    replaceUnsent(cardOf({ text: v, ref: r }));
     composerSent.add(id);
     send(v, r, id, files, false, who);
+    letGo();
   }
+  /** The card the owner turned to is answered: should it come back by itself, it is not one they turned to. */
+  const letGo = () => { if (chosen() && !queue().some((w) => w.ref === chosen())) chosen.set(null); };
 
   // Images the owner attaches: pasted, dropped on the window, or picked.
   const files = createAttachments();
@@ -9162,8 +9293,22 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const answer = (ref: string, c: string) => {
     if (untracked(answeredAll).has(ref)) return; // a second press before the card has locked
     clearNotification(ref);
-    return send(`${ref} ${c}`, null, undefined, [], true);
+    replaceUnsent(ref);
+    const sent = send(`${ref} ${c}`, null, undefined, [], true, undefined, { ref, choice: c, open: waiting(untracked(hub.status)).some((d) => d.id === ref) });
+    letGo();
+    return sent;
   };
+  /** A card that has only just taken another's place on Today takes no answer yet: the press was meant for the one before it. */
+  let cardSince = 0, wasShown: { ref: string; id?: string } | null = null;
+  effect(() => {
+    const ref = target(), id = queue().find((w) => w.ref === ref)?.event?.id;
+    const other = !!ref && !!wasShown && (ref !== wasShown.ref ? ref !== untracked(chosen) /* one the owner turned to is meant */ : !!id && !!wasShown.id && id !== wasShown.id);
+    if (other) cardSince = Date.now();
+    wasShown = ref ? { ref, id } : null;
+  });
+  const answerToday = (ref: string, c: string) => { if (ref === untracked(target) && Date.now() - cardSince >= CARD_SETTLE_MS) return answer(ref, c); };
+  /** The answer that can still be taken back on Today, the newest first. */
+  const lastAnswer = computed(() => outbox().findLast((o) => !!o.card && o.state === "held"));
 
   function pick(ref: string) {
     clearNotification(ref);
@@ -9279,6 +9424,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   }
   // A new decision while the app is open: a quiet toast and a short vibration.
   const toast = signal<{ ref: string; text: string } | null>(null);
+  const toastShown = fading(toast);
   let known: Set<string> | null = null;
   let toastTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(toastTimer));
@@ -9310,13 +9456,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const e = queue().find((w) => w.ref === target())?.event;
     if (!e || top().name !== "today") return;
     const c = choicesOf(e)[n];
-    if (c) answer(e.ref!, c);
+    if (c) answerToday(e.ref!, c);
   }
-  /** 记忆: from the account menu in place; from settings on top (back returns to settings). */
-  const openRules = (fromSettings = false) => {
-    if (fromSettings) nav.push({ name: "rules" });
-    else show({ name: "rules" });
-  };
+  /** 记忆, from the account menu. */
+  const openRules = () => show({ name: "rules" });
   const openSettingsAt = (tab: "github" | "claude" | "commands") => {
     if (!wide()) return nav.push({ name: "settings", section: tab });
     settings.tab.set(tab);
@@ -9337,10 +9480,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const page = (): PageKey => {
     const r = nav.routes(), at = (r[0]!.name === "today" || (wide() && r.length > 1) ? r[1] : r[0])?.name;
     switch (at) {
-      case undefined: case "host": return "today";
+      // opened from today or the conversation, a thing's own page is still theirs: back returns there
+      case undefined: case "host": case "task": case "pr": return r[0]!.name === "channel" ? "chat" : "today";
       case "channel": return "chat";
-      case "tasks": case "task": return "tasks";
-      case "prs": case "pr": return "prs";
+      case "tasks": return "tasks";
+      case "prs": return "prs";
       case "reports": return "reports";
       case "search": return "search";
       default: return "team";
@@ -9419,6 +9563,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (top) return top.appCloses ? top.close : undefined;
     if (slash() != null) return undefined;
     if (replyTo()) return () => replyTo.set(null);
+    if (askOpen() && onChannel()) return () => askOpen.set(false);
     if (touch && focused()) return () => composer?.blur();
     if (touch && nav.routes().length > 1) return () => nav.pop();
   };
@@ -9426,6 +9571,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const run = cancel();
     if (run) cleanup(keymap.bind("escape", run, { when: "always" }));
   });
+
+  /** The press that just began is on the message box. */
+  let onBox = false;
+  /** One beside it folds the send options away, what was picked kept; not one on a list of choices open over them. */
+  const pressed = () => {
+    if (!untracked(askOpen) || untracked(layers).length) return;
+    onBox = false;
+    setTimeout(() => { if (!onBox) askOpen.set(false); }, 0);
+  };
 
   /** The channel: the timeline and the composer. */
   const channelPage = () => (
@@ -9457,7 +9611,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 // Ends typing, so J / K / R and the digits act on the decision pressed. The web does this by itself.
                 if (platform.os !== "android" && platform.os !== "web" && focused()) composer?.blur();
               }}
-              style={{ flex: 1 }}
+              style={{ flex: 1, opacity: opening.content }}
               scrollEventThrottle={100}
               keyboardShouldPersistTaps="handled"
               onScroll={(ev) => {
@@ -9469,14 +9623,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               }}
               empty={() => <View style={{ width: "100%", maxWidth: size.column + gutter() * 2, alignSelf: "center", paddingHorizontal: gutter(), paddingTop: wide() ? 24 : 12, paddingBottom: composerHeight() + 16 }}>
                 <If when={!hub.loaded()}>
-                  <View style={{ alignItems: "center", paddingTop: 120, gap: 14 }}>
-                    <Spinner size={22} tint={colors.muted} />
-                    <Text style={{ fontSize: 15, color: colors.muted }}>{L("Loading…", "读取中…")}</Text>
-                  </View>
+                  <Skeleton testID="chat-reading" label={L("Loading", "正在读取")} rows={6} />
                 </If>
                 <If when={hub.loaded() && shown().length === 0}>
                   <View testID="chat-empty" style={{ paddingTop: 8 }}>
-                    <Text style={{ fontSize: 15, lineHeight: 23, color: colors.muted }}>{hub.conn() === "offline" ? L("What was said shows here once Zeno is reached.", "连上 Zeno 后，说过的话会显示在这里。") : L("Tell the team what you need done. It answers here.", "把要做的事告诉团队，它会在这里回你。")}</Text>
+                    <Text style={{ fontSize: textSize.body, lineHeight: 23, color: colors.muted }}>{hub.conn() === "offline" ? L("What was said shows here once Zeno is reached.", "连上 Zeno 后，说过的话会显示在这里。") : L("Tell the team what you need done. It answers here.", "把要做的事告诉团队，它会在这里回你。")}</Text>
                   </View>
                 </If>
               </View>}
@@ -9492,8 +9643,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           <ChannelHeader channels={channels} slug={row.head} />
                           <If when={shown().length === 0}>
                             <View testID="channel-empty" style={{ gap: 6, paddingVertical: 16 }}>
-                              <Text style={{ fontSize: 16, fontWeight: "600", color: colors.text }}>{L(`This is the start of #${scoped()?.name ?? row.head}`, `这里是 #${scoped()?.name ?? row.head} 的开始`)}</Text>
-                              <Text style={{ fontSize: 14, lineHeight: 21, color: colors.muted }}>{L("Results and decisions for this topic land here. What you say here stays here, out of the main chat.", "这个话题的结果和决策会出现在这里。在这里说的话只留在这里，不进主会话。")}</Text>
+                              <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L(`This is the start of #${scoped()?.name ?? row.head}`, `这里是 #${scoped()?.name ?? row.head} 的开始`)}</Text>
+                              <Text style={{ fontSize: textSize.note, lineHeight: 21, color: colors.muted }}>{L("Results and decisions for this topic land here. What you say here stays here, out of the main chat.", "这个话题的结果和决定会出现在这里。在这里说的话只留在这里，不进主会话。")}</Text>
                             </View>
                           </If>
                         </View>
@@ -9511,7 +9662,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       return (
                         <View testID="unread" style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 16, marginBottom: 4 }}>
                           <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
-                          <Text style={{ fontSize: 12, fontWeight: "500", color: alpha(colors.danger, 0.8) }}>{L("New messages", "以下为新消息")}</Text>
+                          <Text style={{ fontSize: textSize.small, fontWeight: "500", color: alpha(colors.danger, 0.8) }}>{L("New messages", "以下为新消息")}</Text>
                           <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
                         </View>
                       );
@@ -9520,7 +9671,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       return (
                         <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 24, marginBottom: 8 }}>
                           <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
-                          <Text style={{ fontSize: 13, fontWeight: "500", color: colors.faint }}>{dayLabel(row.day)}</Text>
+                          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.faint }}>{dayLabel(row.day)}</Text>
                           <View style={{ flex: 1, height: 1, backgroundColor: colors.line }} />
                         </View>
                       );
@@ -9533,13 +9684,13 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       const sent = arriving && untracked(out) !== undefined;
                       const entrance = arriving ? createMotion({
                         enter: sent
-                          ? { keyframes: { translateY: [10, 0], scale: [0.97, 1] }, duration: 160, easing: "easeOut" }
-                          : { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 180, easing: "easeOut" },
+                          ? { keyframes: { translateY: [8, 0], scale: [0.97, 1] }, duration: duration.settle, easing: curve.in }
+                          : { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: duration.settle, easing: curve.in },
                       }) : undefined;
                       return <View testID={sent ? "sent-entrance" : undefined} style={[entrance?.style ?? null, { transformOrigin: "right bottom" }]}><OwnerBubble hub={hub} event={row.event} out={out()} onRetry={() => void deliver(row.event.id)} onRecall={() => undo(row.event.id)} onRef={pick} /></View>;
                     }
                     const entrance = arriving ? createMotion({
-                      enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: 180, easing: "easeOut" },
+                      enter: { keyframes: { opacity: [0, 1], translateY: [8, 0] }, duration: duration.settle, easing: curve.in },
                     }) : undefined;
                     return (
                       <View style={entrance?.style}>
@@ -9548,10 +9699,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                           event={row.event}
                           answered={answered}
                           target={target}
+                          going={(ref) => outbox().find((o) => o.state !== "failed" && cardOf(o) === ref)}
                           onAnswer={answer}
                           onReply={reply}
                           onAct={() => (/^T-/.test(row.event.ref ?? "") && openProposal(hub.events(), row.event.ref)?.id === row.event.id ? (what) => discussTask(row.event.ref!, what) : undefined)}
                           selection={proposalSelection}
+                          last={() => latest() === row.event.id}
                           taskRef
                           unread={() => reads.loaded() && !isRead(row.event, reads.state())}
                           onToggleRead={() => reads.toggle(row.event)}
@@ -9564,7 +9717,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               )}
             </List>
 
-            <If when={!atEnd() && shown().length > 0}>
+            <If when={bottom.value()}>{(b) => (
               <View style={{ position: "absolute", left: 0, right: 0, bottom: composerHeight() + 4, paddingVertical: 4, alignItems: "center", pointerEvents: "box-none" }}>
                 <View
                   testID="to-end"
@@ -9578,19 +9731,20 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     gap: 8,
                     height: 38,
                     paddingHorizontal: 16,
-                    ...clearGlassPill({ radius: 19, interactive: true, tone: unseen() ? "accent" : "neutral" }),
+                    ...clearGlassPill({ radius: 19, interactive: true, tone: b().fresh ? "accent" : "neutral" }),
+                    ...bottom.look(),
                   }}
                 >
-                  <Icon name="arrow-down" size={15} tint={unseen() ? colors.onAccent : colors.text} />
-                  <Text style={{ fontSize: 14, fontWeight: "600", color: unseen() ? colors.onAccent : colors.text }}>
-                    {unseen() ? L(`${unseen()} new message${unseen() === 1 ? "" : "s"}`, `${unseen()} 条新消息`) : L("Back to bottom", "回到底部")}
+                  <Icon name="arrow-down" size={15} tint={b().fresh ? colors.onAccent : colors.text} />
+                  <Text style={{ fontSize: textSize.note, fontWeight: "600", color: b().fresh ? colors.onAccent : colors.text }}>
+                    {b().fresh ? L(`${b().fresh} new message${b().fresh === 1 ? "" : "s"}`, `${b().fresh} 条新消息`) : L("Back to bottom", "回到底部")}
                   </Text>
                   <If when={!touch}>
-                    <Text style={{ fontSize: 12, color: unseen() ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
+                    <Text style={{ fontSize: textSize.small, color: b().fresh ? alpha(colors.onAccent, 0.78) : colors.faint }}>G</Text>
                   </If>
                 </View>
               </View>
-            </If>
+            )}</If>
 
             {/* keyed by the message: a second one sent while this shows gets its own */}
             <Each of={statusId() ? [statusId()!] : []} key={(id) => id}>{() => (
@@ -9607,17 +9761,17 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 8, pointerEvents: "box-none" }}>
               <If when={hub.conn() === "blocked"}>
                 <View style={{ gap: 6, paddingHorizontal: 14, paddingVertical: 10, ...noticeGlass(radius.inset) }}>
-                  <Text style={{ fontSize: 14, color: colors.danger }}>
+                  <Text style={{ fontSize: textSize.note, color: colors.danger }}>
                     {L(`This device's public IP ${hub.blockedIp()} isn't on the Worker's allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect (or on the host); Zeno reconnects by itself.`,
-                      `这台设备的出口 IP ${hub.blockedIp()} 不在允许名单（HUB_ALLOW_IPS）里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上加），Zeno 会自动重连。`)}
+                      `这台设备的出口 IP ${hub.blockedIp()} 不在 IP 白名单里。在能连上的设备的 设置 › IP 白名单 里把它加进去（或在主机上改 HUB_ALLOW_IPS），Zeno 会自动重连。`)}
                   </Text>
                   <View style={{ flexDirection: "row" }}>
                     <Button label={L("Copy IP", "复制 IP")} onPress={() => void Clipboard.writeText(hub.blockedIp())} />
                   </View>
                 </View>
               </If>
-              <If when={hub.conn() === "offline" || hub.conn() === "unauthorized"}>
-                {/* A floating pill of glass, like 回到底部 and 已发送 above it, so the notices over the timeline read as one set. */}
+              <If when={lost.value()}>{(c) => (
+                // A floating pill of glass, like 回到底部 and 已发送 above it, so the notices over the timeline read as one set.
                 <View
                   testID="connection-notice"
                   style={{
@@ -9628,20 +9782,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     gap: 8,
                     minHeight: 38,
                     paddingLeft: 16,
-                    paddingRight: hub.conn() === "unauthorized" ? 4 : 16,
+                    paddingRight: c() === "unauthorized" ? 4 : 16,
                     paddingVertical: 4,
                     ...noticeGlass(19),
+                    ...lost.look(),
                   }}
                 >
-                  <If when={hub.conn() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
-                  <Text style={{ flexShrink: 1, fontSize: 14, fontWeight: "500", color: hub.conn() === "unauthorized" ? colors.danger : colors.warn }}>
-                    {hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
+                  <If when={c() === "offline"}><Spinner size={12} tint={colors.warn} /></If>
+                  <Text style={{ flexShrink: 1, fontSize: textSize.note, fontWeight: "500", color: c() === "unauthorized" ? colors.danger : colors.warn }}>
+                    {c() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。") : troubleText(hub)}
                   </Text>
-                  <If when={hub.conn() === "unauthorized"}>
+                  <If when={c() === "unauthorized"}>
                     <Button size="sm" label={L("Sign in again", "重新登录")} variant="danger" onPress={props.onConnection} />
                   </If>
                 </View>
-              </If>
+              )}</If>
               <If when={slash() != null}>
                 <CommandList
                   items={commands()}
@@ -9659,6 +9814,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               </If>
               <View
                 testID="composer-box"
+                onTouchStartCapture={() => { onBox = true; }}
                 style={{
                   flexDirection: "column",
                   alignItems: "stretch",
@@ -9686,15 +9842,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                 </Each>
                 <If when={replyTo()}>
                   {(ref) => (
-                    <View testID="reply-chip" style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", maxWidth: "100%", height: 30, paddingLeft: 10, paddingRight: 4, borderRadius: 8, backgroundColor: tints.accent }}>
-                      <Text style={{ ...chipText, flexShrink: 1, numberOfLines: 1, fontSize: 14, fontWeight: "500", color: colors.accent }}>{firstLine(replyNote() ?? shown().findLast((e) => e.ref === ref())?.text ?? ref()).replace(/\s+/g, " ").trim()}</Text>
+                    <View testID="reply-chip" style={{ flexDirection: "row", alignItems: "center", gap: 8, alignSelf: "flex-start", maxWidth: "100%", height: 30, paddingLeft: 10, paddingRight: 4, borderRadius: corner.badge, backgroundColor: tints.accent }}>
+                      <Text style={{ ...chipText, flexShrink: 1, numberOfLines: 1, fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{firstLine(replyNote() ?? shown().findLast((e) => e.ref === ref())?.text ?? ref()).replace(/\s+/g, " ").trim()}</Text>
                       <View
                         onPress={() => replyTo.set(null)}
                         role="button"
                         accessibilityLabel={L("Cancel reply", "取消回复")}
                         tooltip={<Tooltip label={L("Cancel reply", "取消回复")} shortcut="Esc" />}
                         hoverStyle={hovered()}
-                        style={{ width: 24, height: 24, borderRadius: 6, alignItems: "center", justifyContent: "center" }}
+                        style={{ width: 24, height: 24, borderRadius: corner.badge, alignItems: "center", justifyContent: "center" }}
                       >
                         <Icon name="close" size={13} tint={colors.accent} />
                       </View>
@@ -9732,7 +9888,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                               onPress={() => unattach(a().id)}
                               hoverStyle={{ opacity: 0.85 }}
                               style={{
-                                position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: 11,
+                                position: "absolute", top: -6, right: -6, width: 22, height: 22, borderRadius: corner.round,
                                 alignItems: "center", justifyContent: "center",
                                 backgroundColor: colors.text,
                               }}
@@ -9749,14 +9905,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   <View testID="send-choices" style={{ borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, 0.04), overflow: "hidden" }}>
                     <RunChoices settings={settings} hub={hub} testID="ask" value={ask()} repo onChange={(v) => ask.set(v)} />
                     <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: touch ? 16 : 12, paddingBottom: 8 }}>
-                      <Text style={{ flex: 1, fontSize: 12, lineHeight: 17, color: colors.muted }}>{askSummary(ask()) ? L("Only for the next message: it becomes a task at once.", "只管接下来这一条：发出后直接变成任务。") : L("Leave it as it is and the assistant decides.", "都不选，就由助手决定。")}</Text>
+                      <Text style={{ flex: 1, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{askSummary(ask()) ? L("Only for the next message: it becomes a task at once.", "只管接下来这一条：发出后直接变成任务。") : L("Leave it as it is and the assistant decides.", "都不选，就由助手决定。")}</Text>
                       <If when={askSummary(ask())}><Button testID="ask-clear" size="sm" pill variant="ghost" label={L("Clear", "清空")} onPress={() => ask.set({})} /></If>
                       <Button testID="ask-done" size="sm" pill label={L("Done", "好了")} onPress={() => { askOpen.set(false); composer?.focus(); }} />
                     </View>
                   </View>
                 </If>
                 <If when={attachNote()}>
-                  {(note) => <Text testID="attach-note" style={{ fontSize: 13, color: colors.danger }}>{note()}</Text>}
+                  {(note) => <Text testID="attach-note" style={{ fontSize: textSize.note, color: colors.danger }}>{note()}</Text>}
                 </If>
                 <Input
                   autoComplete="off"
@@ -9778,11 +9934,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     composer?.setSelection(at);
                   })}
                   onFocus={() => {
-                    if (compactComposer() && !reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut", "opacity"));
+                    if (compactComposer()) relayout(duration.settle);
                     focused.set(true);
                   }}
                   onBlur={() => {
-                    if (!draft() && !attachments().length && !replyTo() && !reduceMotion()) LayoutAnimation.configureNext(LayoutAnimation.create(180, "easeInEaseOut", "opacity"));
+                    if (!draft() && !attachments().length && !replyTo()) relayout(duration.settle);
                     focused.set(false);
                   }}
                   // the text's height, plus the 2 + 2 of padding below, or the last line scrolls under the bottom edge
@@ -9795,7 +9951,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     marginRight: compactComposer() && canDictate() ? (touch ? 44 : 36) + 8 : 0,
                     // desktops: a size under the messages', so the field reads as a field, not as another message
                     // (its line 22 pt, padded to the same 36 pt pill, so the text stays centred on the round buttons)
-                    minWidth: 0, fontSize: touch ? size.text : 15, lineHeight: touch ? 24 : 22, color: colors.text,
+                    minWidth: 0, fontSize: size.text, lineHeight: touch ? 24 : 22, color: colors.text,
                     // Windows, compact: the line sits 1.5 pt above the pill's middle, where its font's ink centres on the
                     // round buttons' (measured); other desktops keep an even inset
                     ...(compactComposer() && !touch
@@ -9810,16 +9966,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     <If when={!replyTo()}>
                       <View testID="send-options" role="button" accessibilityLabel={L(`Who does it and how: ${askSummary(ask()) || "the assistant decides"}`, `交给谁、怎么做：${askSummary(ask()) || "由助手决定"}`)}
                         accessibilityState={{ expanded: askOpen() }}
-                        tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the machine", "选谁来做、用什么模型、哪个仓库、哪台机器")} />}
+                        tooltip={touch ? undefined : <Tooltip label={L("Choose who does it, the model, the repository and the computer", "选谁来做、用什么模型、哪个仓库、哪台电脑")} />}
                         onPress={() => { if (!untracked(settings.view)) settings.load(); askOpen.update((v) => !v); }}
                         hoverStyle={hovered()}
-                        style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: touch ? 22 : 18, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
+                        style={{ height: touch ? 44 : 36, minWidth: touch ? 44 : 36, flexShrink: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: askSummary(ask()) ? 10 : 0, marginLeft: -4, borderRadius: corner.round, backgroundColor: askSummary(ask()) || askOpen() ? tints.info : undefined }}>
                         <Icon name="sliders" size={touch ? 20 : 16} tint={askSummary(ask()) || askOpen() ? colors.info : colors.muted} />
-                        <If when={askSummary(ask())}><Text testID="send-options-summary" style={{ flexShrink: 1, minWidth: 0, fontSize: 13, color: colors.info, numberOfLines: 1 }}>{askSummary(ask())}</Text></If>
+                        <If when={askSummary(ask())}><Text testID="send-options-summary" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, color: colors.info, numberOfLines: 1 }}>{askSummary(ask())}</Text></If>
                       </View>
                     </If>
                     <If when={speech() !== "off"}>
-                      <Text testID="dictating" style={{ fontSize: 13, color: colors.accent, numberOfLines: 1 }}>
+                      <Text testID="dictating" style={{ fontSize: textSize.note, color: colors.accent, numberOfLines: 1 }}>
                         {speech() === "on" ? L("Listening…", "正在听…") : L("Recognizing…", "正在识别…")}
                       </Text>
                     </If>
@@ -9837,12 +9993,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       style={{
                         width: touch ? 44 : 36,
                         height: touch ? 44 : 36,
-                        borderRadius: touch ? 22 : 18,
+                        borderRadius: corner.round,
                         alignItems: "center",
                         justifyContent: "center",
                         backgroundColor: speech() === "off" ? undefined : tints.danger,
-                        transitionProperty: "background-color",
-                        transitionDuration: 120,
+                        ...eases("background-color"),
                       }}
                     >
                       <Icon name={speech() === "off" ? "mic" : "stop"} size={speech() === "off" ? (touch ? 22 : 19) : (touch ? 18 : 16)} tint={speech() === "off" ? colors.text : colors.danger} />
@@ -9867,21 +10022,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "team": return L("Settings", "设置");
       case "task": return L("Task", "任务");
       case "tasks": return L("Tasks", "任务");
-      case "search": return L("Search messages", "搜索聊天记录");
-      case "prs": return "Pull Requests";
+      case "search": return L("Search messages", "搜索会话");
+      case "prs": return "PR";
       case "pr": return r.id.slice(r.id.lastIndexOf("/") + 1).replace("#", " #");
       case "reports": return L("Reports", "报告");
-      case "host": return L(`Machine ${r.host}`, `机器 ${r.host}`);
+      case "host": return L(`Computer ${r.host}`, `电脑 ${r.host}`);
       case "notify": return L("Notifications", "通知");
       case "settings": return phoneSectionTitle(r.section);
       case "member": return memberName(r.id);
       case "routine": return settings.view()?.effective.routines.find((x) => x.name === r.routine)?.title ?? r.routine;
       case "rules": return L("Memory", "记忆");
-      case "doc": return r.path.split("/").pop()!.replace(/\.md$/i, "");
+      case "doc": return ruleTitle(r.path, displayName);
     }
   };
-  /** The back button's label, the page below's short name. */
-  const backTitle = (r: Route | undefined) => (!r ? "" : r.name === "today" ? L("Today", "今天") : r.name === "channel" ? L("Chat", "会话") : r.name === "team" ? L("Settings", "设置") : r.name === "host" ? L("Machines", "机器") : r.name === "rules" ? L("Memory", "记忆") : r.name === "tasks" ? L("All tasks", "全部任务") : r.name === "reports" ? L("Reports", "报告") : titleOf(r));
+  /** The back button's label: the title of the page it returns to. */
+  const backTitle = (r: Route | undefined) => (r ? titleOf(r) : "");
   const below = (r: Route) => { const rs = nav.routes(); const i = rs.indexOf(r); return i > 0 ? rs[i - 1] : undefined; };
   /** A folded page's compact title in its bar: pressing it scrolls back to the head. Centered in two lines in a phone's system header. */
   const FoldedTitle = (p: { folded: Folded; stacked?: boolean }) => (
@@ -9897,9 +10052,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         ? { width: Math.max(0, chatRoom() - 160), minWidth: 0, alignItems: platform.os === "ios" ? "center" : "flex-start", overflow: "hidden" }
         : { flexShrink: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 8 }}
     >
-      <Text style={{ flexShrink: 1, minWidth: 0, maxWidth: "100%", fontSize: macHead() ? 14 : 16, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.folded.title}</Text>
+      <Text style={{ flexShrink: 1, minWidth: 0, maxWidth: "100%", fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{p.folded.title}</Text>
       <If when={p.folded.detail}>
-        <Text testID="page-title-detail" style={{ flexShrink: 4, minWidth: 0, maxWidth: "100%", fontSize: p.stacked || macHead() ? 12.5 : 13.5, color: colors.muted, numberOfLines: 1 }}>{p.folded.detail}</Text>
+        <Text testID="page-title-detail" style={{ flexShrink: 4, minWidth: 0, maxWidth: "100%", fontSize: p.stacked || macHead() ? textSize.small : textSize.note, color: colors.muted, numberOfLines: 1 }}>{p.folded.detail}</Text>
       </If>
     </View>
   );
@@ -9919,22 +10074,29 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>
           <View role="button" testID="channel-picker" accessibilityLabel={L("Choose a channel", "选择频道")} hoverStyle={{ opacity: 0.75 }} style={{ flexShrink: 1, minWidth: 0, gap: 1, cursor: "pointer" }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-              <Text testID="talk-title" style={{ flexShrink: 1, minWidth: 0, fontSize: 16, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{scope() ? `# ${scoped()?.name ?? scope()}` : L("Talk to the team", "和团队说话")}</Text>
+              <Text testID="talk-title" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{scope() ? `# ${scoped()?.name ?? scope()}` : L("Talk to the team", "会话")}</Text>
               <If when={reads.main().length && !scope()}><Count testID="channel-unread" accessibilityLabel={L(`${reads.main().length} unread`, `${reads.main().length} 条未读`)} value={reads.main().length} /></If>
               <Icon name="chevron-down" size={13} tint={colors.faint} />
             </View>
-            <Text style={{ fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{scope() ? scoped()?.goal || L("A channel", "频道") : L("What to do, what to change", "要做什么、改什么，都在这里说")}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{scope() ? scoped()?.goal || L("A channel", "频道") : L("What to do, what to change", "要做什么、改什么，都在这里说")}</Text>
           </View>
         </ChannelPicker>
       }>
         {(t) => (
           <View style={{ flexShrink: 1, minWidth: 0, gap: 1 }}>
-            <Text testID="talk-title" style={{ fontSize: 16, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
-            <Text style={{ fontSize: 12.5, color: colors.muted, numberOfLines: 1 }}>{t().detail}</Text>
+            <Text testID="talk-title" style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{t().title}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted, numberOfLines: 1 }}>{t().detail}</Text>
           </View>
         )}
       </If>
     </View>
+  );
+  /** Pages of one centered column: their title stands on the column's own left edge, not on the window's. */
+  const overColumn = (r: Route) => wide() && ["today", "tasks", "search"].includes(r.name);
+  const title = (r: Route) => (
+    <If when={folded(r)} else={<Text testID="page-title" style={{ fontSize: wide() || below(r) ? textSize.body : textSize.display, letterSpacing: wide() || below(r) ? 0 : -0.4, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{titleOf(r)}</Text>}>
+      {(f) => <FoldedTitle folded={f()} />}
+    </If>
   );
   /** The page header on desktops and the web; phones use the system header. */
   const Bar = (p: { route: Route }) => (
@@ -9953,6 +10115,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         backgroundColor: seeThrough(p.route) ? "transparent" : pageColor(p.route),
       }}
     >
+      <If when={overColumn(p.route)}>
+        <View style={{ position: "absolute", top: 0, bottom: 0, left: 0, right: 0, pointerEvents: "none" }}>
+          <View style={{ flex: 1, width: "100%", maxWidth: size.column, alignSelf: "center", flexDirection: "row", alignItems: "center", paddingLeft: 32, paddingRight: 64 }}>{title(p.route)}</View>
+        </View>
+      </If>
       {/* the column's pages are siblings: only what was opened from a page leads back */}
       <If when={wide() && ["tasks", "prs", "reports", "search", "team"].includes(p.route.name) ? undefined : below(p.route)}>
         {(b) => (
@@ -9965,18 +10132,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             style={{ height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
           >
             <Icon name="back" size={macHead() ? 16 : 18} tint={colors.accent} />
-            <Text style={{ fontSize: macHead() ? 14 : 15, fontWeight: "500", color: colors.accent }}>{backTitle(b())}</Text>
+            <Text style={{ maxWidth: 200, fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text>
           </View>
         )}
       </If>
       <View style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: 8, minWidth: 0 }}>
-        <If when={folded(p.route)} else={<Text testID="page-title" style={{ fontSize: wide() || below(p.route) ? 16 : 26, letterSpacing: wide() || below(p.route) ? 0 : -0.4, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{titleOf(p.route)}</Text>}>
-          {(f) => <FoldedTitle folded={f()} />}
-        </If>
+        <If when={!overColumn(p.route)}>{title(p.route)}</If>
       </View>
       <If when={actsOf(p.route)}>{(a) => <TaskActButtons acts={a()} />}</If>
       <If when={p.route === CHANNEL}><ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker></If>
-      <If when={!wide() && p.route === TODAY}><IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" /></If>
+      <If when={!wide() && p.route === TODAY}><IconButton icon="search" label={L("Search messages", "搜索会话")} onPress={() => show({ name: "search" })} testID="today-search" /></If>
       <If when={roomy() && !talkOpen() && !["team", "reports"].includes(p.route.name)}>
         <IconButton icon="chat" label={L("Show the conversation", "显示会话")} shortcut={keymap.label("mod+b")} onPress={() => setTalkOpen(true)} testID="talk-show" />
       </If>
@@ -10038,7 +10203,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const content = (r: Route) => {
     switch (r.name) {
       case "today": return (
-        <Today hub={hub} alone={() => !aside()} queue={queue} target={target} onNext={() => step(1)} selection={proposalSelection} onAnswer={answer} onReply={reply} onTask={openTask} onMachine={openHost}
+        <Today hub={hub} alone={() => !aside()} queue={queue} target={target} onNext={() => step(1)} selection={proposalSelection} onAnswer={answerToday} onReply={reply} onTask={openTask} onMachine={openHost}
+          last={lastAnswer} onUndo={(o) => { if (undo(o.id)) chosen.set(o.card!.ref); }} onRetry={(o) => void deliver(o.id)}
           onAccounts={() => openSettingsAt("claude")} onStart={(text) => { draft.set(text); focusTeam(); }} onPrs={openPrs} onReports={() => show({ name: "reports" })} onSignIn={props.onConnection} />
       );
       case "channel": return channelPage();
@@ -10068,7 +10234,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             when={wide()}
             else={<PhoneSettings hub={hub} push={push} settings={settings} on={tabOn(r)} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />}
           >
-            <TeamSettings hub={hub} push={push} settings={settings} wide={wide()} onRules={() => openRules(true)} onConnection={props.onConnection} onDisconnect={props.onDisconnect} onMachine={(host) => nav.push({ name: "host", host })} />
+            <TeamSettings hub={hub} push={push} settings={settings} wide={wide()} onRule={(path) => nav.push({ name: "doc", path })} onConnection={props.onConnection} onDisconnect={props.onDisconnect} onMachine={(host) => nav.push({ name: "host", host })} />
           </If>
         );
       case "settings": return <PhoneSettingsSection section={r.section} hub={hub} push={push} settings={settings} onOpen={(x) => nav.push(x)} onDisconnect={props.onDisconnect} />;
@@ -10083,6 +10249,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   return (
     <View
       testID="drop-window"
+      onTouchStartCapture={pressed}
       onFileDragEnter={(e?: { uris?: string[] }) => dropping.set(e?.uris ?? [])}
       onFileDragLeave={() => dropping.set(null)}
       onFileDrop={({ uris }) => {
@@ -10115,18 +10282,19 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             // a PR's bar holds its number and a button too: a short way back
             headerBackTitle={at().name === "prs" && platform.os === "ios" ? "PRs" : backTitle(at())}
             // iOS draws the bar's trailing buttons itself: today's search, a task's Done and Cancel
-            ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索聊天记录"), onPress: () => show({ name: "search" }) }] }
-              : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [
-                { key: "finish-task", symbol: "checkmark", label: L("Done", "完成"), onPress: () => actsOf(at())?.finish() },
-                { key: "cancel-task", symbol: "xmark", label: L("Cancel task", "取消任务"), onPress: () => actsOf(at())?.cancel() },
-              ] }
+            ios={at() === TODAY ? { headerRightItems: [{ key: "today-search", symbol: "magnifyingglass", label: L("Search messages", "搜索会话"), onPress: () => show({ name: "search" }) }] }
+              : actsOf(at()) && !actsOf(at())!.busy ? { headerRightItems: [{ key: "task-menu", symbol: "ellipsis", label: L("More", "更多"), menu: [
+                ...(actsOf(at())!.can ? [{ label: actsOf(at())!.can === "resume" ? L("Go on", "继续") : L("Pause", "暂停"), symbol: actsOf(at())!.can === "resume" ? "play" : "pause", onSelect: () => actsOf(at())?.control() }] : []),
+                { label: L("Mark as done", "标记完成"), symbol: "checkmark", onSelect: () => actsOf(at())?.finish() },
+                { label: L("Cancel task", "取消任务"), symbol: "xmark", destructive: true, onSelect: () => actsOf(at())?.cancel() },
+              ] }] }
               : prBarOf(at()) ? { headerRightItems: prBarOf(at())!.items() } : undefined}
             headerTitle={
               // phones: a folded page's compact title replaces the system title until its head is back in sight
               systemHeader && folded(at()) ? <FoldedTitle folded={folded(at())!} stacked /> : prBarOf(at())?.title?.()
             }
             headerRight={systemHeader && at() === CHANNEL ? <ChannelPicker channels={channels} reads={reads} at={scope} onPick={openScope}>{pickerButton()}</ChannelPicker>
-              : systemHeader && at() === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索聊天记录")} onPress={() => show({ name: "search" })} testID="today-search" />
+              : systemHeader && at() === TODAY ? <IconButton icon="search" label={L("Search messages", "搜索会话")} onPress={() => show({ name: "search" })} testID="today-search" />
               : systemHeader && actsOf(at()) ? <TaskActButtons acts={actsOf(at())!} /> : prBarOf(at())?.right()}
             // the page's own opaque fill is the system window's color (macOS's neutral #1e1e1e when dark), not the theme's: it
             // would hide the pane's fill and sit lighter than the cards on it
@@ -10202,16 +10370,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       <PrMergeDialog bridge={prBridge} merge={prMerge} />
 
       <SettingsToast state={settings.toast} />
-      <If when={toast()}>
+      <If when={toastShown.value()}>
         {(t) => (
           <Overlay style={{ top: touch ? safeArea().top + 8 : size.bar + 10, left: 0, right: 0, alignItems: "center", paddingHorizontal: 12, pointerEvents: "box-none" }}>
             <ToastStack placement="topCenter" onCancel={() => toast.set(null)}
-              motion={reduceMotion() ? { duration: 0 } : undefined}
+              motion={{ duration: reduceMotion() ? 0 : duration.move }}
               style={{ width: "100%", maxWidth: 520 }}>
               <Toast testID="decision-notification" transitionStatus="present" swipeDirection="up"
-                accessibilityLabel={L(`New decision ${t().ref}: ${t().text}`, `新决策 ${t().ref}：${t().text}`)}
+                accessibilityLabel={L(`New decision ${t().ref}: ${t().text}`, `等你决定 ${t().ref}：${t().text}`)}
                 onDismissRequest={() => toast.set(null)}
-                style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14) }}>
+                style={{ width: "100%", flexDirection: "row", alignItems: "flex-start", ...toastGlassSurface(touch ? 18 : 14), ...toastShown.look() }}>
                 <BaseButton testID="toast" accessibilityLabel={L(`View ${t().ref}`, `查看 ${t().ref}`)}
                   class="focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
                   onPress={() => {
@@ -10222,11 +10390,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   style={{ flex: 1, minWidth: 0, minHeight: 44, padding: 12, alignItems: "stretch", gap: 4 }}>
                   <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                     <Indicator status="waiting" />
-                    <Text style={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: "600", color: colors.muted, numberOfLines: 1 }}>
+                    <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.muted, numberOfLines: 1 }}>
                       {L("Needs your decision", "有件事等你决定")}
                     </Text>
                   </View>
-                  <Text style={{ fontSize: 16, color: colors.text, numberOfLines: 2 }}>{shortGitHubRefs(t().text)}</Text>
+                  <Text style={{ fontSize: textSize.body, color: colors.text, numberOfLines: 2 }}>{shortGitHubRefs(t().text)}</Text>
                 </BaseButton>
                 <BaseButton testID="dismiss-decision-notification" accessibilityLabel={L("Dismiss notification", "关闭通知")}
                   onPress={() => toast.set(null)} class="focus-visible:ring-2 focus-visible:ring-ring active:opacity-70"
@@ -10258,111 +10426,18 @@ function DropTarget(props: { files: string[] }) {
   };
   return (
     <View testID="drop-target" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, padding: 12, pointerEvents: "none" }}>
-      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: 20, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: colors.accent, backgroundColor: alpha(colors.background, 0.88) }}>
-        <View style={{ width: 56, height: 56, borderRadius: 16, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
+      <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, borderRadius: corner.group, borderCurve: "continuous", borderWidth: 2, borderStyle: "dashed", borderColor: colors.accent, backgroundColor: alpha(colors.background, 0.88) }}>
+        <View style={{ width: 56, height: 56, borderRadius: corner.item, alignItems: "center", justifyContent: "center", backgroundColor: tints.accent }}>
           <Icon name="document" size={28} tint={colors.accent} />
         </View>
-        <Text style={{ fontSize: 17, fontWeight: "600", color: colors.text }}>{L("Drop to attach", "松开以添加附件")}</Text>
-        <Text testID="drop-detail" style={{ fontSize: 14, color: colors.muted, numberOfLines: 1, maxWidth: 360 }}>{detail()}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "600", color: colors.text }}>{L("Drop to attach", "松开以添加附件")}</Text>
+        <Text testID="drop-detail" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1, maxWidth: 360 }}>{detail()}</Text>
       </View>
     </View>
   );
 }
 
 // ---------------------------------------------------------------- connect
-
-/**
- * The settings editors' dialog (keys, MCP servers, commands): one frame for all of them. A floating card with a soft
- * drop instead of a hard edge, the title (and what it edits, `subtitle`) in the header without a rule under it, and
- * the footer's actions: a destructive one (`danger`) on the leading side, as quiet text, Cancel and the main action
- * on the trailing side. On iOS it is the system's sheet (`FormSheet`).
- */
-function FormDialog(props: {
-  testID: string;
-  open: boolean;
-  title: string;
-  subtitle?: string;
-  /** The subtitle is an identifier (a key's name): monospace. */
-  mono?: boolean;
-  width?: number;
-  onClose: () => void;
-  /** The main action. Cancel stands before it; on iOS it is the one in the sheet's bar. */
-  action: FormSheetAction;
-  /** Why it was not saved: after the fields, or in the sheet under its bar, where the keyboard does not cover it. */
-  note?: string;
-  /** Defaults to `<form>-note`. */
-  noteTestID?: string;
-  /** What else the form does (delete it, fill it in): the footer's leading side, or under the fields in the sheet. */
-  aside?: JSX.Element;
-  /** Small footer buttons. */
-  small?: boolean;
-  /** The body scrolls when it outgrows the window (the MCP server form). */
-  scroll?: boolean;
-  children: JSX.Element;
-}) {
-  dialogLayer(() => props.open, () => props.onClose(), true);
-  const cancelID = props.testID.replace(/-editor$/, "-cancel");
-  const noteID = props.noteTestID ?? props.testID.replace(/-editor$/, "-note");
-  if (usesFormSheet) return (
-    <FormSheet full testID={props.testID} open={props.open} title={props.title} action={props.action} onClose={props.onClose}
-      closeLabel={L("Close", "关闭")} closeTestID={cancelID} note={props.note} noteTestID={noteID}>
-      <If when={props.subtitle}>
-        <Text testID={`${props.testID}-subtitle`} style={{ fontSize: 14, lineHeight: 20, color: colors.muted, ...(props.mono ? { fontFamily: MONO } : {}) }}>{props.subtitle}</Text>
-      </If>
-      {props.children}
-      {props.aside}
-    </FormSheet>
-  );
-  const buttonSize = () => (props.small ? "sm" : undefined);
-  const body = <View style={{ gap: 18, paddingHorizontal: 24, paddingTop: 18, paddingBottom: 4 }}>
-    {props.children}
-    <If when={props.note}><Text testID={noteID} style={{ fontSize: 13, color: colors.danger }}>{props.note}</Text></If>
-  </View>;
-  return (
-    <Dialog
-      testID={props.testID}
-      open={props.open}
-      animation="fade"
-      onOpenChange={({ open }) => !open && props.onClose()}
-      backdropClass="bg-scrim"
-      style={{ flex: 1, alignItems: "center", justifyContent: "center", padding: 16, pointerEvents: "box-none" }}
-    >
-      <View
-        style={{
-          width: "100%",
-          maxWidth: props.width ?? 460,
-          maxHeight: "100%",
-          borderRadius: corner.dialog,
-          borderCurve: "continuous",
-          borderWidth: 0.5,
-          borderColor: alpha(colors.text, isDark() ? 0.14 : 0.08),
-          backgroundColor: colors.surface,
-          boxShadow: isDark() ? "0 24px 56px -12px rgba(0,0,0,0.6), 0 2px 8px rgba(0,0,0,0.3)" : "0 24px 56px -16px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.06)",
-          overflow: "hidden",
-        }}
-      >
-        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, paddingLeft: 24, paddingRight: 14, paddingTop: 18 }}>
-          <View style={{ flex: 1, minWidth: 0, gap: 4, paddingTop: 2 }}>
-            <Text style={{ fontSize: font.lg, lineHeight: leading.lg, fontWeight: "600", color: colors.text }}>{props.title}</Text>
-            <If when={props.subtitle}>
-              <Text testID={`${props.testID}-subtitle`} style={{ fontSize: props.mono ? 12.5 : font.xs + 1, lineHeight: leading.xs + 2, color: colors.muted, numberOfLines: 2, ...(props.mono ? { fontFamily: MONO } : {}) }}>{props.subtitle}</Text>
-            </If>
-          </View>
-          <CloseButton label={L("Close", "关闭")} shortcut="Esc" onPress={props.onClose} />
-        </View>
-        <If when={props.scroll} else={body}>
-          <Scroll fadingEdgeLength={LIST_FADE} style={{ flexShrink: 1, minHeight: 0 }}>{body}</Scroll>
-        </If>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 24, paddingTop: 22, paddingBottom: 20 }}>
-          {props.aside}
-          <View style={{ flex: 1 }} />
-          <Button size={buttonSize()} pill={props.small} label={L("Cancel", "取消")} variant="ghost" onPress={props.onClose} testID={cancelID} />
-          <Button size={buttonSize()} pill={props.small} label={props.action.label} variant="primary" disabled={props.action.disabled} onPress={props.action.onPress} testID={props.action.testID} />
-        </View>
-      </View>
-    </Dialog>
-  );
-}
 
 /** A form field's label: quieter than the dialog's title, so the fields read as one group under it. */
 function FieldLabel(props: { label: string }) {
@@ -10386,8 +10461,7 @@ const fieldLook = (): InputStyle => ({
   borderColor: colors.fieldBorder,
   backgroundColor: colors.field,
   color: colors.text,
-  transitionProperty: "border-color, outline-color",
-  transitionDuration: 120,
+  ...eases("border-color, outline-color"),
 });
 const fieldHover = (): ViewStyle => ({ borderColor: alpha(colors.text, 0.24) });
 
@@ -10430,7 +10504,7 @@ function Field(props: {
           ...fieldLook(),
           height: props.big ? 56 : touch ? 44 : 36,
           fontSize: controlFont,
-          ...(props.big ? { fontSize: 26, letterSpacing: 10, textAlign: "center", fontVariant: ["tabular-nums"] } : {}),
+          ...(props.big ? { fontSize: textSize.display, letterSpacing: 10, textAlign: "center", fontVariant: ["tabular-nums"] } : {}),
         }}
       />
       <If when={props.hint}>
@@ -10524,7 +10598,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
       const r = await postJson(`${server()}/api/auth/start`, { email: e });
       if (r.status === 429) throw new Said(() => String(r.data.error ?? L("Too many requests. Try again later.", "请求太频繁，请稍后再试")));
       const ip = ipBlocked(r.status, r.data);
-      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在允许名单（HUB_ALLOW_IPS）里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
+      if (ip) throw new Said(() => L(`This device's public IP ${ip} isn't on the allow-list (HUB_ALLOW_IPS). Add it under Settings › IP allow-list on a device that can connect, then try again.`, `这台设备的出口 IP ${ip} 不在 IP 白名单里，在能连上的设备的 设置 › IP 白名单 里加进去后再试。`));
       if (r.data.error === "totp_not_setup") throw new Said(() => L("Two-step verification isn’t set up yet, so nobody can sign in. Run zeno 2fa setup on your host first.", "还没有绑定两步验证，任何人都无法登录：先在你的主机上运行 zeno 2fa setup"));
       if (r.status === 403) throw new Said(() => L("This email isn’t allowed to sign in", "这个邮箱不允许登录"));
       if (r.status === 503) throw new Said(() => L("The server can’t send email yet, so email sign-in isn’t available", "服务器还没有配置发信，暂时无法用邮箱登录"));
@@ -10628,12 +10702,12 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
         <View style={{ width: "100%", maxWidth: 440, gap: 24 }}>
           <View style={{ alignItems: "center", gap: 12 }}>
             <Mark size={48} />
-            <Text style={{ fontSize: 28, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Zeno", "登录 Zeno")}</Text>
-            <Text style={{ fontSize: 15.5, lineHeight: 23, color: colors.muted, textAlign: "center" }}>
+            <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, letterSpacing: -0.3 }}>{L("Sign in to Zeno", "登录 Zeno")}</Text>
+            <Text style={{ fontSize: textSize.body, lineHeight: 23, color: colors.muted, textAlign: "center" }}>
               {step() === "pair" ? L("On the computer that runs Zeno, run zeno pair. Open the link it gives you here, or paste it below.", "在运行 Zeno 的电脑上执行 zeno pair，在这台设备上打开它给的链接，或者粘贴到下面。") : step() === "email" ? L("Sign in with email. We’ll send you an 8-character code.", "用邮箱登录：我们会发一个 8 位验证码给你（字母和数字）。") : viaDemo() ? L(`Demo server: enter ${DEMO_CODE} and ${DEMO_TOTP}.`, `演示服务器：验证码填 ${DEMO_CODE}，两步验证码填 ${DEMO_TOTP}。`) : viaCli() ? L("Email isn’t set up yet. Run zeno login in your host’s terminal to see the code.", "还没配置发信邮箱：在你的主机终端运行 zeno login 查看验证码。") : L(`We sent a code to ${email().trim()}. Check your email.`, `验证码已发到 ${email().trim()}，请查收邮件。`)}
             </Text>
           </View>
-          <View style={{ gap: 18, padding: 22, borderRadius: 16, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
+          <View style={{ gap: 18, padding: 22, borderRadius: corner.item, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface }}>
             <If when={step() === "pair"}>
               <Field label={props.served ? L("Pairing link or code", "配对链接或配对码") : L("Pairing link, or the server address", "配对链接，或服务器地址")} value={props.served ? pairCode() : url()} onChange={(v) => { error.set(null); onPair(v, props.served ? pairCode.set : url.set); }} onSubmit={() => void pair()}
                 placeholder="https://zeno.you.workers.dev/#pair=…" keyboardType="url" autoFocus testID="pair-link" />
@@ -10661,9 +10735,9 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                     else={
                       <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
                         <Indicator status="online" />
-                        <Text style={{ flex: 1, fontSize: 14, color: colors.muted, numberOfLines: 1 }}>{L(`Server: ${server()}`, `服务器：${server()}`)}</Text>
-                        <View role="button" accessibilityLabel={L("Change server", "更改服务器")} onPress={() => editUrl.set(true)} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
-                          <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{L("Change", "更改")}</Text>
+                        <Text style={{ flex: 1, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{L(`Server: ${server()}`, `服务器：${server()}`)}</Text>
+                        <View role="button" accessibilityLabel={L("Change server", "更改服务器")} onPress={() => editUrl.set(true)} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: corner.badge }}>
+                          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{L("Change", "更改")}</Text>
                         </View>
                       </View>
                     }
@@ -10700,8 +10774,8 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                 />
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(null); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}>
-                  <Text style={{ fontSize: 14, color: colors.muted }}>{L("‹ Use another email", "‹ 换个邮箱")}</Text>
+                <View role="button" accessibilityLabel={L("Use another email", "换个邮箱")} onPress={() => { step.set("email"); error.set(null); }} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: corner.badge }}>
+                  <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("‹ Use another email", "‹ 换个邮箱")}</Text>
                 </View>
                 <View style={{ flex: 1 }} />
                 <View
@@ -10711,9 +10785,9 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
                   accessibilityState={{ disabled: wait() > 0 }}
                   onPress={() => wait() === 0 && !busy() && sendCode()}
                   hoverStyle={wait() ? undefined : hovered()}
-                  style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: 6 }}
+                  style={{ height: 30, justifyContent: "center", paddingHorizontal: 8, borderRadius: corner.badge }}
                 >
-                  <Text style={{ fontSize: 14, fontWeight: "500", color: wait() ? colors.faint : colors.accent, fontVariant: ["tabular-nums"] }}>
+                  <Text style={{ fontSize: textSize.note, fontWeight: "500", color: wait() ? colors.faint : colors.accent, fontVariant: ["tabular-nums"] }}>
                     {wait() ? L(`Resend (${wait()}s)`, `重新发送（${wait()}s）`) : L("Resend", "重新发送")}
                   </Text>
                 </View>
@@ -10723,7 +10797,7 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
             <If when={error()}>
               <View style={{ paddingHorizontal: 12, paddingVertical: 10, borderRadius: radius.control, backgroundColor: tints.danger }}>
-                <Text testID="login-error" style={{ fontSize: 14, lineHeight: 20, color: colors.danger }}>{error()?.()}</Text>
+                <Text testID="login-error" style={{ fontSize: textSize.note, lineHeight: 20, color: colors.danger }}>{error()?.()}</Text>
               </View>
             </If>
             <If when={step() === "pair"}><Button testID="pair" label={busy() ? L("Signing in…", "登录中…") : L("Sign in", "登录")} variant="primary" loading={busy()} grow onPress={() => void pair()} /></If>
@@ -10735,15 +10809,15 @@ function Login(props: { url: string; served: boolean; email: string; pair?: stri
             </If>
           </View>
           <If when={step() !== "code"}>
-            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(null); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: 6 }}>
-              <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
+            <View role="button" testID={step() === "pair" ? "login-email" : "login-pair"} onPress={() => { error.set(null); step.set(step() === "pair" ? "email" : "pair"); }} hoverStyle={hovered()} style={{ alignSelf: "center", height: 30, justifyContent: "center", paddingHorizontal: 10, borderRadius: corner.badge }}>
+              <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{step() === "pair" ? L("Sign in with email instead", "改用邮箱登录") : L("Sign in with a pairing link instead", "改用配对链接登录")}</Text>
             </View>
           </If>
           <If when={!props.served && step() !== "code"}>
             <View style={{ flexDirection: "row", justifyContent: "center", alignItems: "center", gap: 4 }}>
-              <Text style={{ fontSize: 14, color: colors.muted }}>{L("No Zeno server yet?", "还没有 Zeno 服务器？")}</Text>
-              <View role="button" testID="try-demo" accessibilityLabel={L("Try the demo", "试用演示")} onPress={enterDemo} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 6, borderRadius: 6 }}>
-                <Text style={{ fontSize: 14, fontWeight: "500", color: colors.accent }}>{L("Try the demo", "试用演示")}</Text>
+              <Text style={{ fontSize: textSize.note, color: colors.muted }}>{L("No Zeno server yet?", "还没有 Zeno 服务器？")}</Text>
+              <View role="button" testID="try-demo" accessibilityLabel={L("Try the demo", "试用演示")} onPress={enterDemo} hoverStyle={hovered()} style={{ height: 30, justifyContent: "center", paddingHorizontal: 6, borderRadius: corner.badge }}>
+                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{L("Try the demo", "试用演示")}</Text>
               </View>
             </View>
           </If>
@@ -10765,6 +10839,7 @@ function Connected(props: { config: Config; openRef: string | null; onExpired: (
   effect(() => {
     if (hub.conn() === "unauthorized") props.onExpired();
   });
+  effect(() => connections.set(hub.links()));
   return (
     <Chat
       hub={hub}
@@ -10850,7 +10925,8 @@ function App() {
   async function forget(message: Say | null) {
     await Storage.removeItem(KEYS.token);
     // whoever signs in next on this server may be another owner
-    for (const at of [untracked(config)?.url, await Storage.getItem(REAL.url)]) if (at) await Storage.removeItem(accountKeyOf(at));
+    const servers = [untracked(config)?.url, await Storage.getItem(REAL.url)].filter((at): at is string => !!at);
+    await Promise.all(servers.map(forgetServer));
     await Storage.removeItem(REAL.url);
     await Storage.removeItem(REAL.token);
     await Storage.removeItem(REAL.email);
@@ -10858,6 +10934,8 @@ function App() {
     email.set((await Storage.getItem(KEYS.email)) ?? untracked(email));
     notice.set(message);
     config.set(null);
+    // once more with the connection closed: it may have kept its page again in between
+    await Promise.all(servers.map(forgetServer));
   }
   return (
     // Windows, signed in: the chat's own tint lies over the window's Acrylic, which an opaque fill here would hide.
@@ -10897,9 +10975,9 @@ function SectionHead(props: { label: string; detail?: string; count?: number; op
     <View testID={props.testID} role={foldable() ? "button" : undefined} accessibilityState={foldable() ? { expanded: !!props.open } : undefined}
       onPress={props.onPress} hoverStyle={foldable() ? { opacity: 0.8 } : undefined}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 2, cursor: foldable() ? "pointer" : undefined }}>
-      <Text style={{ fontSize: 12, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
-      <If when={props.count}><Text style={{ fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
-      <If when={props.detail}><Text style={{ fontSize: 12, color: colors.faint }}>{props.detail}</Text></If>
+      <Text style={{ fontSize: textSize.small, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
+      <If when={props.count}><Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
+      <If when={props.detail}><Text style={{ fontSize: textSize.small, color: colors.faint }}>{props.detail}</Text></If>
       <If when={foldable()}>
         <View style={{ transform: [{ rotate: props.open ? "0deg" : "-90deg" }] }}><Icon name="chevron-down" size={11} tint={colors.faint} /></View>
       </If>
@@ -10917,15 +10995,15 @@ function TaskDecisions(props: { items: { ref: string; ts: string; question: stri
       <View style={{ width: 16, height: 20, alignItems: "center", justifyContent: "center" }}>{mark}</View>
       <View style={{ flexShrink: 1, minWidth: 0, flexGrow: 1, gap: 1 }}>
         <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8 }}>
-          <Text style={{ flexShrink: 1, minWidth: 0, flexGrow: 1, fontSize: 13.5, lineHeight: 20, color: colors.text }}>{title}</Text>
-          <Text style={{ flexShrink: 0, fontSize: 12, color: colors.faint, fontVariant: ["tabular-nums"] }}>{time}</Text>
+          <Text style={{ flexShrink: 1, minWidth: 0, flexGrow: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{title}</Text>
+          <Text style={{ flexShrink: 0, fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{time}</Text>
         </View>
-        <Text style={{ fontSize: 13, lineHeight: 19, color: tint }}>{detail}</Text>
+        <Text style={{ fontSize: textSize.note, lineHeight: 19, color: tint }}>{detail}</Text>
       </View>
     </View>
   );
-  const ring = (c: string) => <View style={{ width: 13, height: 13, borderRadius: 7, borderWidth: 1.5, borderColor: c }} />;
-  const check = (c: string) => <View style={{ width: 14, height: 14, borderRadius: 7, backgroundColor: c, alignItems: "center", justifyContent: "center" }}><Icon name="check" size={9} tint={colors.background} weight={3} /></View>;
+  const ring = (c: string) => <View style={{ width: 13, height: 13, borderRadius: corner.round, borderWidth: 1.5, borderColor: c }} />;
+  const check = (c: string) => <View style={{ width: 14, height: 14, borderRadius: corner.round, backgroundColor: c, alignItems: "center", justifyContent: "center" }}><Icon name="check" size={9} tint={colors.background} weight={3} /></View>;
   const failed = () => props.result && /fail|error/i.test(props.result.status);
   return (
     <View testID="task-decisions" style={{ marginTop: 18, gap: 8 }}>
@@ -10959,7 +11037,7 @@ function TaskOutputs(props: { hub: Hub; paths: string[] }) {
         </Each>
         <If when={props.paths.length > 3 && !all()}>
           <View testID="task-outputs-more" role="button" onPress={() => all.set(true)} hoverStyle={{ opacity: 0.8 }} style={{ alignSelf: "flex-start", paddingVertical: 2, cursor: "pointer" }}>
-            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L(`Show all ${props.paths.length}`, `显示全部 ${props.paths.length} 个`)}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted }}>{L(`Show all ${props.paths.length}`, `显示全部 ${props.paths.length} 个`)}</Text>
           </View>
         </If>
       </View>
@@ -10972,18 +11050,18 @@ function RunProgress(props: { task: TaskInfo }) {
   const plan = () => props.task.activity?.plan ?? [];
   const last = () => activityLine(props.task.activity);
   const mark = (state: string) => (
-    <View style={{ width: 20, height: 20, flexShrink: 0, borderRadius: 10, alignItems: "center", justifyContent: "center",
+    <View style={{ width: 20, height: 20, flexShrink: 0, borderRadius: corner.round, alignItems: "center", justifyContent: "center",
       ...(state === "done" ? { backgroundColor: colors.text } : state === "active" ? { borderWidth: 6, borderColor: colors.text } : { borderWidth: 1.5, borderColor: alpha(colors.text, 0.28) }) }}>
       <If when={state === "done"}><Icon name="check" size={12} weight={2.5} tint={colors.background} /></If>
     </View>
   );
-  const latest = () => <If when={last()}>{(a) => <Text testID="task-activity" style={{ flexShrink: 1, minWidth: 0, fontSize: 13.5, lineHeight: 19, color: a().quiet ? colors.text : colors.muted, fontWeight: a().quiet ? "500" : "400" }}>{a().text}</Text>}</If>;
+  const latest = () => <If when={last()}>{(a) => <Text testID="task-activity" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: 19, color: a().quiet ? colors.text : colors.muted, fontWeight: a().quiet ? "500" : "400" }}>{a().text}</Text>}</If>;
   return (
     <If when={plan().length || last()}>
       <View testID="task-progress" style={{ gap: 14, paddingHorizontal: 20, paddingVertical: 18, borderRadius: radius.card, borderCurve: "continuous", backgroundColor: colors.surface }}>
         <If when={plan().length} else={latest()}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", columnGap: 16, rowGap: 4 }}>
-            <Text testID="task-step" style={{ fontSize: 15, lineHeight: 21, fontWeight: "500", color: colors.text }}>{stepText(plan())}</Text>
+            <Text testID="task-step" style={{ fontSize: textSize.body, lineHeight: 21, fontWeight: "500", color: colors.text }}>{stepText(plan())}</Text>
             {latest()}
           </View>
           <StepBar plan={plan()} />
@@ -10991,7 +11069,7 @@ function RunProgress(props: { task: TaskInfo }) {
             <Each of={plan()}>{(it) => (
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
                 {mark(it().state)}
-                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: 14.5, lineHeight: 20, color: it().state === "todo" ? colors.muted : colors.text, fontWeight: it().state === "active" ? "500" : "400" }}>{it().text}</Text>
+                <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 20, color: it().state === "todo" ? colors.muted : colors.text, fontWeight: it().state === "active" ? "500" : "400" }}>{it().text}</Text>
               </View>
             )}</Each>
           </View>

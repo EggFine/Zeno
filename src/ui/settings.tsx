@@ -1,22 +1,20 @@
 /**
  * Unified Nex-style Settings primitives (Section, Card, Row, NavPill, Gradient Tile, Choices).
  *
- * Strict 3-size typographic scale across every Settings page:
- * - Page title: 15pt bold (drawn by the Settings shell title bar)
- * - Section headers, row labels, control values: 13pt
- * - Descriptions, captions, footnotes: 11.5pt (mono identifiers: 12pt)
+ * The type is `tokens.ts`'s: section headers, row labels and control values take `controlFont`, descriptions `textSize.small`.
  */
-import type { JSX, ViewStyle } from "nsh";
-import { platform, Text, View } from "nsh";
+import type { JSX, TextStyle, ViewStyle } from "nsh";
+import { platform, signal, Text, View } from "nsh";
+import { L } from "../state/i18n";
 import { Radio, RadioGroup } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { alpha, colors, isDark } from "./theme";
-import { corner, duration, touch } from "./tokens";
+import { controlFont, corner, eases, textSize, touch } from "./tokens";
 
 /** A row's side inset: on a touch screen the one of the phone's `SetRow`, so both kinds of row line up on a page. */
 const rowInset = touch ? 16 : 12;
 /** A row's label, the same size in every kind of settings row. */
-const rowFont = touch ? 16 : 13;
+const rowFont = controlFont;
 
 /** Subtle inset hairline between rows inside a settings card. */
 export const cardEdge = () => alpha(colors.text, isDark() ? 0.08 : 0.07);
@@ -24,17 +22,35 @@ export const cardEdge = () => alpha(colors.text, isDark() ? 0.08 : 0.07);
 /** The card's surface fill: clean borderless Nex / macOS System Settings elevation. */
 export const cardFill = () => (isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)");
 
+/** What a group of settings is about, in a line or two. What stands after an empty line in `text` is folded until asked for. */
+export function SettingsHint(props: { text: string; style: TextStyle & { paddingHorizontal: number } }) {
+  const open = signal(false);
+  const parts = () => (props.text ?? "").split("\n\n");
+  const look = () => { const { paddingHorizontal: _, ...text } = props.style; return text; };
+  return (
+    <View style={{ gap: 4, paddingHorizontal: props.style.paddingHorizontal }}>
+      <Text style={look()}>{parts()[0]}</Text>
+      <If when={parts().length > 1}>
+        <If when={open()}><Text style={look()}>{parts().slice(1).join("\n\n")}</Text></If>
+        <View role="button" testID="hint-more" aria-expanded={open()} accessibilityLabel={open() ? L("Show less", "收起") : L("Learn more", "了解更多")} onPress={() => open.update((o) => !o)} style={{ alignSelf: "flex-start", cursor: "pointer" }} hoverStyle={{ opacity: 0.75 }} hitSlop={8}>
+          <Text style={{ ...look(), color: colors.text, fontWeight: "500" }}>{open() ? L("Show less", "收起") : L("Learn more", "了解更多")}</Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
 /**
  * A titled group of settings items on one inset-grouped card, matching Nex's `Section` + `Card`.
  */
-export function SettingsGroup(props: { title: string; subtitle?: string; hint?: string; aside?: JSX.Element; testID?: string; children: JSX.Element }) {
+export function SettingsGroup(props: { /** Left out where the page's own title says it. */ title?: string; subtitle?: string; hint?: string; aside?: JSX.Element; testID?: string; children: JSX.Element }) {
   const title = () => (
     <View style={{ paddingHorizontal: rowInset, gap: 2 }}>
-      <Text role="header" style={{ fontSize: touch ? 14 : 13, fontWeight: "600", color: colors.text }}>
+      <Text role="header" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text }}>
         {props.title}
       </Text>
       <If when={props.subtitle}>
-        <Text style={{ fontSize: touch ? 12 : 11.5, color: colors.muted }}>{props.subtitle}</Text>
+        <Text style={{ fontSize: textSize.small, color: colors.muted }}>{props.subtitle}</Text>
       </If>
     </View>
   );
@@ -56,11 +72,7 @@ export function SettingsGroup(props: { title: string; subtitle?: string; hint?: 
       >
         {props.children}
       </View>
-      {props.hint ? (
-        <Text style={{ paddingHorizontal: rowInset, fontSize: touch ? 12 : 11.5, lineHeight: touch ? 17 : 16, color: colors.muted }}>
-          {props.hint}
-        </Text>
-      ) : null}
+{props.hint ? <SettingsHint text={props.hint} style={{ paddingHorizontal: rowInset, fontSize: textSize.small, lineHeight: touch ? 18 : 17, color: colors.muted }} /> : null}
     </View>
   );
 }
@@ -98,8 +110,7 @@ export function SettingsRow(props: {
         paddingVertical: touch ? 10 : 8,
         opacity: props.disabled ? 0.45 : 1,
         cursor: "default",
-        transitionProperty: "background-color",
-        transitionDuration: duration.quick,
+        ...eases("background-color"),
         ...props.style,
       }}
     >
@@ -110,7 +121,7 @@ export function SettingsRow(props: {
       <View style={{ flex: props.stacked ? undefined : 1, minWidth: 0, gap: 2 }}>
         <Text style={{ fontSize: rowFont, fontWeight: "400", color: colors.text, numberOfLines: 2 }}>{props.label}</Text>
         <If when={props.description}>
-          <Text style={{ fontSize: touch ? 12.5 : 11.5, lineHeight: touch ? 17 : 15.5, color: colors.muted, numberOfLines: 3 }}>{props.description}</Text>
+          <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 15.5, color: colors.muted, numberOfLines: 3 }}>{props.description}</Text>
         </If>
       </View>
       <If when={props.control}>{props.control}</If>
@@ -129,12 +140,13 @@ export function SettingsTile(props: { icon: IconName; size?: number }) {
 }
 
 /** One item of a `SettingsGroup`: inset hairline above all but `first`, compact Nex row height, translucent hover. */
-export function SettingsItem(props: { first?: boolean; testID?: string; style?: ViewStyle; onPress?: () => void; children: JSX.Element }) {
+export function SettingsItem(props: { first?: boolean; /** What a press does, for a screen reader, where the words in it do not say it. */ label?: string; testID?: string; style?: ViewStyle; onPress?: () => void; children: JSX.Element }) {
   return (
     <View
       testID={props.testID}
       onPress={props.onPress}
       role={props.onPress ? "button" : undefined}
+      accessibilityLabel={props.label}
       hoverStyle={props.onPress ? { backgroundColor: colors.glassHover } : undefined}
       activeStyle={props.onPress ? { backgroundColor: colors.glassPressed } : undefined}
       style={{
@@ -143,8 +155,7 @@ export function SettingsItem(props: { first?: boolean; testID?: string; style?: 
         paddingHorizontal: rowInset,
         paddingVertical: touch ? 10 : 8,
         cursor: "default",
-        transitionProperty: "background-color",
-        transitionDuration: duration.quick,
+        ...eases("background-color"),
         ...props.style,
       }}
     >
@@ -182,8 +193,7 @@ export function SettingsChoices(props: { label: string; choices: SettingsChoice[
               paddingHorizontal: rowInset,
               paddingVertical: 8,
               cursor: "default",
-              transitionProperty: "background-color",
-              transitionDuration: duration.quick,
+              ...eases("background-color"),
             }}
           >
             <If when={i() > 0}>
@@ -192,7 +202,7 @@ export function SettingsChoices(props: { label: string; choices: SettingsChoice[
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ fontSize: rowFont, color: colors.text }}>{c().label}</Text>
               <If when={c().detail}>
-                <Text style={{ fontSize: touch ? 12.5 : 11.5, color: colors.muted }}>{c().detail}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.muted }}>{c().detail}</Text>
               </If>
             </View>
             <View style={{ width: 20, alignItems: "center" }}>
