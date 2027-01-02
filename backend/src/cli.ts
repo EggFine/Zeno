@@ -42,7 +42,7 @@ import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
-import { type WriteOp, addTaskPrs, isWrite, runTool } from "../cloud/src/tools";
+import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
 import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
@@ -1784,9 +1784,9 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
       // or no reply, nothing done and more than an acknowledgement ("ok", "好的"): silence would lose the request
       if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) {
-        const left = out.calls.map((c) => String(c.args?.id)).find((x) => from.settled?.includes(x)); // it was for something the owner has settled since
+        const left = out.calls.find((c) => isWrite(c.tool) && undoes(from.settled, c.tool, c.args?.id))?.args.id; // it would have undone what the owner pressed since
         if (!left) throw new Error("no answer");
-        post(L(`You have settled ${left} since this message, so it stays as it is.`, `发出这条消息后你已经处理了 ${left}，所以它保持原样。`));
+        post(L(`You have changed ${left} since this message, so it stays as it is.`, `发出这条消息后你已经处理了 ${left}，所以它保持原样。`));
       }
       // What came of it is said where it was written. A new task says so with its card, a discussion brings its own answer, and an
       // answered card is confirmed by itself; in the main chat "ok" and "thanks" need no answer

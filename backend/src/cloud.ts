@@ -18,7 +18,7 @@ import { build as telemetryBuild, telemetryUrl } from "./telemetry";
 import { ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
-import { type Event, MEDIA, appendEvent, applyOp, ownerSaid, ownerSettled, saveSettings, setMirror, settingsView, status, cancelTask, setHostAuth, updateFleet } from "./server";
+import { type Event, MEDIA, appendEvent, applyOp, ownerCancels, ownerSaid, placeOf, saveSettings, sayUnhandled, setMirror, settingsView, status, setHostAuth, updateFleet } from "./server";
 import { dispatchPrAction, getPrSnapshot, hydratePrDetail, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
 
 const base = (cfg: Cfg) => String(cfg.cloud?.url ?? "").replace(/\/$/, "");
@@ -81,8 +81,8 @@ export function startCloudBridge(cfg: Cfg) {
   const saved = (() => { try { return JSON.parse(readFileSync(cursorFile, "utf8")); } catch { return {}; } })();
   const sameHub = saved.url === base(cfg);
   const seen: string[] = Array.isArray(saved.seen) ? saved.seen : [];
-  // messages the chat has not begun: the Worker has dropped them by then, so a restart finds them here
-  const waiting: { event: Event; settled: string[] }[] = Array.isArray(saved.waiting) ? saved.waiting : [];
+  // messages that are not done with: the Worker has dropped them by then, so a restart finds them here
+  const waiting: { event: Event; settled: string[]; begun?: boolean }[] = Array.isArray(saved.waiting) ? saved.waiting : [];
   const left = [...waiting];
   const saveCursor = () => { try {
     writeFileSync(`${cursorFile}.tmp`, JSON.stringify({ url: base(cfg), after, seen: seen.slice(-500), waiting }));
@@ -149,10 +149,17 @@ export function startCloudBridge(cfg: Cfg) {
   // pings are answered without waking it), then the items come over plain GETs, so the chat brain here gets an owner
   // message within milliseconds (the owner's model login never leaves this machine; only the message and the reply travel)
   let live = false, lastDrain = 0, draining = false, again = false;
+  const done = (m: (typeof waiting)[number]) => { waiting.splice(waiting.indexOf(m), 1); saveCursor(); };
   const hear = (m: (typeof waiting)[number]) => {
     const e = m.event;
     void ownerSaid(e.text, e.ref, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true, act: e.act === true,
-      settled: m.settled, begins: () => { waiting.splice(waiting.indexOf(m), 1); saveCursor(); } });
+      settled: m.settled, begins: () => { m.begun = true; saveCursor(); } }).finally(() => { if (m.begun) done(m); });
+  };
+  /** What the daemon before this one left. One it had begun may be half done: it is not done again, the owner decides. */
+  const takeOver = (m: (typeof waiting)[number]) => {
+    if (!m.begun) return hear(m);
+    done(m);
+    sayUnhandled("the daemon ended during its turn", placeOf(m.event.ref, { ...m.event, key: m.event.id }));
   };
   const handle = async (it: any) => {
     if (it.type === "message") {
@@ -166,8 +173,7 @@ export function startCloudBridge(cfg: Cfg) {
     } else if (it.type === "op" && it.op) {
       await applyOp(it.op);
     } else if (it.type === "cancel" && typeof it.id === "string") {
-      ownerSettled(it.id);
-      await cancelTask(it.id, it.done === true);
+      await ownerCancels(it.id, it.done === true);
     } else if (it.type === "channel" && typeof it.slug === "string") {
       await locked(async () => { if (typeof updateChannel(it.slug, it) !== "string") await _commitPush(`channel ${it.slug}`); });
     } else if (it.type === "allow_ips" && typeof it.value === "string") {
@@ -233,7 +239,7 @@ export function startCloudBridge(cfg: Cfg) {
         again = false;
         for (let page = 0; page < 20; page++) {
           const r = await call(cfg, `/api/host/inbox?after=${after}`);
-          if (r) for (const m of left.splice(0)) hear(m); // first what the daemon before this one had not begun
+          if (r) for (const m of left.splice(0)) takeOver(m); // these came first
           const items = r?.items ?? [];
           for (const it of items) await handle(it);
           if (!items.length) break;

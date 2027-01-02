@@ -232,7 +232,7 @@ export function isPlain(tid: string, text: string, files = false): boolean {
 
 /** An owner message with where it was said: `id` is its event, `act` an order already agreed in the discussion, `now` that a
  *  running task stops to hear it, `files` that it came with some, `chat` what was said before it when that is known already,
- *  `settled` what the owner cancelled, closed or answered after it (it grows while the message waits and is handled). */
+ *  `settled` what the owner pressed after it (tools.ts `ToolStore`; it grows while the message waits and is handled). */
 export type Said = { settled?: readonly string[]; reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[] };
 export type Discussions = ReturnType<typeof createDiscussions>;
 

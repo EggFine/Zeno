@@ -581,7 +581,23 @@ export const cancelTask = async (tid: string, done = false) => (cancelHook ? can
 let opHook: ((op: any) => Promise<unknown>) | null = null;
 export const setApplyOp = (fn: (op: any) => Promise<unknown>) => { opHook = fn; };
 /** A write the cloud MCP server handed over (create/amend/cancel a task, remember, …): performed here, where the data lives. */
-export const applyOp = async (op: any) => (opHook ? opHook(op) : null);
+export const applyOp = async (op: any) => {
+  const { tool, id, action } = op ?? {};
+  if (typeof id === "string") {
+    if (tool === "cancel_task") ownerPressed(...closedWith(id));
+    else if (tool === "answer_decision" || action === "pause") ownerPressed(id);
+    else if (TASK_ACTS.includes(tool)) ownerPressed(`${tool} ${id}`);
+  }
+  return opHook ? opHook(op) : null;
+};
+/** The owner cancels a task, or marks it done, in the app. */
+export const ownerCancels = (id: string, done = false) => { ownerPressed(...closedWith(id)); return cancelTask(id, done); };
+/** What is closed with a task (cli.ts `closeTask`): itself, its sub-tasks, and the open cards of them all. */
+function closedWith(id: string): string[] {
+  const file = ["inbox", "waiting", "blocked", "proposed", "active"].map((d) => P("tasks", d, `${id}.md`)).find(existsSync);
+  const tasks = [id, ...(file ? String(readDoc(file).meta.children ?? "").split(",").filter(Boolean) : [])];
+  return [...tasks, ...list(P("decisions", "open")).map((f) => readDoc(f).meta).filter((m) => tasks.includes(String(m.task))).map((m) => String(m.id))];
+}
 let updateHook: (() => Promise<number>) | null = null;
 export const setUpdateFleet = (fn: () => Promise<number>) => { updateHook = fn; };
 /** The owner asks every machine to update to the latest code (the designated cloud host also redeploys the Worker and the web app). */
@@ -782,25 +798,28 @@ const inTurn = turnsByKey();
 let leaving = false;
 /** The daemon is about to exit: the chat begins no other message (the next daemon does, see cloud.ts). */
 export const holdChat = (hold = true) => { leaving = hold; };
-/** For each message the chat is not done with: what the owner has cancelled, closed or answered since. */
+/** For each message the chat is not done with: what the owner has pressed since (tools.ts `ToolStore.settled`). */
 const since = new Set<string[]>();
-export const ownerSettled = (id: string) => { for (const settled of since) settled.push(id); };
+function ownerPressed(...what: string[]) { for (const settled of since) settled.push(...what); }
+/** Where an owner message was written, for what is said about it. */
+export const placeOf = (reply_to: string | undefined, { thread, channel, key }: { thread?: boolean; channel?: string; key?: string }) => ({
+  ...(/^T-/.test(reply_to ?? "") ? { ref: reply_to, ...(thread ? { thread: true } : {}) } : {}), ...(channel ? { channel } : {}), ...(key ? { re: key } : {}) });
 
 /** `handleOwnerMessage` for a message that just came in: it ends in something the owner sees, whatever fails on the way. Until
  *  then a failure was only in the daemon's log, and the page went on waiting for an answer that would never come.
  *  A message to the chat waits for its turn; the answer to a card and a message on a task's page do not. `begins`: it is taken up. */
 export function ownerSaid(text: string, reply_to?: string, { begins, settled = [], ...att }: Parameters<typeof handleOwnerMessage>[3] & { begins?: () => void } = {}): Promise<void> {
-  const handle = () => {
-    begins?.();
-    return track(handleOwnerMessage(text, reply_to, false, { ...att, settled }).catch((err) => sayUnhandled(err, {
-      ...(/^T-/.test(reply_to ?? "") ? { ref: reply_to, ...(att.thread ? { thread: true } : {}) } : {}), ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { re: att.key } : {}) })));
-  };
   let card: string | null = null;
   try { card = toCard(text, reply_to).answers; } catch {} // a card nobody can read: handling the message fails on it too, and says so
-  if (card) ownerSettled(card);
+  const handle = async () => {
+    if (leaving && !card) return; // the answer to a card is on disk at once
+    begins?.();
+    await track(handleOwnerMessage(text, reply_to, false, { ...att, settled }).catch((err) => sayUnhandled(err, placeOf(reply_to, att))));
+  };
+  if (card) ownerPressed(card);
   if (card || att.thread) return handle();
   since.add(settled);
-  return inTurn("chat", async () => { if (!leaving) await handle(); }).finally(() => since.delete(settled));
+  return inTurn("chat", handle).finally(() => { if (!leaving) since.delete(settled); }); // one left for the next daemon still hears of a cancel
 }
 
 /** The card was answered already and `text` is more than that answer again (a bare letter, the same words, 忽略):
@@ -966,8 +985,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/tasks/cancel" && req.method === "POST") {
         const { id, done } = (await req.json().catch(() => ({}))) as { id?: string; done?: boolean };
         if (!id || !/^T-[\w]*\d{4}$/.test(id)) return json({ error: "id required" }, 400);
-        ownerSettled(id);
-        return json({ ok: true, result: await cancelTask(id, done === true) });
+        return json({ ok: true, result: await ownerCancels(id, done === true) });
       }
       if (url.pathname === "/api/tasks/act" && req.method === "POST") { // pause, resume, retry, reassign, reprioritise
         const { tool, ...args } = (await req.json().catch(() => ({}))) as { tool?: unknown };
