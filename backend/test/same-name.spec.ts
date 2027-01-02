@@ -1,7 +1,7 @@
 // The team knows a machine by its name alone, and two computers of one name are ordinary: Windows and the WSL in it, servers made
 // from one image. The second gets a name of its own; a computer that joins again keeps the one it had.
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { type Cfg, hostCaps, type HostBeat, lanAddress, nameInTeam, P } from "../src/core";
@@ -26,9 +26,9 @@ const beat = `const core = await import("./src/core"), fs = await import("node:f
   const cfg = core.loadConfig(), host = core.hostName(cfg); await core.pull({ force: true }); core.heartbeat(cfg, 1); await core.commitPush("beat", { force: true });`;
 const join_ = (computer: string) => on(computer, "./src/cli.ts", "init", "https://zeno.example", "--token", "t");
 /** The same with somebody at the terminal, who answers so. */
-const joinAt = (computer: string, answer: string) => on(computer, "-e", `Object.defineProperty(process.stdin, "isTTY", { value: true });
+const joinAt = (computer: string, answer: string, args: object = { worker: "https://zeno.example", token: "t" }) => on(computer, "-e", `Object.defineProperty(process.stdin, "isTTY", { value: true });
   globalThis.prompt = (q) => { console.log(q); return ${JSON.stringify(answer)}; };
-  await (await import("./src/setup")).init({ worker: "https://zeno.example", token: "t" });`);
+  await (await import("./src/setup")).init(${JSON.stringify(args)});`);
 /** Its name, whether it is the primary and whether it sees the team's work; it reports in, as its daemon does. */
 const role = (computer: string) => JSON.parse(on(computer, "-e", `${beat} console.log(JSON.stringify({ host, primary: core.isPrimary(cfg, host), work: fs.existsSync(core.P("tasks/active/T-0001.md")) }));`).split("\n").at(-1)!);
 
@@ -75,8 +75,15 @@ test("a computer that replaces the primary can take its name, and is told what t
   expect(asked).toContain("Does this computer replace it?");
   expect(asked).toContain(`joined https://zeno.example as ${name}`);
   expect(role("newer")).toEqual({ host: name, primary: true, work: true });
-  // at work again: nobody is asked, and each that joins sees the one before, whose service never ran
-  for (const n of [3, 4]) { const said = joinAt(`more${n}`, "y"); expect(said).not.toContain("replace it?"); expect(said).toContain(`now called ${name}-${n}`); }
+  // at work again: whoever is asked is told so, and each that joins sees the one before, whose service never ran
+  for (const n of [3, 4]) { const said = joinAt(`more${n}`, ""); expect(said).toContain("still looks online. Does this computer replace it?"); expect(said).toContain(`now called ${name}-${n}`); }
+  // all of Zeno was copied to a new computer, and the one it came from was switched off only minutes ago
+  for (const moved of ["moved", "moved too"]) cpSync(join(W, "newer", ".zeno"), join(W, moved, ".zeno"), { recursive: true });
+  const hint = on("moved", "./src/cli.ts", "init");
+  expect(hint).toContain(`now called ${name}-5`);
+  expect(hint).toContain(`that one is the primary and still looks online. If this computer replaces it, stop Zeno there, then set name = "${name}" under [host]`);
+  expect(joinAt("moved too", "y", {})).toContain(`joined https://zeno.example as ${name};`);
+  expect(role("moved too")).toEqual({ host: name, primary: true, work: true });
 }, 60_000);
 
 test("a computer whose first join was cut off, or which was a second primary until now, gets its own name by joining again", () => {

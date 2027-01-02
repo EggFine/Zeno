@@ -70,13 +70,15 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
   const finish = async (url: string) => {
     const cfg = loadConfig(), file = P("config.local.toml");
     let name = process.env.HUB_HOST || cfg.host?.name ? me : nameInTeam(me, cfg, joinedHere && url === joined); // one that was set stays
-    // a primary that is silent may be the computer this one was bought to replace; nothing runs the team until one has its name
-    const gone = name !== me && cfg.fleet?.primary === me && !onlineHosts(cfg).some((h) => h.host === me);
-    if (gone && process.stdin.isTTY && /^\s*y/i.test(prompt(`your team's primary is named ${me} too, and it is not online. Does this computer replace it? [y/N]`) ?? "")) name = me;
+    // the primary may be the computer this one was bought to replace, switched off a day or some minutes ago; nothing runs the
+    // team until one has its name
+    const primary = name !== me && cfg.fleet?.primary === me, online = onlineHosts(cfg).some((h) => h.host === me);
+    if (primary && process.stdin.isTTY && /^\s*y/i.test(prompt(`your team's primary is named ${me} too, and it ${online
+      ? "still looks online. Does this computer replace it? If so, Zeno must not run there any more" : "is not online. Does this computer replace it?"} [y/N]`) ?? "")) name = me;
     if (name !== me) {
       writeHubToml({ host: { name } }); // not in the data folder: it stays when that one is made anew
-      console.log(`! your team already has another computer named ${me}, so this one is now called ${name}\n  ${gone
-        ? `that one is the primary and is not online. If this computer replaces it, no primary runs until you set name = "${me}" under [host] in ${file}`
+      console.log(`! your team already has another computer named ${me}, so this one is now called ${name}\n  ${primary
+        ? `that one is the primary and ${online ? "still looks online" : "is not online"}. If this computer replaces it, ${online ? "stop Zeno there, then" : "no primary runs until you"} set name = "${me}" under [host] in ${file}`
         : `to call it something else, set name under [host] in ${file}`}`);
     }
     writeLocalConfig(name);
