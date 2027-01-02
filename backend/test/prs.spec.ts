@@ -704,7 +704,7 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
         repository: { nameWithOwner: repo }, labels: { nodes: [] }, latestOpinionatedReviews: o.list ?? { nodes: [review("Maintainer")] },
       };
       const said = o.said ?? [review("Maintainer"), review("passer-by")];
-      const detail = { state: "OPEN", body: "", headRefOid: listed, reviewDecision: null, latestOpinionatedReviews: index.latestOpinionatedReviews, reviews: { nodes: said }, ...o.detail };
+      const detail = { state: "OPEN", body: "", headRefOid: listed, reviewDecision: null, latestOpinionatedReviews: index.latestOpinionatedReviews, reviews: { nodes: said.map((x: any) => ({ ...x, authorCanPushToRepository: /maintainer/i.test(x.author.login) })) }, ...o.detail };
       const answer = (data: unknown) => ({ code: 0, out: JSON.stringify(data), err: "" });
       const queries: string[] = [];
       setPrRunners({
@@ -731,8 +731,20 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     });
 
     test("marks nobody when GitHub did not say who counts, or not all of them", async () => {
-      expect((await open({ detail: { latestOpinionatedReviews: undefined } })).opinions).toEqual([]);
-      expect((await open({ detail: { latestOpinionatedReviews: { nodes: Array.from({ length: 20 }, (_, i) => review(`m${i}`)) } } })).opinions).toEqual([]);
+      const said = { comments: { nodes: [{ body: "✅", createdAt: "2026-12-28T03:00:00Z", viewerDidAuthor: false, author: { login: "passer-by" } }] }, reviews: { nodes: [review("passer-by")] } };
+      expect((await open({ detail: said })).opinions).toEqual(["comment:passer-by"]);
+      expect((await open({ detail: { ...said, latestOpinionatedReviews: undefined } })).opinions).toEqual([]);
+      expect((await open({ detail: { ...said, latestOpinionatedReviews: { nodes: Array.from({ length: 20 }, (_, i) => review(`m${i}`)) } } })).opinions).toEqual([]);
+    });
+
+    test("a maintainer whose approval was taken back at a push is not taken for somebody who cannot push", async () => {
+      const said = [review("Maintainer", "CHANGES_REQUESTED", listed, "2026-12-28T01:00:00Z"), review("Maintainer", "DISMISSED"), review("passer-by")];
+      const comments = { nodes: [{ body: "✅ fine now", createdAt: "2026-12-28T04:30:00Z", viewerDidAuthor: false, author: { login: "Maintainer" } }] };
+      const { opinions } = await open({ list: { nodes: [] }, detail: { comments }, said }); // GitHub names nobody who counts then
+      expect(opinions).toEqual(["review:passer-by"]);
+      const facts = await prForDiscussion(id);
+      expect(facts).toContain("Maintainer: [CHANGES_REQUESTED] said");
+      expect(facts).toContain(`passer-by: [APPROVED, ${OPINION}] said`);
     });
 
     test("tells an AI which reviews are only an opinion", async () => {
@@ -753,9 +765,11 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
 
     test("shows that it was pushed to since its approval, before the next sync of the list", async () => {
       expect((await open()).pr.reviewStale).toBe(false);
-      expect((await open({ detail: { headRefOid: pushed } })).pr).toMatchObject({ reviewStatus: "approved", reviewStale: true });
-      // GitHub takes the approval back at a push, where the repository wants that
-      expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: { nodes: [review("Maintainer", "DISMISSED")] } } })).pr.reviewStale).toBe(true);
+      // with the head it has now: "they are merged too" is what Merge then does
+      expect((await open({ detail: { headRefOid: pushed } })).pr).toMatchObject({ reviewStatus: "approved", reviewStale: true, headSha: pushed });
+      // GitHub takes the approval back at a push, where the repository wants that, and names nobody then
+      expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: { nodes: [] } } })).pr.reviewStale).toBe(true);
+      expect((await hydratePrDetail(cfg, repo, 44))!).toMatchObject({ reviewStatus: "approved", reviewStale: true }); // opened once more
       // approved again since
       expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: { nodes: [review("Maintainer", "APPROVED", pushed)] } } })).pr.reviewStale).toBe(false);
       // nothing to be out of date
