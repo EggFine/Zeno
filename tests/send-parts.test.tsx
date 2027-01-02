@@ -10,7 +10,13 @@ const PHONE = { width: 390, height: 844, platform: "android" } as const;
 const P = ATTACH_PART_BYTES, SIZE = P * 2 + 10;
 /** Bytes that say where they belong: no two parts are alike. */
 const letter = (i: number) => 97 + ((i * 7 + Math.floor(i / 1000)) % 26);
-const photo = (size: number) => new Uint8Array(size).map((_, i) => letter(i));
+/** The same bytes, a thousand at a time: one by one, 3 MB of them took longer on a busy machine than the runtime lets a step compute. */
+const LINES = Array.from({ length: 26 }, (_, s) => new Uint8Array(1000).map((_, j) => 97 + ((j * 7 + s) % 26)));
+const photo = (size: number) => {
+  const out = new Uint8Array(size);
+  for (let k = 0; k * 1000 < size; k++) out.set(LINES[(k * 7001) % 26]!.subarray(0, size - k * 1000), k * 1000);
+  return out;
+};
 const text = (from: number, to: number) => { let t = ""; for (let i = from; i < to; i++) t += String.fromCharCode(letter(i)); return t; };
 
 /** A hub whose part route answers as `part` says. */
