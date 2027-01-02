@@ -2103,7 +2103,8 @@ function choseText(o: Outgoing, e?: HubEvent, bare = false): string {
   if (choice === IGNORE) return L("Left to the team", "交给团队定");
   const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "", name = unmarked(nameOf(words).name || words); // one line: its name, where it has one
   if (words && words !== choice) return bare ? name : L(`Chose “${name}”`, `已选 ${name}`);
-  return answerText(`${ref} ${choice}`);
+  const said = answerText(`${ref} ${choice}`);
+  return bare || !ref.startsWith("P-") ? said : L(`Chose “${said}”`, `已选 ${said}`);
 }
 
 function answerText(t: string): string {
@@ -2131,7 +2132,7 @@ function MsgMenu(props: MsgActs & { children: JSX.Element }) {
         <MenuRow testID={`copy-${props.id}`} icon="copy" label={L("Copy", "复制")} onSelect={() => void Clipboard.writeText(props.text.trim()).catch(() => {})} />
         <If when={props.onReply}><MenuRow testID={`reply-${props.id}`} icon="reply" label={L("Reply", "回复")} onSelect={() => props.onReply?.()} /></If>
         <If when={props.onDiscuss}><MenuRow testID={`discuss-${props.id}`} icon="chat" label={L("Discuss in its task", "在任务里讨论")} onSelect={() => props.onDiscuss?.()} /></If>
-        <If when={props.onToggleRead}><MenuRow testID={`toggle-read-${props.id}`} icon="check" label={props.unread?.() ? L("Mark as read", "标为已读") : L("Mark as unread", "标为未读")} onSelect={() => props.onToggleRead?.()} /></If>
+        <If when={props.onToggleRead}><MenuRow testID={`toggle-read-${props.id}`} icon={props.unread?.() ? "check" : "unread"} label={props.unread?.() ? L("Mark as read", "标为已读") : L("Mark as unread", "标为未读")} onSelect={() => props.onToggleRead?.()} /></If>
       </MenuPanel>
     </ContextMenu>
   );
@@ -2152,7 +2153,7 @@ function MsgActions(props: MsgActs & { show: () => boolean; align?: "flex-start"
     }, () => {});
   };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
+    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: touch ? 8 : 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
       <If when={props.onToggleRead}>
         <Button
           testID={`toggle-read-${props.id}`}
@@ -2503,6 +2504,7 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
   const st = () => taskStates()[props.state ?? ""];
   return (
     <View role="link" testID={`task-ref-${props.id}`} accessibilityLabel={L(`Open task ${props.id}: ${props.title}`, `打开任务 ${props.id}：${props.title}`)} onPress={() => taskLink(props.id)}
+      hitSlop={touch ? { top: 7, bottom: 18, left: 8, right: 8 } : 0} // a line of small type: the room a finger needs is under it
       hoverStyle={{ opacity: 0.75 }} style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", maxWidth: "100%", marginTop: 6, cursor: "pointer" }}>
       <Icon name="chat" size={13} tint={colors.faint} />
       <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
@@ -2807,6 +2809,8 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
   const doing = (t: TaskInfo) => t.activity?.plan?.find((p) => p.state === "active")?.text ?? activityLine(t.activity)?.text ?? "";
   /** Its state now: one ended from its row says so without the list being read again. */
   const now = (t: TaskInfo) => taskState(t.id) ?? t.state;
+  /** What a card keeps free towards its neighbour: a line has room of its own above and below its words, a card has none. */
+  const room = (next?: TaskInfo) => (!next ? 4 : running(next) ? 5 : 10);
   /** What is typed narrows the tasks already here, by what the server looks at too; Return asks it for every task. */
   const typed = () => (query().trim() === searched() ? "" : query().trim());
   const listed = computed(() => { const q = typed().toLowerCase(); return q ? tasks().filter((t) => `${t.id} ${t.title} ${t.agent ?? ""}`.toLowerCase().includes(q)) : tasks(); });
@@ -2872,18 +2876,18 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         <Each of={groupByDay(listed(), (t) => t.updated ?? "", 1)} key={(g) => g.key}>
           {(g) => (
         <View>
-          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.faint, marginTop: 8, marginBottom: 4 }}>{dayRangeLabel(g().newest, g().oldest)}</Text>
+          <View style={{ marginTop: 8 }}><PartHead tight text={dayRangeLabel(g().newest, g().oldest)} /></View>
           <Each of={g().items} key={(t) => t.id}>
-            {(t) => (
+            {(t, i) => (
               <ListRow
                 testID="task-row"
                 title={`${t().id} ${t().title}`}
                 onPress={() => props.onTask(t().id)}
                 menu={taskMenu(props.hub, t().id, t().state)}
                 menuOff={!canEnd(now(t()))}
-                style={running(t()) ? { ...taskCardBox(), marginVertical: 4 } : undefined}
+                style={running(t()) ? { ...taskCardBox(), marginTop: room(g().items[i() - 1]), marginBottom: room(g().items[i() + 1]) } : undefined}
               >
-                <If when={running(t())} else={<TaskLine state={now(t())} title={t().title} note={t().summary} time={clock(t().updated ?? "")} />}>
+                <If when={running(t())} else={<TaskLine state={now(t())} title={t().title} note={t().summary} time={t().updated ? (g().newest === g().oldest ? timeOf : clock)(t().updated!) : ""} />}>
                   {(r) => <TaskCard title={t().title} time={since(r().started)} plan={r().activity?.plan} note={[displayName(r().agent), doing(r())].filter(Boolean).join(L(", ", "，"))} />}
                 </If>
               </ListRow>
@@ -3487,7 +3491,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
           </View>
         </If>
         <View testID="task-composer-box" style={composerRow(taskFocused())}>
-          <AttachButton testID="task-attach" files={files} size={touch ? 40 : 32} onDone={() => taskComposer?.focus()} />
+          {/* as high as the field's one line and as far from the edge as in the chat's, so + is level with the words */}
+          <AttachButton testID="task-attach" files={files} size={size.send} style={{ marginLeft: -14 }} onDone={() => taskComposer?.focus()} />
           <Input
             autoComplete="off"
             testID="task-composer"
@@ -3660,8 +3665,8 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
     <Scroll testID="machine-page" style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", paddingHorizontal: props.wide ? 32 : 16, paddingTop: 24, paddingBottom: footRoom(24) }}>
         <If when={h()} else={<Text style={{ fontSize: textSize.body, color: colors.muted }}>{L(`${props.host} is offline.`, `${props.host} 现在不在线。`)}</Text>}>
-          <View style={{ gap: 22 }}>
-          <View style={{ gap: 6, paddingHorizontal: touch ? 16 : 12 }}>
+          <View style={{ gap: 26 }}>
+          <View style={{ gap: 6 }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
               <Indicator status="online" />
               <Text style={{ flexShrink: 1, userSelect: "text", fontSize: textSize.title, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{h()!.host}</Text>
@@ -3671,15 +3676,15 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
               {[L("Online", "在线"), h()!.busy ? L(`${h()!.busy} running`, `${h()!.busy} 个任务进行中`) : L("idle", "空闲")].join(L(", ", "，"))}
             </Text>
           </View>
-          <SettingsGroup title={L("Resources", "资源")} testID="machine-resources">
+          <View><PartHead text={L("Resources", "资源")} /><SettingsGroup testID="machine-resources">
             <View style={{ flexDirection: "row" }}>
               {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores && props.wide ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), usedTone(load()), "machine-load")}
               {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), usedTone(memUsed()), "machine-memory")}
               {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), usedTone(diskUsed()), "machine-disk")}
             </View>
-          </SettingsGroup>
+          </SettingsGroup></View>
           <If when={h()!.clis?.length || h()!.accounts?.length}>
-            <SettingsGroup title={L("AI", "AI")} testID="machine-ai">
+            <View><PartHead text={L("AI", "AI")} /><SettingsGroup testID="machine-ai">
               <Each of={clisWithAccounts()} key={(c) => c}>
                 {(c, i) => {
                   const list = () => (h()!.accounts ?? []).filter((a) => a.cli === c());
@@ -3744,26 +3749,24 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                   </SettingsItem>
                 )}
               </Each>
-            </SettingsGroup>
+            </SettingsGroup></View>
           </If>
-          <SettingsGroup title={L("Running", "进行中")} testID="machine-running">
+          <View><PartHead text={L("Running", "进行中")} /><SettingsGroup testID="machine-running">
             <If when={h()!.running?.length} else={none(L("Nothing right now", "现在没有任务"))}>
               <Each of={h()!.running ?? []} key={(t) => t.id}>
                 {(t, i) => row(t().id, t().title, () => i() === 0, <TaskCard title={t().title} time={since(t().started)} plan={t().activity?.plan} note={[displayName(t().agent), t().activity?.model, activityLine(t().activity)?.text].filter(Boolean).join(L(", ", "，"))} />)}
               </Each>
             </If>
-          </SettingsGroup>
-          <SettingsGroup title={L("Recent", "最近")} testID="machine-recent">
+          </SettingsGroup></View>
+          <View><PartHead text={L("Recent", "最近")} /><SettingsGroup testID="machine-recent">
             <If when={h()!.recent?.length} else={none(L("No finished tasks yet", "还没有完成的任务"))}>
               <Each of={h()!.recent ?? []} key={(t) => t.id}>
                 {(t, i) => row(t().id, t().title, () => i() === 0, <TaskLine state={t().state} title={t().title} time={t().finished ? ago(t().finished) : ""} />)}
               </Each>
             </If>
-          </SettingsGroup>
+          </SettingsGroup></View>
           <View style={{ gap: 7 }}>
-            <View style={{ paddingHorizontal: touch ? 16 : 12 }}>
-              <SectionHead testID="machine-details" label={L("Details", "详细信息")} open={details()} onPress={() => details.set(!details())} />
-            </View>
+            <SectionHead testID="machine-details" label={L("Details", "详细信息")} open={details()} onPress={() => details.set(!details())} />
             <If when={details()}>
               <SettingsGroup title="" testID="machine-facts">
                 {fact(L("System", "系统"), plain([h()!.os ?? osOf(h()!), h()!.arch].filter(Boolean).join(" ")), true)}
@@ -4037,7 +4040,7 @@ function FocusCard(props: {
           <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} named={named} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => onAnswer(ref, c())} />}</Each>
         </View>
       </If>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 2, rowGap: touch ? 8 : 2, marginLeft: -12 }}>
         {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => onReply(ref))}
         <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => onAnswer(ref, IGNORE))}</If>
         <If when={props.item.task}>{quiet(`discuss-${ref}`, L("Talk it over first", "先聊聊"), () => discussTask(props.item.task!))}</If>
@@ -4048,10 +4051,10 @@ function FocusCard(props: {
   );
 }
 
-/** A heading between the parts of a page, quiet. */
-const PartHead = (props: { text: string; detail?: string }) => (
-  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, marginBottom: 8 }}>
-    <Text style={{ fontSize: textSize.note, color: colors.muted }}>{props.text}</Text>
+/** A heading between the parts of a page, quiet, on the left edge of the cards under it: the one look of it on every white page. */
+const PartHead = (props: { text: string; detail?: string; /** What follows brings room of its own. */ tight?: boolean }) => (
+  <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, marginBottom: props.tight ? 4 : 8 }}>
+    <Text role="header" style={{ fontSize: textSize.note, fontWeight: "500", color: colors.muted }}>{props.text}</Text>
     <If when={props.detail}><Text style={{ fontSize: textSize.note, color: colors.faint, fontVariant: ["tabular-nums"] }}>{props.detail}</Text></If>
   </View>
 );
@@ -4216,7 +4219,8 @@ function PageButton(props: { page: PageKey; on: boolean; count?: number; onPress
       style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? pickedFill() : "transparent", ...eases("background-color") }}>
       <View style={{ position: "relative" }}>
         <Icon name={look()[1]} size={props.tab ? 23 : 21} weight={props.on ? 2 : 1.75} tint={props.on ? colors.text : colors.muted} />
-        <If when={props.count}><View style={{ position: "absolute", left: 14, top: -8 }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
+        {/* in a phone's bar the number keeps clear of the hairline over it, and of the icon's own lines */}
+        <If when={props.count}><View style={{ position: "absolute", ...(props.tab ? { left: 12, top: -8, padding: 2, borderRadius: corner.round, backgroundColor: colors.background } : { left: 14, top: -8 }) }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
       </View>
       <Text style={{ fontSize: textSize.small, lineHeight: 16, fontWeight: props.on ? "600" : "400", color: props.on ? colors.text : colors.muted, numberOfLines: 1 }}>{look()[0]}</Text>
     </View>
@@ -4252,7 +4256,7 @@ function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => num
   return (
     <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)}
       accessibilityElementsHidden={covered()} importantForAccessibility={covered() ? "no-hide-descendants" : "auto"}
-      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
+      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 8, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
       <Each of={pages}>{(p) => <PageButton tab page={p()} on={props.at() === p()} count={(p() === "today" ? props.waits() : p() === "chat" ? props.unread() : 0) || undefined} onPress={() => props.onGo(p())} />}</Each>
     </View>
   );
@@ -10010,9 +10014,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     if ("unread" in row) {
                       return (
                         <View testID="unread" style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 16, marginBottom: 4 }}>
-                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
-                          <Text style={{ fontSize: textSize.small, fontWeight: "500", color: alpha(colors.danger, 0.8) }}>{L("New messages", "以下为新消息")}</Text>
-                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
+                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.text, 0.3) }} />
+                          <Text testID="unread-label" style={{ fontSize: textSize.small, fontWeight: "600", color: colors.text }}>{L("New messages", "以下为新消息")}</Text>
+                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.text, 0.3) }} />
                         </View>
                       );
                     }
@@ -10195,7 +10199,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       <Text style={{ ...chipText, flexShrink: 1, numberOfLines: 1, fontSize: textSize.note, fontWeight: "500", color: colors.accent }}>{firstLine(replyNote() ?? shown().findLast((e) => e.ref === ref())?.text ?? ref()).replace(/\s+/g, " ").trim()}</Text>
                       <View
                         onPress={() => replyTo.set(null)}
+                        testID="reply-cancel"
                         role="button"
+                        hitSlop={touch ? 10 : 0}
                         accessibilityLabel={L("Cancel reply", "取消回复")}
                         tooltip={<Tooltip label={L("Cancel reply", "取消回复")} shortcut="Esc" />}
                         hoverStyle={hovered()}
@@ -10376,7 +10382,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "prs": return "PR";
       case "pr": return r.id.slice(r.id.lastIndexOf("/") + 1).replace("#", " #");
       case "reports": return L("Reports", "报告");
-      case "host": return L(`Computer ${r.host}`, `电脑 ${r.host}`);
+      case "host": return L("Computer", "电脑"); // its name leads the page
       case "notify": return L("Notifications", "通知");
       case "settings": return phoneSectionTitle(r.section);
       case "member": return memberName(r.id);
@@ -10414,7 +10420,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const seeThrough = (route: Route) => floating() && platform.os === "windows" && (route === TODAY || route === TEAM);
   const pickerButton = () => (
     <View role="button" testID="channel-picker" accessibilityLabel={L("Choose a channel", "选择频道")} hoverStyle={hovered()} style={{ width: size.control, height: size.control, borderRadius: corner.icon, alignItems: "center", justifyContent: "center" }}>
-      <Icon name="layers" size={19} tint={colors.text} />
+      <Icon name="hash" size={19} tint={colors.text} />
     </View>
   );
   /** The head of the conversation's column: whose it is, and which channel it shows. */
@@ -10448,6 +10454,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       {(f) => <FoldedTitle folded={f()} />}
     </If>
   );
+  /** A phone's browser: the way back is an arrow, as in Android's own header. Beside the page's title, the title of the
+   *  page it returns to read as part of it ("Tasks Task"); the arrow's accessible name still says where it goes. */
+  const arrowOnly = () => touch && !wide();
   /** The page header on desktops and the web; phones use the system header. */
   const Bar = (p: { route: Route }) => (
     <View
@@ -10479,10 +10488,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             onPress={() => nav.pop()}
             hoverStyle={hovered()}
             // macOS's header: the small buttons' height and type, its fill inside the bar's row
-            style={{ height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
+            style={arrowOnly()
+              ? { width: size.control, height: size.control, alignItems: "center", justifyContent: "center", marginLeft: -14, marginRight: -6, borderRadius: corner.icon, borderCurve: "continuous" }
+              : { height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
           >
-            <Icon name="back" size={macHead() ? 16 : 18} tint={colors.accent} />
-            <Text style={{ maxWidth: 200, fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text>
+            <Icon name="back" size={arrowOnly() ? 24 : macHead() ? 16 : 18} tint={colors.accent} />
+            <If when={!arrowOnly()}><Text testID="back-title" style={{ maxWidth: 200, fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text></If>
           </View>
         )}
       </If>
@@ -11321,7 +11332,7 @@ function App() {
 
 mount(App);
 
-/** A small section label on the task page: a quiet uppercase-weight title, an optional count or detail, and, when it
+/** A section label on the task page, in the type of `PartHead`: a quiet title, an optional count or detail, and, when it
  * folds a section, a chevron that turns with it. The whole row is the hit target. */
 function SectionHead(props: { label: string; detail?: string; count?: number; open?: boolean; onPress?: () => void; testID?: string }) {
   const foldable = () => props.onPress !== undefined;
@@ -11329,8 +11340,8 @@ function SectionHead(props: { label: string; detail?: string; count?: number; op
     <View testID={props.testID} role={foldable() ? "button" : undefined} accessibilityState={foldable() ? { expanded: !!props.open } : undefined}
       onPress={props.onPress} hoverStyle={foldable() ? { opacity: 0.8 } : undefined}
       style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", paddingVertical: 2, cursor: foldable() ? "pointer" : undefined }}>
-      <Text style={{ fontSize: textSize.small, fontWeight: "600", letterSpacing: 0.3, color: colors.muted }}>{props.label}</Text>
-      <If when={props.count}><Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
+      <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.muted }}>{props.label}</Text>
+      <If when={props.count}><Text style={{ fontSize: textSize.note, color: colors.faint, fontVariant: ["tabular-nums"] }}>{String(props.count)}</Text></If>
       <If when={props.detail}><Text style={{ fontSize: textSize.small, color: colors.faint }}>{props.detail}</Text></If>
       <If when={foldable()}>
         <View style={{ transform: [{ rotate: props.open ? "0deg" : "-90deg" }] }}><Icon name="chevron-down" size={11} tint={colors.faint} /></View>
