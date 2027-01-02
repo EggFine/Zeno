@@ -720,11 +720,19 @@ export async function startLogin(a: Account, cfg: Cfg) {
   proc.exited.then(async (code) => {
     const started = pending.get(id)?.started; // this attempt's own start, kept across a mid-flight backoff reset
     pending.delete(id);
-    const st = load();
     const ok = code === 0;
     if (a.cli === "agy") agyLogin = { at: 0, ok: false }; // ask it again
-    const fails = nextLoginFails(st.accounts[k]?.login_fails ?? 0, ok);
+    if (!ok) usable(a); // sees a sign-in on the machine that nobody has looked at yet
+    const st = load();
     const prev = st.accounts[k] ?? {};
+    if (!ok && !prev.needs_login) {
+      // Nobody used the link, and the account was signed in another way since: it works, and a limit it ran into meanwhile stays.
+      st.accounts[k] = { ...prev, login_id: undefined };
+      save(st);
+      journal(host, `${k} is signed in by now, login ${id} ended unused`);
+      return;
+    }
+    const fails = nextLoginFails(prev.login_fails ?? 0, ok);
     st.accounts[k] = { ...prev, needs_login: !ok, login_id: undefined, cooldown_until: undefined, login_fails: fails || undefined };
     // A reportFailure while this login was pending resets login_tried, and startLogin's pending guard then records
     // nothing: a failed attempt must still re-arm the backoff from when it began, or the next retry skips it.
