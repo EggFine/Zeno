@@ -211,7 +211,7 @@ export function answeredIds(events: HubEvent[], open: readonly { id: string }[] 
   // files go to the assistant with the words, as the hub does it
   const settles = (ref: string, e: HubEvent) => {
     const said = bare(e.text);
-    if (ref.startsWith("L-")) return !e.attachments?.length && !!loginReply(said);
+    if (ref.startsWith("L-")) return !!loginReply(said); // a picture next to the code changes nothing
     return !ref.startsWith("P-") || !open?.some((d) => d.id === ref) || (!e.attachments?.length && isPick(said, lines(ref)));
   };
   const done = new Set<string>(), gone = new Set<string>();
@@ -232,9 +232,10 @@ export function answeredIds(events: HubEvent[], open: readonly { id: string }[] 
   return new Set([...done, ...gone]);
 }
 
-/** The sign-in the hub says is not over, after a reply that did not end it (backend/src/accounts.ts `answerLogin`). */
+/** The sign-in the hub says still needs its code, after a reply without one (backend/src/accounts.ts `answerLogin`). One with a device
+ *  code ends by itself: the owner has nothing left to do there. */
 export const signInWaits = (e: Pick<HubEvent, "from" | "kind" | "text">): string | undefined =>
-  isHub(e.from) && e.kind === "notice" ? e.text.match(/^(L-[A-Z]?\d{4}) (?:still waits for the code|finishes by itself|还在等登录页|在网页上输入设备码)/)?.[1] : undefined;
+  isHub(e.from) && e.kind === "notice" ? e.text.match(/^(L-[A-Z]?\d{4}) (?:still waits for the code|还在等登录页)/)?.[1] : undefined;
 
 /** The notice that withdrew a card, if it was. */
 export const withdrawalOf = (events: HubEvent[], ref: string): HubEvent | undefined => events.find((e) => e.withdrawn && e.ref === ref);

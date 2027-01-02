@@ -14,7 +14,9 @@ test("only the code, done or cancel settle a sign-in, whatever the hub's list of
     for (const question of ["Which account is this?", "L-0007: which account is this?", "L-0007 I am done with work for today"]) expect([question, ids(said(question, "L-0007"))]).toEqual([question, []]);
     for (const reply of [`L-0007 ${CODE}`, "L-0007 done", "L-0007: cancel", "L-0007 好了"]) expect([reply, ids(said(reply))]).toEqual([reply, ["L-0007"]]);
     expect(ids(said(CODE, "L-0007"))).toEqual(["L-0007"]);
-    expect(ids({ ...said("done", "L-0007"), attachments: ["/media/page.png"] })).toEqual([]); // goes to the assistant with the file
+    const byItself: HubEvent = { id: "h1", ts: "2027-01-01T10:00:00Z", from: "hub", kind: "notice", text: "L-0007 finishes by itself once the device code is entered on the page." };
+    expect([...answeredIds([said("done", "L-0007"), byItself], list)]).toEqual(["L-0007"]);
+    expect(ids({ ...said("done", "L-0007"), attachments: ["/media/page.png"] })).toEqual(["L-0007"]); // a picture next to it changes nothing
   }
 });
 
