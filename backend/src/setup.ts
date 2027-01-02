@@ -56,7 +56,7 @@ export async function joinViaLogin(url: string, host: string, pairCode?: string,
  *  `hub init --primary`: the fleet's one primary: deploy your own Worker, seed templates, push them.
  *  A host already set up as the primary (or already joined) keeps its role when init runs again. */
 export async function init(opts: { worker?: string; token?: string; primary?: boolean } = {}) {
-  const { commitPush, pull, loadConfig, hostName, nameInTeam } = await import("./core");
+  const { commitPush, heartbeat, pull, loadConfig, hostName, nameInTeam, onlineHosts } = await import("./core");
   const { readHubToml, resetSyncState, syncMode, writeHubToml } = await import("./sync");
   mkdirSync(DATA, { recursive: true });
   const before = existsSync(join(HOME_DIR, "sync.json")); // this computer has been in the team
@@ -82,12 +82,20 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     const synced = await pull({ progress });
     if (shown) process.stdout.write("\n");
     if (!synced) { console.error(`could not sync from ${url} (check the URL / token)`); process.exitCode = 1; return; }
-    const cfg = loadConfig(), name = process.env.HUB_HOST || cfg.host?.name ? me : nameInTeam(me, cfg, before && url === joined); // one that was set stays
+    const cfg = loadConfig(), file = P("config.local.toml");
+    let name = process.env.HUB_HOST || cfg.host?.name ? me : nameInTeam(me, cfg, before && url === joined); // one that was set stays
+    // a primary that is silent may be the computer this one was bought to replace; nothing runs the team until one has its name
+    const gone = name !== me && cfg.fleet?.primary === me && !onlineHosts(cfg).some((h) => h.host === me);
+    if (gone && /^\s*y/i.test(prompt(`your team's primary is named ${me} too, and it is not online. Does this computer replace it? [y/N]`) ?? "")) name = me;
     if (name !== me) {
       writeHubToml({ host: { name } }); // not in the data folder: it stays when that one is made anew
-      console.log(`! your team already has another computer named ${me}, so this one is now called ${name}\n  to call it something else, set name under [host] in ${P("config.local.toml")}`);
+      console.log(`! your team already has another computer named ${me}, so this one is now called ${name}\n  ${gone
+        ? `that one is the primary and is not online. If this computer replaces it, no primary runs until you set name = "${me}" under [host] in ${file}`
+        : `to call it something else, set name under [host] in ${file}`}`);
     }
     writeLocalConfig(name);
+    heartbeat(loadConfig(), 0); // so that the next one to join sees this name taken
+    if (!(await commitPush(`[${name}] joined`))) console.error("could not tell the team yet; the service will once it runs");
     console.log(`✔ joined ${url} as ${name}; data mirrored to ${DATA}\n  next: hub install   (runs the daemon as a service)`);
     return;
   }

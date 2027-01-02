@@ -10,11 +10,12 @@ import { machineId } from "../src/machine";
 const W = mkdtempSync(join(tmpdir(), "zeno-same-name-")), SRC = resolve(import.meta.dir, "..");
 afterAll(() => rmSync(W, { recursive: true, force: true }));
 /** Runs on one of two computers of the same name; both sync with one real Worker file store (HUB_SYNC_FAKE). */
+let hub = "hub.sqlite", typed = "";
 function on(computer: string, ...cmd: string[]) {
   const home = join(W, computer), { HUB_SYNC: _, NODE_ENV: __, HUB_HOST: ___, ...env } = process.env;
   mkdirSync(home, { recursive: true });
-  const r = Bun.spawnSync([process.execPath, ...cmd], { cwd: SRC, stdin: "ignore",
-    env: { ...env, HOME: home, ZENO_HOME: join(home, ".zeno"), HUB_DATA: join(home, ".zeno/data"), HUB_SYNC_FAKE: join(W, "hub.sqlite"), ZENO_MACHINE_ID: computer } });
+  const r = Bun.spawnSync([process.execPath, ...cmd], { cwd: SRC, stdin: Buffer.from(typed),
+    env: { ...env, HOME: home, ZENO_HOME: join(home, ".zeno"), HUB_DATA: join(home, ".zeno/data"), HUB_SYNC_FAKE: join(W, hub), ZENO_MACHINE_ID: computer } });
   const out = (r.stdout.toString() + r.stderr.toString()).trim();
   if (r.exitCode) throw new Error(out);
   return out;
@@ -49,6 +50,29 @@ test("a second computer with the primary's name gets its own, and neither loses 
     if (gone || computer === "wsl") join_(computer); // (over what is there the primary goes on as one: no join)
     expect(role(computer)).toEqual(was);
   }
+}, 60_000);
+
+test("a computer that replaces the primary can take its name, and is told what to do when nobody can be asked", () => {
+  hub = "replaced.sqlite";
+  const name = on("old", "-e", `const { machineName } = await import("./src/machine"), { P, writeDoc } = await import("./src/core"), { readFileSync, writeFileSync } = await import("node:fs");
+    writeDoc(P("tasks/active/T-0001.md"), { id: "T-0001", title: "work", agent: "lead" }, "work");
+    writeFileSync(P("config.toml"), '[fleet]\\nprimary = "' + machineName() + '"\\n');
+    ${beat} const f = P("fleet/hosts", host + ".json"), day = new Date(Date.now() - 86_400_000).toISOString();
+    writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), seen: day, lan: "10.9.9.9" })); await core.commitPush("a day ago", { force: true }); console.log(host);`).split("\n").at(-1)!;
+  const unasked = join_("new");
+  expect(unasked).toContain(`so this one is now called ${name}-2`);
+  expect(unasked).toContain(`no primary runs until you set name = "${name}" under [host]`);
+  expect(role("new")).toEqual({ host: `${name}-2`, primary: false, work: true });
+  typed = "y\n";
+  const asked = join_("newer");
+  typed = "";
+  expect(asked).toContain("Does this computer replace it?");
+  expect(asked).toContain(`joined https://zeno.example as ${name}`);
+  expect(role("newer")).toEqual({ host: name, primary: true, work: true });
+  // at work again: nobody is asked, and each that joins sees the one before, whose service never ran
+  typed = "y\n";
+  for (const n of [3, 4]) { const said = join_(`more${n}`); expect(said).not.toContain("replace it?"); expect(said).toContain(`now called ${name}-${n}`); }
+  typed = "";
 }, 60_000);
 
 const cfg = { fleet: { primary: "box" } } as Cfg, caps = [hostCaps(cfg).find((c) => c.startsWith("os:"))!], other = ["os:other"];
