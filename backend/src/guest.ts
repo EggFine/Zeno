@@ -7,7 +7,7 @@
 // Primary (machine key): zeno guest invite <label> · zeno guest list · zeno guest assign <G-id> <T-id> [title] [-b body] [--repo url] · zeno guest results · zeno guest revoke <G-id>
 import { $ } from "bun";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { GUEST_IDLE_MS } from "../cloud/src/budget";
 import { MAX_RESULT } from "../cloud/src/guests";
@@ -49,8 +49,8 @@ function changes(cwd: string, base: string): { patch: string; failed: string } {
   let failed = "";
   const index = join(cwd, "../index"); // a copy: the clone's own stays locked when a git of the agent was cut off
   if (existsSync(join(cwd, ".git/index"))) copyFileSync(join(cwd, ".git/index"), index);
-  const git = (...a: string[]) => {
-    const r = Bun.spawnSync(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", ...a], { cwd, env: { ...process.env, GIT_INDEX_FILE: index }, stdout: "pipe", stderr: "pipe" });
+  const git = (...a: string[]) => { // never the repository around it: some keep their home folder in one
+    const r = Bun.spawnSync(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", ...a], { cwd, env: { ...process.env, GIT_INDEX_FILE: index, GIT_CEILING_DIRECTORIES: join(cwd, "..") }, stdout: "pipe", stderr: "pipe" });
     if (r.exitCode !== 0) failed += `git ${a[0]}: ${r.stderr.toString().trim().slice(-500) || r.exitCode}\n`;
     return r.stdout.toString();
   };
@@ -94,16 +94,18 @@ async function handIn(c: GuestCfg): Promise<boolean> {
   return !again;
 }
 
-const KEEP_PATCH_DAYS = 30;
+/** How long work that could not be handed in whole stays here: the folders of its tasks (`work-…`) and the long patches. */
+const KEEP_DAYS = 30;
 async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
+  for (const f of readdirSync(HOME()).filter((f) => /^work-|\.patch$/.test(f)).map((f) => join(HOME(), f)))
+    try { if (Date.now() - statSync(f).mtimeMs > KEEP_DAYS * 86_400_000) rmSync(f, { recursive: true, force: true }); } catch { /* next time */ }
   if (existsSync(RESULT()) && !(await handIn(c))) return false; // no new work before the last is off our hands
   const r = await call(c, "/api/guest/next"); // also the heartbeat: the Worker refreshes last_seen on every guest request
   if (r?.status === 401) throw new Revoked("this guest was revoked or its token is invalid: run `zeno guest join` again");
   const t = r?.ok ? ((await r.json()) as any).task : null;
   if (!t) return false;
   console.log(`▶ ${t.id} ${t.title}`);
-  for (const f of readdirSync(HOME()).filter((f) => f.endsWith(".patch")).map((f) => join(HOME(), f))) if (Date.now() - statSync(f).mtimeMs > KEEP_PATCH_DAYS * 86_400_000) rmSync(f);
-  const dir = mkdtempSync(join(tmpdir(), "zeno-guest-"));
+  const dir = mkdtempSync(join(HOME(), "work-"));
   let ok = false, text = "", patch = "", failed = "";
   try {
     let cwd = dir, base = "";
@@ -129,13 +131,13 @@ async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
   if (failed) note += `\n\n[Git could not take in all the changes, so some may not be in the patch. It said: ${failed.slice(0, 1500).trim()}]`;
   if (repos.length) note += `\n\n[Not in the patch, as they are repositories of their own: ${names(repos)}.]`;
   if (secrets.length) note += `\n\n[Left out, as they look like secrets: ${names(secrets)}.]`;
-  if (note) note += `\n\n[The whole folder is still at ${dir} on this machine.]`;
+  if (note) note += `\n\n[The whole folder is still at ${dir} on this machine for ${KEEP_DAYS} days.]`;
   const fit = fitResult(text, patch, MAX_RESULT - 4_000 - size(note));
   fit.text += note;
   if (fit.left.length) { // the rest stays here, whole
     const kept = join(HOME(), `${t.id}.patch`);
     writeFileSync(kept, patch, { mode: 0o600 });
-    fit.text += `\n\n[The changes are too long for one result. Not in the patch: ${names(fit.left)}. All of them are in ${kept} on this machine for ${KEEP_PATCH_DAYS} days.]`;
+    fit.text += `\n\n[The changes are too long for one result. Not in the patch: ${names(fit.left)}. All of them are in ${kept} on this machine for ${KEEP_DAYS} days.]`;
   }
   writeFileSync(`${RESULT()}.new`, JSON.stringify({ id: t.id, ok, text: fit.text, ...(fit.patch ? { patch: fit.patch } : {}) }), { mode: 0o600 });
   renameSync(`${RESULT()}.new`, RESULT()); // never half a result, should this be cut off here

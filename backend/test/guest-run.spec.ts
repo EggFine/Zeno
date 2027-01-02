@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { MAX_RESULT } from "../cloud/src/guests";
 import { fitResult } from "../src/guest";
 
-const W = mkdtempSync(join(tmpdir(), "zeno-guest-run-")), bin = join(W, "bin"), repo = join(W, "repo"), home = join(W, "guest"), empty = join(W, "empty"), scratch = join(W, "scratch");
+const W = mkdtempSync(join(tmpdir(), "zeno-guest-run-")), bin = join(W, "bin"), repo = join(W, "repo"), home = join(W, "guest"), empty = join(W, "empty");
 const posts: any[] = [], log: string[] = [];
 let answers: number[] = [], tasks: any[] = [];
 const server = Bun.serve({ port: 0, async fetch(req) {
@@ -23,7 +23,7 @@ const git = (cwd: string, ...a: string[]) => Bun.spawnSync([Bun.which("git")!, "
 /** What the agent does in the clone. */
 const agent = (script: string) => { writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\n${script}\n`); chmodSync(join(bin, "claude"), 0o755); };
 beforeAll(() => {
-  for (const d of [bin, repo, home, empty, scratch]) mkdirSync(d, { recursive: true });
+  for (const d of [bin, repo, home, empty]) mkdirSync(d, { recursive: true });
   mkdirSync(join(repo, "conf")); writeFileSync(join(repo, "conf/.env.test"), "old\n");
   writeFileSync(join(repo, "a.txt"), "one\n"); writeFileSync(join(repo, ".gitignore"), "out/\n");
   git(empty, "init", "-q"); git(repo, "init", "-q"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "x");
@@ -36,12 +36,13 @@ beforeEach(() => { posts.length = log.length = 0; answers = []; tasks = []; });
 afterAll(() => { server.stop(true); rmSync(W, { recursive: true, force: true }); });
 /** One round of `zeno guest run` as the service runs it. */
 async function round() {
-  const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "guest", "run", "--once", "--cli", "claude"], { env: { ...process.env, ZENO_GUEST_HOME: home, TMPDIR: scratch, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+  const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "guest", "run", "--once", "--cli", "claude"], { env: { ...process.env, ZENO_GUEST_HOME: home, PATH: `${bin}:${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
   await p.exited;
 }
 const task = (id: string, name = "r") => ({ id, title: "Write a test", body: "", repo: `https://127.0.0.1:1/o/${name}` });
-/** The folder the answer names. */
-const kept = (p: any) => p.text.match(/The whole folder is still at (\S+) on this machine/)?.[1] ?? "none";
+/** The folder the answer names, and all there are. */
+const kept = (p: any) => p.text.match(/The whole folder is still at (\S+) on this machine for 30 days/)?.[1] ?? "none";
+const folders = () => readdirSync(home).filter((f) => f.startsWith("work-")).map((f) => join(home, f));
 const unix = test.skipIf(process.platform === "win32"); // the stand-ins are shell scripts
 
 unix("all the agent changed comes back as a patch that applies: new files, pictures, and what it staged", async () => {
@@ -57,7 +58,7 @@ unix("all the agent changed comes back as a patch that applies: new files, pictu
   expect(readFileSync(join(copy, "test/new.spec.ts"), "utf8")).toBe("the new test\n");
   expect([...readFileSync(join(copy, "logo.png"))]).toEqual([80, 0, 1]);
   expect(existsSync(join(copy, "out"))).toBe(false); // the repository ignores it
-  expect(readdirSync(scratch)).toEqual([]); // all is in the result, so nothing of it stays here
+  expect(folders()).toEqual([]); // all is in the result, so nothing of it stays here
 });
 
 unix("a repository without a commit, and one that is still locked, bring their work back too", async () => {
@@ -68,7 +69,7 @@ unix("a repository without a commit, and one that is still locked, bring their w
 });
 
 unix("what cannot be in the patch is named in the answer, and the folder stays", async () => {
-  tasks = [task("T-8"), task("T-11"), task("T-12")];
+  tasks = [task("T-8"), task("T-11"), task("T-12", "empty")];
   agent("echo two >> a.txt; git init -q inner; echo draft > inner/f; echo done");
   await round(); // git cannot add that one
   expect(posts[0].patch).toContain("+two");
@@ -82,11 +83,19 @@ unix("what cannot be in the patch is named in the answer, and the folder stays",
   expect(posts[1].text).toContain("Not in the patch, as they are repositories of their own: inner.");
   expect(readFileSync(join(kept(posts[1]), "repo/inner/f"), "utf8")).toBe("draft\n");
 
+  git(home, "init", "-q"); // people keep their home folder in git: that one is not meant
   agent("echo two >> a.txt; echo broken > .git/HEAD; echo done");
   await round();
   expect(posts[2]).toMatchObject({ id: "T-12", ok: true });
   expect(posts[2].text).toMatch(/^done\n\n\n\[Git could not take in all the changes/);
-  expect(readFileSync(join(kept(posts[2]), "repo/a.txt"), "utf8")).toBe("one\ntwo\n");
+  expect(posts[2].patch).toBeUndefined();
+  expect(readFileSync(join(kept(posts[2]), "repo/a.txt"), "utf8")).toBe("two\n");
+
+  // for some weeks, not for good
+  const last = Date.now() / 1000 - 31 * 86_400;
+  utimesSync(kept(posts[0]), last, last);
+  await round();
+  expect(folders().sort()).toEqual([kept(posts[1]), kept(posts[2])].sort());
 });
 
 unix("a file that looks like a secret stays on the guest machine, and the answer names it", async () => {
@@ -135,7 +144,6 @@ unix("a patch of the usual size comes whole; what does not fit in a result is na
   // it stays for some weeks, not for good
   const last = Date.now() / 1000 - 31 * 86_400;
   writeFileSync(join(home, "T-5.patch"), ""); utimesSync(join(home, "T-5.patch"), last, last);
-  tasks = [task("T-13")]; agent("echo done");
   await round();
   expect(readdirSync(home).filter((f) => f.endsWith(".patch"))).toEqual(["T-7.patch"]);
 });
