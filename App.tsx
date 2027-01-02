@@ -2153,7 +2153,7 @@ function MsgActions(props: MsgActs & { show: () => boolean; align?: "flex-start"
     }, () => {});
   };
   return (
-    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
+    <View style={{ flexDirection: "row", alignItems: "center", alignSelf: props.align ?? "flex-start", gap: touch ? 8 : 6, height: touch ? 36 : 24, marginLeft: props.align === "flex-end" ? 0 : -4, opacity: props.show() || copied() ? 1 : 0, ...eases("opacity") }}>
       <If when={props.onToggleRead}>
         <Button
           testID={`toggle-read-${props.id}`}
@@ -2504,6 +2504,7 @@ function TaskRefLine(props: { id: string; title: string; state?: string }) {
   const st = () => taskStates()[props.state ?? ""];
   return (
     <View role="link" testID={`task-ref-${props.id}`} accessibilityLabel={L(`Open task ${props.id}: ${props.title}`, `打开任务 ${props.id}：${props.title}`)} onPress={() => taskLink(props.id)}
+      hitSlop={touch ? { top: 7, bottom: 18, left: 8, right: 8 } : 0} // a line of small type: the room a finger needs is under it
       hoverStyle={{ opacity: 0.75 }} style={{ flexDirection: "row", alignItems: "center", gap: 6, alignSelf: "flex-start", maxWidth: "100%", marginTop: 6, cursor: "pointer" }}>
       <Icon name="chat" size={13} tint={colors.faint} />
       <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.small, color: colors.muted, cursor: "pointer" }}>{props.title}</Text>
@@ -4027,7 +4028,7 @@ function FocusCard(props: {
           <Each of={choices}>{(c) => <ChoiceRow testID={props.left ? "" : `opt-${ref}-${c()}`} letter={/^[A-Z]$/i.test(c()) ? c().toUpperCase() : ""} text={words(c())} named={named} main={rec === c()} note={rec === c() ? L("Recommended", "推荐") : undefined} onPress={() => onAnswer(ref, c())} />}</Each>
         </View>
       </If>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 2, marginLeft: -12 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 2, rowGap: touch ? 8 : 2, marginLeft: -12 }}>
         {quiet(`other-${ref}`, L("I have another idea", "我有别的想法"), () => onReply(ref))}
         <If when={ref.startsWith("D-")}>{quiet(`ignore-${ref}`, L("You decide", "你们定"), () => onAnswer(ref, IGNORE))}</If>
         <If when={props.item.task}>{quiet(`discuss-${ref}`, L("Talk it over first", "先聊聊"), () => discussTask(props.item.task!))}</If>
@@ -10186,7 +10187,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                       <View
                         onPress={() => replyTo.set(null)}
                         role="button"
+                        testID="reply-cancel"
                         accessibilityLabel={L("Cancel reply", "取消回复")}
+                        hitSlop={touch ? 10 : 0}
                         tooltip={<Tooltip label={L("Cancel reply", "取消回复")} shortcut="Esc" />}
                         hoverStyle={hovered()}
                         style={{ width: 24, height: 24, borderRadius: corner.badge, alignItems: "center", justifyContent: "center" }}
