@@ -99,14 +99,12 @@ export function parsePairs(text: string, sep: "=" | ":" = "="): Record<string, s
   }
   return out;
 }
-/** A command line split like a shell would (quotes kept together), first word the command. */
+/** A command line split like a shell would (quotes kept together, also those inside a word), first word the command. */
 export function splitCommand(line: string): string[] {
-  const out: string[] = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  for (let m; (m = re.exec(line));) out.push(m[1] ?? m[2] ?? m[3]!);
-  return out;
+  return (line.match(/(?:"[^"]*"|'[^']*'|\S)+/g) ?? []).map((w) => w.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => a ?? b));
 }
-export const joinCommand = (parts: string[]) => parts.map((p) => (/[\s"]/.test(p) ? `'${p}'` : p)).join(" ");
+/** The line again: `splitCommand` gives the same parts for it. */
+export const joinCommand = (parts: string[]) => parts.map((p) => (!p || /[\s"']/.test(p) ? `'${p.replace(/'/g, `'"'"'`)}'` : p)).join(" ");
 
 // ---------------------------------------------------------------- handing them to the agent CLIs
 

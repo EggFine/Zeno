@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { claudeMcpConfig, codexMcpLaunch, looksSecret, mcpProblem, mcpServers, parsePairs, splitCommand, usableMcp } from "../../src/state/mcp-servers";
+import { claudeMcpConfig, codexMcpLaunch, joinCommand, looksSecret, mcpProblem, mcpServers, parsePairs, splitCommand, usableMcp } from "../../src/state/mcp-servers";
 
 const gh = { name: "github", type: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"], env: { GITHUB_PERSONAL_ACCESS_TOKEN: "${GITHUB_TOKEN}", LOG: "warn" } } as const;
 const remote = { name: "docs", type: "http", url: "https://mcp.example.com/mcp", headers: { Authorization: "Bearer ${DOCS_TOKEN}", "X-Team": "zeno" } } as const;
@@ -57,6 +57,9 @@ describe("shared MCP servers", () => {
   });
   test("editing helpers", () => {
     expect(splitCommand(`npx -y "a b" 'c'`)).toEqual(["npx", "-y", "a b", "c"]);
+    const line = 'npx -y mcp-remote https://mcp.example.com --header="Authorization: Bearer ${TOKEN}" --note=\'a "b"\'';
+    expect(splitCommand(line)).toEqual(["npx", "-y", "mcp-remote", "https://mcp.example.com", "--header=Authorization: Bearer ${TOKEN}", '--note=a "b"']);
+    for (const parts of [splitCommand(line), ["x", "", "it's", `both ' and "`, "C:\\tools\\mcp.exe"]]) expect(splitCommand(joinCommand(parts))).toEqual(parts); // as the editor opens it again
     expect(parsePairs("A=1\n\nB = x=y\nbad", "=")).toEqual({ A: "1", B: "x=y" });
     expect(parsePairs("Authorization: Bearer ${X}", ":")).toEqual({ Authorization: "Bearer ${X}" });
   });
