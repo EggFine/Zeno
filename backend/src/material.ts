@@ -37,7 +37,7 @@ export function projects(text = existsSync(P("memory", "projects.md")) ? readFil
     if (!name || !repos.length) return [];
     // `nsh` is also written NSH, but `zeno` is a command where Zeno is the project: only an all-lowercase name goes by any case
     const word = (w: string) => w === w.toLowerCase() ? [...w].map((c) => /[a-z]/.test(c) ? `[${c}${c.toUpperCase()}]` : escaped(c)).join("") : escaped(w);
-    const any = (names: string[]) => `(?:${[...new Set(names)].map(word).join("|")})(?!\\w)`;
+    const any = (names: string[]) => `(?:${[...new Set(names)].map(word).join("|")})(?![\\w者人员家])`; // 贡献者 is a person, not 贡献
     const all = [name, ...repos.map((r) => r.split("/")[1]!)], common = all.filter((w) => COMMON.test(w) || w.length < (/^[\x20-\x7e]+$/.test(w) ? 3 : 2));
     const sure = any([...all.filter((w) => !common.includes(w)), ...repos]);
     return [{ name, repos, words: new RegExp(`(?<!\\w)${sure}`), starts: new RegExp(`^(?:${sure}${common.length ? `|${any(common)}\\s*[:：]` : ""})`),
@@ -47,31 +47,32 @@ export function projects(text = existsSync(P("memory", "projects.md")) ? readFil
 const named = (text: string, all: Project[]) => all.filter((p) => p.words.test(text)).map((p) => p.name);
 
 /** Words of a rule that reaches past the project it names: "Harbor may merge by itself, all others ask". */
-const WIDE = new RegExp(["(?<![排删移清去消解拆扣免开剔废])除(?:[^。；;\\n]*外|了|非)", "[之以]外", "任何", "任意", "所有", "每个", "每次", "每一", "各(?:个|项目|仓)", "其[他它余]", "等(?:项目|仓库)", "别的", "另外的", "不论", "无论", "凡是", "一律", "通用", "大家", "整个团队", "全队", "全员", "唯一", "只有",
-  "\\b(?:all|any|anyone|anything|anywhere|apart|aside|both|but|each|else|elsewhere|every|everyone|everything|everywhere|except|excluding|only|others?|outside|rest|unless|whole team|unlike|whatever|whichever)\\b"].join("|"), "i");
+const WIDE = new RegExp(["(?<![排删移清去消解拆扣免开剔废])除(?:[^。；;\\n]*外|了|非)", "[之以]外", "全[体都]", "全部[^，。；;,\\n]{0,8}(?:项目|仓库|任务|情况)", "别处", "[这那此]类", "类似的?(?:项目|仓库|情况)", "公开仓库", "私有仓库", "新的?(?:项目|仓库)", "(?:项目|仓库)(?:里|中)?[都也均]", "任何", "任意", "所有", "每个", "每次", "每一", "各(?:个|项目|仓)", "其[他它余]", "等(?:项目|仓库)", "别的", "另外的", "不论", "无论", "凡是", "一律", "通用", "大家", "整个团队", "全队", "全员", "唯一", "只有",
+  "\\b(?:all|any|anyone|anything|anywhere|apart|aside|both|but|each|else|elsewhere|every|everyone|everything|everywhere|except|excluding|only|others?|outside|rest|unless|whole team|unlike|whatever|whichever|general|common|similar|such|projects(?!\\.md)|repositories|repos|no (?:one|project|repo(?:sitory)?))\\b"].join("|"), "i");
 /** What stands before the first word: list marks, emphasis, quotes, and a source or a date in brackets. */
 const LEAD = /^(?:\s+|#+\s|[-*+•]\s|\(?\d+[.)]\s|[（(]?\d+[)）、．]|\*\*|__|[`「『“"'《【[]|[（(][^（）()\n]*(?:\d{4}-\d\d-\d\d|[A-Z]-\d+)[^（）()\n]*[)）]|[（(](?=[^（）()\n]*[)）]))/;
-/** The projects a heading, a row or an entry is about, [] when it holds for all work or leaves a doubt. */
+/** The projects a heading, a row or an entry is about, [] when it holds for all work or leaves a doubt: the one it starts with,
+ *  and every other it names, wherever that is ("Harbor asks first. So does Tide's Log."). */
 function owners(text: string, all: Project[]): string[] {
   let t = text;
   for (let m = t.match(LEAD); m?.[0]; m = t.match(LEAD)) t = t.slice(m[0].length);
   const first = all.filter((p) => p.starts.test(t));
-  return !first.length || WIDE.test(t) ? [] : [...new Set([...first.map((p) => p.name), ...named(t.split(/[。！？\n]|[.!?](?=\s)/)[0]!, all)])];
+  return !first.length || WIDE.test(t) ? [] : [...new Set([...first.map((p) => p.name), ...named(t, all)])];
 }
 
 /** owner/name, lowercase, of what a task has as its `repo`: that, a link to it, or a clone address. */
 const repoName = (s: string) => s.trim().toLowerCase().replace(/^(?:[a-z+]+:\/\/)?(?:[\w-]+@)?(?:www\.)?github\.com[/:]/, "").replace(/[?#].*$/, "").split("/").slice(0, 2).join("/").replace(/\.git$/, "");
 
-/** The projects a task is about, by its repository, its title and its text; null, which shows everything, while none of them
- *  says. So do a repository that is not on the list, and a routine or the idle menu, which look at all the work there is. Its
+/** The projects a task is about, by its repository and its title; null, which shows everything, while neither says. Its text only
+ *  adds to them: "as we did in Harbor" makes no task Harbor's. Everything is also for a repository that is not on the list, and a routine or the idle menu, which look at all the work there is. Its
  *  channels and pull requests do not count: the task's own last run wrote them, and may have touched one project out of many. */
 export function taskProjects(meta: Record<string, string | undefined>, body = "", all = projects()): string[] | null {
   if (/^(?:approved:)?(?:idle|routine:|memory-budget|unservable)/.test(meta.source ?? "") || meta.kind === "menu") return null;
   const repos = (meta.repo ?? "").split(/[,\s]+/).filter(Boolean).map(repoName), title = meta.title ?? "";
   const mine = (p: Project) => p.repos.some((r) => repos.includes(r.toLowerCase()));
   if (repos.length && !all.some(mine)) return null;
-  const sure = all.filter((p) => mine(p) || p.words.test(title) || p.starts.test(title) || p.words.test(body));
-  return sure.length ? all.filter((p) => sure.includes(p) || p.loose?.test(title)).map((p) => p.name) : null;
+  const sure = all.filter((p) => mine(p) || p.words.test(title) || p.starts.test(title));
+  return sure.length ? all.filter((p) => sure.includes(p) || p.loose?.test(title) || p.words.test(body)).map((p) => p.name) : null;
 }
 
 const MARK = /^\s*(?:[-*+•]\s|\d+[.)]\s|\d+[、．）]|[（(]\d+[)）])/;
@@ -85,7 +86,7 @@ const PLAIN_SOURCE = /\s*[（(]([^（）()\n]*)[)）]\s*$/;
 const onlySource = (s: string) => !s.replace(PLAIN_SOURCE, (m, inner: string) => /\d/.test(inner) && !inner.replace(IDS, "").replace(/[\s,，、;；至到和]|#\d+/g, "") ? "" : m).replace(/[\s」』”"'）)*_]/g, "");
 
 /** An example that goes on to say what follows from it: "例：it hid the names, 所以 both are written out". */
-const CONCLUDES = /所以|因此|[以今]后(?:都|要|不|必|先|一律)|必须|务必|不许|不准|禁止|\b(?:so|therefore|always|never|must|from now on)\b/i;
+const CONCLUDES = /所以|因此|[以今]后(?:都|要|不|必|先|一律)|必须|务必|不许|不准|不得|不要|应[该当]|禁止|\b(?:so|therefore|always|never|must|should|do not|don't|from now on)\b/i;
 /** One line of an entry without its example, if that is its last sentence. What comes after the example, or follows from it,
  *  may be the rule itself: then all of it stays. */
 function lineRule(line: string, more: boolean): string {
@@ -106,49 +107,60 @@ export function ruleOf(entry: string): string {
   const lines = entry.split("\n");
   let code = false;
   return lines.map((l, i) => {
-    if (FENCE.test(l)) { code = !code; return l; }
+    if (code) { code = !CLOSES.test(l); return l; }
+    if (opensCode(lines, i)) { code = true; return l; }
     const next = lines[i + 1];
-    return code ? l : lineRule(l, !!next?.trim() && !MARK.test(next) && !FENCE.test(next) && !/^\s*_\(.*\)_\s*$/.test(next));
+    return l.startsWith("|") ? l : lineRule(l, !!next?.trim() && !MARK.test(next) && !opensCode(lines, i + 1) && !/^\s*_\(.*\)_\s*$/.test(next));
   }).filter((l) => l.trim()).join("\n");
 }
 
-const FENCE = /^\s*(?:```|~~~)/;
+const CLOSES = /^\s*(?:`{3,}|~{3,})\s*$/;
+/** Whether a code block starts here: ```make``` on one line is none, nor is a fence that nobody closed. */
+const opensCode = (lines: string[], i: number) => /^\s*(?:`{3,}[^`]*|~{3,}.*)$/.test(lines[i] ?? "") && lines.slice(i + 1).some((l) => CLOSES.test(l));
+const HEADING = /^ {0,3}(?:#{1,6}\s|#{2,6}(?=[^#\s]))/;
+/** A line that only says what the list or the table below it is about: "**Harbor**", "1. Harbor：". */
+const LABEL = /^(?:\*\*[^*]+\*\*|__[^_]+__)\s*$|[:：](?:\*\*|__)?\s*$/;
 type Entry = { text: string; about: string[]; table?: "head" };
 type Part = { heads: { level: number; text: string }[]; about: string[]; list: Entry[] };
 /** A memory file as its entries (a list item with the lines under it, a table row, a paragraph, with the list it introduces)
- *  below their headings. An entry is about the projects it starts with, or those of a heading it stands under, however far up.
+ *  below their headings. An entry is about the projects it starts with, or those of a heading it stands under, however far up,
+ *  until a heading in between speaks of all of them ("### All other repositories").
  *  The title of the file is left out, as the file's name stands above it, unless it names a project. */
 function entries(text: string, all: Project[]): Part[] {
   const lines = text.trim().split("\n"), out: Part[] = [{ heads: [], about: [], list: [] }];
   const title = /^# /.test(lines[0]!) ? owners(lines[0]!, all) : [];
   if (/^# /.test(lines[0]!)) { const t = lines.shift()!; if (title.length) out[0] = { heads: [{ level: 1, text: t }], about: title, list: [] }; }
-  let open = false, intro = false, blank = false, code = false; // the entry above goes on; it introduces a list; an empty line came since; inside ```
+  // the entry above goes on; it introduces a list; what it introduces is one project's, a list unlike its own mark or a table; an empty line came since; inside ```
+  let open = false, intro = false, owned = "", blank = false, code = false;
+  const kind = (line: string) => (/^\s*[-*+•]\s/.test(line) ? "bullet" : MARK.test(line) ? "number" : "text");
   const add = (line: string) => { out.at(-1)!.list.at(-1)!.text += `\n${line}`; };
   for (const [i, line] of lines.entries()) {
-    const fence = FENCE.test(line), here = out.at(-1)!;
-    if (code || fence) { // a # or a | in here is no heading and no table
+    const here = out.at(-1)!;
+    if (code || opensCode(lines, i)) { // a # or a | in here is no heading and no table
       if (!code && !open) here.list.push({ text: line, about: [] }); else add(line);
-      if (fence) code = !code;
+      code = !code || !CLOSES.test(line);
       open = true; continue;
     }
-    if (/^#{1,6} /.test(line)) {
-      const level = line.indexOf(" "), heads = [...here.heads.filter((h) => h.level < level), { level, text: line }];
-      out.push({ heads, about: [...new Set(heads.flatMap((h) => owners(h.text, all)))], list: [] }); open = intro = blank = false; continue;
+    if (HEADING.test(line)) {
+      const level = line.trimStart().match(/^#+/)![0].length, heads = [...here.heads.filter((h) => h.level < level), { level, text: line }];
+      out.push({ heads, about: heads.reduce<string[]>((about, h) => (WIDE.test(h.text) ? [] : [...new Set([...about, ...owners(h.text, all)])]), []), list: [] });
+      open = intro = blank = false; owned = ""; continue;
     }
     if (!line.trim()) { blank = true; continue; }
+    if (line.startsWith("|") && open && owned) { add(line); blank = false; continue; }
     if (line.startsWith("|")) {
       const head = /^\|[\s:|-]+\|?\s*$/.test(line) || /^\|[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? "");
       here.list.push({ text: line, about: [], ...(head ? { table: "head" as const } : {}) }); open = intro = blank = false; continue;
     }
-    const mark = MARK.test(line), indented = /^\s/.test(line);
-    if (open && (indented || (mark ? intro : !blank))) add(line);
-    else { here.list.push({ text: line, about: [] }); open = true; intro = false; }
+    const mark = MARK.test(line), indented = /^\s/.test(line), label = !indented && LABEL.test(line);
+    if (open && (indented || (mark ? intro || (owned && owned !== kind(line)) : !blank && !label))) add(line);
+    else { here.list.push({ text: line, about: [] }); open = true; intro = false; owned = label && owners(line, all).length ? kind(line) : ""; }
     if (!mark && !indented) intro = /[:：]\**\s*$/.test(line);
     blank = false;
   }
   for (const s of out) for (const e of s.list) if (!e.table) {
     const rule = e.text.startsWith("|") ? cells(e.text).join("\n") : ruleOf(e.text);
-    e.about = WIDE.test(rule) ? [] : [...new Set([...s.about, ...owners(rule, all)])];
+    e.about = WIDE.test(rule) ? [] : [...new Set([...s.about, ...(s.about.length ? named(rule, all) : owners(rule, all))])];
   }
   return out;
 }

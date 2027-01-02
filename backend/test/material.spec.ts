@@ -60,11 +60,12 @@ test("the projects are the rows with a repository, by their names and their repo
   expect([docs.words.test("Docs say what changed"), docs.words.test("In acme/docs, one page a topic")]).toEqual([false, true]);
 });
 
-test("a task is about what its repository, title or text names", () => {
+test("a task is about what its repository or title names, and its text only adds to that", () => {
   const about = (meta: Record<string, string>, body = "") => taskProjects(meta, body);
   for (const repo of ["acme/harbor", "https://github.com/Acme/Harbor", "https://github.com/acme/harbor.git", "git@github.com:acme/harbor.git", "github.com/acme/harbor/pull/3"]) expect(about({ repo })).toEqual(["Harbor"]);
   expect(about({ title: "ui-kit: faster lists" })).toEqual(["贡献"]);
-  expect(about({ title: "Faster lists" }, "As in Harbor and osh.")).toEqual(["Harbor", "贡献"]);
+  expect(about({ title: "ui-kit: faster lists" }, "As in Harbor.")).toEqual(["Harbor", "贡献"]);
+  for (const body of ["Like we did in Harbor", "start with Harbor"]) expect(about({ title: "Fix the diary's list" }, body)).toBeNull();
   for (const meta of [{ title: "Tidy the desk" }, { title: "Like Harbor", repo: "acme/other" }] as Record<string, string>[]) expect(about(meta)).toBeNull(); // nothing says, or a repository nobody listed
   expect(about({ title: "Tidy the desk", channels: "harbor", prs: "acme/harbor#3" })).toBeNull(); // written by the task's own last run
 });
@@ -85,9 +86,10 @@ test("a project whose name is a word of any text is not read into one", () => {
 test("a rule is a project's own only when it starts with its name or stands under its heading, and reaches no further", () => {
   const all = projects(TABLE), about = (text: string) => pick(text, all, () => false).about.sort();
   for (const e of ["- 除 Harbor 外，任何仓库都不许直接发版", "- Except for Harbor, never push to main", "- Harbor 可以自己合，其他仓库要问", "- Harbor may merge itself, every other repository asks", "- Harbor 以外一律要问", "- Harbor 是唯一能直接发版的", "- Harbor、Tide's Log 等项目先出计划书",
-    "- Never push on a Friday, as Harbor did", "- 发版前先问，Harbor 也一样", "- In Harbor and elsewhere, ask", "| 除 Harbor 外 | 要问 |", "| Harbor | 自己合，其余要问 |"]) expect([e, about(e)]).toEqual([e, []]);
+    "- Never push on a Friday, as Harbor did", "- 发版前先问，Harbor 也一样", "- In Harbor and elsewhere, ask", "| 除 Harbor 外 | 要问 |", "| Harbor | 自己合，其余要问 |",
+    "- Harbor 的规矩用到全部项目：发版先问", "- Harbor 可以自己合，别处要问", "- Harbor 这类公开仓库发版前先问", "- Harbor and similar projects ask first", "- Harbor is public, so no repository may hold secrets", "- Harbor may merge itself. New repositories ask first.", "- 贡献者的名字要写全"]) expect([e, about(e)]).toEqual([e, []]);
   for (const e of ["- Harbor：先看地图", "- **Harbor**: look at the map", "1. Harbor's map never jumps", "2、Harbor 的地图不跳", "- Harbor 删除了旧地图，这外面看不到", "- （D-0101，2026-12-30）Harbor 的地图不跳", "- [Harbor] the map", "| Harbor 的地图 | 不跳 |"]) expect([e, about(e)]).toEqual([e, ["Harbor"]]);
-  expect(about("- Harbor 和 Tide's Log 的地图不跳")).toEqual(["Harbor", "Tide's Log"]);
+  for (const e of ["- Harbor 和 Tide's Log 的地图不跳", "- Harbor asks before a release. So does Tide's Log.", "- Harbor 的安装包要签名。Tide's Log 也要。", "- Harbor: ask first\n  - Tide's Log: ask too", "| Harbor | asks before a release, same as Tide's Log |", "## Harbor\n- ask first, as in Tide's Log"]) expect([e, about(e)]).toEqual([e, ["Harbor", "Tide's Log"]]);
   expect(about("1、Harbor 的地图不跳\n2、发版先问")).toEqual(["Harbor"]);
   expect(pick("1、Harbor 的地图不跳\n2、发版先问", all, (a) => !a.length).text).toBe("2、发版先问");
 });
@@ -103,6 +105,30 @@ test("what stands under a project's heading is that project's, however deep, and
   expect(pick(code, all, (a) => !a.length).text).toBe(code); // no heading, table or entry in a code block
 });
 
+test("a heading that speaks of all projects ends the one above it", () => {
+  const all = projects(TABLE), general = (text: string) => pick(text, all, (a) => !a.length).text;
+  for (const [h, rule] of [["### All other repositories", "- ask first"], ["### 全部仓库", "- 发版先问"], ["##通用", "- 发版先问"], [" ## 通用", "- 发版先问"]] as const) expect(general(`# T\n## Harbor\n- may merge itself\n\n${h}\n${rule}`)).toEndWith(`${h}\n${rule}`);
+  expect(general("# Harbor 笔记\n- 地图不跳\n\n## 通用\n- 发版前先问")).toBe("# Harbor 笔记\n## 通用\n- 发版前先问");
+  expect(pick("## Harbor\n### 全部仓库\n- 先问\n### Tide's Log\n- 不用问", all, (a) => !a.length)).toMatchObject({ left: 1, about: ["Harbor", "Tide's Log"] }); // under Harbor again
+});
+
+test("a code block ends where it is closed, and one that never is hides nothing", () => {
+  const all = projects(TABLE), general = (text: string) => pick(text, all, (a) => !a.length).text;
+  expect(general("- Harbor: run\n  ```make```\n- Ask before a release\n- Never push on Friday")).toBe("- Ask before a release\n- Never push on Friday");
+  expect(general("- Harbor: run\n  ```sh\n  make\n- Ask before a release\n\n## Rules\n- Never push on Friday")).toBe("- Ask before a release\n\n## Rules\n- Never push on Friday");
+  expect(general("- Harbor: run\n  ```sh\n  - make\n  ```\n- Ask before a release")).toBe("- Ask before a release");
+});
+
+test("what a line with a project's name introduces is not shown without that name", () => {
+  const all = projects(TABLE), general = (text: string) => pick(text, all, (a) => !a.length).text, harbor = (text: string) => pick(text, all, (a) => a.includes("Harbor")).text;
+  for (const own of ["**Harbor**\n- may release without asking", "**Harbor**\n\n- may release without asking", "1. Harbor：\n- 可以直接发版", "Harbor 的授权：\n\n| 事 | 问不问 |\n|---|---|\n| 发版 | 不用问 |".replace("\n\n", "\n")]) {
+    expect(general(own)).toBe(""); expect(harbor(own)).toBe(own.replace("\n\n", "\n"));
+    for (const next of ["**Releases**\n- ask first", "Releases:\n- ask first", "\n## Releases\n- ask first"]) expect(general(`${own}\n${next}`)).toBe(next.trim());
+  }
+  expect(general("1. Harbor：\n- 可以直接发版\n2. 发版先问")).toBe("2. 发版先问");
+  expect(general("**规矩**\n- Harbor：先看地图\n- 发版先问")).toBe("**规矩**\n- 发版先问");
+});
+
 test("an entry shows its rule, not its example and its source, and says when it was seen only once", () => {
   expect(ruleOf("- Say it first. 例：one said it last. _(2 times, T-0001)_")).toBe("- Say it first.");
   expect(ruleOf("- No jumps. Example: the map. _(once, weak, D-0102 (chat))_")).toBe("- No jumps. (weak)");
@@ -111,7 +137,7 @@ test("an entry shows its rule, not its example and its source, and says when it 
 });
 
 test("an example ends with its line, and a rule that comes after it stays", () => {
-  for (const e of ["- 弹窗要能关。例：登录页关不掉。以后都要加关闭按钮。", "- Close it. Example: the login page. Always add a button.", "- 先问。例：发版\n  以后都要先问。", "- 先问（例：发版）再做", "- 写明谁和谁冲突。例：那次只写了「已暂停」，所以要写出双方的名字。", "- Name both. Example: it said paused, so always name both."]) expect(ruleOf(e)).toBe(e);
+  for (const e of ["- 弹窗要能关。例：登录页关不掉。以后都要加关闭按钮。", "- Close it. Example: the login page. Always add a button.", "- 先问。例：发版\n  以后都要先问。", "- 先问（例：发版）再做", "- 写明谁和谁冲突。例：那次只写了「已暂停」，所以要写出双方的名字。", "- Name both. Example: it said paused, so always name both.", "- Keep cards short. Example: one held a log; don't paste logs into cards."]) expect(ruleOf(e)).toBe(e);
   expect(ruleOf("- 先问。例：发版那次。\n  2) 再做。\n  1、写下来。例：上次。\n  - 报告。 _(T-0001)_")).toBe("- 先问。\n  2) 再做。\n  1、写下来。\n  - 报告。");
   expect(ruleOf("- 先问。例：发版那次。\n  回答前不动手。")).toBe("- 先问。\n  回答前不动手。");
 });
