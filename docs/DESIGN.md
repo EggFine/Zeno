@@ -19,13 +19,16 @@ legible. When a change here and the code disagree, fix one of them in the same c
   message box, such as a lost connection, it says itself where that box is not on screen.
 - A run's plan is a bar with a part for each step (`StepBar`), with the step it is at in words; its list is on the task's page.
 - A page's sections in settings each carry a line that says what is in them. People have names, not pictures.
+- The parts of a white page (Today, Tasks, a computer) have one heading, `PartHead`: note size, medium, muted, flush with the
+  cards under it. A page whose first line is its name does not say the name in its header too: the header says what kind of page it is.
+- Under a day's heading a time has no date. A list that mixes cards and plain rows keeps one distance from text to text.
 
 ## Color
 
 - Black, white and greys, in both appearances. A main action is filled with ink (`accentFill`), one to a card.
 - State is a shape before it is a color (`Indicator`): a ring waits for the owner, a thin ring is queued, a full dot runs or
   is online, a grey dot is over. Red is for what failed, and for cancelling or deleting, and nothing else: changes a
-  reviewer asked for and a merge conflict are work to do, in ink.
+  reviewer asked for and a merge conflict are work to do, in ink, and so is the line where the new messages start.
 - Every color comes from `theme.json`; `tests/glass.test.tsx` holds the few that are mixed in code to their limits.
 
 ## The window
@@ -68,6 +71,11 @@ legible. When a change here and the code disagree, fix one of them in the same c
   unless they are the same kind of thing.
 - A phone's browser is a phone: what depends on fingers reads `touch` (`tokens.ts`), not `platform.os`, which is `web`
   there. Its sheets are nearly opaque, as Android's: the dimmed page behind turns a light glass sheet grey.
+- The header of a page opened from another has the arrow and the page's own title. Only iOS and a desktop's window write where the
+  arrow goes beside it; everywhere a screen reader hears it.
+- A finger gets 44 pt (`size.control`). A control drawn smaller reaches past its edge with `hitSlop` (`Button` and `IconButton` do
+  it themselves), and small controls stand far enough apart that the reach of one does not cover the next.
+- The number on a tab stays clear of the line over the bar, with a ring in the page's color around it.
 
 ## Transparency is always frosted
 
