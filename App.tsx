@@ -9239,9 +9239,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     outbox.update((list) => list.filter((x) => x.id !== o.id));
     if (o.card) chosen.set(o.card.ref); // back on the page, wherever it stood in the queue
     if (!/^[DLP]-[A-Z]?\d{4} \S+$/.test(o.text) || o.ref || o.files.length) {
-      draft.set(o.text);
-      replyNote.set(null);
-      replyTo.set(o.ref);
+      const since = draft(); // typed after it: stays, under it
+      draft.set(since.trim() ? `${o.text}\n${since}` : o.text);
+      if (o.ref || !since.trim()) { replyNote.set(null); replyTo.set(o.ref); }
       attachments.update((a) => [...o.files, ...a]);
       if (o.ask) ask.set(o.ask);
       composer?.focus();
