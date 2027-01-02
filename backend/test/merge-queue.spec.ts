@@ -316,8 +316,12 @@ describe("a merge the owner asked for", () => {
     test("a review that the PR's page showed does not stop the merge, one that came in after that does", async () => {
       list(1800);
       live.reviews = [no("bob", 600)];
-      expect((await hydratePrDetail(followed, REPO, 1))?.discussions?.length).toBe(1);
-      expect(await ownerMergePr(followed, input())).toMatchObject({ ok: true }); // an older app, which does not say when
+      const page = (await hydratePrDetail(followed, REPO, 1))!;
+      expect(page.discussions?.length).toBe(1);
+      // an older app does not say where it was pressed: in the chat, which shows no reviews, the press itself loads the details
+      expect(await ownerMergePr(followed, input())).toMatchObject({ ok: false });
+      expect(merges).toEqual([]);
+      expect(await ownerMergePr(followed, input(1, { seenAt: page.detailFetchedAt }))).toMatchObject({ ok: true });
       live.reviews = [no("bob", 600), no("carol", 60)];
       await refreshPrSnapshot(followed, { force: true });
       expect(await ownerMergePr(followed, input(1, { seenAt: ago(300) }))).toMatchObject({ ok: false });

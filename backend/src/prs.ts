@@ -1513,8 +1513,8 @@ function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry
   const pr = getPrSnapshot().items.find((x) => x.id === id);
   const baseRef = typeof input.baseRef === "string" && input.baseRef ? input.baseRef : pr?.baseRef;
   const pressed = at && at < Date.now() ? new Date(at).toISOString() : now();
-  // an older app shows at best what is here
-  const read = Math.max(0, ...(typeof input.seenAt === "string" ? [input.seenAt] : pr ? [snapshot.repoUpdatedAt?.[pr.repo], pr.detailFetchedAt] : []).map((t) => Date.parse(t ?? "") || 0));
+  // an older app shows at best the list that is here; whether it showed the PR's details nobody knows
+  const read = Math.max(0, ...(typeof input.seenAt === "string" ? [input.seenAt] : pr ? [snapshot.repoUpdatedAt?.[pr.repo]] : []).map((t) => Date.parse(t ?? "") || 0));
   return {
     requestedAt: pressed,
     ...(read && read < Date.parse(pressed) ? { seenAt: new Date(read).toISOString() } : {}),
