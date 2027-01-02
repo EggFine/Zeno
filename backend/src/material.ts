@@ -47,7 +47,7 @@ export function projects(text = existsSync(P("memory", "projects.md")) ? readFil
 const named = (text: string, all: Project[]) => all.filter((p) => p.words.test(text)).map((p) => p.name);
 
 /** Words of a rule that reaches past the project it names: "Harbor may merge by itself, all others ask". */
-const WIDE = new RegExp(["(?<![排删移清去消解拆扣免开剔废])除(?:[^。；;\\n]*外|了|非)", "[之以]外", "任何", "任意", "所有", "每个", "每次", "每一", "各(?:个|项目|仓)", "其[他它余]", "别的", "另外的", "不论", "无论", "凡是", "一律", "通用", "大家", "整个团队", "全队", "全员", "唯一", "只有",
+const WIDE = new RegExp(["(?<![排删移清去消解拆扣免开剔废])除(?:[^。；;\\n]*外|了|非)", "[之以]外", "任何", "任意", "所有", "每个", "每次", "每一", "各(?:个|项目|仓)", "其[他它余]", "等(?:项目|仓库)", "别的", "另外的", "不论", "无论", "凡是", "一律", "通用", "大家", "整个团队", "全队", "全员", "唯一", "只有",
   "\\b(?:all|any|anyone|anything|anywhere|apart|aside|both|but|each|else|elsewhere|every|everyone|everything|everywhere|except|excluding|only|others?|outside|rest|unless|whole team|unlike|whatever|whichever)\\b"].join("|"), "i");
 /** What stands before the first word: list marks, emphasis, quotes, and a source or a date in brackets. */
 const LEAD = /^(?:\s+|#+\s|[-*+•]\s|\(?\d+[.)]\s|[（(]?\d+[)）、．]|\*\*|__|[`「『“"'《【[]|[（(][^（）()\n]*(?:\d{4}-\d\d-\d\d|[A-Z]-\d+)[^（）()\n]*[)）]|[（(](?=[^（）()\n]*[)）]))/;
@@ -84,12 +84,16 @@ const SOURCE = /\s*_\((?=[^\n]*(?:[A-Z]-\d|\d{4}-\d\d-\d\d|\bweak\b|\btimes?\b|\
 const PLAIN_SOURCE = /\s*[（(]([^（）()\n]*)[)）]\s*$/;
 const onlySource = (s: string) => !s.replace(PLAIN_SOURCE, (m, inner: string) => /\d/.test(inner) && !inner.replace(IDS, "").replace(/[\s,，、;；至到和]|#\d+/g, "") ? "" : m).replace(/[\s」』”"'）)*_]/g, "");
 
-/** One line of an entry without its example, if that is its last sentence. What comes after the example may be the rule itself: then all of it stays. */
+/** An example that goes on to say what follows from it: "例：it hid the names, 所以 both are written out". */
+const CONCLUDES = /所以|因此|[以今]后(?:都|要|不|必|先|一律)|必须|务必|不许|不准|禁止|\b(?:so|therefore|always|never|must|from now on)\b/i;
+/** One line of an entry without its example, if that is its last sentence. What comes after the example, or follows from it,
+ *  may be the rule itself: then all of it stays. */
 function lineRule(line: string, more: boolean): string {
   const mark = line.match(MARK)?.[0] ?? "", source = line.match(SOURCE)?.[0] ?? "", text = line.slice(mark.length, line.length - source.length), at = text.search(EXAMPLE);
   const weak = /\bweak\b/.test(source) ? " (weak)" : "", whole = mark + text.trimEnd() + weak;
   if (at < 0 || !text.slice(0, at).trim()) return whole; // one that is nothing but an example stays as it is
   let rest = text.slice(at);
+  if (CONCLUDES.test(rest)) return whole;
   while (EXAMPLE.exec(rest)?.index === 0) { // to the end of its sentence; a full stop in quotes or brackets ends none
     const plain = rest.replace(/「[^」]*」|『[^』]*』|“[^”]*”|"[^"]*"|（[^（）]*）|\([^()]*\)/g, (q) => "x".repeat(q.length)), end = plain.search(/[。！？]|[.!?](?=\s|$)/);
     if (end < 0 && more) return whole; // the sentence may go on in the next line

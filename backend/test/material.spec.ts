@@ -84,7 +84,7 @@ test("a project whose name is a word of any text is not read into one", () => {
 
 test("a rule is a project's own only when it starts with its name or stands under its heading, and reaches no further", () => {
   const all = projects(TABLE), about = (text: string) => pick(text, all, () => false).about.sort();
-  for (const e of ["- 除 Harbor 外，任何仓库都不许直接发版", "- Except for Harbor, never push to main", "- Harbor 可以自己合，其他仓库要问", "- Harbor may merge itself, every other repository asks", "- Harbor 以外一律要问", "- Harbor 是唯一能直接发版的",
+  for (const e of ["- 除 Harbor 外，任何仓库都不许直接发版", "- Except for Harbor, never push to main", "- Harbor 可以自己合，其他仓库要问", "- Harbor may merge itself, every other repository asks", "- Harbor 以外一律要问", "- Harbor 是唯一能直接发版的", "- Harbor、Tide's Log 等项目先出计划书",
     "- Never push on a Friday, as Harbor did", "- 发版前先问，Harbor 也一样", "- In Harbor and elsewhere, ask", "| 除 Harbor 外 | 要问 |", "| Harbor | 自己合，其余要问 |"]) expect([e, about(e)]).toEqual([e, []]);
   for (const e of ["- Harbor：先看地图", "- **Harbor**: look at the map", "1. Harbor's map never jumps", "2、Harbor 的地图不跳", "- Harbor 删除了旧地图，这外面看不到", "- （D-0101，2026-12-30）Harbor 的地图不跳", "- [Harbor] the map", "| Harbor 的地图 | 不跳 |"]) expect([e, about(e)]).toEqual([e, ["Harbor"]]);
   expect(about("- Harbor 和 Tide's Log 的地图不跳")).toEqual(["Harbor", "Tide's Log"]);
@@ -111,7 +111,7 @@ test("an entry shows its rule, not its example and its source, and says when it 
 });
 
 test("an example ends with its line, and a rule that comes after it stays", () => {
-  for (const e of ["- 弹窗要能关。例：登录页关不掉。以后都要加关闭按钮。", "- Close it. Example: the login page. Always add a button.", "- 先问。例：发版\n  以后都要先问。", "- 先问（例：发版）再做"]) expect(ruleOf(e)).toBe(e);
+  for (const e of ["- 弹窗要能关。例：登录页关不掉。以后都要加关闭按钮。", "- Close it. Example: the login page. Always add a button.", "- 先问。例：发版\n  以后都要先问。", "- 先问（例：发版）再做", "- 写明谁和谁冲突。例：那次只写了「已暂停」，所以要写出双方的名字。", "- Name both. Example: it said paused, so always name both."]) expect(ruleOf(e)).toBe(e);
   expect(ruleOf("- 先问。例：发版那次。\n  2) 再做。\n  1、写下来。例：上次。\n  - 报告。 _(T-0001)_")).toBe("- 先问。\n  2) 再做。\n  1、写下来。\n  - 报告。");
   expect(ruleOf("- 先问。例：发版那次。\n  回答前不动手。")).toBe("- 先问。\n  回答前不动手。");
 });
