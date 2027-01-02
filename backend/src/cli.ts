@@ -1166,10 +1166,19 @@ function markWaitsReady(ids: Set<string>) {
     if (meta.wait_ready !== "yes") writeDoc(p, { ...meta, wait_ready: "yes" }, body);
   }
 }
-/** What gh, git and ssh say when GitHub cannot be reached, is down or takes no more questions for now. Only GitHub: a check may
- *  well wait for another server to come up or go away, and then a refused connection is its answer. */
-const NO_GITHUB = new RegExp(["^error connecting to \\S", "could not resolve host(?:name)?:? \\S*github\\.com", "HTTP 5\\d\\d\\b.*github\\.com", "API rate limit (?:already )?exceeded", "secondary rate limit",
-  "github\\.com\\b.*(?:no such host|could not resolve|(?:failed to|couldn't) connect|connection (?:reset|refused|closed|timed out)|network is unreachable|no route to host|timeout|timed out|deadline exceeded|\\bEOF\\b)"].join("|"), "im");
+/** What gh, git and the curl and ssh under it say when GitHub cannot be reached, is down or takes no more questions for now. Only
+ *  that: a check may well wait for another server to come up or go away, and then a refused connection is its answer. So each of
+ *  these is a program's own wording with GitHub's address where it puts it; a path, a Go package or a log line that has
+ *  "github.com" in it beside some other trouble is not one. */
+const NO_GITHUB = new RegExp([
+  /^check your internet connection or (?:https:\/\/)?githubstatus\.com/, // gh, under "error connecting to <host>", which tmux says as well
+  /\b(?:Get|Head|Post|Put|Patch|Delete) "https:\/\/(?:[\w-]+\.)*github\.com\/[^"]*": /, // gh: the request itself failed, whatever the reason
+  /\bHTTP 5\d\d\b.*\(https:\/\/api\.github\.com\//, /^gh: .*\(HTTP 5\d\d\)/,
+  /\bHTTP (?:403|429): .*\brate limit\b.*\(https:\/\/api\.github\.com\//, /^gh: .*\brate limit\b/, /\bGraphQL: API rate limit\b/,
+  /^fatal: unable to access 'https:\/\/(?:[^@'\/]*@)?github\.com\/[^']*': (?!The requested URL returned error: 4(?!29))/, // git; a 403 or 404 is an answer
+  /\bCould not resolve host(?:name)?:? (?:[\w-]+\.)*github\.com(?!\.?[\w-])/, /\bFailed to connect to (?:[\w-]+\.)*github\.com port \d/,
+  /^ssh: connect to host (?:ssh\.)?github\.com port \d+: /,
+].map((r) => r.source).join("|"), "im");
 /** The end of what a process says on `stream`; a check that never stops talking must not fill the memory. */
 async function lastWords(stream: ReadableStream<Uint8Array>, keep = 4000): Promise<string> {
   let out = "";
@@ -1179,9 +1188,15 @@ async function lastWords(stream: ReadableStream<Uint8Array>, keep = 4000): Promi
 }
 /** The shells of the checks that run now. */
 const checkShells = new Set<Bun.Subprocess>();
-/** Run a wait_check once: its exit code, or undefined when that says nothing: it timed out, or could not ask GitHub. What it
- *  started (`gh`, `sleep`) goes with it when its time is over. */
-export async function runWaitCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
+/** Run a wait_check once: its exit code, or undefined when that says nothing: it timed out, or could not ask GitHub. */
+export async function runWaitCheck(cmd: string, timeoutMs?: number, id?: string): Promise<number | undefined> {
+  const code = await askCheck(cmd, timeoutMs, id);
+  return code === UNASKED ? undefined : code;
+}
+/** No command exits like this: the check could not ask GitHub. */
+const UNASKED = -1;
+/** What it started (`gh`, `sleep`) goes with it when its time is over; the answer is undefined then. */
+async function askCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
   // a group of its own can be ended whole; it then no longer ends with the daemon by itself
   const group = { detached: process.platform !== "win32", windowsHide: true };
   if (!process.listeners("exit").includes(endChecks)) process.on("exit", endChecks);
@@ -1198,16 +1213,18 @@ export async function runWaitCheck(cmd: string, timeoutMs = 60_000, id?: string)
   checkShells.delete(proc);
   if (timedOut || proc.signalCode) return undefined;
   // also when it exits 0: `test "$(gh …)" != OPEN` is true of no answer at all. Something it left running may hold the pipe
-  return NO_GITHUB.test(await Promise.race([said, Bun.sleep(500).then(() => "")])) ? undefined : code;
+  return NO_GITHUB.test(await Promise.race([said, Bun.sleep(500).then(() => "")])) ? UNASKED : code;
 }
 function endChecks() { for (const proc of checkShells) killTree(proc); }
 /** The baseline a parked wait is compared against, taken when it parks: the agent has just seen the condition unmet.
  * Taking it at the daemon's first check instead lost a wait whose condition came true in between: T-11872 parked at
  * 16:10:47 on `test -f …/done/T-11867.md`, T-11867 finished at 16:11:25, the first check recorded 0 as the baseline,
- * and the check never "changed" again (T-J0186, 2026-11-29). Undefined (timed out) leaves it to the first check. */
+ * and the check never "changed" again (T-J0186, 2026-11-29). Undefined (timed out) leaves it to the first check. Where GitHub
+ * was out of reach the first answer ends the wait, whatever it is: what was awaited may have happened meanwhile, and gh exits
+ * 1 for that as it does for failed checks. That costs one wake-up too many at most; as a baseline it could cost the wait. */
 export async function parkedWaitBase(cmd: string | undefined, timeoutMs = 20_000, id?: string): Promise<string | undefined> {
   if (!cmd) return undefined;
-  const code = await runWaitCheck(cmd, timeoutMs, id);
+  const code = await askCheck(cmd, timeoutMs, id);
   return code === undefined ? undefined : `${code} ${cmd}`;
 }
 /** So many checks run at once; the others wait for a place. */

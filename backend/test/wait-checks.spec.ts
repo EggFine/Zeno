@@ -4,7 +4,7 @@ import { expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { finishedWaits, runWaitCheck, startWaitChecks } from "../src/cli";
+import { finishedWaits, parkedWaitBase, runWaitCheck, startWaitChecks } from "../src/cli";
 import { P, readDoc, writeDoc } from "../src/core";
 import { tickCases } from "./tick-cases";
 
@@ -121,9 +121,12 @@ test.skipIf(process.platform === "win32")("a check that cannot reach GitHub says
   try {
     const cmd = "gh pr checks 123 -R acme/app", id = "T-9741";
     park(id, cmd, { wait_kind: "ci", wait_check_base: `8 ${cmd}` });
-    for (const says of ["error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
-      'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com on 127.0.0.53:53: no such host', 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
-      "HTTP 502: Bad Gateway (https://api.github.com/graphql)", "GraphQL: API rate limit already exceeded for user ID 1."]) {
+    for (const says of ["error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", "error connecting to proxy.example\ncheck your internet connection or https://githubstatus.com",
+      'Post "https://api.github.com/graphql": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused', 'failed to get run: Get "https://api.github.com/repos/acme/app/actions/runs/1": net/http: TLS handshake timeout',
+      "HTTP 502: Bad Gateway (https://api.github.com/graphql)", "HTTP 503 (https://api.github.com/graphql)", "gh: Server Error (HTTP 502)",
+      "GraphQL: API rate limit already exceeded for user ID 1.", "HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)", "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
+      "fatal: unable to access 'https://github.com/acme/app/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server", "fatal: unable to access 'https://github.com/acme/app/': The requested URL returned error: 502",
+      "curl: (6) Could not resolve host: github.com", "ssh: connect to host github.com port 22: Connection timed out"]) {
       writeFileSync(`${d}/says`, `${says}\n`);
       expect([says, await runWaitCheck(cmd)]).toEqual([says, undefined]);
       expect(await runWaitCheck(`test "$(gh pr view 123 --json state -q .state)" != OPEN`)).toBeUndefined(); // no answer is not another state
@@ -132,8 +135,14 @@ test.skipIf(process.platform === "win32")("a check that cannot reach GitHub says
     expect(finishedWaits().size).toBe(0);
     rmSync(`${d}/says`);
     expect(await runWaitCheck(cmd)).toBe(8);
-    writeFileSync(`${d}/says`, "no pull requests found\n"); // an answer
-    expect(await runWaitCheck(cmd)).toBe(1);
+    // what other programs say, GitHub's name in it or not, and what GitHub did answer
+    for (const says of ["no pull requests found", "error connecting to /tmp/tmux-1000/github-ci (No such file or directory)", "error connecting to /tmp/tmux-1000/github.com (No such file or directory)",
+      "github.com/acme/app/store: dial tcp 127.0.0.1:5432: connect: connection refused", "--- FAIL: github.com/acme/app/net TestSlow: i/o timeout", "toomanyrequests: API rate limit exceeded", "glab: secondary rate limit reached",
+      "HTTP 503: Service Unavailable (https://ci.example/hooks/github.com/acme)", "curl: (6) Could not resolve host: github.com.example", "curl: (22) The requested URL returned error: 503",
+      "fatal: unable to access 'https://github.com/acme/app/': The requested URL returned error: 403", "HTTP 404: Not Found (https://api.github.com/repos/acme/app)"]) {
+      writeFileSync(`${d}/says`, `${says}\n`);
+      expect([says, await runWaitCheck(cmd)]).toEqual([says, 1]);
+    }
     rmSync(waiting(id));
   } finally { process.env.PATH = path; }
   // another server that refuses connections is what such a check asks about
@@ -142,4 +151,28 @@ test.skipIf(process.platform === "win32")("a check that cannot reach GitHub says
   const t0 = Date.now();
   expect(await runWaitCheck("sleep 20 & exit 3")).toBe(3);
   expect(Date.now() - t0).toBeLessThan(10_000);
+});
+
+test.skipIf(process.platform === "win32")("a wait that began while GitHub was out of reach ends with the first answer", async () => {
+  const d = dir(), path = process.env.PATH, cmd = "gh pr checks 123 -R acme/app";
+  writeFileSync(`${d}/gh`, `#!/bin/sh\n. "${d}/now"\n`);
+  chmodSync(`${d}/gh`, 0o755);
+  process.env.PATH = `${d}${delimiter}${path}`;
+  const now = (line: string) => writeFileSync(`${d}/now`, `${line}\n`);
+  const offline = `echo 'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com: no such host' >&2; exit 1`;
+  try {
+    // the checks passed meanwhile, or failed, for which gh exits as it does without a connection; still pending, it is woken once for nothing
+    for (const [id, line] of [["T-9751", "exit 0"], ["T-9752", "echo failing; exit 1"], ["T-9753", "exit 8"]]) {
+      now(offline);
+      const base = await parkedWaitBase(cmd);
+      park(id, cmd, { wait_kind: "human", wait_check_base: base! }); // without an end by the clock
+      await startWaitChecks();
+      expect(finishedWaits().size).toBe(0); // no connection still
+      now(line);
+      await startWaitChecks(Date.now() + 3600_000);
+      expect([...finishedWaits()]).toEqual([id]);
+      expect(base).toBe(`-1 ${cmd}`);
+      rmSync(waiting(id));
+    }
+  } finally { process.env.PATH = path; }
 });
