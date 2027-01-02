@@ -119,14 +119,11 @@ function runRoutines(cfg: Cfg, host: string, primary: boolean) {
       continue;
     }
     // scheduler "each": every machine runs its own copy, pinned to it (e.g. the weekly security check of this computer)
-    // the Discord digest reads the primary's local spool (backend/src/discord.ts): it must run there. From one that only
-    // coordinates, and so starts nothing, it takes the messages along to whoever runs it (below; not marked as handled while
-    // the owner has yet to approve it, as the next copy replaces that one)
-    const away = r.only_if === "discord" && workerDisabled(cfg);
-    const pin = owner === "each" || (r.only_if === "discord" && !away) ? host : undefined;
+    // the Discord digest reads the primary's local spool (backend/src/discord.ts): it must run there
+    const pin = owner === "each" || r.only_if === "discord" ? host : undefined;
     let queued = routineQueued(r.name, pin); // a copy queued or running → this run is redundant
     // a copy whose own requirements no host meets would hold every later run back forever, config edits included
-    const gone = queued && retireUnrunnableCopy(queued, (reqs) => away && reqs.includes(`host:${host}`) ? `host:${host} that starts tasks` : unrunnableReason(reqs, [hostCaps(cfg), ...knownHostCaps()]));
+    const gone = queued && retireUnrunnableCopy(queued, (reqs) => unrunnableReason(reqs, [hostCaps(cfg), ...knownHostCaps()]));
     if (gone) { journal(host, `⏰ routine \`${r.name}\`: retired ${queued}, no known host has ${gone}`); queued = ""; }
     if (queued) {
       tookTurn(state, r.name, "still-running");
@@ -162,12 +159,10 @@ function runRoutines(cfg: Cfg, host: string, primary: boolean) {
     }
     if (r.only_if === "discord" && cfg.discord?.enabled !== true) { tookTurn(state, r.name, "discord-off"); continue; } // Settings → Discord off
     if (r.signal && !signalChanged(r, state)) { tookTurn(state, r.name, "nothing-new"); continue; } // no AI run
-    const waits = needsApproval(cfg, `routine:${r.name}`); // by the config the prompt came from: the file may have changed since
-    const prompt = (r.readonly ? `${r.prompt}\n\nRead-only routine: observe and report only. Do not change code, PRs, issues or settings; propose any change as a follow-up.` : r.prompt)
-      + (away ? `\n\nThe messages are on another computer, where \`zeno discord digest --mark\` was run already. Do not run it again; this is its output:\n\n${discord.digest(!waits)}` : "");
+    const prompt = r.readonly ? `${r.prompt}\n\nRead-only routine: observe and report only. Do not change code, PRs, issues or settings; propose any change as a follow-up.` : r.prompt;
     const id = newTask(`${r.name}${pin ? ` ${pin}` : ""} ${new Date().toLocaleString("sv-SE").slice(0, 16)}`, prompt, {
       agent: r.agent, cli: r.cli, requires: r.requires, prefer: r.prefer, weight: r.weight, repo: r.repo, priority: r.priority, source: `routine:${r.name}`,
-      waits,
+      waits: needsApproval(cfg, `routine:${r.name}`), // by the config the prompt came from: the file may have changed since
       ...(pin ? { host: pin } : {}),
     });
     const old = supersedeProposed(r.name, id, pin); // a newer run replaces older unapproved copies

@@ -17,30 +17,6 @@ tickCases({
     assert.equal(s.off, long);
     for (const n of ["quiet", "busy", "goes", "nobody"]) assert.ok(s[n] > long, n);
   `,
-  "the Discord digest of a primary that only coordinates goes to another computer, with the messages in it": `
-    here = "primary"; beat("primary");
-    const { readState, spool, writeState } = await import("./src/discord");
-    const { rmSync, unlinkSync } = await import("node:fs");
-    const say = (id, text) => { const s = readState(); spool({ guild: "1", channel: "2", parent: "2", id, author: "u7", name: "dev7", bot: false, text, at: "2026-12-16T02:00:00Z" }, s); writeState(s); };
-    const digest = { name: "discord-digest", every: "1h", agent: "lead", cli: "bun", only_if: "discord", prompt: "Daily digest." };
-    const made = () => ["proposed", "inbox", "active", "done"].flatMap((d) => list(P("tasks", d), /^T-/)).map((f) => readDoc(f)).filter((d) => d.meta.source === "routine:discord-digest");
-    const go = async (more) => { await tick({ ...cfg, host: { max_parallel: 0 }, discord: { enabled: true }, routine: [{ ...digest, ...more }] }, false); return made(); };
-    say("11", "How do I build it?");
-    // left from before: for the primary, where it never starts
-    writeDoc(file("inbox", "T-0100"), { id: "T-0100", title: "digest", agent: "lead", cli: "bun", host: "primary", source: "routine:discord-digest", planned: "yes", created: core.now() }, "x");
-    const [one, ...more] = await go({ readonly: true });
-    assert.deepEqual(more, []);
-    assert.ok(existsSync(file("rejected", "T-0100")));
-    assert.ok(!one.meta.host || one.meta.host === "any", one.meta.host);
-    assert.match(one.body, /^Daily digest[^]*Do not run it again[^]*How do I build it/);
-    assert.equal(readState().digested, 1);
-    // one that waits for the owner is replaced by the next, which then has the same messages
-    unlinkSync(file("inbox", one.meta.id)); rmSync(P("logs"), { recursive: true }); say("12", "And on Windows?");
-    const [asks] = await go({});
-    assert.ok(existsSync(file("proposed", asks.meta.id)));
-    assert.match(asks.body, /And on Windows/);
-    assert.equal(readState().digested, 1);
-  `,
   "whether a routine asks first is judged by the config its prompt came from, not by the file as it is by then": `
     here = "primary"; beat("primary");
     const { needsApproval } = await import("./src/autonomy");
