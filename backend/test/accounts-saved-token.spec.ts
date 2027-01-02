@@ -33,8 +33,9 @@ beforeEach(async () => {
   cfg = { clis: { preference: ["claude"] }, accounts: [a] };
   links = said.length = 0; clock = Date.now() - DAY;
   spies.push(spyOn(Bun, "which").mockImplementation((c: string) => `/fake/${c}`), spyOn(notifications, "notify").mockImplementation((async (t: string) => { if (/out of quota|额度用完了/.test(t)) said.push(t); return []; }) as any),
-    spyOn(Bun, "spawn").mockImplementation((() => {
+    spyOn(Bun, "spawn").mockImplementation(((_: string[], o: any) => {
       links++;
+      if (o.terminal) queueMicrotask(() => o.terminal.data(null, Buffer.from(prints))); // macOS: the command runs in a terminal
       return { stdout: new Response(prints).body, stderr: new Response("").body, exited: Bun.sleep(5).then(() => (prints ? 0 : 1)) };
     }) as any));
 });
@@ -194,4 +195,50 @@ test("Codex: a late limit of the account that was signed in before does not park
   expect(usable(a)).toBe(true);
   await limit();
   expect(usable(a)).toBe(false);
+});
+
+// On a Mac the default account's login is an item in the Keychain, and only .claude.json says whose it is.
+test.skipIf(process.platform === "win32")("on a Mac, another sign-in takes over from the token, and renewing the same one does not", () => {
+  const home = mkdtempSync(join(HOME_DIR, "mac-"));
+  const proc = Bun.spawnSync([process.execPath, "--preload", "./test/preload.ts", "--eval", `
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    const { accountEnv, reportFailure, startLogin, usable } = await import("./src/accounts"), { P } = await import("./src/core"), fs = await import("node:fs");
+    fs.mkdirSync(P("journal"), { recursive: true });
+    const a = { cli: "claude", name: "default", dir: "", default: true, auth: "oauth" }, cfg = { clis: { preference: ["claude"] }, notify: {} };
+    let item = 0, looks = 0;
+    Bun.which = (c) => "/fake/" + c;
+    Bun.spawnSync = (cmd) => {
+      if (cmd[0] !== "security") throw new Error("unexpected: " + cmd);
+      looks++;
+      const at = new Date(item).toISOString().replace(/[-:T]|[.].*/g, "");
+      return item ? { exitCode: 0, stdout: '    "mdat"<timedate>=0x00  "' + at + 'Z"' } : { exitCode: 44, stdout: "" };
+    };
+    Bun.spawn = (_, o) => {
+      queueMicrotask(() => o.terminal.data(null, Buffer.from("Your token: sk-ant-oat01-first ")));
+      return { exited: Bun.sleep(5).then(() => 0) };
+    };
+    const write = (who) => {
+      item = (item || Date.now()) + 60_000;
+      fs.writeFileSync(process.env.HOME + "/.claude.json", JSON.stringify({ oauthAccount: { accountUuid: who } }));
+    };
+    const now = () => [usable(a), accountEnv(a).CLAUDE_CODE_OAUTH_TOKEN ?? null];
+    const limit = () => reportFailure(a, "quota", "You've hit your weekly limit, try again in 90h", cfg);
+    const out = [];
+    await startLogin(a, cfg); await Bun.sleep(20);
+    out.push(now());
+    await limit(); out.push(now());
+    write("ann"); out.push(now());
+    await limit(); write("ann"); out.push(now());
+    write("ben"); out.push(now());
+    await startLogin(a, cfg); await Bun.sleep(20);
+    await limit(); write("ben"); out.push(now());
+    write("cleo"); out.push(now());
+    console.log("RESULT " + JSON.stringify({ out, looked: looks > 0 }));
+    process.exit(0); // the sign-in link's own half-hour timer is still running
+  `], { cwd: join(import.meta.dir, ".."), env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
+  const line = proc.stdout.toString().split("\n").find((l) => l.startsWith("RESULT "));
+  expect(line ? JSON.parse(line.slice(7)) : proc.stderr.toString()).toEqual({
+    out: [[true, "sk-ant-oat01-first"], [false, "sk-ant-oat01-first"], [true, null], [true, null], [true, null], [false, "sk-ant-oat01-first"], [true, null]],
+    looked: true,
+  });
 });
