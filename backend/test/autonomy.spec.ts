@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } 
 import { tmpdir } from "node:os";
 
 const sent: string[] = [];
-const realNotify = await import("../src/notify");
+const realNotify = { ...await import("../src/notify") }; // a copy: the mock changes the module itself
 mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string) => { sent.push(t); return []; } }));
 const core = await import("../src/core");
 const A = await import("../src/autonomy");
@@ -12,7 +12,7 @@ const { P, readDoc, writeDoc, nextId, setIdTag, idTagFor } = core;
 // backend/test/preload.ts points DATA at a temp dir; refuse to run against anything else (e.g. a live ~/.agent-hub)
 if (!core.DATA.startsWith(tmpdir())) throw new Error(`refusing to run: DATA=${core.DATA} is not a temp dir`);
 
-afterAll(() => rmSync(core.DATA, { recursive: true, force: true }));
+afterAll(() => { rmSync(core.DATA, { recursive: true, force: true }); mock.module("../src/notify", () => realNotify); }); // a mock outlives its file
 beforeEach(() => { rmSync(core.DATA, { recursive: true, force: true }); mkdirSync(P("journal"), { recursive: true }); sent.length = 0; setIdTag(""); });
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
