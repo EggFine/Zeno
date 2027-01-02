@@ -4,8 +4,8 @@
 // before it stopped goes up again, and the Worker knows it by its id.
 //
 // Nothing may hold up the messages behind it for good, and nothing is given up only because the Worker is away. What tells
-// the two apart is always a smaller request: a file is given up when the message gets through without it, a message when a
-// few words in its place get through.
+// the two apart is always a smaller request: a file is given up when the message gets through without it, a message when it was
+// refused four times and a few words in its place get through.
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MAX_MEDIA } from "../cloud/src/uploads";
@@ -20,7 +20,8 @@ type Item = { event: Event; files?: Attached[]; /** How often the Worker refused
 export const TRIES = 4;
 /** After a failure: 3 s, 6 s, 12 s … A Worker that is down for a day costs a few hundred requests. */
 export const PAUSE = 3_000, LONGEST_PAUSE = 5 * 60_000;
-/** Older ones stay in the local feed only: a machine that is the primary again after months does not tell old news. Cards always go. */
+/** Older ones stay in the local feed only: a machine that is the primary again after months does not tell old news. Cards neither:
+ *  what settled one may have gone by another machine, and one that is still open is in the status all the same. */
 export const KEEP_DAYS = 30;
 /** A file may take as long as a line of 1 Mbit/s needs for it. */
 export const uploadMs = (size: number) => 60_000 + size / 125;
@@ -81,7 +82,7 @@ export function createOutbox(o: {
   /** In the place of a message the Worker refuses. A card keeps its choices, if it can go with them. */
   const inItsPlace = (e: Event): Event[] => {
     const short: Event = {
-      id: `${e.id}-short`, ts: e.ts, from: "hub", kind: e.kind === "owner" ? "system" : e.kind, ref: e.ref, thread: e.thread, channel: e.channel, re: e.re,
+      id: `${e.id}-short`, ts: e.ts, from: "hub", kind: e.kind === "owner" ? "system" : e.kind, ref: e.ref, thread: e.thread, channel: e.channel, re: e.re, withdrawn: e.withdrawn,
       text: L(`A message${e.ref ? ` about ${e.ref}` : ""} could not be delivered to the app. It is on ${o.host}, in ${o.feed}`, `有一条${e.ref ? `关于 ${e.ref} 的` : ""}消息没能送到 App。原文在 ${o.host} 上：${o.feed}`),
     };
     return e.options?.length ? [{ ...short, options: e.options }, short] : [short];
@@ -112,6 +113,7 @@ export function createOutbox(o: {
     if (item.tries < TRIES) return false;
     for (const e of inItsPlace(item.event)) {
       const short = await o.post(e);
+      if (!short.ok && !refusal(short.status)) return false; // away for a moment: the choices get another try
       if (!short.ok || short.data?.dropped) continue; // dropped: over the daily budget, where nothing is stored and a yes means nothing
       console.error(`cloud outbox: the Worker refuses message ${item.event.id} (${item.event.ref ?? item.event.kind}); it is in ${o.feed}`);
       return true;
@@ -120,7 +122,7 @@ export function createOutbox(o: {
   };
   const dropOld = () => {
     const before = Date.now() - KEEP_DAYS * 86_400_000, n = items.length;
-    items = items.filter((i) => i.event.kind === "decision" || !(Date.parse(i.event.ts) < before));
+    items = items.filter((i) => !(Date.parse(i.event.ts) < before));
     if (items.length < n) console.error(`cloud outbox: ${n - items.length} messages older than ${KEEP_DAYS} days were not sent to the app; they are in ${o.feed}`);
   };
 

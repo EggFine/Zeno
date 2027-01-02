@@ -154,6 +154,15 @@ test("a refused card keeps its choices, unless it is refused for them", async ()
   expect(f.got.map((e) => [e.kind, e.ref, e.options])).toEqual([["decision", "D-0001", ["A: yes"]], ["decision", "D-0002", undefined]]);
 });
 
+test("the short message keeps what it is for: the choices through a moment without the Worker, and that a card was withdrawn", async () => {
+  let asked = 0;
+  const f = fleet({ post: (e) => (/refused/.test(e.text) ? no(403) : e.options && !asked++ ? no(0) : undefined) });
+  await f.say("refused", { kind: "decision", ref: "D-0001", options: ["A: yes"] });
+  await f.say("refused too", { kind: "system", ref: "D-0001", withdrawn: "merged" });
+  await f.wait(5 * MINUTE);
+  expect(f.got.map((e) => [e.ref, e.options ?? e.withdrawn])).toEqual([["D-0001", ["A: yes"]], ["D-0001", "merged"]]);
+});
+
 test("over the daily budget the Worker says yes and stores nothing: no reason to give a message up", async () => {
   let over = true;
   const f = fleet({ post: (e) => (!over ? undefined : e.text === "result" ? no(500) : { ok: true, status: 200, data: { dropped: "write budget" } }) });
@@ -210,7 +219,7 @@ test("a file that cannot be read is put aside, with a word in the log", async ()
   expect(f.texts()).toEqual(["one"]);
 });
 
-test("old news is not told after months, but a card is", async () => {
+test("old news is not told after months, and no card whose end went by another machine", async () => {
   let down = true;
   const f = fleet({ post: () => (down ? no(0) : undefined) });
   await f.say("old", { ts: "2020-01-01T00:00:00.000Z" }); // dropped before it is ever asked about
@@ -218,7 +227,7 @@ test("old news is not told after months, but a card is", async () => {
   await f.say("new");
   down = false;
   await f.restart();
-  expect(f.texts()).toEqual(["old card", "new"]);
+  expect(f.texts()).toEqual(["new"]);
   expect(f.logged()).toContain("older than 30 days");
 });
 

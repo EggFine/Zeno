@@ -204,7 +204,7 @@ export function startCloudBridge(cfg: Cfg) {
         for (let page = 0; page < 20; page++) {
           const r = await call(cfg, `/api/host/inbox?after=${after}`);
           const items = r?.items ?? [];
-          if (items.length) outbox.wake(); // the owner is there, and so is the Worker: the answer does not wait
+          if (r?.items) outbox.wake(); // the Worker is there: what waits for it need not
           for (const it of items) await handle(it);
           if (!items.length) break;
           await pushStatus();
