@@ -33,8 +33,12 @@ const DROP = ["install.log", "noop-task.xml"];
 const SETTINGS = [".claude.json", ".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.local.json", ".codex/AGENTS.md", ".codex/config.toml", ".gitconfig", ".cargo/config.toml", ".config/git/config"];
 /** Read by shells: they are only named, as a line there may be anything. */
 const SHELLS = [".profile", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".zshenv", ".config/fish/config.fish"];
-/** Files with a checksum, a signature or an order of their own: APK, ZIP, JAR, DEX, SQLite, gzip, zstd, xz, Git's, pictures. */
-const SEALED = ["PK\x03\x04", "dex\n", "SQLite format 3", "\x1f\x8b", "\x28\xb5\x2f\xfd", "\xfd7zXZ", "PACK", "\xfftOc", "DIRC", "\x89PNG", "RIFF", "\xff\xd8\xff"].map((s) => Buffer.from(s, "latin1"));
+/** Files with a checksum, a signature or an order of their own: APK, ZIP, JAR, DEX, SQLite with its two kinds of log (the newest rows),
+ *  gzip, zstd, xz, Git's, pictures, programs of a Mac (every page is signed). */
+const SEALED = ["PK\x03\x04", "dex\n", "SQLite format 3", "\x1f\x8b", "\x28\xb5\x2f\xfd", "\xfd7zXZ", "PACK", "\xfftOc", "DIRC", "\x89PNG", "RIFF", "\xff\xd8\xff",
+  "\x37\x7f\x06\x82", "\x37\x7f\x06\x83", "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", "\xcf\xfa\xed\xfe", "\xce\xfa\xed\xfe"].map((s) => Buffer.from(s, "latin1"));
+/** A Mac's program for several processors, told from a Java class by the small number of them; and tar, whose headers have a checksum. */
+const sealedToo = (head: Buffer) => /^\xca\xfe\xba[\xbe\xbf]\0\0\0[\x01-\x2c]/.test(head.toString("latin1", 0, 8)) || head.toString("latin1", 257, 262) === "ustar";
 /** The commit of Noop that Zeno started from. */
 const FORK = "d6a7b0022aed678caf3d05bb565e1a80906b0526";
 
@@ -98,7 +102,7 @@ function changeFile(path: string, list: Swap[], apply: boolean, date: "keep" | "
   try {
     for (let pos = 0; pos < st.size; pos += BLOCK) {
       const n = readSync(fd, block, 0, block.length, pos), buf = block.subarray(0, n);
-      if (!pos) sealed = SEALED.some((m) => buf.subarray(0, m.length).equals(m));
+      if (!pos) sealed = SEALED.some((m) => buf.subarray(0, m.length).equals(m)) || sealedToo(buf);
       hits.push(...find(buf, list, pos, pos ? 1 : 0, pos + BLOCK < st.size ? BLOCK + 1 : n));
       if (sealed && hits.length) return { places: hits.length, sealed };
     }

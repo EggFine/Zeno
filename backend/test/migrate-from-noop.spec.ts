@@ -1,5 +1,7 @@
+import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inZenosWords, keepWorkerName, migrate, ownRepairs, renameIn, type Services, swaps } from "../../scripts/migrate-from-noop";
@@ -221,4 +223,45 @@ test("the Worker keeps its name, so a deploy updates it instead of making an emp
   expect(keepWorkerName(`[server]\ntoken = "t"\n`, `[cloud]\n${url}`)).toBe(`[server]\ntoken = "t"\n\n[cloud]\nname = "noop"\n`);
   expect(keepWorkerName(`[cloud]\n${url}`, `[cloud]\n${url}name = "mine"\n`)).toBe(`[cloud]\n${url}`); // named already
   expect(keepWorkerName(`[server]\ntoken = "t"\n`, "")).toBe(`[server]\ntoken = "t"\n`); // no Worker yet
+});
+
+test("rows that are still in a database's write-ahead log survive the move", () => {
+  const { home, old, zeno } = machine(), dir = join(old, "accounts", "codex-a"), live = join(home, "live.sqlite");
+  mkdirSync(dir, { recursive: true });
+  const db = new Database(live, { create: true });
+  db.run("PRAGMA journal_mode = WAL"); db.run("PRAGMA wal_autocheckpoint = 0");
+  db.run("CREATE TABLE threads (cwd TEXT)");
+  db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+  for (let i = 0; i < 50; i++) db.run("INSERT INTO threads VALUES (?)", [`${old}/work/T-${i}`]);
+  for (const s of ["", "-wal"]) copyFileSync(live + s, join(dir, `state.sqlite${s}`)); // as a program that was killed leaves it
+  db.close();
+  expect(run(home, true).text).toContain("signed or compressed files still name the old one");
+  const moved = new Database(join(zeno, "accounts", "codex-a", "state.sqlite"));
+  try { expect((moved.query("SELECT COUNT(*) AS n FROM threads").get() as { n: number }).n).toBe(50); } finally { moved.close(); }
+});
+
+/** A program as Apple's linker writes it: the last load command says where the SHA-256 of every page of 4096 bytes is. */
+function macProgram(text: string): Buffer {
+  const code = Buffer.alloc(16384);
+  [0xfeedfacf, 0x0100000c, 0, 2, 1, 16, 0, 0, 0x1d, 16, code.length].forEach((n, i) => code.writeUInt32LE(n, i * 4));
+  code.write(text, 9000);
+  return Buffer.concat([code, ...pages(code)]);
+}
+const pages = (code: Buffer) => [0, 1, 2, 3].map((i) => createHash("sha256").update(code.subarray(i * 4096, (i + 1) * 4096)).digest());
+
+test("files that check themselves stay as they are: programs of a Mac, a rollback journal, a tar archive", () => {
+  const { home, old, zeno } = machine(), name = `${old}/work/T-1/main.rs\0`, at = (f: string) => join("work", "T-1", f);
+  const tar = Buffer.alloc(1024); tar.write(`${old.slice(1)}/work/T-1/a`); tar.write("ustar\0", 257); // the header has a checksum over the name
+  const files: Record<string, Buffer> = {
+    app: macProgram(name), tar,
+    universal: Buffer.concat([Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 2]), macProgram(name)]),
+    "db-journal": Buffer.concat([Buffer.from([0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7]), Buffer.from(name)]),
+  };
+  for (const f in files) put(join(old, at(f)), files[f]!);
+  put(join(old, at("Main.class")), Buffer.concat([Buffer.from([0xca, 0xfe, 0xba, 0xbe, 0, 0, 0, 52]), Buffer.from(name)])); // begins like a universal program, and checks nothing
+  run(home, true);
+  for (const f in files) expect([f, readFileSync(join(zeno, at(f))).equals(files[f]!)]).toEqual([f, true]);
+  const app = readFileSync(join(zeno, at("app")));
+  expect(Buffer.concat(pages(app)).equals(app.subarray(16384))).toBe(true); // what macOS looks at before it runs a page
+  expect(readFileSync(join(zeno, at("Main.class"))).includes(`${zeno}/work/T-1`)).toBe(true);
 });
