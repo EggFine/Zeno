@@ -222,7 +222,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
   const merging = () => under() === "merge";
   const mergeFields = () => (
     <If when={!!m.pr()}>
-      <If when={!ready()}>
+      <If when={!ready() || pr().reviewStale}>
         <View
           testID="pr-merge-bypass-warn"
           style={{
@@ -240,6 +240,7 @@ export function PrMergeDialog(props: { bridge: PrsHubBridge; merge: PrMerge }) {
           <Text style={{ flex: 1, fontSize: usesFormSheet ? 14 : 12.5, lineHeight: usesFormSheet ? 20 : 18, color: colors.text }}>
             {pr().reviewStatus === "changes_requested"
               ? L("This PR currently has Request Changes. Confirm to bypass review and merge anyway.", "该 PR 当前为 Request Changes 状态，确认跳过评审直接合并。")
+              : pr().reviewStatus === "approved" && pr().reviewStale ? L("New commits were pushed after the approval. They are merged too.", "通过之后又推送了新提交，会一起合并。")
               : L("This PR has not been approved yet. Confirm to bypass review and merge anyway.", "该 PR 尚未通过 Approved 评审，确认跳过评审直接合并。")}
           </Text>
         </View>

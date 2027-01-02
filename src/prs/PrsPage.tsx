@@ -893,8 +893,8 @@ export function PrsPage(props: {
   const prRow = (pr: () => PrItem) => {
     const isSel = () => props.wide && current()?.id === pr().id;
     const conflict = () => pr().mergeable === "CONFLICTING";
-    /** The author answered a Request Changes: the next step is the review's. */
-    const pushedSince = () => pr().reviewStatus === "changes_requested" && pr().reviewStale;
+    /** Pushed to since its review: a Request Changes may be answered, an Approve was for other code. */
+    const pushedSince = () => pr().reviewStale && (pr().reviewStatus === "changes_requested" || pr().reviewStatus === "approved");
     const pendingOp = () => pendingKindOf(pr().id);
     const merging = () => pendingOp() === "merge";
     const overriding = () => pendingOp() === "override";
@@ -1219,7 +1219,7 @@ export function PrsPage(props: {
     if (pr.mergeable === "CONFLICTING") return { text: L("Conflicts", "有冲突") };
     if (pr.reviewStatus === "changes_requested" && pr.reviewStale) return { text: L("New commits", "有新提交"), testID: `pr-row-pushed-${pr.number}` };
     if (pr.isDraft) return { text: L("Draft", "草稿") };
-    if (pr.reviewStatus === "approved") return { text: L("Ready to merge", "可以合并") };
+    if (pr.reviewStatus === "approved") return pr.reviewStale ? { text: L("New commits since review", "评审后有新提交"), testID: `pr-row-pushed-${pr.number}` } : { text: L("Ready to merge", "可以合并") };
     if (pr.reviewStatus === "changes_requested") return { text: L("To be changed", "要修改") };
     if (pr.reviewStatus === "needs_decision") return { text: L("Needs your call", "等你拍板") };
     return { text: L("Waiting for review", "等评审") };
@@ -1492,6 +1492,7 @@ export function PrsPage(props: {
     });
     const nameOf = (from: string) => b.nameOf?.(from) ?? from;
     const discussionBadge = (d: PrDiscussionItem): { label: string; fg: string; bg: string } | null => {
+      if (d.state && d.opinion) return { label: d.state === "APPROVED" ? L("In favor (opinion)", "赞成（仅供参考）") : L("Wants changes (opinion)", "希望修改（仅供参考）"), fg: colors.muted, bg: alpha(colors.text, 0.06) };
       if (d.state === "APPROVED") return { label: L("Approved", "评审通过"), fg: colors.up, bg: tints.up };
       if (d.state === "CHANGES_REQUESTED") return { label: L("Changes requested", "要修改"), fg: colors.text, bg: alpha(colors.text, 0.08) };
       if (d.kind === "inline") return { label: d.path ? d.path.split("/").pop()! : L("Inline", "行内评论"), fg: colors.muted, bg: alpha(colors.text, 0.06) };
