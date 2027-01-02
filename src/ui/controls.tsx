@@ -254,7 +254,7 @@ export function IconButton(props: {
       onMouseEnter={() => over.set(true)}
       onMouseLeave={() => over.set(false)}
       tooltip={showTip() ? <Tooltip label={props.label} shortcut={props.shortcut} /> : undefined}
-      hitSlop={around() || reach(box())}
+      hitSlop={around() || { top: reach(box()), bottom: reach(box()), left: 0, right: 0 }}
       hoverStyle={props.disabled ? undefined : primary() ? (hasLiquidGlass ? undefined : { opacity: 0.88 }) : wash(fill.ghostHover)}
       activeStyle={props.disabled ? undefined : { ...(primary() ? (hasLiquidGlass ? {} : { opacity: 0.78 }) : wash(fill.ghostPress)), ...sink(give.control) }}
       focusVisibleStyle={focusRing(0, primary())}

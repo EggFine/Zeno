@@ -164,6 +164,8 @@ test("without the conversation on screen, whose message box says so, today tells
   const wide = await start({ net: { ...live("feed", { events: [] }), ...live("feed?*", { events: [] }), ...live("status", { tasks: {}, active: [active], decisions: [], recent: [], hosts: [host] }) } });
   await wide.waitFor("id:doing-T-0007");
   up = false;
+  await wide.waitFor("text:/Can’t reach|The server has a problem/", { timeout: 20000 });
+  expect(wide.count("id:today-connection")).toBe(0); // the message box beside it says so
   await wide.keyboard.press("mod+b");
   await wide.waitFor("id:today-connection", { timeout: 20000 });
 });

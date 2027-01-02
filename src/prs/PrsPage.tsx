@@ -1551,9 +1551,9 @@ export function PrsPage(props: {
     );
 
     const mergeMethodLabel = (m: PrMergeMethod) =>
-      m === "squash" ? L("Squash and merge", "Squash 合并")
-        : m === "rebase" ? L("Rebase and merge", "Rebase 合并")
-          : L("Create a merge commit", "Merge 合并");
+      m === "squash" ? L("Squash and merge", "Squash")
+        : m === "rebase" ? L("Rebase and merge", "Rebase")
+          : L("Create a merge commit", "Merge");
     /** Its name as the settings write it. */
     const mergeMethodName = (m: PrMergeMethod) => (m === "squash" ? "Squash" : m === "rebase" ? "Rebase" : "Merge");
     const checkWord = (s: PrItem["ci"]["checks"][number]["status"]) =>

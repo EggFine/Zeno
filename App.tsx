@@ -3356,16 +3356,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   // long conversations (> 8 items) still open at the latest message so the owner sees recent progress immediately.
   const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(props.beside() ? [] : [...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline(), ...waiting()]), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
   const rowCount = computed(() => list().length);
-  // A page that nearly fits opens at its top, title and all: it follows the end once the owner has moved it, or something new has come.
-  const follow = signal(false);
-  let readAt = 0;
-  effect(() => {
-    const n = rowCount();
-    if (untracked(props.beside)) return;
-    if (readAt && Date.now() - readAt > 1500) follow.set(true);
-    if (!readAt && untracked(timeline).length) readAt = Date.now();
-    if ((n > 8 || untracked(follow)) && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40);
-  });
+  effect(() => { const n = rowCount(); if (!untracked(props.beside) && n > 8 && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40); });
   const taskRow = (row: TaskRow): JSX.Element => {
     if ("head" in row) return (
       <View style={{ paddingBottom: 14, gap: 18, ...(props.beside() ? {} : { borderBottomWidth: 0.5, borderBottomColor: colors.line }) }}>
@@ -3550,7 +3541,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       keyExtractor={(row) => row.key}
       alignment="top"
       fadingEdgeLength={{ start: 16, end: 20 }}
-      maintainVisibleContentPosition={follow() ? { autoscrollToBottomThreshold: AT_TASK_END } : undefined}
+      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
       estimatedItemSize={120}
       ref={(r) => { page = r; }}
       scrollEventThrottle={100}
@@ -3559,7 +3550,6 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         if (passed !== untracked(headPassed)) headPassed.set(passed);
         const end = ev.contentSize.height - ev.offset.y - ev.size.height <= AT_TASK_END;
         if (end !== untracked(atEnd)) atEnd.set(end);
-        if (ev.offset.y > 1) follow.set(true);
       }}
       onTouchStartCapture={releaseKeyboard}
       keyboardShouldPersistTaps="handled"
@@ -4098,7 +4088,7 @@ function Today(props: {
     <Scroll testID="today" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 26, paddingHorizontal: isWide() ? 32 : 16, paddingTop: isWide() ? 4 : 12, paddingBottom: 32 }}>
         {/* with nothing read yet the page itself says it, once */}
-        <If when={props.alone() && trouble() && !(fresh() && props.hub.conn() === "offline" && !s())}>
+        <If when={props.alone() && trouble() && !(fresh() && props.hub.conn() === "offline" && !s() && !reading())}>
           <View testID="today-connection" style={{ ...gap, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12 }}>
             <Text style={{ flex: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
               : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在 IP 白名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
@@ -7280,7 +7270,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
       <SetRow first label={L("This app", "本机客户端")} value={client} testID="version-client"
         trailing={<Button label={checking() ? L("Checking…", "检查中…") : L("Check for updates", "检查更新")} size="sm" variant="secondary" loading={checking()} disabled={checking()} onPress={() => void checkNow()} testID="check-update" />}
         below={<If when={checked()}><Text testID="check-update-result" style={{ fontSize: textSize.note, lineHeight: 18, color: checked() === "failed" ? colors.danger : colors.muted }}>{checkedText()}</Text></If>} />
-      <If when={shell}>
+      <If when={shell || shellUpdate()}>
         <SetRow label={L("Installed app", "安装包")} value={shell?.tone === "ok" ? shellText : undefined} detail={shell?.tone === "bad" ? shellText : undefined} tone={shell?.tone === "bad" ? "danger" : undefined} testID="version-shell" below={<ShellUpdate state={shellUpdate()} onUpdate={() => void (promptForUpdate ? askForUpdate(false) : updates.installShell())} />} />
       </If>
       <Each of={hosts()} key={(h) => h.host}>
