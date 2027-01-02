@@ -151,6 +151,10 @@ test("an answer that is changed over MCP goes as the tool call, not as a second 
   expect([said, queued]).toEqual([[], [{ tool: "answer_decision", id: "D-0098", answer: "B" }]]);
   expect((await tool(mcp, "answer_decision", { id: "D-0098", answer: "a" })).data).toMatchObject({ ok: true, note: expect.stringContaining("nothing was changed") }); // the same once more
   expect([said.length, queued.length]).toEqual([0, 1]);
+  // the option that was picked, in any of the ways to write it; words of the owner's own are news
+  file("decisions/closed/D-0098.md", "---\nid: D-0098\ntask: T-0184\nquestion: Which colour?\noptions: A: Red (recommended) — as on the site | B: Blue — calmer\nanswer: A\nanswered_by: owner(chat)\n---\nx\n");
+  for (const answer of ["A: Red", "A: red (recommended) — as on the site", "Red", "a."]) expect([answer, (await tool(mcp, "answer_decision", { id: "D-0098", answer })).data.queued]).toEqual([answer, undefined]);
+  for (const answer of ["B: Blue", "blue", "A, but darker", "A: dark red", "B: Red"]) expect([answer, (await tool(mcp, "answer_decision", { id: "D-0098", answer })).data.queued]).toEqual([answer, true]);
 });
 
 test("tools: read and owner-level writes", async () => {

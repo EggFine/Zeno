@@ -19,9 +19,24 @@
 //   GET|POST /oauth/authorize (email-code sign-in page) · POST /oauth/token (authorization_code, refresh_token)
 // Never exposed: merge, release, settings, machine credentials.
 
+import { splitOption, unmarked } from "../../../src/state/options";
 import { L } from "./i18n";
 import { type Ev, type FileRow, type ToolStore, type WriteOp, DECISION_ID, TASK_ID, feedView, getTask, listDecisions, listTasks, parseDoc, runTool, statusView, toolsFor } from "./tools";
 export { parseDoc, listTasks, getTask, listDecisions } from "./tools";
+
+/** Whether two answers to a decision card pick the same option and say nothing more: its letter, its words or its name, or both
+ *  ("A", "A: red", "red"). Words of the owner's own make another answer of it ("A, but darker"). */
+export function sameAnswer(options: string | undefined, a: string, b: string): boolean {
+  const plain = (s: string) => unmarked(s.trim().replace(/\s+/g, " ").replace(/[.。!！]+$/, "")).toLowerCase();
+  const words = (s: string) => s.replace(/^\s*(?:[A-Za-z]|\d+)\s*[:：.、)）]\s*/, "");
+  const all = (options ?? "").split(" | ").filter(Boolean).map((o) => ({ ...splitOption(o), all: plain(words(o)) }));
+  const pick = (s: string) => {
+    const letter = (s.trim().match(/^([A-Za-z]|\d+)\s*(?:$|[:：.、)）])/)?.[1] ?? "").toUpperCase(), rest = plain(words(s));
+    const o = all.find((x) => x.letter && (plain(s) === x.letter.toLowerCase() || ((!letter || letter === x.letter) && !!rest && (rest === x.all || rest === plain(x.name)))));
+    return o ? `option ${o.letter}` : plain(s);
+  };
+  return pick(a) === pick(b);
+}
 
 export interface McpSql { exec(query: string, ...bindings: any[]): { toArray(): any[] } }
 
@@ -446,7 +461,8 @@ export class Mcp {
           // A changed answer goes as the tool call it is: as a message, the primary takes its letter for a second tap on the card
           const closed = readFile(h.sql, `decisions/open/${op.id}.md`) ? null : readFile(h.sql, `decisions/closed/${op.id}.md`);
           if (!closed) { const ev = h.say(`${op.id} ${op.answer}`, op.id); return { ok: true, id: ev.id }; }
-          if (parseDoc(closed.text).meta.answer?.trim().toLowerCase() === op.answer.trim().toLowerCase()) return { ok: true, id: op.id, note: "That is the answer already; nothing was changed." };
+          const { answer, options } = parseDoc(closed.text).meta;
+          if (answer && sameAnswer(options, answer, op.answer)) return { ok: true, id: op.id, note: "That is the answer already; nothing was changed." };
         }
         h.enqueue(op);
         return { ok: true, queued: true, host_online: h.hostOnline?.() ?? undefined,
