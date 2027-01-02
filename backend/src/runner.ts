@@ -717,8 +717,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   const report = !!resultIn(said);
   launch.reported = report && (!code || timedOut || stalled > 0); // one that broke off by itself may say why on stderr only
   // Claude's result is its last message alone, which leaves out a report that only a tick of the list followed: finished
-  // work would count as failed and run again
-  const response = report ? said : resultText ?? assistantText;
+  // work would count as failed and run again. Of a run refused in the middle of its work an example is no result either.
+  const response = report ? said : resultText ?? (turnErrors && code ? said : assistantText);
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
