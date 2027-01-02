@@ -24,6 +24,7 @@ const git = (cwd: string, ...a: string[]) => Bun.spawnSync([Bun.which("git")!, "
 const agent = (script: string) => { writeFileSync(join(bin, "claude"), `#!/bin/sh\ncat >/dev/null\n${script}\n`); chmodSync(join(bin, "claude"), 0o755); };
 beforeAll(() => {
   for (const d of [bin, repo, home, empty, scratch]) mkdirSync(d, { recursive: true });
+  mkdirSync(join(repo, "conf")); writeFileSync(join(repo, "conf/.env.test"), "old\n");
   writeFileSync(join(repo, "a.txt"), "one\n"); writeFileSync(join(repo, ".gitignore"), "out/\n");
   git(empty, "init", "-q"); git(repo, "init", "-q"); git(repo, "add", "-A"); git(repo, "commit", "-qm", "x");
   // the repository is an https:// one; this stands in for its server
@@ -39,6 +40,8 @@ async function round() {
   await p.exited;
 }
 const task = (id: string, name = "r") => ({ id, title: "Write a test", body: "", repo: `https://127.0.0.1:1/o/${name}` });
+/** The folder the answer names. */
+const kept = (p: any) => p.text.match(/The whole folder is still at (\S+) on this machine/)?.[1] ?? "none";
 const unix = test.skipIf(process.platform === "win32"); // the stand-ins are shell scripts
 
 unix("all the agent changed comes back as a patch that applies: new files, pictures, and what it staged", async () => {
@@ -66,8 +69,6 @@ unix("a repository without a commit, and one that is still locked, bring their w
 
 unix("what cannot be in the patch is named in the answer, and the folder stays", async () => {
   tasks = [task("T-8"), task("T-11"), task("T-12")];
-  /** The folder the answer names. */
-  const kept = (p: any) => p.text.match(/The whole folder is still at (\S+) on this machine/)?.[1] ?? "none";
   agent("echo two >> a.txt; git init -q inner; echo draft > inner/f; echo done");
   await round(); // git cannot add that one
   expect(posts[0].patch).toContain("+two");
@@ -90,12 +91,12 @@ unix("what cannot be in the patch is named in the answer, and the folder stays",
 
 unix("a file that looks like a secret stays on the guest machine, and the answer names it", async () => {
   tasks = [task("T-14")];
-  agent(`mkdir conf; for f in .env conf/.env.local conf/tls.pem id_ed25519; do echo not-for-others > $f; done; for f in .env.example id_map.py env.ts; do echo fine > $f; done; echo done`);
+  agent(`for f in .env conf/.env.local conf/tls.pem id_ed25519; do echo not-for-others > $f; done; for f in .env.example .envrc id_map env.ts conf/.env.test; do echo fine > $f; done; echo done`);
   await round();
-  expect(posts[0].text).toBe("done\n\n\n[Left out, as they look like secrets: .env, conf/.env.local, conf/tls.pem, id_ed25519.]");
+  expect(posts[0].text).toStartWith("done\n\n\n[Left out, as they look like secrets: .env, conf/.env.local, conf/tls.pem, id_ed25519.]\n\n[The whole folder is still at ");
   expect(JSON.stringify(posts[0])).not.toContain("not-for-others");
-  expect(posts[0].patch.match(/^\+\+\+ .*/gm)).toEqual(["+++ b/.env.example", "+++ b/env.ts", "+++ b/id_map.py"]);
-  expect(readdirSync(scratch).some((d) => existsSync(join(scratch, d, "repo/.env")))).toBe(false); // nor does it lie around here
+  expect(posts[0].patch.match(/^\+\+\+ .*/gm)).toEqual(["+++ b/.env.example", "+++ b/.envrc", "+++ b/conf/.env.test", "+++ b/env.ts", "+++ b/id_map"]); // one of them the repository has already
+  expect(readFileSync(join(kept(posts[0]), "repo/.env"), "utf8")).toBe("not-for-others\n"); // it may be all the work there was
 });
 
 unix("finished work waits for the Worker, also over a restart, and comes before new work", async () => {

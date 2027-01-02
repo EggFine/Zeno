@@ -62,8 +62,9 @@ const byFile = (patch: string) => patch.split(/^(?=diff --git )/m).filter(Boolea
 const fileName = (diff: string) => diff.match(/^diff --git "?a\/.* "?b\/(.*?)"?$/m)?.[1] ?? "?";
 /** A repository inside the clone: git puts only the number of its commit in a patch, not what is in it. */
 const isRepo = (diff: string) => /^(new file mode|index \S+) 160000$/m.test(diff);
-/** By its name: settings with keys in them, private keys. A sample of such settings is none. */
-const isSecret = (diff: string) => /^(\.env(?!.*\.(example|sample|template|dist)$).*|.*\.pem|id_[^.]*)$/i.test(fileName(diff).split("/").at(-1)!);
+/** A new file with the name of settings that have keys in them (a sample has none) or of a private key. */
+const isSecret = (diff: string) => /^new file mode /m.test(diff)
+  && /^(\.env(\.(?!(.*\.)?(example|sample|template)$).*)?|.*\.pem|id_(rsa|dsa|ecdsa|ed25519)(_sk)?)$/i.test(fileName(diff).split("/").at(-1)!);
 const names = (files: string[]) => files.slice(0, 20).map((f) => f.slice(0, 100)).join(", ") + (files.length > 20 ? ` and ${files.length - 20} more` : "");
 
 /** Its length as the Worker counts it: inside the request. */
@@ -127,8 +128,8 @@ async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
   let note = "";
   if (failed) note += `\n\n[Git could not take in all the changes, so some may not be in the patch. It said: ${failed.slice(0, 1500).trim()}]`;
   if (repos.length) note += `\n\n[Not in the patch, as they are repositories of their own: ${names(repos)}.]`;
-  if (note) note += `\n\n[The whole folder is still at ${dir} on this machine.]`;
   if (secrets.length) note += `\n\n[Left out, as they look like secrets: ${names(secrets)}.]`;
+  if (note) note += `\n\n[The whole folder is still at ${dir} on this machine.]`;
   const fit = fitResult(text, patch, MAX_RESULT - 4_000 - size(note));
   fit.text += note;
   if (fit.left.length) { // the rest stays here, whole
@@ -138,7 +139,7 @@ async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
   }
   writeFileSync(`${RESULT()}.new`, JSON.stringify({ id: t.id, ok, text: fit.text, ...(fit.patch ? { patch: fit.patch } : {}) }), { mode: 0o600 });
   renameSync(`${RESULT()}.new`, RESULT()); // never half a result, should this be cut off here
-  if (!failed && !repos.length) rmSync(dir, { recursive: true, force: true });
+  if (!note) rmSync(dir, { recursive: true, force: true });
   return handIn(c);
 }
 
