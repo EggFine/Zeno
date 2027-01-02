@@ -1548,13 +1548,15 @@ function ledgerRejection(repo: string, number: number, head: string, approved: s
 /** The Request Changes in the ledger that keeps an agent from merging `head`. The owner's own merge goes by `ledgerRejection`. */
 export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
 
-type LiveReview = { author?: { login?: string } | null; state?: string; submittedAt?: string | null };
-/** Someone requested changes after `since` of them, and it stands: as on GitHub, the last verdict of each person counts, and a
- *  comment they leave later is none. */
-function rejectedAfter(reviews: LiveReview[], since: (login: string) => string): boolean {
-  const at = (r: LiveReview) => Date.parse(r.submittedAt ?? "") || 0;
-  const verdicts = reviews.filter((r) => /^(APPROVED|CHANGES_REQUESTED|DISMISSED)$/.test(r.state ?? "")).sort((a, b) => at(a) - at(b));
-  return [...new Map(verdicts.map((r) => [r.author?.login ?? "", r])).values()].some((r) => r.state === "CHANGES_REQUESTED" && at(r) > Date.parse(since(r.author?.login ?? "")));
+/** How the review begins that Zeno posts when the owner presses Request Changes. */
+const OWNER_SENT_BACK = "Changes requested by owner.";
+type LiveReview = { body?: string; author?: { login?: string } | null; state?: string; submittedAt?: string | null };
+const reviewedAt = (r: LiveReview) => Date.parse(r.submittedAt ?? "") || 0;
+/** Someone requested changes after `since`, and it stands: as on GitHub, the last verdict of each person counts, and a comment
+ *  they leave later is none. */
+function rejectedAfter(reviews: LiveReview[], since: string): boolean {
+  const verdicts = reviews.filter((r) => /^(APPROVED|CHANGES_REQUESTED|DISMISSED)$/.test(r.state ?? "")).sort((a, b) => reviewedAt(a) - reviewedAt(b));
+  return [...new Map(verdicts.map((r) => [r.author?.login ?? "", r])).values()].some((r) => r.state === "CHANGES_REQUESTED" && reviewedAt(r) > Date.parse(since));
 }
 
 /** The owner pressed Merge. The request is kept until the PR is merged; `waiting` means it is not merged yet. */
@@ -1769,9 +1771,10 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
   const ledger = ledgerRejection(repo, number, live.headRefOid, entry.headSha, entry.ledgerSeen);
-  const owner = String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase(); // who has seen their own review, in whatever list
-  const since = (login: string) => (owner && login.toLowerCase() === owner ? entry.requestedAt : entry.seenAt ?? entry.requestedAt);
-  if (rejectedAfter(live.reviews ?? [], since) || ledger.stands) {
+  const owner = String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase();
+  // what the owner pressed here before is known to them, in whatever list; members post under the same account, and that is not
+  const pressed = (r: LiveReview) => !!owner && r.author?.login?.toLowerCase() === owner && r.state === "CHANGES_REQUESTED" && !!r.body?.startsWith(OWNER_SENT_BACK) && reviewedAt(r) <= Date.parse(entry.requestedAt);
+  if (rejectedAfter((live.reviews ?? []).filter((r) => !pressed(r)), entry.seenAt ?? entry.requestedAt) || ledger.stands) {
     // the list shows it then, and a press of Merge in that one goes over it
     if (snapshot.items.some((x) => x.id === id)) void refreshPrSnapshot(cfg, { force: true, repo }).catch(() => {});
     return hold(entry, L("A review requested changes that you had not seen when you pressed Merge. Look at it, then merge again.", "有评审要求修改，你点合并时还没看到，请看过后再点一次合并。"), hooks);
@@ -1985,7 +1988,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
 
   // The owner's words are for the team, never for GitHub: the PR says what was decided, and an agent writes the author why.
   const explained = targetStatus === "changes_requested" && !!reason;
-  const said = targetStatus === "approved" ? "Approved by owner." : `Changes requested by owner.${explained ? " The details follow in a comment." : ""}`;
+  const said = targetStatus === "approved" ? "Approved by owner." : `${OWNER_SENT_BACK}${explained ? " The details follow in a comment." : ""}`;
 
   // 1. Real GitHub review (when not own PR — GitHub forbids self-approve / self-request-changes; also gracefully fall back if owner.github is unset)
   const postOwnComment = async () => {

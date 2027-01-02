@@ -14,7 +14,7 @@ afterAll(() => rmSync(work, { recursive: true, force: true }));
 const cfg = { resources: { work_dirs: [work] } };
 const HEAD = "a".repeat(40), NEXT = "b".repeat(40), REPO = "longbridge/nsh";
 const LATER = () => Date.now() + 86_400_000;
-type Live = { state: string; mergeable: string; headRefOid: string; isDraft?: boolean; title?: string; baseRefName?: string; reviews?: { state: string; submittedAt: string; author: { login: string } }[] };
+type Live = { state: string; mergeable: string; headRefOid: string; isDraft?: boolean; title?: string; baseRefName?: string; reviews?: { state: string; submittedAt: string; author: { login: string }; body?: string }[] };
 let live: Live;
 let refusals: string[]; // answers of the next `gh pr merge` calls; empty = it works
 let merges: string[][];
@@ -305,7 +305,7 @@ describe("a merge the owner asked for", () => {
       const node = { number: 1, title: "Fix it", createdAt: ago(9000), updatedAt: ago(9000), headRefOid: HEAD, baseRefName: "main", repository: { nameWithOwner: REPO }, author: { login: "alice" } };
       setPrRunners({ gh: async (args) => {
         if (args[1] === "merge") merges.push(args);
-        if (args[1] === "review") live.reviews = [no("owner", 0)];
+        if (args[1] === "review") live.reviews = [...(live.reviews ?? []), { ...no("owner", 5), body: args[args.indexOf("--body") + 1]! }];
         const one = { pullRequest: { ...node, reviews: { nodes: (live.reviews ?? []).map((r) => ({ ...r, body: "It leaks" })) } } };
         return { code: 0, err: "", out: JSON.stringify(args[1] === "graphql" ? { data: /pullRequest\(number/.test(args.at(-1)!) ? { d0: one, p0: one, r0: one, repository: one } : { r0: { nameWithOwner: REPO, pullRequests: { nodes: [node] } } } } : { title: "Fix it", author: { login: "alice" }, ...live }) };
       }, git: fakeGit });
@@ -327,13 +327,21 @@ describe("a merge the owner asked for", () => {
     test("the owner's own Request Changes does not stop their merge after it, one from after the press does", async () => {
       list(1800);
       await ownerOverridePr(followed, { repo: REPO, number: 1, status: "changes_requested" });
-      live.reviews = [no("owner", 5)];
       const seen = { seenAt: ago(1800), ledgerSeen: prLedgerRejection(getPrSnapshot().items[0]!.ledger) };
       expect(await ownerMergePr(followed, input(1, seen))).toMatchObject({ ok: true });
       await refreshPrSnapshot(followed, { force: true });
-      live.reviews = [{ ...no("owner", 0), submittedAt: "2099-01-01T00:00:00Z" }];
+      live.reviews = [{ ...live.reviews![0]!, submittedAt: "2099-01-01T00:00:00Z" }];
       expect(await ownerMergePr(followed, input(1, seen))).toMatchObject({ ok: false });
       expect(merges.length).toBe(1);
+    });
+
+    test("a member's Request Changes under the owner's account is not the owner's own, also when the owner sent it back after that", async () => {
+      live.reviews = [{ ...no("owner", 600), body: "It leaks" }];
+      expect(await ownerMergePr(followed, input(1, { seenAt: ago(1800), ledgerSeen: "" }))).toMatchObject({ ok: false });
+      await ownerOverridePr(followed, { repo: REPO, number: 1, status: "changes_requested" });
+      expect(live.reviews.length).toBe(2);
+      expect(await ownerMergePr(followed, input(1, { seenAt: ago(1800), ledgerSeen: prLedgerRejection(getPrSnapshot().items[0]!.ledger) }))).toMatchObject({ ok: false });
+      expect(merges).toEqual([]);
     });
 
     test("a Request Changes and a comment that both came after the list was read stop it; in a new list it goes in", async () => {
