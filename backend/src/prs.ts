@@ -444,13 +444,13 @@ const PR_DETAIL_FIELDS = `
   }
 `;
 
+// Small chunks of 4 repos run serially (never parallel fan-out) with lightweight Tier-1 index fields + rateLimit telemetry.
+const REPOS_PER_QUERY = 4;
 export function buildPrGraphqlQueries(repos: string[], includePersonal = true): string[] {
   const queries: string[] = [];
   const valid = repos.filter((r) => REPO_RE.test(r));
-  // Small chunks of 4 repos run serially (never parallel fan-out) with lightweight Tier-1 index fields + rateLimit telemetry.
-  const CHUNK_SIZE = 4;
   const chunks: string[][] = [];
-  for (let i = 0; i < valid.length; i += CHUNK_SIZE) chunks.push(valid.slice(i, i + CHUNK_SIZE));
+  for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) chunks.push(valid.slice(i, i + REPOS_PER_QUERY));
   if (!chunks.length) chunks.push([]);
 
   chunks.forEach((chunk, idx) => {
@@ -1014,6 +1014,8 @@ let rateLimitedUntilMs = 0;
 let diskLoaded = false;
 let testModeNoDisk = false;
 let inflightRefresh: Promise<PrSnapshot> | null = null;
+/** When each repository was last asked about, answered or not: one that cannot be read must not take every turn. */
+const lastAsked = new Map<string, number>();
 const inflightDetails = new Map<string, Promise<PrItem | null>>();
 const prListeners = new Set<(snap: PrSnapshot) => void>();
 
@@ -1115,6 +1117,7 @@ export function resetPrCacheForTest(o: { conflictWaits?: number[] } = {}) {
   lastRefreshMs = 0;
   rateLimitedUntilMs = 0;
   inflightRefresh = null;
+  lastAsked.clear();
   inflightDetails.clear();
 }
 
@@ -1307,7 +1310,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
   let targetRepo = explicitRepo;
   if (!targetRepo && !opts.force && repos.length > 1) {
     const map = snapshot.repoUpdatedAt ?? {};
-    targetRepo = [...repos].sort((a, b) => (map[a] ?? "").localeCompare(map[b] ?? ""))[0];
+    const turn = (r: string) => Math.max(Date.parse(map[r] ?? "") || 0, lastAsked.get(r) ?? 0);
+    targetRepo = [...repos].sort((a, b) => turn(a) - turn(b))[0];
   }
   if (!opts.force && targetRepo) {
     const prevAt = Date.parse(snapshot.repoUpdatedAt?.[targetRepo] ?? "");
@@ -1334,12 +1338,15 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
     const byId = new Map<string, PrItem>();
     const answers: any[] = [];
+    const read = new Set<string>(); // the repositories GitHub answered for
     const errors: string[] = [];
     let lastRateLimit = snapshot.rateLimit;
 
     // Fast Tier 1: single warm HTTP/2 GraphQL index query (~300-600ms, ~1 point/repo).
     // Never blocks on Tier-2 heavy comments/CI hydration — details load on-demand when opening a PR!
-    for (const q of queries) {
+    for (const [i, q] of queries.entries()) {
+      const chunk = queryRepos.slice(i * REPOS_PER_QUERY, (i + 1) * REPOS_PER_QUERY);
+      for (const r of chunk) lastAsked.set(r, Date.now());
       const res = await runGraphql(q);
       if (!res.ok) {
         errors.push(res.error);
@@ -1349,6 +1356,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       const rl = trackRateLimit(data.rateLimit);
       if (rl) lastRateLimit = rl;
       answers.push(data);
+      for (const r of chunk) read.add(r);
       if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
     }
 
@@ -1405,25 +1413,20 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       }
     }
 
-    // If per-repo refresh, keep only other configured repos' cached items intact
+    // Cached items of the other configured repos stay, and of those GitHub gave no answer for
     const allowedRepos = new Set(repos);
-    if (targetRepo && !errors.length) {
-      for (const prev of snapshot.items) {
-        if (prev.repo !== targetRepo && (!allowedRepos.size || allowedRepos.has(prev.repo)) && !byId.has(prev.id)) byId.set(prev.id, prev);
-      }
+    for (const prev of snapshot.items) {
+      if ((queryRepos.length ? !read.has(prev.repo) : errors.length) && !byId.has(prev.id)) byId.set(prev.id, prev);
     }
 
     const items = sortPrs([...byId.values()].filter((x) => !allowedRepos.size || allowedRepos.has(x.repo)));
     const allRepos = repos.length ? repos : [...new Set(items.map((i) => i.repo))];
     const syncedAt = now();
     const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
-    if (!errors.length) {
-      if (targetRepo) nextRepoUpdatedAt[targetRepo] = syncedAt;
-      else for (const r of allRepos) nextRepoUpdatedAt[r] = syncedAt;
-    }
+    for (const r of queryRepos.length ? read : errors.length ? [] : allRepos) nextRepoUpdatedAt[r] = syncedAt;
     lastRefreshMs = Date.now();
     snapshot = {
-      items: items.length || !errors.length ? items : snapshot.items,
+      items,
       repos: allRepos,
       updatedAt: syncedAt,
       repoUpdatedAt: nextRepoUpdatedAt,
@@ -1435,7 +1438,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     };
     notifyPrListeners(true);
     // Fire-and-forget conflict (`mergeable`) check right after fast list is pushed (0ms blocking on list UI)
-    if (!errors.length) refreshMergeableInBackground(queryRepos);
+    refreshMergeableInBackground([...read]);
     return snapshot;
   })().finally(() => { inflightRefresh = null; });
 

@@ -1059,3 +1059,36 @@ describe("what the list keeps and what it reads again", () => {
     expect(shown()).toBeUndefined();
   });
 });
+
+describe("several repositories", () => {
+  const repos = ["acme/a", "acme/b", "acme/c", "acme/d", "acme/e"], cfg = { github: { repos } } as any;
+  const node = (repo: string) => ({ number: 1, state: "OPEN", title: "Fix", createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z", headRefOid: "a".repeat(40), author: { login: "alice" }, repository: { nameWithOwner: repo } });
+  let asked: string[][], broken: string[], wait: Promise<void> | undefined;
+  beforeEach(() => {
+    asked = []; broken = []; wait = undefined;
+    setPrRunners({ gh: async (args) => {
+      const names = [...args.at(-1)!.matchAll(/repository\(owner: "acme", name: "(\w)"\)/g)].map((m) => `acme/${m[1]}`);
+      asked.push(names);
+      await wait;
+      return names.some((n) => broken.includes(n)) ? { code: 1, out: "", err: "HTTP 502" }
+        : { code: 0, err: "", out: JSON.stringify({ data: Object.fromEntries(names.map((n, i) => [`r${i}`, { pullRequests: { nodes: [node(n)] } }])) }) };
+    } });
+  });
+  const shown = () => getPrSnapshot().items.map((x) => x.repo).sort();
+
+  test("one that GitHub cannot read does not keep the others from their turn", async () => {
+    broken = ["acme/a"];
+    for (let i = 0; i < repos.length; i++) await refreshPrSnapshot(cfg);
+    expect(asked.flat().sort()).toEqual(repos);
+    expect(shown()).toEqual(repos.slice(1));
+  });
+
+  test("a read that fails for some takes nothing away", async () => {
+    await refreshPrSnapshot(cfg, { force: true });
+    expect(shown()).toEqual(repos);
+    broken = ["acme/b"];
+    const snap = await refreshPrSnapshot(cfg, { force: true });
+    expect(shown()).toEqual(repos);
+    expect(snap.error).toContain("502");
+  });
+});
