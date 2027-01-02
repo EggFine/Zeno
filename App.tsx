@@ -4204,7 +4204,8 @@ function PageButton(props: { page: PageKey; on: boolean; count?: number; onPress
       style={{ ...(props.tab ? { flex: 1, minHeight: 50 } : { minHeight: 60 }), alignItems: "center", justifyContent: "center", gap: 4, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.on && !props.tab ? pickedFill() : "transparent", ...eases("background-color") }}>
       <View style={{ position: "relative" }}>
         <Icon name={look()[1]} size={props.tab ? 23 : 21} weight={props.on ? 2 : 1.75} tint={props.on ? colors.text : colors.muted} />
-        <If when={props.count}><View style={{ position: "absolute", left: 14, top: -8 }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
+        {/* in a phone's bar the number keeps clear of the hairline over it, and of the icon's own lines */}
+        <If when={props.count}><View style={{ position: "absolute", ...(props.tab ? { left: 12, top: -8, padding: 2, borderRadius: corner.round, backgroundColor: colors.background } : { left: 14, top: -8 }) }}><Count testID={`page-${props.page}-count`} value={props.count ?? 0} /></View></If>
       </View>
       <Text style={{ fontSize: textSize.small, lineHeight: 16, fontWeight: props.on ? "600" : "400", color: props.on ? colors.text : colors.muted, numberOfLines: 1 }}>{look()[0]}</Text>
     </View>
@@ -4240,7 +4241,7 @@ function Tabs(props: { at: () => PageKey; waits: () => number; unread: () => num
   return (
     <View testID="tabs" role="tablist" onLayout={({ bounds }) => props.onHeight?.(bounds.size.height)}
       accessibilityElementsHidden={covered()} importantForAccessibility={covered() ? "no-hide-descendants" : "auto"}
-      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 6, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
+      style={{ flexDirection: "row", paddingHorizontal: 8, paddingTop: 8, paddingBottom: Math.max(6, safeArea().bottom), borderTopWidth: 0.5, borderTopColor: colors.line, backgroundColor: colors.background }}>
       <Each of={pages}>{(p) => <PageButton tab page={p()} on={props.at() === p()} count={(p() === "today" ? props.waits() : p() === "chat" ? props.unread() : 0) || undefined} onPress={() => props.onGo(p())} />}</Each>
     </View>
   );
@@ -10402,7 +10403,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const seeThrough = (route: Route) => floating() && platform.os === "windows" && (route === TODAY || route === TEAM);
   const pickerButton = () => (
     <View role="button" testID="channel-picker" accessibilityLabel={L("Choose a channel", "选择频道")} hoverStyle={hovered()} style={{ width: size.control, height: size.control, borderRadius: corner.icon, alignItems: "center", justifyContent: "center" }}>
-      <Icon name="layers" size={19} tint={colors.text} />
+      <Icon name="hash" size={19} tint={colors.text} />
     </View>
   );
   /** The head of the conversation's column: whose it is, and which channel it shows. */
@@ -10441,6 +10442,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     <View
       desktop={{ windowDrag: true }}
       onTouchStartCapture={() => { if (platform.os === "macos" && focused()) composer?.blur(); }}
+  /** A phone's browser: the way back is an arrow, as in Android's own header. Beside the page's title, the title of the
+   *  page it returns to read as part of it ("Tasks Task"); the arrow's accessible name still says where it goes. */
+  const arrowOnly = () => touch && !wide();
       style={{
         // level with the window's own buttons and the conversation's head, which share the row
         height: size.bar,
@@ -10467,10 +10471,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             onPress={() => nav.pop()}
             hoverStyle={hovered()}
             // macOS's header: the small buttons' height and type, its fill inside the bar's row
-            style={{ height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
+            style={arrowOnly()
+              ? { width: size.control, height: size.control, alignItems: "center", justifyContent: "center", marginLeft: -14, marginRight: -6, borderRadius: corner.icon, borderCurve: "continuous" }
+              : { height: touch ? 44 : macHead() ? size.controlSm : 32, flexDirection: "row", alignItems: "center", gap: 2, paddingLeft: macHead() ? 2 : 4, paddingRight: macHead() ? 8 : 10, marginLeft: macHead() ? -6 : 0, borderRadius: macHead() ? corner.icon : radius.control, borderCurve: "continuous" }}
           >
-            <Icon name="back" size={macHead() ? 16 : 18} tint={colors.accent} />
-            <Text style={{ maxWidth: 200, fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text>
+            <Icon name="back" size={arrowOnly() ? 24 : macHead() ? 16 : 18} tint={colors.accent} />
+            <If when={!arrowOnly()}><Text testID="back-title" style={{ maxWidth: 200, fontSize: macHead() ? textSize.note : textSize.body, fontWeight: "500", color: colors.accent, numberOfLines: 1 }}>{backTitle(b())}</Text></If>
           </View>
         )}
       </If>
