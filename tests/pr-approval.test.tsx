@@ -29,8 +29,7 @@ for (const [name, size] of [["wide", WIDE], ["phone", PHONE]] as const) {
         [`GET ${URL}/api/prs`]: { body: { items, repos: ["acme/web"], updatedAt: at(1), ops: [] } },
       },
     } as any);
-    if (name === "phone") await app.waitFor("text:2 ready"); // what Today says of them, once they are there
-    const page = name === "wide" ? "id:page-prs-open" : "text:Pull Requests";
+    const page = name === "wide" ? "id:page-prs-open" : "text:2 ready"; // what Today says of them, once they are there
     await app.waitFor(page);
     await app.press(page);
     await app.waitFor("id:prs-filter-ready");
