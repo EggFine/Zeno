@@ -2,10 +2,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:tes
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { filterPrs, prCounts } from "../../src/state/prs";
+import { filterPrs, prCounts, prLedgerRejection } from "../../src/state/prs";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import { classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, putMergeEntry, resetMergeQueueForTest } from "../src/merge-queue";
-import { dispatchPrAction, getPrSnapshot, onPrsChanged, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
+import { dispatchPrAction, getPrSnapshot, hydratePrDetail, onPrsChanged, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
 
 const work = mkdtempSync(join(tmpdir(), "zeno-mq-")); // a checkout of the repo, for its place only: git is faked below
 Bun.spawnSync(["git", "init", "-q", join(work, "nsh")]);
@@ -292,6 +292,49 @@ describe("a merge the owner asked for", () => {
     await Bun.sleep(5);
     expect(await ownerMergePr(followed, input())).toMatchObject({ ok: true });
     expect(merges.length).toBe(1);
+  });
+
+  describe("what the owner had read of the PR at the press", () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString(), followed = { ...cfg, github: { repos: [REPO] }, owner: { github: "Owner" } }, ID = `${REPO}#1`;
+    const file = P("reviews", "longbridge__nsh#1.md");
+    const round = (n: number, verdict: string, head = HEAD) => `## 2026-12-29 · T-0001 · round ${n} · head ${head.slice(0, 9)} · ${verdict}\n- It leaks\n\n`;
+    const no = (login: string, s: number) => ({ state: "CHANGES_REQUESTED", submittedAt: ago(s), author: { login } });
+    const list = (s: number) => { getPrSnapshot().repoUpdatedAt![REPO] = ago(s); };
+    beforeEach(async () => {
+      mkdirSync(P("reviews"), { recursive: true });
+      const node = { number: 1, title: "Fix it", createdAt: ago(9000), updatedAt: ago(9000), headRefOid: HEAD, baseRefName: "main", repository: { nameWithOwner: REPO }, author: { login: "alice" } };
+      setPrRunners({ gh: async (args) => {
+        if (args[1] === "merge") merges.push(args);
+        if (args[1] === "review") live.reviews = [no("owner", 0)];
+        const one = { pullRequest: { ...node, reviews: { nodes: (live.reviews ?? []).map((r) => ({ ...r, body: "It leaks" })) } } };
+        return { code: 0, err: "", out: JSON.stringify(args[1] === "graphql" ? { data: /pullRequest\(number/.test(args.at(-1)!) ? { d0: one, p0: one, r0: one, repository: one } : { r0: { nameWithOwner: REPO, pullRequests: { nodes: [node] } } } } : { title: "Fix it", author: { login: "alice" }, ...live }) };
+      }, git: fakeGit });
+      await refreshPrSnapshot(followed, { force: true });
+    });
+    afterEach(() => rmSync(file, { force: true }));
+
+    test("a review that the PR's page showed does not stop the merge, one that came in after that does", async () => {
+      list(1800);
+      live.reviews = [no("bob", 600)];
+      expect((await hydratePrDetail(followed, REPO, 1))?.discussions?.length).toBe(1);
+      expect(await ownerMergePr(followed, input())).toMatchObject({ ok: true }); // an older app, which does not say when
+      live.reviews = [no("bob", 600), no("carol", 60)];
+      await refreshPrSnapshot(followed, { force: true });
+      expect(await ownerMergePr(followed, input(1, { seenAt: ago(300) }))).toMatchObject({ ok: false });
+      expect(merges.length).toBe(1);
+    });
+
+    test("the owner's own Request Changes does not stop their merge after it, one from after the press does", async () => {
+      list(1800);
+      await ownerOverridePr(followed, { repo: REPO, number: 1, status: "changes_requested" });
+      live.reviews = [no("owner", 5)];
+      const seen = { seenAt: ago(1800), ledgerSeen: prLedgerRejection(getPrSnapshot().items[0]!.ledger) };
+      expect(await ownerMergePr(followed, input(1, seen))).toMatchObject({ ok: true });
+      await refreshPrSnapshot(followed, { force: true });
+      live.reviews = [{ ...no("owner", 0), submittedAt: "2099-01-01T00:00:00Z" }];
+      expect(await ownerMergePr(followed, input(1, seen))).toMatchObject({ ok: false });
+      expect(merges.length).toBe(1);
+    });
   });
 
   test("a Request Changes in the review ledger after the press stops it: the owner's own PRs have it nowhere else", async () => {

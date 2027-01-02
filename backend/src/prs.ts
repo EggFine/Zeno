@@ -1483,7 +1483,7 @@ export type MergePrInput = {
 } & PrSeen;
 
 /** What the app showed at the press. Older apps do not send it. */
-type PrSeen = { baseRef?: string; ledgerSeen?: string; /** When its list of this repository was read. */ seenAt?: string };
+type PrSeen = { baseRef?: string; ledgerSeen?: string; /** When what it showed of this PR was read: the list, or the PR's details. */ seenAt?: string };
 
 /** Withdraw any open pure-merge decision cards that only ask about this PR, so no stale cards stay in chat. */
 export function withdrawMergeCardsForPr(repo: string, number: number): string[] {
@@ -1513,11 +1513,11 @@ function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry
   const pr = getPrSnapshot().items.find((x) => x.id === id);
   const baseRef = typeof input.baseRef === "string" && input.baseRef ? input.baseRef : pr?.baseRef;
   const pressed = at && at < Date.now() ? new Date(at).toISOString() : now();
-  // an older app's list is at best as new as the one here
-  const listed = Date.parse(typeof input.seenAt === "string" ? input.seenAt : pr ? snapshot.repoUpdatedAt?.[pr.repo] ?? "" : "");
+  // an older app shows at best what is here
+  const read = Math.max(0, ...(typeof input.seenAt === "string" ? [input.seenAt] : pr ? [snapshot.repoUpdatedAt?.[pr.repo], pr.detailFetchedAt] : []).map((t) => Date.parse(t ?? "") || 0));
   return {
     requestedAt: pressed,
-    ...(listed < Date.parse(pressed) ? { seenAt: new Date(listed).toISOString() } : {}),
+    ...(read && read < Date.parse(pressed) ? { seenAt: new Date(read).toISOString() } : {}),
     ...(baseRef ? { baseRef } : {}),
     ledgerSeen: ledgerSeenBy(id, typeof input.ledgerSeen === "string" ? input.ledgerSeen : undefined),
     ...(pr ? { oldTitle: pr.title } : {}),
@@ -1540,12 +1540,12 @@ function ledgerRejection(repo: string, number: number, head: string): string {
 export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
 
 type LiveReview = { author?: { login?: string } | null; state?: string; submittedAt?: string | null };
-/** Someone requested changes after `since`, and it stands: as on GitHub, the last verdict of each person counts, and a comment
- *  they leave later is none. */
-function rejectedAfter(reviews: LiveReview[], since: string): boolean {
+/** Someone requested changes after `since` of them, and it stands: as on GitHub, the last verdict of each person counts, and a
+ *  comment they leave later is none. */
+function rejectedAfter(reviews: LiveReview[], since: (login: string) => string): boolean {
   const at = (r: LiveReview) => Date.parse(r.submittedAt ?? "") || 0;
   const verdicts = reviews.filter((r) => /^(APPROVED|CHANGES_REQUESTED|DISMISSED)$/.test(r.state ?? "")).sort((a, b) => at(a) - at(b));
-  return [...new Map(verdicts.map((r) => [r.author?.login ?? "", r])).values()].some((r) => r.state === "CHANGES_REQUESTED" && at(r) > Date.parse(since));
+  return [...new Map(verdicts.map((r) => [r.author?.login ?? "", r])).values()].some((r) => r.state === "CHANGES_REQUESTED" && at(r) > Date.parse(since(r.author?.login ?? "")));
 }
 
 /** The owner pressed Merge. The request is kept until the PR is merged; `waiting` means it is not merged yet. */
@@ -1760,7 +1760,9 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
   const ledger = ledgerRejection(repo, number, live.headRefOid);
-  if (rejectedAfter(live.reviews ?? [], entry.seenAt ?? entry.requestedAt) || (ledger && ledger !== entry.ledgerSeen)) {
+  const owner = String(cfg.owner?.github ?? "").trim().toLowerCase(); // who has seen their own review, in whatever list
+  const since = (login: string) => (owner && login.toLowerCase() === owner ? entry.requestedAt : entry.seenAt ?? entry.requestedAt);
+  if (rejectedAfter(live.reviews ?? [], since) || (ledger && ledger !== entry.ledgerSeen)) {
     // the list shows it then, and a press of Merge in that one goes over it
     if (snapshot.items.some((x) => x.id === id)) void refreshPrSnapshot(cfg, { force: true, repo }).catch(() => {});
     return hold(entry, L("A review requested changes that you had not seen when you pressed Merge. Look at it, then merge again.", "有评审要求修改，你点合并时还没看到，请看过后再点一次合并。"), hooks);
@@ -1770,11 +1772,11 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   let handResolved = false;
   if (!shaMatches(entry.headSha, live.headRefOid)) {
     const checkout = await compareCheckout(repo, cfg);
-    const since = (approved: string) => checkout
+    const changeSince = (approved: string) => checkout
       ? headChange((args) => gitExec(checkout, args), number, baseRef, approved, live.headRefOid)
       : Promise.resolve("unknown" as const);
-    let change = await since(entry.headSha);
-    if (change === "resolved" && entry.handover && (entry.handover === live.headRefOid || (await since(entry.handover)) === "base-only")) change = "base-only";
+    let change = await changeSince(entry.headSha);
+    if (change === "resolved" && entry.handover && (entry.handover === live.headRefOid || (await changeSince(entry.handover)) === "base-only")) change = "base-only";
     // asked again a few times: a fetch can fail, or GitHub can answer with a commit the fetch does not have yet
     const unsure = entry.unsure ?? 0;
     if (change === "unknown" && unsure < 4) return later(entry, "merging", L("Checking the new commits", "正在核对新提交"), undefined, { unsure: unsure + 1 });

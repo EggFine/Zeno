@@ -102,24 +102,28 @@ export const prActionOnLabel = (action: PrActionKind) =>
           : action === "cancel_merge" ? L("Canceling…", "取消中…")
             : L("Resolving conflicts…", "解决冲突中…");
 
-/** What this device shows of a PR as Merge is pressed: the host holds a merge over what came after it. */
-const seenOf = (b: PrsHubBridge, pr: PrItem) =>
-  ({ headSha: pr.headSha, baseRef: pr.baseRef, ledgerSeen: prLedgerRejection(pr.ledger), seenAt: untracked(b.prs).repoUpdatedAt?.[pr.repo] });
+/** What this device shows of a PR as Merge is pressed: the host holds a merge over what came after it. `seenAt`: when the list was
+ *  read, or the PR's details if those are newer and the press is `onPage`, where its reviews are. */
+const seenOf = (b: PrsHubBridge, pr: PrItem, onPage: boolean) => ({
+  headSha: pr.headSha, baseRef: pr.baseRef,
+  ledgerSeen: prLedgerRejection(pr.ledger),
+  seenAt: [untracked(b.prs).repoUpdatedAt?.[pr.repo] ?? "", (onPage && pr.detailFetchedAt) || ""].sort()[1] || undefined,
+});
 
-/** Asks the team for something on a PR. `text`: what came of it, in words. */
-export async function sendPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note = ""): Promise<{ ok: boolean; taskId: string; text: string }> {
+/** Asks the team for something on a PR. `text`: what came of it, in words. `onPage`: pressed on the PR's own page. */
+export async function sendPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note = "", onPage = false): Promise<{ ok: boolean; taskId: string; text: string }> {
   if (action === "cancel_merge") forget(`${headKey(pr)}resolve_conflict_and_merge`);
   if (action === "resolve_conflict_and_merge") forget(`${headKey(pr)}cancel_merge`);
-  if (action === "custom") return postPrAction(b, pr, action, note);
+  if (action === "custom") return postPrAction(b, pr, action, note, onPage);
   const undo = markPrAction(pr, action);
-  const r = await postPrAction(b, pr, action, note);
+  const r = await postPrAction(b, pr, action, note, onPage);
   if (!r.ok) undo();
   return r;
 }
 
-async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note: string): Promise<{ ok: boolean; taskId: string; text: string }> {
+async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note: string, onPage: boolean): Promise<{ ok: boolean; taskId: string; text: string }> {
   try {
-    const r = await b.api("POST", "/api/prs/action", { repo: pr.repo, number: pr.number, action, note, ...seenOf(b, pr) });
+    const r = await b.api("POST", "/api/prs/action", { repo: pr.repo, number: pr.number, action, note, ...seenOf(b, pr, onPage) });
     if (!r.ok) return { ok: false, taskId: "", text: String(r.data.error ?? L("Dispatch failed.", "派发失败。")) };
     const taskId = typeof r.data.taskId === "string" ? r.data.taskId : "";
     return {
@@ -138,8 +142,9 @@ async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, n
 
 export type PrMerge = ReturnType<typeof createPrMerge>;
 
-/** The confirmation's state and the request behind it. `onError`: why it did not go through; null as a new one starts. */
-export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) => void) {
+/** The confirmation's state and the request behind it. `onError`: why it did not go through; null as a new one starts. `onPage`:
+ *  it is asked for on the PR's own page. */
+export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) => void, onPage = false) {
   const open = signal(false);
   const subject = signal("");
   /** The description as edited here; null shows the PR's own, which may still be on its way. */
@@ -189,7 +194,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
         number: pr.number,
-        ...seenOf(b, pr),
+        ...seenOf(b, pr, onPage),
         method: untracked(method),
         ...(line ? { subject: line } : {}),
         ...(named && named !== pr.title.trim() ? { title: named } : {}),
