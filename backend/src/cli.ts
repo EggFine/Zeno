@@ -41,7 +41,7 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, openTaskFile, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, withParts } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
@@ -1623,41 +1623,41 @@ async function noticeStops(host: string) {
   }
 }
 
-/** The owner cancelled a task or marked it done: stop its run here, close it with its sub-tasks and open cards. */
+/** The owner cancelled a task or marked it done: stop its run, close it with its sub-tasks and the open cards of them all.
+ *  A sub-task that is over stays as it is. */
 export const closeTask = (host: string, tid: string, done = false) => locked(async () => {
   await _pull();
-  const where = ["inbox", "waiting", "blocked", "proposed", "active"].find((d) => existsSync(P("tasks", d, `${tid}.md`)));
-  if (!where) return "not found";
-  const f = P("tasks", where, `${tid}.md`);
-  const { meta, body } = readDoc(f);
-  if (where === "active" && meta.claimed_by && meta.claimed_by !== host && onlineHosts(loadConfig()).some((h) => h.host === meta.claimed_by)) {
-    // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
-    writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
-    journal(host, L(`🛑 ${tid} is stopping on ${meta.claimed_by}`, `🛑 ${tid} 正在 ${meta.claimed_by} 上停下`));
+  if (!openTaskFile(tid)) return "not found";
+  const tasks = withParts(tid), stopping = new Set<string>();
+  const online = new Set(onlineHosts(loadConfig()).map((h) => h.host));
+  for (const id of tasks) {
+    const f = openTaskFile(id);
+    if (!f) continue;
+    const { meta, body } = readDoc(f);
+    if (basename(dirname(f)) === "active" && meta.claimed_by && meta.claimed_by !== host && online.has(meta.claimed_by)) {
+      // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
+      writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
+      journal(host, L(`🛑 ${id} is stopping on ${meta.claimed_by}`, `🛑 ${id} 正在 ${meta.claimed_by} 上停下`));
+      stopping.add(id);
+      continue;
+    }
+    if (runningIds.has(id)) { cancelled.add(id); stopRun(id); } // with no run alive the mark would drop the next one after a reopen
+    const own = id === tid;
+    writeDoc(P("tasks", done ? "done" : "rejected", `${id}.md`), { ...meta, claimed_by: undefined, [done ? "finished" : "cancelled"]: now(), wake_at: undefined, stop: undefined, paused: undefined },
+      done ? `${body}\n\n## Done ${now()}\n${own ? "The owner marked this task done (finished it himself)." : `Parent ${tid} was marked done by the owner.`}\n`
+        : `${body}\n\n## Cancelled ${now()}\n${own ? "The owner cancelled this task." : `Parent ${tid} was cancelled.`}\n`);
+    unlinkSync(f);
+  }
+  for (const d of list(P("decisions", "open"))) { // the open cards go too: nothing is left to answer
+    const { meta, body } = readDoc(d);
+    if (!tasks.includes(meta.task ?? "") || stopping.has(meta.task!)) continue; // the machine that stops it closes its cards
+    writeDoc(P("decisions", "closed", basename(d)), { ...meta, answer: done ? L("Done", "已完成") : L("Cancelled", "已取消"), answered_by: "owner(app)", answered: now() },
+      `${body}\n## Closed (owner)\nTask ${meta.task} was ${done ? "marked done" : "cancelled"} by the owner.\n`);
+    unlinkSync(d);
+  }
+  if (stopping.has(tid)) {
     await _commitPush(`[${host}] stop ${tid}`);
     return done ? "done" : "cancelled";
-  }
-  if (runningIds.has(tid)) cancelled.add(tid); // with no run alive the mark would drop the next one after a reopen
-  stopRun(tid);
-  if (done) writeDoc(P("tasks", "done", `${tid}.md`), { ...meta, claimed_by: undefined, finished: now(), wake_at: undefined, stop: undefined, paused: undefined },
-    `${body}\n\n## Done ${now()}\nThe owner marked this task done (finished it himself).\n`);
-  else writeDoc(P("tasks", "rejected", `${tid}.md`), { ...meta, claimed_by: undefined, cancelled: now(), wake_at: undefined, stop: undefined, paused: undefined },
-    `${body}\n\n## Cancelled ${now()}\nThe owner cancelled this task.\n`);
-  unlinkSync(f);
-  for (const kid of (meta.children ?? "").split(",").filter(Boolean)) { // its sub-tasks go with it
-    const k = ["inbox", "waiting", "blocked", "proposed"].find((d) => existsSync(P("tasks", d, `${kid}.md`)));
-    if (!k) continue;
-    const kd = readDoc(P("tasks", k, `${kid}.md`));
-    if (done) writeDoc(P("tasks", "done", `${kid}.md`), { ...kd.meta, finished: now() }, `${kd.body}\n\n## Done ${now()}\nParent ${tid} was marked done by the owner.\n`);
-    else writeDoc(P("tasks", "rejected", `${kid}.md`), { ...kd.meta, cancelled: now() }, `${kd.body}\n\n## Cancelled ${now()}\nParent ${tid} was cancelled.\n`);
-    unlinkSync(P("tasks", k, `${kid}.md`));
-  }
-  for (const d of list(P("decisions", "open"))) { // its open cards go too: nothing is left to answer
-    const dd = readDoc(d);
-    if (dd.meta.task !== tid) continue;
-    writeDoc(P("decisions", "closed", basename(d)), { ...dd.meta, answer: done ? L("Done", "已完成") : L("Cancelled", "已取消"), answered_by: "owner(app)", answered: now() },
-      `${dd.body}\n## Closed (owner)\nTask ${tid} was ${done ? "marked done" : "cancelled"} by the owner.\n`);
-    unlinkSync(d);
   }
   journal(host, done ? L(`✅ ${tid} marked done by you`, `✅ ${tid} 你已标记为完成`) : L(`🛑 ${tid} cancelled as you asked`, `🛑 ${tid} 已按你的要求取消`));
   await _commitPush(`[${host}] ${done ? "finish" : "cancel"} ${tid}`);
