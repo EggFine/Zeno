@@ -76,7 +76,15 @@ test("commands that end at the same time send every message once", async () => {
   expect([...h.texts()].sort()).toEqual(["a", "b", "c", "d", "e", "last", "left over"]);
 });
 
-test("the daemon of another computer keeps its messages with their pictures, and sends what a command left", async () => {
+const DAEMON = "the daemon of another computer keeps its messages with their pictures, and sends what a command left";
+test(DAEMON, async () => {
+  // In a process of its own: it is about this home's lock, which the bridge of an earlier file may still have open. Windows does
+  // not remove such a file, so the preload's empty home had it still (2027-01-02, every run there).
+  if (!process.env.ZENO_TEST_ALONE) {
+    const p = Bun.spawn([process.execPath, "test", "./backend/test/outbox-processes.spec.ts", "-t", DAEMON], { cwd: join(import.meta.dir, "../.."), env: { ...process.env, ZENO_TEST_ALONE: "1" }, stdout: "ignore", stderr: "pipe" });
+    const [said, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+    return expect(code, said).toBe(0);
+  }
   quiet();
   const h = hub(), shot = join(mkdtempSync(join(tmpdir(), "zeno-shot-")), "before.png");
   const cfg = { fleet: { primary: "studio" }, host: { name: "laptop" }, server: { url: h.url, token: "t" } } as any;
