@@ -81,6 +81,15 @@ test("what was written offline comes out whole beside another machine's lines, i
   expect(get(f)).toBe(`# Lessons\n${["test", "make", "lint", "ship", "lint twice"].map(part).join("")}`);
 });
 
+test("what was sent without a last line end goes up once too", async () => {
+  const f = "memory/lessons.md";
+  put(f, "# L\n"); await sync.commitPush("first");
+  put(f, "# L\none\ntwo"); await unanswered("mine");
+  as("b"); await sync.pull(); appendFileSync(join(home, f), "\ntheirs\n"); await sync.commitPush("theirs");
+  as("a"); appendFileSync(join(home, f), "\nthree\n"); expect(await sync.commitPush("mine again")).toBe(true);
+  expect(get(f).split("\n").filter(Boolean)).toEqual(["# L", "one", "two", "theirs", "three"]);
+});
+
 test("a claim taken back is not mistaken for an earlier move that got no answer", async () => {
   const [inbox, active, waiting] = ["inbox", "active", "waiting"].map((d) => `tasks/${d}/T-0001.md`);
   put(inbox, "work\n"); await sync.commitPush("new");

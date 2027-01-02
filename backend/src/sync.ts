@@ -322,9 +322,12 @@ export function unionLines(local: string, remote: string): string {
 export function mergeAppend(rel: string, base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, sent: (string | null)[] = []): Uint8Array | null {
   const l = text(local), r = text(remote);
   if (l == null || r == null) return null;
-  for (let i = sent.length ? l.length : 0; i > 0; i = i > 1 ? l.lastIndexOf("\n", i - 2) + 1 : 0) { // from the whole file down, a line at a time
-    const ours = new TextEncoder().encode(l.slice(0, i));
-    if (r.startsWith(l.slice(0, i)) && sent.includes(hash(ours))) { base = ours; break; }
+  const seen = new Bun.CryptoHasher("sha256");
+  let at = 0;
+  for (const part of sent.length ? l.split(/(\n)/) : []) { // a line, then its end: what was sent may have had none
+    if (!r.startsWith(part, at)) break;
+    seen.update(part); at += part.length;
+    if (at && sent.includes(seen.copy().digest("hex"))) base = new TextEncoder().encode(l.slice(0, at));
   }
   const fast = mergeTail(rel, base, l, r);
   if (fast != null) return new TextEncoder().encode(fast);
