@@ -18,6 +18,20 @@ test("only the code, done or cancel settle a sign-in, whatever the hub's list of
   }
 });
 
+const STILL = "L-0007 still waits for the code from the sign-in page: reply with the code alone (`L-0007 <code>`), or `L-0007 cancel`";
+const hub = (text: string) => ({ id: text, ts: at(-4), from: "hub@pc", kind: "notice", text }) as HubEvent;
+
+test("the hub says that it still waits: the sign-in is open again until another reply", () => {
+  const ids = (...events: HubEvent[]) => [...answeredIds(events, [])], done = said("L-0007 done"), still = hub(STILL);
+  expect(ids(done, still)).toEqual([]);
+  expect(ids(done, hub("L-0007 还在等登录页给出的授权码：请只回复授权码"))).toEqual([]);
+  expect(ids(done, still, said("done", "L-0007"))).toEqual([]); // the hub does not look at the same words again
+  expect(ids(done, still, said(`L-0007 ${CODE}`))).toEqual(["L-0007"]);
+  expect(ids(done, still, said("L-0007 cancel"))).toEqual(["L-0007"]);
+  expect(ids(done, { ...still, from: "owner", kind: "owner" }, hub("L-0008 still waits for the code from the sign-in page"))).toEqual(["L-0007"]);
+  expect(ids(done, still, { ...hub("L-0007 was withdrawn"), ref: "L-0007", withdrawn: "signed in" })).toEqual(["L-0007"]);
+});
+
 /** The app with a sign-in waiting. */
 async function start() {
   const posts: { text: string; reply_to?: string }[] = [];
@@ -33,7 +47,7 @@ async function start() {
     },
   } });
   await app.waitFor("id:other-L-0007");
-  return { app, posts };
+  return { app, posts, events };
 }
 
 test("a question about a sign-in leaves its card open, and the code after it goes through and closes it", async () => {
@@ -56,4 +70,17 @@ test("\"done\" closes it", async () => {
   await app.waitUntil(() => !app.count("id:login-code-L-0007"));
   await app.waitUntil(() => posts.length === 1, { timeout: 15_000 });
   expect(app.count("id:login-code-L-0007")).toBe(0);
+});
+
+test("\"done\" too early: the card comes back with the hub's answer, and takes the code", async () => {
+  const { app, posts, events } = await start();
+  await app.type("id:composer", "L-0007 done"); await app.submit("id:composer");
+  await app.waitUntil(() => posts.length === 1 && !app.count("id:login-code-L-0007"), { timeout: 15_000 });
+  events.push({ ...hub(STILL), ts: new Date(Date.now() + 1000).toISOString() });
+  await app.waitFor("id:login-code-L-0007 >> nth=0", { timeout: 15_000 });
+  await app.type("id:login-code-L-0007 >> nth=0", CODE);
+  await app.press("id:login-send-L-0007 >> nth=0");
+  await app.waitUntil(() => posts.length === 2, { timeout: 15_000 });
+  await app.waitUntil(() => !app.count("id:login-code-L-0007"));
+  expect(posts[1]!.text).toBe(`L-0007 ${CODE}`);
 });

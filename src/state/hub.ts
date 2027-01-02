@@ -204,25 +204,37 @@ export const choiceLabel = (c: string) => (c === "all" ? L("All", "全部") : c 
 
 /** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. Words to a
  *  proposals card settle it only once the hub's own list (`open`) has it no more: they may have been a question about it. A sign-in
- *  (L-0001) is never on that list: only the code, done or cancel settle it. */
+ *  (L-0001) is never on that list: only the code, done or cancel settle it, and no longer once the hub says that it still waits. */
 export function answeredIds(events: HubEvent[], open: readonly { id: string }[] | undefined): Set<string> {
   const lines = (ref: string) => { const card = events.find((e) => e.kind === "proposals" && e.ref === ref); return (card && choicesOf(card).filter((c) => /^\d/.test(c)).length) || undefined; };
+  const bare = (text: string) => text.replace(/^\s*[DLP]-[A-Z]?\d{4}\b[\s:：,，-]*/, "").trim();
   // files go to the assistant with the words, as the hub does it
   const settles = (ref: string, e: HubEvent) => {
-    const said = e.text.replace(/^\s*[DLP]-[A-Z]?\d{4}\b[\s:：,，-]*/, "");
+    const said = bare(e.text);
     if (ref.startsWith("L-")) return !e.attachments?.length && !!loginReply(said);
     return !ref.startsWith("P-") || !open?.some((d) => d.id === ref) || (!e.attachments?.length && isPick(said, lines(ref)));
   };
-  const done = new Set<string>();
+  const done = new Set<string>(), gone = new Set<string>();
+  // a sign-in's last reply, and the one that did not end it: the hub does not look at the same words a second time
+  const last = new Map<string, string>(), idle = new Map<string, string>();
   for (const e of events) {
-    if (e.withdrawn && e.ref) done.add(e.ref);
+    if (e.withdrawn && e.ref) gone.add(e.ref);
+    const waits = signInWaits(e);
+    if (waits && last.has(waits)) { idle.set(waits, last.get(waits)!); done.delete(waits); }
     if (e.kind !== "owner") continue;
-    if (e.ref && settles(e.ref, e)) done.add(e.ref);
-    const m = e.text.match(LEADING_ID);
-    if (m && settles(m[1], e)) done.add(m[1]);
+    for (const ref of new Set([e.ref, e.text.match(LEADING_ID)?.[1]])) {
+      if (!ref || !settles(ref, e)) continue;
+      const said = bare(e.text);
+      if (ref.startsWith("L-")) last.set(ref, said);
+      if (idle.get(ref) !== said) done.add(ref);
+    }
   }
-  return done;
+  return new Set([...done, ...gone]);
 }
+
+/** The sign-in the hub says is not over, after a reply that did not end it (backend/src/accounts.ts `answerLogin`). */
+export const signInWaits = (e: Pick<HubEvent, "from" | "kind" | "text">): string | undefined =>
+  isHub(e.from) && e.kind === "notice" ? e.text.match(/^(L-[A-Z]?\d{4}) (?:still waits for the code|finishes by itself|还在等登录页|在网页上输入设备码)/)?.[1] : undefined;
 
 /** The notice that withdrew a card, if it was. */
 export const withdrawalOf = (events: HubEvent[], ref: string): HubEvent | undefined => events.find((e) => e.withdrawn && e.ref === ref);
