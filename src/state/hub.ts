@@ -203,12 +203,16 @@ export function recommended(e: HubEvent): string | null {
 export const choiceLabel = (c: string) => (c === "all" ? L("All", "全部") : c === "none" ? L("None", "都不要") : c);
 
 /** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. Words to a
- *  proposals card settle it only once the hub's own list (`open`) has it no more: they may have been a question about it. */
+ *  proposals card settle it only once the hub's own list (`open`) has it no more: they may have been a question about it. A sign-in
+ *  (L-0001) is never on that list: only the code, done or cancel settle it. */
 export function answeredIds(events: HubEvent[], open: readonly { id: string }[] | undefined): Set<string> {
   const lines = (ref: string) => { const card = events.find((e) => e.kind === "proposals" && e.ref === ref); return (card && choicesOf(card).filter((c) => /^\d/.test(c)).length) || undefined; };
   // files go to the assistant with the words, as the hub does it
-  const settles = (ref: string, e: HubEvent) => !ref.startsWith("P-") || !open?.some((d) => d.id === ref)
-    || (!e.attachments?.length && isPick(e.text.replace(/^\s*[DLP]-[A-Z]?\d{4}\b[\s:：,，-]*/, ""), lines(ref)));
+  const settles = (ref: string, e: HubEvent) => {
+    const said = e.text.replace(/^\s*[DLP]-[A-Z]?\d{4}\b[\s:：,，-]*/, "");
+    if (ref.startsWith("L-")) return !e.attachments?.length && !!loginReply(said);
+    return !ref.startsWith("P-") || !open?.some((d) => d.id === ref) || (!e.attachments?.length && isPick(said, lines(ref)));
+  };
   const done = new Set<string>();
   for (const e of events) {
     if (e.withdrawn && e.ref) done.add(e.ref);
@@ -223,7 +227,7 @@ export function answeredIds(events: HubEvent[], open: readonly { id: string }[] 
 /** The notice that withdrew a card, if it was. */
 export const withdrawalOf = (events: HubEvent[], ref: string): HubEvent | undefined => events.find((e) => e.withdrawn && e.ref === ref);
 
-import { isPick } from "./answers";
+import { isPick, loginReply } from "./answers";
 export { answerOf } from "./answers";
 
 export const TAGS = (): Partial<Record<Kind, string>> => ({ decision: L("Decide", "需要决定"), menu: L("Next", "下一步"), proposals: L("Approve", "待批准"), login: L("Login", "登录") });

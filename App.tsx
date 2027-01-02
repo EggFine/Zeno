@@ -9366,7 +9366,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       const again = unsent().filter((o) => {
         const ref = cardOf(o);
         if (!ref || o.files.length || o.byHand || ref === replyTo()) return false; // or the owner is writing another answer to it
-        return !!o.card || (open.has(ref) && !done.has(ref)); // a pressed one whose card was settled meanwhile is let go by `deliver`
+        return !!o.card || ((open.has(ref) || ref.startsWith("L-")) && !done.has(ref)); // a sign-in is never on the hub's list; a pressed one whose card was settled meanwhile is let go by `deliver`
       }).map((o) => o.id);
       if (!again.length) return;
       outbox.update((l) => l.map((o) => (again.includes(o.id) ? { ...o, byHand: true } : o)));
