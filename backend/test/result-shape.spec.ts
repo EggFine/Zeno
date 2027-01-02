@@ -41,6 +41,21 @@ test("JSON that the agent quotes inside of a sentence is not its result", () => 
   expect(parseResult(`All renamed: ${done}`)).toMatchObject(isDone); // the reply ends on it
 });
 
+test("marks around the object do not hide it", () => {
+  const failed = '{"status":"failed","summary":"lint"}', pretty = JSON.stringify(JSON.parse(done), null, 2);
+  const ends = [`fixed: \`${done}\``, `fixed: ${done}.`, `fixed: **${done}**`, `fixed (${done}).`, `Changed \`{ id }\`, fixed: ${done}.\n`, `改好了：${done}。`, `${fence}${done}${fence}`, `"${done}"`,
+    `${fence}\nResult:${done}\n${fence}`];
+  const lines = [`- ${done}`, `* ${done}.`, `1. ${done}`, `> ${done}`, `Result: ${done}`, `**Result:** \`${done}\``, `结果：${done}。`, `Result: ${pretty}`, `${fence}${done}${fence}`]
+    .flatMap((l) => [`${l}\n- The docs are as they were.`, `${l}\n\nThat is all.`, `Renamed.\n\n${l}\n\nI left \`{ id }\` alone.`]);
+  for (const text of [...ends, ...lines]) expect([text, parseResult(text).status]).toEqual([text, "done"]);
+  // a sentence that goes on behind it quotes it, with a mark before the line or without
+  for (const text of [`The deploy API says ${done}. I will wait.`, `- ${done} is what the API says. I will wait.`, `> The API says ${done}\n\nI will wait.`, `Result: ${done} of the deploy, the checks go on`])
+    expect([text, parseResult(text).summary.slice(0, 30)]).toEqual([text, "agent returned no result block"]);
+  // the one that stands by itself goes before one behind a mark
+  expect(parseResult(`${done}\n\nThe CI log ends on\n> ${failed}\n`)).toMatchObject(isDone);
+  expect(parseResult(`Result: ${done}\n\nThe API answers\n{"status":"failed"}`)).toMatchObject(isDone);
+});
+
 test("a result that was cut off does not give way to one that it quotes", () => {
   for (const text of ['{"status":"failed","summary":"the log says\n' + done, '{"status":"failed","summary":"two steps","followups":[\n' + done, 'So: {"status":"failed","summary":"the log says ' + done])
     expect(parseResult(text).summary).toStartWith("agent returned no result block");

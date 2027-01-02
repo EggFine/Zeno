@@ -785,29 +785,35 @@ function resultIn(out: string): Result | undefined {
 }
 const HAS_RESULT = /"status"\s*:\s*"(?:done|needs_decision|failed|delegated|waiting)"/;
 
-/** codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block. It begins a line of its own: one
- *  inside of a sentence is another tool's that the agent quotes, unless the whole reply ends on it. */
+/** codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block. It begins a line of its own, or
+ *  stands on one between marks alone (a list, a quote, "Result:"), or the whole reply ends on it. Inside of a sentence that goes on
+ *  it is another tool's, which the agent quotes. */
 function bareResult(out: string): Result | undefined {
-  let last: Result | undefined, told = false, past = 0;
-  for (const { index: at } of [...out.matchAll(/^[ \t]*\{(?=\s*")/gm)].slice(-200)) { // the last ones, as each may be read to the end
+  let best: Result | undefined, rank = -1, past = 0;
+  const take = (r: Result, value: number) => { if (value >= rank) { best = r; rank = value; } }; // of two alike the later one
+  for (const m of [...out.matchAll(/^([ \t]*(?:(?:[-+>`*_"'(]|\d+[.)]|(?:result|结果)[ \t]*[:：])[ \t]*)*)\{(?=\s*")/gim)].slice(-200)) { // the last ones, as each may be read to the end
+    const at = m.index! + m[1]!.length, own = m[1]!.trim() ? 0 : 1;
     if (at < past) continue;
+    const alone = (to: number) => own || new RegExp(`^${CLOSING}*(?:\\n|$)`).test(out.slice(to, to + 200));
     const end = objectEnd(out, at);
     let value: any;
     try { value = JSON.parse(out.slice(at, end)); } catch {}
     if (end > 0 && value) {
       past = end;
-      const r = parsed(out.slice(at, end)), says = typeof value.summary === "string" && !!value.summary.trim(); // the JSON of some service has no summary
-      if (r && (says || !told)) { last = r; told = says; }
+      const r = alone(end) && parsed(out.slice(at, end));
+      if (r) take(r, own + (typeof value.summary === "string" && value.summary.trim() ? 2 : 0)); // the JSON of some service has no summary
       continue;
     }
-    const r = parsed(repairJson(out.slice(at, out.lastIndexOf("}") + 1)));
-    if (r) return r;
-    if (end < 0 && /^\s*\{\s*"status"/.test(out.slice(at, at + 200))) break; // cut off: a result that it quotes is not its own
+    const to = out.lastIndexOf("}") + 1, r = alone(to) && parsed(repairJson(out.slice(at, to)));
+    if (r) { take(r, own + 2); break; }
+    if (end < 0 && /^\{\s*"status"/.test(out.slice(at, at + 200))) break; // cut off: a result that it quotes is not its own
   }
-  if (last) return last;
-  const tail = /\}\s*$/.test(out.slice(-200)) ? out.slice(out.search(/\{\s*"/)) : "";
+  if (best) return best;
+  const tail = new RegExp(`\\}${CLOSING}*$`).test(out.slice(-200)) ? out.slice(out.search(/\{\s*"/), out.lastIndexOf("}") + 1) : "";
   return parsed(tail) ?? parsed(repairJson(tail)) ?? undefined;
 }
+/** What may follow an object that ends a line or the reply. */
+const CLOSING = "[\\s`*_.\"')。”’）]";
 
 /** The end of the JSON object that begins at `at`; -1 when it does not close. */
 function objectEnd(text: string, at: number): number {
