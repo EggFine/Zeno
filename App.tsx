@@ -304,7 +304,7 @@ import {
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
 import { columns, nameOf, unmarked } from "./src/state/options";
-import { type McpServer, mcpServers, mcpProblem, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
+import { type McpServer, mcpServers, mcpProblem, sameMcp, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
 import { pairOf } from "./src/state/pair";
 import { DEMO_CODE, DEMO_EMAIL, DEMO_TOKEN, DEMO_TOTP, DEMO_URL, hubFetch, isDemo, openSocket, type Socket } from "./src/state/demo";
 // Email sign-in code length (backend/cloud/src/index.ts CODE_LEN): letters and digits, case-insensitive.
@@ -5333,7 +5333,7 @@ function Steps(props: { steps: string[] }) {
   );
 }
 
-function NotifySettings(props: { push: Push; view: SettingsView | null; save: (patch: Record<string, unknown>) => void; wide: boolean }) {
+function NotifySettings(props: { push: Push; view: SettingsView | null; save: (patch: SettingsChange) => void; wide: boolean }) {
   const push = props.push;
   const { prefs, setKind, setQuiet, state } = notifyModel(push, () => props.view, props.save);
   return (
@@ -6080,11 +6080,11 @@ const deviceZone = (): string => {
   return Number.isInteger(h) && h !== 0 ? `Etc/GMT${h > 0 ? "-" : "+"}${Math.abs(h)}` : "UTC"; // Etc/GMT-8 is UTC+8
 };
 /** What the notification settings show and change, for both layouts. */
-function notifyModel(push: Push, view: () => SettingsView | null, save: (patch: Record<string, unknown>) => void) {
+function notifyModel(push: Push, view: () => SettingsView | null, save: (patch: SettingsChange) => void) {
   const tz = deviceZone();
   const prefs = () => notifyPrefsOf(view(), tz);
-  /** Only what was changed here: the rest may have been changed on another device. */
-  const setKind = (kind: NotifyKind, on: boolean) => save(notifyPatch({ kinds: { [kind]: on } }));
+  /** Only what was changed here: the rest may have been changed on another device. The time zone goes along, which security mails use too. */
+  const setKind = (kind: NotifyKind, on: boolean) => save((now) => notifyPatch({ kinds: { [kind]: on }, tz: notifyPrefsOf(now, tz).tz }));
   const setQuiet = (quiet_hours: QuietHours) => save(notifyPatch({ quiet_hours, tz: prefs().tz }));
   const state = () => {
     const i = push.info();
@@ -6227,9 +6227,10 @@ function useCommandEditor(settings: Settings) {
     if (!t) return note.set(L("Write what this command sends to the team", "写下这条指令要发给团队的话"));
     if (BUILTIN_COMMANDS().some((b) => b.name === n)) return note.set(L(`“${n}” is a built-in command`, `「${n}」是内置指令的名字`));
     const was = editing(), taken = L(`“/${n}” already exists`, `已经有一条「/${n}」`);
-    if (others().some((c) => c.name === n)) return note.set(taken);
+    if (others().some((c) => c.name === n && c.text !== t)) return note.set(taken);
     const saved = await save((now) => {
       const list = savedCommands(now), i = list.findIndex((c) => c.name === was);
+      if (i < 0 && list.some((c) => c.name === n && c.text === t)) return { commands: list }; // saved before, only the answer got lost
       if (was && i < 0) return goneText(`/${was}`);
       if (list.some((c, j) => c.name === n && j !== i)) return taken;
       return { commands: i < 0 ? [...list, { name: n, text: t }] : list.map((c, j) => (j === i ? { name: n, text: t } : c)) };
@@ -6752,7 +6753,9 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
     if (!(await load())) { busy.set(false); return note.set(L("Couldn’t read the list. Nothing was changed.", "没能读取名单，什么都没改。")); }
     const r = await props.hub.api("PUT", "/api/allow-ips", { entries: list(), force }).catch(() => null);
     busy.set(false);
-    if (r?.ok) { view.set(r.data as unknown as AllowView); clear(); void watch(); return; }
+    if (r?.ok) { view.set(r.data as unknown as AllowView); clear(); }
+    void watch(); // refused too: the list just read may have another device's change on its way
+    if (r?.ok) return;
     const msg = String(r?.data.error ?? L(`Couldn’t save (${r?.status ?? "offline"})`, `保存失败（${r?.status ?? "离线"}）`));
     if (r?.data.code === "machines") {
       const a = await showAlert({
@@ -6936,7 +6939,7 @@ function McpEditor(props: { settings: Settings }) {
     return { ...base, type: "stdio", command, args, env: parsePairs(d.env()) };
   };
   const problem = (s: McpServer) => {
-    const p = mcpProblem(s, list().filter((o) => o.name !== d.editing()));
+    const p = mcpProblem(s, list().filter((o) => o.name !== d.editing() && !sameMcp(o, s)));
     if (!p) return "";
     if (p.code === "name") return L("Name: letters, digits, - and _, up to 40", "名称只能用字母、数字、- 和 _，最多 40 个字符");
     if (p.code === "duplicate") return L(`“${s.name}” already exists`, `已经有「${s.name}」了`);
@@ -6952,6 +6955,7 @@ function McpEditor(props: { settings: Settings }) {
     const was = d.editing(), typed = JSON.stringify([d.name(), d.command(), d.env(), d.url(), d.headers()]);
     const saved = await save((now) => {
       const cur = mcpServers(now.current?.mcp_servers), i = cur.findIndex((o) => o.name === was);
+      if (i < 0 && cur.some((o) => sameMcp(o, s))) return { mcp_servers: cur }; // saved before, only the answer got lost
       if (was && i < 0) return goneText(was);
       if (cur.some((o, j) => o.name === s.name && j !== i)) return L(`“${s.name}” already exists`, `已经有「${s.name}」了`);
       return { mcp_servers: i < 0 ? [...cur, s] : cur.map((o, j) => (j === i ? { ...s, enabled: o.enabled } : o)) };

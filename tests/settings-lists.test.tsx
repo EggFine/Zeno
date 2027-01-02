@@ -11,9 +11,10 @@ const watched = (...channels: string[]) => [{ id: "g1", name: "Acme", channels }
 const over = (a: any, c: any): any => { const o = { ...a }; for (const [k, v] of Object.entries(c)) o[k] = v && typeof v === "object" && !Array.isArray(v) ? over(o[k], v) : v; return o; };
 
 /** The server's settings and allow-list. `down`: they cannot be read; `empty`: no computer has reported any yet; `slow`: a saved
- *  allow-list waits for the primary to apply it, and until then the server's entries are the old ones. */
+ *  allow-list waits for the primary to apply it, and until then the server's entries are the old ones; `lost`: the next save goes
+ *  through but its answer does not arrive; `refuse`: an allow-list is not taken. */
 function server(down = false) {
-  const s = { down, empty: false, slow: false, current: { commands: [command("daily")], mcp_servers: [mcp("linear")], github: { repos: ["acme/app"] }, slack: { channels: ["C0000DAILY1"] }, discord: { guilds: watched("help") } } as any, allowed: ["203.0.113.7"], pending: null as null | { value: string; at: number }, saves: 0 };
+  const s = { down, empty: false, slow: false, lost: false, refuse: false, current: { commands: [command("daily")], mcp_servers: [mcp("linear")], github: { repos: ["acme/app"] }, slack: { channels: ["C0000DAILY1"] }, discord: { guilds: watched("help") } } as any, allowed: ["203.0.113.7"], pending: null as null | { value: string; at: number }, saves: 0 };
   const view = () => s.empty ? { current: {}, effective: {}, options: {} } : ({ current: s.current, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, github: { repos: s.current.github.repos, default_merge_method: "squash" },
     slack: { state: "connected", received: 0, replied: 0, waiting: 0, manifest: {}, rules: { enabled: true, channels: [], daily_limit: 5, signature: "" } },
     discord: { state: "connected", app: "1", permissions: "0", received: 0, replied: 0, waiting: 0, rules: { enabled: true, guilds: [], daily_limit: 5, signature: "", keywords: [] }, guilds: [{ id: "g1", name: "Acme", channels: ["help", "bugs", "ideas"].map((id) => ({ id, name: id })) }] } }, options: { clis: [], autonomy: [] } });
@@ -22,9 +23,9 @@ function server(down = false) {
   const network = {
     [`GET ${URL}/api/feed`]: { body: { events: [] } }, [`GET ${URL}/api/feed?*`]: { body: { events: [] } },
     [`GET ${URL}/api/settings`]: () => (s.down ? busy : { body: view() }),
-    [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { const p = JSON.parse(r.body!); s.saves++; s.current = over(s.current, p); return { body: view() }; },
+    [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { const p = JSON.parse(r.body!); s.saves++; s.current = over(s.current, p); if (s.lost) { s.lost = false; return busy; } return { body: view() }; },
     [`GET ${URL}/api/allow-ips`]: () => (s.down ? busy : { body: allow() }),
-    [`PUT ${URL}/api/allow-ips`]: (r: { body?: string | null }) => { s.saves++; const { entries } = JSON.parse(r.body!); if (s.slow) s.pending = { value: entries.join(","), at: Date.now() }; else s.allowed = entries; return { body: allow() }; },
+    [`PUT ${URL}/api/allow-ips`]: (r: { body?: string | null }) => { if (s.refuse) return { status: 400, body: { error: "would lock you out", code: "self", ips: [] } }; s.saves++; const { entries } = JSON.parse(r.body!); if (s.slow) s.pending = { value: entries.join(","), at: Date.now() }; else s.allowed = entries; return { body: allow() }; },
   };
   return { s, network };
 }
@@ -109,6 +110,54 @@ test("a notification switch changes that one only: quiet hours set on another de
   await app.waitUntil(() => s.saves > 0);
   expect(s.current.notify_prefs).toEqual({ kinds: { menu: false, result: false }, quiet_hours, tz: "UTC" });
 });
+
+test("the first notification switch saves the time zone along, which security mails use too", async () => {
+  const { s, network } = server(), app = await settings(network, "notify");
+  await app.waitFor("id:notify-result");
+  await app.press("id:notify-result");
+  await app.waitUntil(() => s.saves > 0);
+  expect([s.current.notify_prefs.kinds, typeof s.current.notify_prefs.tz]).toEqual([{ result: false }, "string"]);
+});
+
+test("a refused address does not leave another device's list at Applying…", async () => {
+  const { s, network } = server(), app = await settings(network, "account");
+  await app.waitFor("id:allow-row-203.0.113.7");
+  s.pending = { value: "203.0.113.7,192.0.2.44", at: Date.now() }; s.refuse = true; // the other device's, still on its way
+  await app.press("id:allow-remove-203.0.113.7");
+  await app.press("id:allow-save");
+  await app.waitFor("id:allow-note");
+  await app.waitFor("id:allow-pending");
+  s.allowed = s.pending.value.split(","); s.pending = null;
+  await app.waitUntil(() => !app.shows("id:allow-pending"), { timeout: 10_000 });
+});
+
+/** Saves, loses the answer, and presses Save again: the form closes, as what it holds is on the list. */
+const again = async (app: App, s: ReturnType<typeof server>["s"], save: string, press: () => Promise<void>) => {
+  s.lost = true;
+  await press();
+  await app.waitFor("text:/503/");
+  expect(app.shows(save)).toBe(true);
+  await app.press(save);
+  await app.waitUntil(() => !app.shows(save));
+};
+for (const p of pages.slice(0, 2)) {
+  const row = p.tab === "commands" ? "command" : "mcp", save = `id:${row}-save`;
+  test(`${p.tab}: one whose save went through but was never answered is not refused when saved again`, async () => {
+    const { s, network } = server(), app = await settings(network, p.tab);
+    await app.waitFor(p.shown);
+    await again(app, s, save, () => p.add(app));
+    expect(p.names(s)).toEqual([p.before, p.added]);
+  });
+
+  test(`${p.tab}: nor is one that was given another name`, async () => {
+    const { s, network } = server(), app = await settings(network, p.tab);
+    await app.waitFor(p.shown);
+    await app.press(p.tab === "commands" ? "id:command-row-daily" : "label:Edit MCP server linear");
+    await app.waitFor(save);
+    await again(app, s, save, async () => { await app.clear(`id:${row}-name`); await app.type(`id:${row}-name`, "renamed"); await app.press(save); });
+    expect(p.names(s)).toEqual(["renamed"]);
+  });
+}
 
 test("a command deleted on another device is not put back by an edit; what was typed can be added as a new one", async () => {
   const { s, network } = server(), app = await settings(network, "commands");

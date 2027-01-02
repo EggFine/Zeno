@@ -430,8 +430,9 @@ export class Hub extends DurableObject<Env> {
     const live = normalizeAllowList(this.env.HUB_ALLOW_IPS);
     const { nets } = parseAllowList(live);
     const ip = req.headers.get("cf-connecting-ip") ?? "";
-    let pending = this.get("allow_pending") as { value: string; at: number; error?: string } | null;
-    if (pending && pending.value === live) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); pending = null; }
+    let pending = this.get("allow_pending") as { value: string; at: number; error?: string; seq?: number } | null;
+    // the list in force is the one asked for, unless others still wait before it (`seq`): the primary applies those first
+    if (pending && pending.value === live && !(pending.seq && this.sql.exec("SELECT 1 FROM inbox WHERE seq = ?", pending.seq).toArray().length)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); pending = null; }
     const entries = live ? live.split(",") : [];
     return {
       entries: entries.map((e) => ({ value: e, mine: ipAllowed(ip, parseAllowList(e).nets) })),
@@ -1107,8 +1108,8 @@ export class Hub extends DurableObject<Env> {
       // the list in force already; but when another one is on its way to the primary, this one has to follow it there
       const on = this.get("allow_pending");
       if (r.value === normalizeAllowList(this.env.HUB_ALLOW_IPS) && (!on || on.error)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); return json(this.allowView(req)); }
-      this.set("allow_pending", { value: r.value, at: Date.now() });
       this.toInbox({ type: "allow_ips", value: r.value });
+      this.set("allow_pending", { value: r.value, at: Date.now(), ...(on && !on.error ? { seq: this.sql.exec("SELECT MAX(seq) AS n FROM inbox").toArray()[0]!.n } : {}) });
       const n = r.value ? r.value.split(",").length : 0;
       this.alert(L("IP allow-list changed", "IP 白名单已修改"), [r.value ? L(`New list (${n}): ${r.value.split(",").join(", ")}`, `新名单（${n} 项）：${r.value.split(",").join("、")}`) : L("The allow-list was turned off: any network can reach the login page.", "白名单已关闭：任何网络都能访问登录页。"), ...this.origin(req)]);
       return json(this.allowView(req));
