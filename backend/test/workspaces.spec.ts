@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { $ } from "bun";
@@ -33,6 +33,14 @@ test("a repo task runs in its own worktree under the workspace root, never in th
   writeFileSync(join(dir, "wip.txt"), "keep");
   expect(await taskWorkspace({ id: "T-1", repo }, cfg, "/hub")).toBe(dir);
   expect(existsSync(join(dir, "wip.txt"))).toBe(true);
+  // one whose folder was deleted to free the space gets a new one, and git's other worktrees stay known
+  await $`git -C ${repo} worktree add -q --detach ${join(home, "usb-stick")}`.quiet();
+  rmSync(join(home, "usb-stick"), { recursive: true });
+  rmSync(join(home, ".zeno", "work"), { recursive: true });
+  const said: string[] = [];
+  expect(await taskWorkspace({ id: "T-1", repo }, cfg, "/hub", (line) => said.push(line))).toBe(dir);
+  expect([readFileSync(join(dir, "README.md"), "utf8"), said]).toEqual(["x", []]);
+  expect(await $`git -C ${repo} worktree list`.text()).toContain("usb-stick");
   // tasks without a repo keep the fallback (the hub)
   expect(await taskWorkspace({ id: "T-2" }, cfg, "/hub")).toBe("/hub");
 });

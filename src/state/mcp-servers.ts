@@ -20,10 +20,22 @@ export type McpServer = {
 
 export const MCP_NAME = /^[A-Za-z0-9][\w-]{0,39}$/;
 const VAR = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
-/** Tokens with a well-known shape, and long opaque strings: never stored, reference a variable instead. */
-const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|glpat-[\w-]{16,})\b|^(Bearer|Basic|token)\s+(?!\$\{)\S{12,}$|^[A-Za-z0-9+/_=.-]{32,}$/i;
+/** Tokens with a well-known shape: never stored, reference a variable instead. So are long opaque strings. */
+const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|glpat-[\w-]{16,})\b|^(Bearer|Basic|token)\s+(?!\$\{)\S{12,}$/i;
+const OPAQUE = /^[A-Za-z0-9+/_=.-]{32,}$/;
+/** One piece of a name: short, a number, or letters as words have them, with a number after them. Not letters and digits mixed. */
+const word = (p: string) => p.length < 5 || /^\d{1,8}$/.test(p) || (/^[A-Za-z]{1,24}\d{0,8}$/.test(p) && !/(?<![a-z])[a-z](?![a-z])/.test(p));
+/** Long, but the path of a file or folder, by itself or as `--flag=…` or `NAME=…`, or a flag without a value; every piece of it reads as
+ *  a name does. When in doubt it is a key: a path refused can go under Keys, a key let through is in the settings for good. */
+const readable = (v: string) => {
+  const it = v.replace(/^(?:--?[\w-]+=|[A-Za-z_]\w*=)+/, "");
+  return (it.includes("/") || /^--[a-z]/.test(it)) && it.split(/[/._-]+/).every(word);
+};
 
-export const looksSecret = (value: string) => SECRET.test(value.replace(VAR, "").trim() === "" ? "" : value.trim());
+export const looksSecret = (value: string) => {
+  const v = value.replace(VAR, "").trim() === "" ? "" : value.trim();
+  return SECRET.test(v) || (OPAQUE.test(v) && !readable(v));
+};
 
 /** The settings' list, with anything malformed left out. */
 export function mcpServers(list: unknown): McpServer[] {
@@ -87,14 +99,39 @@ export function parsePairs(text: string, sep: "=" | ":" = "="): Record<string, s
   }
   return out;
 }
-/** A command line split like a shell would (quotes kept together), first word the command. */
+/** One word of a command line from `at` on, and where it ends. `escapes`: a backslash makes the quote, space or backslash after it an
+ *  ordinary one; null when a quote then stays open. Otherwise, and in '…', a backslash is a character like any other. */
+function wordAt(line: string, at: number, escapes: boolean): { word: string; end: number } | null {
+  let word = "", i = at;
+  while (i < line.length && !/\s/.test(line[i]!)) {
+    const c = line[i]!, close = c === '"' || c === "'" ? line.indexOf(c, i + 1) : -1;
+    if (escapes && c === "\\" && /^[ "'\\]$/.test(line[i + 1] ?? "")) { word += line[i + 1]; i += 2; }
+    else if (escapes && c === '"' && close > 0) {
+      let said = "", j = i + 1;
+      while (j < line.length && line[j] !== '"') { if (line[j] === "\\" && /^["\\]$/.test(line[j + 1] ?? "")) j++; said += line[j++]; }
+      if (j >= line.length) return null;
+      word += said; i = j + 1;
+    } else if (close > 0) { word += line.slice(i + 1, close); i = close + 1; }
+    else { word += c; i++; }
+  }
+  return { word, end: i };
+}
+/** A command line split like a shell would (quotes kept together, also those inside a word), first word the command. A backslash is an
+ *  escape only where the word before it does not read as a Windows path: a drive, a share, or a name after a backslash. */
 export function splitCommand(line: string): string[] {
   const out: string[] = [];
-  const re = /"([^"]*)"|'([^']*)'|(\S+)/g;
-  for (let m; (m = re.exec(line));) out.push(m[1] ?? m[2] ?? m[3]!);
+  for (let i = 0; i < line.length; ) {
+    if (/\s/.test(line[i]!)) { i++; continue; }
+    const plain = wordAt(line, i, false)!, raw = line.slice(i, plain.end + 1), first = raw.search(/\\[ "'\\]/);
+    const windows = /\\\w/.test(raw.slice(0, first)) || /(^|["'=])([A-Za-z]:\\|\\\\\w)/.test(raw.slice(0, first + 3));
+    const { word, end } = (first >= 0 && !windows && wordAt(line, i, true)) || plain;
+    out.push(word);
+    i = end;
+  }
   return out;
 }
-export const joinCommand = (parts: string[]) => parts.map((p) => (/[\s"]/.test(p) ? `'${p}'` : p)).join(" ");
+/** The line again: `splitCommand` gives the same parts for it. */
+export const joinCommand = (parts: string[]) => parts.map((p) => (!p || /[\s"']|\\(\\|$)/.test(p) ? `'${p.replace(/'/g, `'"'"'`)}'` : p)).join(" ");
 
 // ---------------------------------------------------------------- handing them to the agent CLIs
 
@@ -154,10 +191,14 @@ const hasVar = (v: string) => /\$\{[A-Za-z_]\w*\}/.test(v);
 
 /** Codex `-c mcp_servers.<name>=…` overrides, and the environment Codex must be started with. A value that names a
  *  variable never lands in the arguments: it goes through Codex's env indirections (`env_vars`, `bearer_token_env_var`,
- *  `env_http_headers`), filled into `env`. Plain values stay inline. */
-export function codexMcpLaunch(list: McpServer[], env: Record<string, string | undefined>): { args: string[]; env: Record<string, string> } {
-  const out: Record<string, string> = {};
+ *  `env_http_headers`), filled into `env`. Plain values stay inline.
+ *  `env_vars` hands a variable on under its own name only. Where two servers want different values under one name, the later one
+ *  starts through `sh`, which names it; without one (`sh` false: Windows) it is left out (`clash`), not given the other's key. */
+export function codexMcpLaunch(list: McpServer[], env: Record<string, string | undefined>, sh = true): { args: string[]; env: Record<string, string>; clash: string[] } {
+  const out: Record<string, string> = {}, clash: string[] = [];
   const via = (name: string, v: string) => { out[name] = fill(v, env); return name; };
+  /** Another server has this variable already, with another value. */
+  const taken = (name: string, v: string) => name in out && out[name] !== fill(v, env);
   const args = list.flatMap((s, si) => {
     const parts: string[] = [];
     const tag = `ZENO_MCP_${si}_${s.name.replace(/\W/g, "_").toUpperCase()}`;
@@ -168,20 +209,28 @@ export function codexMcpLaunch(list: McpServer[], env: Record<string, string | u
         const bearer = k.toLowerCase() === "authorization" ? v.match(/^Bearer (.*)$/) : null;
         if (bearer && hasVar(v)) {
           const m = bearer[1]!.match(/^\$\{([A-Za-z_]\w*)\}$/);
-          parts.push(`bearer_token_env_var=${toml(m ? via(m[1]!, bearer[1]!) : via(`${tag}_BEARER`, bearer[1]!))}`);
+          parts.push(`bearer_token_env_var=${toml(m && !taken(m[1]!, bearer[1]!) ? via(m[1]!, bearer[1]!) : via(`${tag}_BEARER`, bearer[1]!))}`);
         } else if (hasVar(v)) viaEnv[k] = via(`${tag}_H${Object.keys(viaEnv).length}`, v);
         else plain[k] = v;
       }
       if (Object.keys(plain).length) parts.push(`http_headers=${tomlTable(plain)}`);
       if (Object.keys(viaEnv).length) parts.push(`env_http_headers=${tomlTable(viaEnv)}`);
     } else {
-      parts.push(`command=${toml(fill(s.command!, env))}`, `args=[${(s.args ?? []).map((a) => toml(fill(a, env))).join(",")}]`);
+      const vars = Object.entries(s.env ?? {}), renamed = vars.filter(([k, v]) => hasVar(v) && taken(k, v)).map(([k]) => k);
+      if (renamed.length && (!sh || renamed.some((k) => !/^[A-Za-z_]\w*$/.test(k)))) { clash.push(s.name); return []; }
       const pass: string[] = [], set: Record<string, string> = {};
-      for (const [k, v] of Object.entries(s.env ?? {})) hasVar(v) ? pass.push(via(k, v)) : (set[k] = v);
+      let names = "";
+      for (const [k, v] of vars) {
+        if (!hasVar(v)) set[k] = v;
+        else if (!renamed.includes(k)) pass.push(via(k, v));
+        else { const held = via(`${tag}_E${renamed.indexOf(k)}`, v); pass.push(held); names += `export ${k}="$${held}"; `; }
+      }
+      const [command, ...args] = [...(names ? ["sh", "-c", `${names}exec "$0" "$@"`] : []), fill(s.command!, env), ...(s.args ?? []).map((a) => fill(a, env))];
+      parts.push(`command=${toml(command!)}`, `args=[${args.map(toml).join(",")}]`);
       if (pass.length) parts.push(`env_vars=[${pass.map(toml).join(",")}]`);
       if (Object.keys(set).length) parts.push(`env=${tomlTable(set)}`);
     }
     return ["-c", `mcp_servers.${s.name}={${parts.join(",")}}`];
   });
-  return { args, env: out };
+  return { args, env: out, clash };
 }

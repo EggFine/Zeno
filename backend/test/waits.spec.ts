@@ -106,7 +106,7 @@ describe("a task that only ran out of its own time", () => {
   test("is not woken early while something it started still runs", () => {
     for (const [code, wait_check] of [["1", "test -f /tmp/T-1/a.wasm"], ["8", "gh pr checks 322 -R o/r"], ["1", "! pgrep -f build.sh"], ["1", "grep -q END /tmp/log || ! pgrep -f build.sh"],
       ["0", "pgrep -f 'cargo test -p a|cargo test -p b' >/dev/null 2>&1"], ["0", "systemctl --user is-active T-1-build"], ["0", "ps -p 123 &>/dev/null"], ["0", "test ! -f /tmp/a.done"], ["0", "! test -e /tmp/a.done"], ["0", "[ ! -e /tmp/a.done ]"],
-      ["0", "pgrep -x rustc >/dev/null || pgrep -x cargo >/dev/null"], ["0", "test ! -f a.done && pgrep -f count.sh"], ["0", "ps aux | grep -q '[b]uild.sh'"], ["1", "test -f /tmp/up-to-date/date.done"], [undefined, "sleep 99"]])
+      ["0", "pgrep -x rustc >/dev/null || pgrep -x cargo >/dev/null"], ["0", "test ! -f a.done && pgrep -f count.sh"], ["0", "ps aux | grep -q '[b]uild.sh'"], ["-1", "! gh pr checks 322 -R o/r"], ["1", "test -f /tmp/up-to-date/date.done"], [undefined, "sleep 99"]])
       for (const wait_kind of ["event", "human", "ci"]) {
         expect(inMinutes({ wait_kind, wait_check }, code && `${code} ${wait_check}`)).toBe(120);
         expect(waitMeta({ wait_reason: "time", wait_kind, wait_check }, now, code && `${code} ${wait_check}`)).not.toHaveProperty("resumes");

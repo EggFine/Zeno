@@ -20,8 +20,11 @@ function hubInteractions(since: string): string {
     out.push(`- [${m.answered.slice(0, 16)} hub-decision ${m.id} · ${m.agent ?? m.kind}] Q: ${redact(m.question ?? "")} · options: ${redact(m.options ?? m.items ?? "")} · recommended: ${m.recommendation ?? "-"} → owner: **${redact(m.answer ?? "")}**${shadow}${over}`);
   }
   for (const p of list(P("tasks", "rejected"), /^T-.*\.md$/)) {
-    const m = readDoc(p).meta;
-    if ((m.created ?? "") >= since) out.push(`- [hub-rejected] owner declined proposed task: ${redact(m.title ?? "")} (${m.agent})`);
+    const { meta: m, body } = readDoc(p);
+    if ((m.created ?? "") < since) continue;
+    // the folder also holds what the system put aside (`superseded:…`) and the sub-tasks that went with a cancelled one: no answer of the owner
+    if (/^rejected:P-/.test(m.approval ?? "")) out.push(`- [hub-rejected] owner declined proposed task: ${redact(m.title ?? "")} (${m.agent})`);
+    else if (m.cancelled && !/^Parent \S+ was cancelled\.$/m.test(body.split("\n## Cancelled ").pop()!)) out.push(`- [hub-cancelled] owner cancelled task: ${redact(m.title ?? "")} (${m.agent})`);
   }
   return out.join("\n");
 }

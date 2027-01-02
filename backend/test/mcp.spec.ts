@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { initFilesSchema } from "../cloud/src/files";
 import { Mcp, type McpHost, okRedirect, pkceChallenge } from "../cloud/src/mcp";
 import { taskHistory, taskInfo } from "../cloud/src/tools";
+import { taskCursor } from "../../src/state/task-pages";
 
 function sqlOf() {
   const db = new Database(":memory:");
@@ -142,6 +143,19 @@ test("initialize, tools/list, resources", async () => {
   const read = (await rpc(mcp, "resources/read", { uri: "zeno://tasks/T-0184" })).body.result.contents[0];
   expect(JSON.parse(read.text).title).toBe("zeno: MCP server");
   expect((await rpc(mcp, "nope/x")).body.error.code).toBe(-32601);
+});
+
+test("an answer that is changed over MCP goes as the tool call, not as a second tap on the card", async () => {
+  const { mcp, said, queued, file } = hub();
+  file("decisions/closed/D-0098.md", "---\nid: D-0098\ntask: T-0184\nquestion: Which colour?\noptions: A: red | B: blue\nanswer: A\nanswered_by: owner(chat)\n---\nx\n");
+  expect((await tool(mcp, "answer_decision", { id: "D-0098", answer: "B" })).data).toMatchObject({ ok: true, queued: true });
+  expect([said, queued]).toEqual([[], [{ tool: "answer_decision", id: "D-0098", answer: "B" }]]);
+  expect((await tool(mcp, "answer_decision", { id: "D-0098", answer: "a" })).data).toMatchObject({ ok: true, note: expect.stringContaining("nothing was changed") }); // the same once more
+  expect([said.length, queued.length]).toEqual([0, 1]);
+  // the option that was picked, in any of the ways to write it; words of the owner's own are news
+  file("decisions/closed/D-0098.md", "---\nid: D-0098\ntask: T-0184\nquestion: Which colour?\noptions: A: Red (recommended) — as on the site | B: Blue — calmer\nanswer: A\nanswered_by: owner(chat)\n---\nx\n");
+  for (const answer of ["A: Red", "A: red (recommended) — as on the site", "Red", "a."]) expect([answer, (await tool(mcp, "answer_decision", { id: "D-0098", answer })).data.queued]).toEqual([answer, undefined]);
+  for (const answer of ["B: Blue", "blue", "A, but darker", "A: dark red", "B: Red"]) expect([answer, (await tool(mcp, "answer_decision", { id: "D-0098", answer })).data.queued]).toEqual([answer, true]);
 });
 
 test("tools: read and owner-level writes", async () => {
@@ -406,6 +420,16 @@ test("task history: every task in pages, newest first, and any one of them on it
   const ids = new Set<string>();
   for (let offset = 0; offset < first.total; offset += 50) for (const t of taskHistory(st, { offset, limit: 50 }).tasks) ids.add(t.id);
   expect(ids.size).toBe(123);
+  // by the last row: a task that moves to the top between two pages is on neither page twice, and comes with the next one
+  const shown = [...first.tasks], start = taskCursor(shown[0]!, "");
+  files["tasks/active/T-0060.md"] = doc("T-0060", "started: 2026-11-03T00:00:00Z");
+  let page = taskHistory(st, { after: taskCursor(shown.at(-1)!, ""), newer: start, limit: 50 });
+  expect([page.newer!.map((t) => t.id), page.tasks.length, page.left]).toEqual([["T-0060"], 50, 22]);
+  const rows = [...page.newer!, ...shown, ...page.tasks];
+  while (page.left) rows.push(...(page = taskHistory(st, { after: taskCursor(rows.at(-1)!, ""), limit: 50 })).tasks);
+  expect([rows.length, new Set(rows.map((t) => t.id)).size]).toEqual([123, 123]);
+  expect(taskHistory(st, { after: taskCursor(rows.at(-1)!, "") })).toMatchObject({ tasks: [], left: 0, total: 123 });
+  delete files["tasks/active/T-0060.md"];
   expect(taskHistory(st, { query: "T-0204" }).tasks.map((t) => t.id)).toEqual(["T-0204"]);
   expect(taskInfo(st, "T-0204")).toMatchObject({ state: "done", request: "fix it", runs: [{ status: "done", summary: "fixed" }] });
   expect(taskInfo(st, "T-9999")).toBeNull();

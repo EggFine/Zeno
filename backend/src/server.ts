@@ -33,6 +33,7 @@ import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
 import { isPick, loginReply, maybeCode } from "../../src/state/answers";
+import { pageAsked } from "../../src/state/task-pages";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
 import { ensureWebClient } from "./webclient";
@@ -573,10 +574,19 @@ export const applyOp = async (op: any) => {
 };
 /** The owner cancels a task, or marks it done, in the app. */
 export const ownerCancels = (id: string, done = false) => { ownerPressed(...closedWith(id)); return cancelTask(id, done); };
+/** The file of a task that is not over. */
+export const openTaskFile = (id: string) => ["inbox", "waiting", "blocked", "proposed", "active"].map((d) => P("tasks", d, `${id}.md`)).find(existsSync);
+/** A task with the parts it was split into, and theirs. */
+export function withParts(id: string, all: string[] = []): string[] {
+  if (all.includes(id)) return all;
+  all.push(id);
+  const file = openTaskFile(id);
+  for (const part of file ? String(readDoc(file).meta.children ?? "").split(",").filter(Boolean) : []) withParts(part, all);
+  return all;
+}
 /** What is closed with a task (cli.ts `closeTask`): itself, its sub-tasks, and the open cards of them all. */
 function closedWith(id: string): string[] {
-  const file = ["inbox", "waiting", "blocked", "proposed", "active"].map((d) => P("tasks", d, `${id}.md`)).find(existsSync);
-  const tasks = [id, ...(file ? String(readDoc(file).meta.children ?? "").split(",").filter(Boolean) : [])];
+  const tasks = withParts(id);
   return [...tasks, ...list(P("decisions", "open")).map((f) => readDoc(f).meta).filter((m) => tasks.includes(String(m.task))).map((m) => String(m.id))];
 }
 let updateHook: (() => Promise<number>) | null = null;
@@ -864,6 +874,8 @@ export function readDataFile(path: string, root = DATA) {
   } catch { return undefined; }
 }
 
+/** What the owner wrote about a pull request lately, by the message's id. */
+const prSaid = new Map<string, ReturnType<typeof dispatchPrAction>>();
 export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
   if (process.env.NODE_ENV !== "test") void ensureWebClient(); // served as soon as it lands
   const s = cfg.server ?? {};
@@ -938,8 +950,12 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       }
       if (url.pathname === "/api/prs/action" && req.method === "POST") {
         const b = (await req.json().catch(() => ({}))) as any;
-        const r = await dispatchPrAction(loadConfig(), b);
-        if (r.ok) pushStatus(true);
+        // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+        const id = b.action === "custom" && typeof b.client_id === "string" ? b.client_id : "";
+        const going = prSaid.get(id) ?? dispatchPrAction(loadConfig(), b);
+        if (id) { prSaid.set(id, going); if (prSaid.size > 20) prSaid.delete(prSaid.keys().next().value!); }
+        const r = await going.catch((e: unknown) => { prSaid.delete(id); throw e; });
+        if (r.ok) pushStatus(true); else prSaid.delete(id);
         return r.ok ? json(r) : json(r, 400);
       }
       if (url.pathname === "/api/files/list" && req.method === "GET") {
@@ -967,7 +983,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/settings" && req.method === "GET") return json(settingsView());
       if (url.pathname === "/api/settings" && req.method === "PUT") return json(await saveSettings((await req.json()) as Record<string, unknown>));
       if (url.pathname === "/api/tasks" && req.method === "GET") {
-        return json(taskHistory(taskStore(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+        return json(taskHistory(taskStore(), pageAsked(url.searchParams)));
       }
       if (url.pathname === "/api/tasks/get" && req.method === "GET") {
         const t = taskInfo(taskStore(), url.searchParams.get("id") ?? "");

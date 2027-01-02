@@ -27,6 +27,36 @@ test("results: existing channels by slug or name, new ones need a goal, archived
   expect(channelPrompt()).not.toContain("nsh-i18n");
 });
 
+test("topics that share their Latin word and differ in the rest are channels of their own", () => {
+  reset();
+  const docs = { name: "Orbit 文档", goal: "docs" }, sheets = { name: "Orbit 表格", goal: "sheets" };
+  const [a] = resolveChannels([docs]), [b] = resolveChannels([sheets]);
+  expect(channels().map((c) => c.name).sort()).toEqual([docs.name, sheets.name].sort());
+  for (const s of [a!, b!]) expect(s).toMatch(/^orbit-[a-z0-9]+$/);
+  expect(resolveChannels(["Orbit 文档", "orbit表格", a])).toEqual([a!, b!]); // found by name, however it is spaced
+  updateChannel(a!, { archived: true });
+  expect(resolveChannels([docs, { name: "Orbit 幻灯片", goal: "slides" }])).toHaveLength(1); // an archived one takes nothing, and hides no other
+  expect(slugify("Orbit カード")).not.toBe(slugify("Orbit ガード"));
+  expect(slugify(`${"long name ".repeat(9)}文档`)).toMatch(/^[a-z0-9][a-z0-9-]{0,47}$/);
+  // no letter is lost: as before
+  for (const [name, slug] of [["Café Menü", "cafe-menu"], ["Orbit — “docs” 🚀", "orbit-docs"], ["ＯＲＢＩＴ", "orbit"], ["社区发展", "ch-fn450g"]]) expect(slugify(name!)).toBe(slug!);
+});
+
+test("a channel from before keeps its slug and its work", () => {
+  reset();
+  writeDoc(P("channels", "orbit.md"), { name: "Orbit 文档", goal: "docs", status: "active", created: "2026-11-07T01:00:00Z" }, "");
+  expect(resolveChannels([{ name: "Orbit 文档", goal: "docs" }])).toEqual(["orbit"]);
+  expect(resolveChannels(["orbit"])).toEqual(["orbit"]);
+  expect(resolveChannels([{ name: "Orbit文档", goal: "docs" }])).toEqual(["orbit"]);
+  expect(resolveChannels([{ name: "Orbit 表格", goal: "sheets" }])).not.toEqual(["orbit"]);
+  expect(channels()).toHaveLength(2);
+  // the owner gave it another name: what is called so now comes before what its file is called
+  updateChannel("orbit", { name: "Papers" });
+  writeDoc(P("channels", "papers.md"), { name: "Old papers", goal: "x", status: "active", created: "2026-11-07T01:00:00Z" }, "");
+  expect(resolveChannels(["Papers"])).toEqual(["orbit"]);
+  expect(resolveChannels(["papers"])).toEqual(["papers"]);
+});
+
 test("owner edits: goal and archive; unknown slugs are refused", () => {
   reset();
   createChannel("Omasend", "old goal");

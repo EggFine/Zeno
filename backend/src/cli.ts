@@ -28,7 +28,7 @@ import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { dropOldRequest, init, install, killTree, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
+import { codeWaits, dropOldRequest, init, install, killTree, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeBackUntested, takeStop } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
 import { computeMetrics, evolutionMetrics } from "./metrics";
@@ -41,7 +41,7 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, openTaskFile, withParts } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
@@ -49,10 +49,10 @@ import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, 
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
 import { adoptCloudUrl, asideTold, clockSkewMs, readHubToml, setAside } from "./sync";
-import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
+import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed, batchReplaced } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
 import { CODE, inflight, track, turnsByKey, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
-import { accountEnv, accountsStatus, answerLogin, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, refreshQuotas, reportNetworkBlock, retryLogins, taskAccount } from "./accounts";
+import { accountEnv, accountsStatus, answerLogin, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, refreshQuotas, reportNetworkBlock, retryLogins, taskAccount, loginOf } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
 import { watchSimulator } from "./simulator";
@@ -295,6 +295,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       if (next === "over") return;
       if (next === "again") { hop--; continue; }
     }
+    const login = loginOf(acct);
     out = await runAgent(cli, launch, cwd, workCfg, log, !!meta.gate_override, { ...b.env, ...accountEnv(acct), ...taskTmpEnv(meta.id), ...taskMarkEnv(meta.id), ZENO_AGENT: agent });
     countTokens(launch);
     if (cancelled.has(meta.id)) { cancelled.delete(meta.id); return; } // the owner cancelled it while it ran
@@ -381,7 +382,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     // an agent that reported had its model to the end: a 401 or a rate limit in its words is some other service's
     const failure = res.status === "failed" && !launch.reported ? classifyFor(acct, out) : null;
     if (!failure) break;
-    await reportFailure(acct, failure, out, cfg); // puts this account on cooldown / needs-login
+    await reportFailure(acct, failure, out, cfg, login); // puts this account on cooldown / needs-login
     const next: typeof first | null = hop < 4 ? failoverAccount(cfg, acct, wanted, installed, crossOk) : null;
     if (next) {
       const was = `${acct.cli}/${acct.name}`;
@@ -675,6 +676,12 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
         journal(host, `${r.id} owner approved: ${r.answer}`);
         await say(L(`${r.id} queued as you chose`, `${r.id} 已按你的选择排队`));
       } else if (open.has(r.id) && (r.message || !unclear.has(`${r.id} ${r.answer}`)) && unclear.add(`${r.id} ${r.answer}`)) await say(L(`${r.id} is still open: reply with item numbers (\`${r.id} 1,3\`), all or none`, `${r.id} 还没定：请回复编号（\`${r.id} 1,3\`）、all 或 none`));
+      else if (batchReplaced(r.id)) { // the pick crossed the newer list, or comes from an app that had not heard of it
+        const next = [...openDecisionIds()].find((id) => id.startsWith("P-"));
+        journal(host, L(`↩️ ${r.id} was replaced before the owner's answer (${r.answer}), nothing was started`, `↩️ ${r.id} 在老板回答（${r.answer}）前已换成新的，没有开始任何一项`));
+        await say(next ? L(`${r.id} was replaced by ${next} before your answer arrived, so nothing was started. Please choose on ${next}`, `${r.id} 在收到你的回答前已换成 ${next}，所以没有开始任何一项，请在 ${next} 上再选一次`)
+          : L(`${r.id} was closed before your answer arrived, as nothing on it was waiting any more`, `${r.id} 在收到你的回答前已关闭，上面的事都不用再选了`));
+      }
       return told;
     }
     if (r.id.startsWith("L-")) {
@@ -689,7 +696,9 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
       if (tid) {
         journal(host, `${r.id} owner correction: ${r.answer}`);
         await say(L(`Updated ${r.id} (${tid}) with your correction, the earlier choice no longer applies`, `已按你的纠正更新 ${r.id}（${tid}），之前的选择作废`));
-      } else await asMessage(r.message ? `${own}\n\n(${r.id} is settled and its task takes no more changes: what is new in this is work of its own.)` : r.answer);
+      } else if (!r.message && /^[A-Za-z]$/.test(r.answer.trim())) // a letter from Claude or ChatGPT (MCP): alone it means nothing to the chat
+        await say(L(`Nothing was changed: ${r.id} was settled already.`, `没有改动：${r.id} 之前已经定了。`));
+      else await asMessage(r.message ? `${own}\n\n(${r.id} is settled and its task takes no more changes: what is new in this is work of its own.)` : r.answer);
       return told;
     }
     if (open.has(r.id) && r.answer.trim() === IGNORE && await settle(r.id, () => ignoreDecision(r.id, `owner(${r.source})`), `🙈 ${r.id} owner ignored it`)) {
@@ -918,6 +927,8 @@ export function updateDue(o: { running: number; last: number; everyMs: number; b
 }
 const noteUpdateCheck = () => { try { mkdirSync(P("logs"), { recursive: true }); writeFileSync(LAST_UPDATE_CHECK(), now()); } catch {} };
 const lastUpdateCheck = (): number => { try { return Date.parse(readFileSync(LAST_UPDATE_CHECK(), "utf8").trim()) || 0; } catch { return 0; } };
+/** Said where a daemon ends itself to run other code: nobody restarts one that was started in a terminal. */
+const startAgain = () => L("The background service starts again by itself. If you started Zeno in this terminal, run: zeno start --foreground", "后台服务会自己重新启动；如果是在这个终端里手动启动的，请再运行一次：zeno start --foreground");
 async function drainAndExit(why: string, host: string) {
   if (draining) return;
   draining = true;
@@ -937,20 +948,28 @@ async function drainAndExit(why: string, host: string) {
       await _commitPush(`[${host}] ${why}`, { force: true });
     });
   } catch {}
+  if (why !== "stop") console.log(startAgain());
   // cover the gap until the service manager has started the next daemon and it holds its own block
   bridgeRestart();
   process.exit(0);
 }
 
 const UPDATE_DONE = () => P("..", "update-handled");
+/** The owner's request to update that this machine has not taken up yet. */
+function ownerUpdateDue(): string {
+  let at = "", done = "";
+  try { at = JSON.parse(readFileSync(UPDATE_REQUEST(), "utf8")).at ?? ""; } catch { return ""; }
+  try { done = readFileSync(UPDATE_DONE(), "utf8").trim(); } catch {}
+  return at > done ? at : "";
+}
+const codeOnDisk = () => Bun.spawnSync(["git", "-C", CODE, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+const updateRefused = () => L("The new version failed its tests here or git could not switch to it. Still running the old one", "新版本在这台电脑上测试没通过，或 git 切换不过去，仍在运行旧版本");
+/** What the owner is told when a newer version was not taken; "" when there was none. */
+const updateProblem = () => lastUpdateError === "unreachable" ? L("Couldn't reach GitHub to look for a newer version", "连不上 GitHub，没能检查有没有新版本")
+  : lastUpdateError === "refused" ? updateRefused() : "";
 /** The owner's "update every machine": once per request, now (not at the hourly check), running work finishing
  *  first. The cloud deployment host redeploys the Worker and the web app even when its code was already current. */
-async function ownerUpdate(c: Cfg, host: string) {
-  let at = "";
-  try { at = JSON.parse(readFileSync(UPDATE_REQUEST(), "utf8")).at ?? ""; } catch { return; }
-  let done = "";
-  try { done = readFileSync(UPDATE_DONE(), "utf8").trim(); } catch {}
-  if (!at || at <= done) return;
+async function ownerUpdate(c: Cfg, host: string, at: string) {
   writeFileSync(UPDATE_DONE(), at);
   const from = runningRev().rev;
   const before = from?.slice(0, 7) ?? "?";
@@ -961,27 +980,34 @@ async function ownerUpdate(c: Cfg, host: string) {
   };
   await report("updating", L("Pulling and testing the new code", "拉取并测试新代码"));
   const updated = await selfUpdate({ force: true, deploy: true }).catch(() => false);
-  if (updated) {
-    journal(host, `⬆️ updated on the owner's request (was ${before}); restarting${running ? ` after ${running} running task(s)` : ""}`);
+  const redeploy = async () => {
+    await report("deploying", L("Redeploying", "重新发布线上"));
+    const cloud = await import("./cloud");
+    return cloud.cloudDeploy(c).then((u) => (u ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
+  };
+  const deploys = isCloudDeployHost(c, host) && !!c.cloud?.url;
+  const waits = !updated && lastUpdateError !== "refused" && await codeWaits(); // `zeno update` or the installer put it there
+  if (updated || waits) {
+    const err = waits && deploys ? await redeploy() : "";
+    if (err) journal(host, `⬆️ redeploying the Worker failed: ${err.replace(/\s+/g, " ").slice(-300)}`);
+    journal(host, `⬆️ ${updated ? "updated" : `${codeOnDisk().slice(0, 7)} was here already, taken up`} on the owner's request (was ${before}); restarting${running ? ` after ${running} running task(s)` : ""}`);
     await report(running ? "waiting" : "restarting", running ? L(`Restarting after ${running} running task(s) finish`, `等 ${running} 个任务跑完后重启`) : undefined);
     void drainAndExit("self-update", host);
     return;
   }
   const refused = lastUpdateError === "refused";
-  const now7 = Bun.spawnSync(["git", "-C", CODE, "rev-parse", "HEAD"], { stdout: "pipe" }).stdout.toString().trim().slice(0, 7) || before;
+  const now7 = codeOnDisk().slice(0, 7) || before;
   const stale = refused || now7 !== before;
   if (lastUpdateError === "unreachable") {
     journal(host, `⬆️ not updated: could not reach GitHub to look for a newer version (still running ${before})`);
-    await report("failed", L("Couldn't reach GitHub to look for a newer version", "连不上 GitHub，没能检查有没有新版本"));
-  } else if (!refused && isCloudDeployHost(c, host) && c.cloud?.url) {
-    await report("deploying", L("Redeploying", "重新发布线上"));
-    const cloud = await import("./cloud");
-    const err = await cloud.cloudDeploy(c).then((u) => (u ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
+    await report("failed", updateProblem());
+  } else if (!refused && deploys) {
+    const err = await redeploy();
     journal(host, `⬆️ already at ${now7}; ${err ? `redeploying the Worker failed: ${err.replace(/\s+/g, " ").slice(-300)}` : "redeployed the Worker and the web app"}`);
     await report(err ? "failed" : "current", err ? L(`Code is current, redeploy failed: ${err.replace(/\s+/g, " ").slice(0, 120)}`, `代码已是最新，重新发布线上失败：${err.replace(/\s+/g, " ").slice(0, 120)}`) : L("Redeployed", "已重新发布线上"));
   } else {
     journal(host, stale ? `⬆️ not updated (still running ${before}; failing tests or a git error)` : `⬆️ already at ${now7}`);
-    await report(stale ? "failed" : "current", stale ? L("The new version failed its tests here or git could not switch to it. Still running the old one", "新版本在这台电脑上测试没通过，或 git 切换不过去，仍在运行旧版本") : undefined);
+    await report(stale ? "failed" : "current", stale ? updateRefused() : undefined);
   }
 }
 
@@ -1073,7 +1099,9 @@ export function wakeParents(host: string, ready = new Set<string>()) {
         continue;
       }
       // Only wakes in a row without progress count toward parking it as blocked; a changed wait_check or a set time that came is progress and starts over.
-      const wakes = ready.has(meta.id) || setTime ? 0 : Number(meta.wakes ?? 0) + 1;
+      // A first answer after none is no change: a machine that never reaches GitHub would park and be woken without end.
+      const changed = ready.has(meta.id) && !meta.wait_check_base?.startsWith(`${UNASKED} `);
+      const wakes = changed || setTime ? 0 : Number(meta.wakes ?? 0) + 1;
       if (tooManyWakes(wakes)) { // cycling without progress: stop waking it, tell the owner once what blocks it
         writeDoc(P("tasks", "blocked", `${meta.id}.md`), { ...meta, wake_at: undefined, wakes: String(wakes), status: "blocked", stuck_notified: "yes" },
           `${body}\nBlocked after ${wakes} wake-ups, still waiting on: ${meta.waiting_on ?? "?"}\n`);
@@ -1147,33 +1175,65 @@ function markWaitsReady(ids: Set<string>) {
     if (meta.wait_ready !== "yes") writeDoc(p, { ...meta, wait_ready: "yes" }, body);
   }
 }
+/** What gh, git and the curl and ssh under it say when GitHub cannot be reached, is down or takes no more questions for now. Only
+ *  that: a check may well wait for another server to come up or go away, and then a refused connection is its answer. So each of
+ *  these is a program's own wording with GitHub's address where it puts it; a path, a Go package or a log line that has
+ *  "github.com" in it beside some other trouble is not one. */
+const NO_GITHUB = new RegExp([
+  /^check your internet connection or (?:https:\/\/)?githubstatus\.com/, // gh, under "error connecting to <host>", which tmux says as well
+  /\b(?:Get|Head|Post|Put|Patch|Delete) "https:\/\/(?:[\w-]+\.)*github\.com\/[^"]*": /, // gh: the request itself failed, whatever the reason
+  /\bHTTP 5\d\d\b.*\(https:\/\/api\.github\.com\//, /^gh: (?:.*\()?HTTP 5\d\d\b/,
+  /\bHTTP (?:403|429): .*\brate limit\b.*\(https:\/\/api\.github\.com\//, /^gh: .*\brate limit\b/, /\bGraphQL: API rate limit\b/,
+  /^fatal: unable to access 'https:\/\/(?:[^@'\/]*@)?github\.com\/[^']*': (?!The requested URL returned error: 4(?!29))/, // git; a 403 or 404 is an answer
+  /\bCould not resolve host(?:name)?:? (?:[\w-]+\.)*github\.com(?!\.?[\w-])/, /\bFailed to connect to (?:[\w-]+\.)*github\.com port \d/,
+  /^ssh: connect to host (?:ssh\.)?github\.com port \d+: /,
+].map((r) => r.source).join("|"), "im");
+/** The end of what a process says on `stream`; a check that never stops talking must not fill the memory. */
+async function lastWords(stream: ReadableStream<Uint8Array>, keep = 4000): Promise<string> {
+  let out = "";
+  const decoder = new TextDecoder();
+  try { for await (const part of stream) out = (out + decoder.decode(part, { stream: true })).slice(-keep); } catch {}
+  return out;
+}
 /** The shells of the checks that run now. */
 const checkShells = new Set<Bun.Subprocess>();
-/** Run a wait_check once: its exit code, or undefined when it timed out. What it started (`gh`, `sleep`) goes with it then. */
-export async function runWaitCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
+/** Run a wait_check once: its exit code, or undefined when that says nothing: it timed out, or could not ask GitHub. */
+export async function runWaitCheck(cmd: string, timeoutMs?: number, id?: string): Promise<number | undefined> {
+  const code = await askCheck(cmd, timeoutMs, id);
+  return code === UNASKED ? undefined : code;
+}
+/** No command exits like this: the check could not ask GitHub. */
+const UNASKED = -1;
+/** What it started (`gh`, `sleep`) goes with it when its time is over; the answer is undefined then. */
+async function askCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
   // a group of its own can be ended whole; it then no longer ends with the daemon by itself
   const group = { detached: process.platform !== "win32", windowsHide: true };
   if (!process.listeners("exit").includes(endChecks)) process.on("exit", endChecks);
   // Non-login: the service already carries the user's PATH, and sourcing their profile can cost seconds (conda, etc.).
-  const proc = Bun.spawn([shellBash(), "-c", cmd], { ...group, stdout: "ignore", stderr: "ignore", cwd: homedir(),
+  const proc = Bun.spawn([shellBash(), "-c", cmd], { ...group, stdout: "ignore", stderr: "pipe", cwd: homedir(),
     // `$TMPDIR` means what it meant to the agent that wrote the check, and the check is read-only, so never behind an approval
     env: { ...process.env, ...(id ? taskTmpEnv(id) : {}), ...gateEnv(loadConfig()) } });
   checkShells.add(proc);
+  const said = lastWords(proc.stderr);
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; killTree(proc); }, timeoutMs);
   const code = await proc.exited;
   clearTimeout(timer);
   checkShells.delete(proc);
-  return timedOut || proc.signalCode ? undefined : code;
+  if (timedOut || proc.signalCode) return undefined;
+  // also when it exits 0: `test "$(gh …)" != OPEN` is true of no answer at all. Something it left running may hold the pipe
+  return NO_GITHUB.test(await Promise.race([said, Bun.sleep(500).then(() => "")])) ? UNASKED : code;
 }
 function endChecks() { for (const proc of checkShells) killTree(proc); }
 /** The baseline a parked wait is compared against, taken when it parks: the agent has just seen the condition unmet.
  * Taking it at the daemon's first check instead lost a wait whose condition came true in between: T-11872 parked at
  * 16:10:47 on `test -f …/done/T-11867.md`, T-11867 finished at 16:11:25, the first check recorded 0 as the baseline,
- * and the check never "changed" again (T-J0186, 2026-11-29). Undefined (timed out) leaves it to the first check. */
+ * and the check never "changed" again (T-J0186, 2026-11-29). Undefined (timed out) leaves it to the first check. Where GitHub
+ * was out of reach the first answer ends the wait, whatever it is: what was awaited may have happened meanwhile, and gh exits
+ * 1 for that as it does for failed checks. That costs one wake-up too many at most; as a baseline it could cost the wait. */
 export async function parkedWaitBase(cmd: string | undefined, timeoutMs = 20_000, id?: string): Promise<string | undefined> {
   if (!cmd) return undefined;
-  const code = await runWaitCheck(cmd, timeoutMs, id);
+  const code = await askCheck(cmd, timeoutMs, id);
   return code === undefined ? undefined : `${code} ${cmd}`;
 }
 /** So many checks run at once; the others wait for a place. */
@@ -1240,7 +1300,7 @@ export function finishedWaits(host?: string, everyMs?: number): Set<string> {
     const prev = waitChecks.get(id);
     const n = prev?.cmd === cmd ? prev.n + 1 : 0;
     waitChecks.set(id, { cmd, next: at + (everyMs ?? backoffMinutes(n) * 60_000), n });
-    if (code === undefined) continue; // timed out: no answer, and no reason to spend another minute on it at once
+    if (code === undefined) continue; // no answer, and no reason to spend another minute on it at once
     // The baseline lives in the task file only: parking writes it (parkedWaitBase), so neither a daemon restart nor an
     // in-memory baseline left from an earlier park of the same check can stand in for it.
     const { meta, body } = readDoc(path);
@@ -1647,41 +1707,41 @@ async function noticeStops(host: string, primary: boolean) {
   }
 }
 
-/** The owner cancelled a task or marked it done: stop its run here, close it with its sub-tasks and open cards. */
+/** The owner cancelled a task or marked it done: stop its run, close it with its sub-tasks and the open cards of them all.
+ *  A sub-task that is over stays as it is. */
 export const closeTask = (host: string, tid: string, done = false) => locked(async () => {
   await _pull();
-  const where = ["inbox", "waiting", "blocked", "proposed", "active"].find((d) => existsSync(P("tasks", d, `${tid}.md`)));
-  if (!where) return "not found";
-  const f = P("tasks", where, `${tid}.md`);
-  const { meta, body } = readDoc(f);
-  if (where === "active" && meta.claimed_by && meta.claimed_by !== host && onlineHosts(loadConfig()).some((h) => h.host === meta.claimed_by)) {
-    // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
-    writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
-    journal(host, L(`🛑 ${tid} is stopping on ${meta.claimed_by}`, `🛑 ${tid} 正在 ${meta.claimed_by} 上停下`));
+  if (!openTaskFile(tid)) return "not found";
+  const tasks = withParts(tid), stopping = new Set<string>();
+  const online = new Set(onlineHosts(loadConfig()).map((h) => h.host));
+  for (const id of tasks) {
+    const f = openTaskFile(id);
+    if (!f) continue;
+    const { meta, body } = readDoc(f);
+    if (basename(dirname(f)) === "active" && meta.claimed_by && meta.claimed_by !== host && online.has(meta.claimed_by)) {
+      // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
+      writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
+      journal(host, L(`🛑 ${id} is stopping on ${meta.claimed_by}`, `🛑 ${id} 正在 ${meta.claimed_by} 上停下`));
+      stopping.add(id);
+      continue;
+    }
+    if (runningIds.has(id)) { cancelled.add(id); stopRun(id); } // with no run alive the mark would drop the next one after a reopen
+    const own = id === tid;
+    writeDoc(P("tasks", done ? "done" : "rejected", `${id}.md`), { ...meta, claimed_by: undefined, [done ? "finished" : "cancelled"]: now(), wake_at: undefined, stop: undefined, paused: undefined },
+      done ? `${body}\n\n## Done ${now()}\n${own ? "The owner marked this task done (finished it himself)." : `Parent ${tid} was marked done by the owner.`}\n`
+        : `${body}\n\n## Cancelled ${now()}\n${own ? "The owner cancelled this task." : `Parent ${tid} was cancelled.`}\n`);
+    unlinkSync(f);
+  }
+  for (const d of list(P("decisions", "open"))) { // the open cards go too: nothing is left to answer
+    const { meta, body } = readDoc(d);
+    if (!tasks.includes(meta.task ?? "") || stopping.has(meta.task!)) continue; // the machine that stops it closes its cards
+    writeDoc(P("decisions", "closed", basename(d)), { ...meta, answer: done ? L("Done", "已完成") : L("Cancelled", "已取消"), answered_by: "owner(app)", answered: now() },
+      `${body}\n## Closed (owner)\nTask ${meta.task} was ${done ? "marked done" : "cancelled"} by the owner.\n`);
+    unlinkSync(d);
+  }
+  if (stopping.has(tid)) {
     await _commitPush(`[${host}] stop ${tid}`);
     return done ? "done" : "cancelled";
-  }
-  if (runningIds.has(tid)) cancelled.add(tid); // with no run alive the mark would drop the next one after a reopen
-  stopRun(tid);
-  if (done) writeDoc(P("tasks", "done", `${tid}.md`), { ...meta, claimed_by: undefined, finished: now(), wake_at: undefined, stop: undefined, paused: undefined },
-    `${body}\n\n## Done ${now()}\nThe owner marked this task done (finished it himself).\n`);
-  else writeDoc(P("tasks", "rejected", `${tid}.md`), { ...meta, claimed_by: undefined, cancelled: now(), wake_at: undefined, stop: undefined, paused: undefined },
-    `${body}\n\n## Cancelled ${now()}\nThe owner cancelled this task.\n`);
-  unlinkSync(f);
-  for (const kid of (meta.children ?? "").split(",").filter(Boolean)) { // its sub-tasks go with it
-    const k = ["inbox", "waiting", "blocked", "proposed"].find((d) => existsSync(P("tasks", d, `${kid}.md`)));
-    if (!k) continue;
-    const kd = readDoc(P("tasks", k, `${kid}.md`));
-    if (done) writeDoc(P("tasks", "done", `${kid}.md`), { ...kd.meta, finished: now() }, `${kd.body}\n\n## Done ${now()}\nParent ${tid} was marked done by the owner.\n`);
-    else writeDoc(P("tasks", "rejected", `${kid}.md`), { ...kd.meta, cancelled: now() }, `${kd.body}\n\n## Cancelled ${now()}\nParent ${tid} was cancelled.\n`);
-    unlinkSync(P("tasks", k, `${kid}.md`));
-  }
-  for (const d of list(P("decisions", "open"))) { // its open cards go too: nothing is left to answer
-    const dd = readDoc(d);
-    if (dd.meta.task !== tid) continue;
-    writeDoc(P("decisions", "closed", basename(d)), { ...dd.meta, answer: done ? L("Done", "已完成") : L("Cancelled", "已取消"), answered_by: "owner(app)", answered: now() },
-      `${dd.body}\n## Closed (owner)\nTask ${tid} was ${done ? "marked done" : "cancelled"} by the owner.\n`);
-    unlinkSync(d);
   }
   journal(host, done ? L(`✅ ${tid} marked done by you`, `✅ ${tid} 你已标记为完成`) : L(`🛑 ${tid} cancelled as you asked`, `🛑 ${tid} 已按你的要求取消`));
   await _commitPush(`[${host}] ${done ? "finish" : "cancel"} ${tid}`);
@@ -1922,6 +1982,15 @@ async function daemon(cfg: Cfg) {
   const host = hostName(cfg);
   const every = (cfg.host?.tick_seconds ?? 60) * 1000;
   try { resetAgents(); } catch {} // the previous daemon's agents are gone; their pids may be anything now
+  runningRev(); // read now: the code in place can change under this process
+  const cut = updateState();
+  if (cut?.state === "updating" || cut?.state === "deploying") // by the daemon before this one, which went down amid it
+    setUpdateState({ at: cut.at, state: "failed", detail: L("It was interrupted halfway. Update again to retry", "更新到一半被打断了，再更新一次就好"), from: cut.from });
+  // Started on a release whose tests were cut short: before anything else here runs on it, back to the one before
+  if (await takeBackUntested() && codeOnDisk() !== runningRev().rev) {
+    console.log(`${L("An update was interrupted before its tests were over, so Zeno goes back to the version before it.", "更新还没测完就被打断，Zeno 退回之前的版本。")} ${startAgain()}`);
+    process.exit(0);
+  }
   console.log(`hub daemon on ${host} caps=${hostCaps(cfg).join(",")} tick=${every / 1000}s parallel≤${cfg.host?.max_parallel ?? "cores/3"}`);
   onSettingsSaved((summary) => locked(async () => {
     await _pull();
@@ -1990,7 +2059,14 @@ async function daemon(cfg: Cfg) {
       if (takeStop()) void drainAndExit("stop", host);
       else if (restartAllowed(force)) { unlinkSync(RESTART_FLAG()); void drainAndExit("restart", host); }
     }
-    if (!draining && !updating) await ownerUpdate(c, host);
+    // the same for `zeno update` that was stopped in a terminal; started meanwhile, this process is on that release as well
+    if (!draining && !updating && await takeBackUntested() && codeOnDisk() !== runningRev().rev) void drainAndExit("update taken back", host);
+    const asked = !draining && !updating && ownerUpdateDue();
+    if (asked) { // as the check below: a stop waits for its end, and with tasks running the loop goes on
+      updating = true;
+      const update = track(ownerUpdate(c, host, asked).catch((e) => console.error("update failed", e)).finally(() => { updating = false; }));
+      if (!running) await update;
+    }
     await locked(() => guardMemory(host)); // damage sync reported since the last tick; the daily memory snapshot
     if (!draining) void usageHeartbeat(c).catch(() => null);
     if (!draining) void refreshQuotas(c).catch((e) => console.error("AI quota", e)); // goes out with a later heartbeat
@@ -2005,10 +2081,11 @@ async function daemon(cfg: Cfg) {
       lastUpdate = Date.now();
       noteUpdateCheck();
       updating = true;
-      const update = track(selfUpdate().catch(() => false).then((updated) => { // tracked: a stop waits, so untested code never stays
+      const update = track(selfUpdate().catch(() => false).then(async (updated) => { // tracked: a stop waits, so untested code never stays
+        const waits = !updated && await codeWaits(); // no news, but this process is older than what is here
         updating = false;
-        if (!updated || draining) return;
-        journal(host, `⬆️ framework self-updated; restarting ${running ? `after ${running} running task(s)` : "now"}`);
+        if (!(updated || waits) || draining) return;
+        journal(host, `⬆️ framework ${updated ? "self-updated" : "was updated by hand"}; restarting ${running ? `after ${running} running task(s)` : "now"}`);
         void drainAndExit("self-update", host); // service manager restarts us on the new code
       }));
       // Testing the new code can take half an hour. With tasks running the loop goes on, or the missing heartbeat makes
@@ -2228,7 +2305,14 @@ async function main() {
       return void console.log(force ? "zeno restarts as soon as its running tasks finish"
         : "zeno restarts once its running tasks finish (at most once per hour; --force to skip the limit)");
     }
-    case "update": return void console.log((await selfUpdate({ force: true })) ? "updated" : "up to date"); // asked by a person: retry even a release this host rejected
+    case "update": { // asked by a person: retry even a release this host rejected
+      if (await selfUpdate({ force: true })) {
+        writeFileSync(RESTART_FLAG(), `${new Date().toISOString()} force`); // as `zeno restart --force`: the running Zeno is still the old one, and somebody asked
+        return void console.log(L("updated; a running Zeno restarts on it once its running tasks finish", "已更新；正在运行的 Zeno 等手头的任务做完就会重启到新版本"));
+      }
+      if (lastUpdateError) process.exitCode = 1;
+      return void console.log(updateProblem() || L("up to date", "已是最新"));
+    }
     case "start": {
       if (!rest.includes("--foreground") && !rest.includes("-f")) { if (!(await startService())) process.exitCode = 1; return; }
       return foreground(cfg);

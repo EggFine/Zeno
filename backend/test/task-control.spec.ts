@@ -108,6 +108,34 @@ const cases: Record<string, string> = {
     add("active", "T-9607", { claimed_by: "gone" });
     assert.equal(await closeTask("worker", "T-9607"), "cancelled");
     assert.equal(where("T-9607"), "rejected");`,
+  "cancelling a task that was split stops its running parts and takes their cards; what is over stays as it is": `
+    for (const d of ["tasks/blocked", "tasks/done", "decisions/open", "decisions/closed"]) mkdirSync(P(d), { recursive: true });
+    const card = (dir, id, task, extra = {}) => writeDoc(P("decisions", dir, id + ".md"), { id, task, question: "Blue or red?", ...extra }, "which");
+    writeFileSync(P("fleet", "hosts", "elsewhere.json"), JSON.stringify({ host: "elsewhere", caps: [], seen: core.now(), busy: 1, version: "1" }));
+    const part = { source: "followup:T-9620", parent: "T-9620" };
+    await begin("T-9621", part);
+    add("waiting", "T-9620", { wait_reason: "task", children: "T-9621,T-9622,T-9623,T-9624,T-9625" });
+    add("blocked", "T-9622", { ...part, decision: "D-9622" }); card("open", "D-9622", "T-9622");
+    add("done", "T-9623", { ...part, finished: "2027-01-01T00:00:00Z" }); card("closed", "D-9623", "T-9623", { answer: "A", answered_by: "owner" });
+    add("active", "T-9624", { ...part, claimed_by: "elsewhere" }); card("open", "D-9624", "T-9624");
+    add("waiting", "T-9625", { ...part, wait_reason: "task", children: "T-9626" }); // a part that was split as well
+    add("blocked", "T-9626", { source: "followup:T-9625", parent: "T-9625", decision: "D-9626" }); card("open", "D-9626", "T-9626");
+    add("blocked", "T-9627", { decision: "D-9627" }); card("open", "D-9627", "T-9627"); // somebody else's
+    assert.equal(await closeTask("worker", "T-9620"), "cancelled");
+    assert.deepEqual(["T-9620", "T-9621", "T-9622", "T-9623", "T-9624", "T-9625", "T-9626", "T-9627"].map(where), ["rejected", "rejected", "rejected", "done", "active", "rejected", "rejected", "blocked"]);
+    assert.equal(readDoc(file("active", "T-9624")).meta.stop, "cancel"); // its own machine stops it, and closes its card
+    assert.match(readDoc(file("rejected", "T-9621")).body, /Parent T-9620 was cancelled/);
+    assert.deepEqual(readdirSync(P("decisions", "open")).sort(), ["D-9624.md", "D-9627.md"]);
+    assert.equal(readDoc(P("decisions", "closed", "D-9623.md")).meta.answer, "A");
+    writeFileSync(go, ""); // the part that ran was stopped: what it would say now counts for nothing
+    await Bun.sleep(500);
+    assert.equal(where("T-9621"), "rejected");
+    assert.doesNotMatch(readDoc(file("rejected", "T-9621")).body, /agent result/);`,
+  "a split task the owner finished himself ends its parts as done, also the one that runs": `
+    await begin("T-9631", { source: "followup:T-9630", parent: "T-9630" });
+    add("waiting", "T-9630", { wait_reason: "task", children: "T-9631" });
+    assert.equal(await closeTask("worker", "T-9630", true), "done");
+    assert.deepEqual(["T-9630", "T-9631"].map(where), ["done", "done"]);`,
   "retry runs an ended task again; one waiting for an answer keeps waiting": `
     add("failed", "T-9608", { attempt: "3", run_limits: "4", status: "failed", finished: core.now() });
     add("rejected", "T-9609", { cancelled: core.now() });

@@ -4,9 +4,10 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { accounts, pendingLoginIds, reportFailure, retryLogins, sharedKeyId, usable } from "../src/accounts";
 import { HOME_DIR, P } from "../src/core";
+import * as notifications from "../src/notify";
 import { _resetSecretCache, sharedSecrets } from "../src/secrets";
 
 const dir = mkdtempSync(join(tmpdir(), "shared-key-"));
@@ -113,4 +114,59 @@ test("account prefs are sanitized", () => {
     .toEqual({ work: { label: "Work", priority: 99 }, api: { priority: 0 } });
   // the on/off switch is a boolean or nothing, and saving only it leaves the label and priority alone
   expect(accountPrefsPatch({ work: { enabled: false }, api: { enabled: "no" } })).toEqual({ work: { enabled: false }, api: {} });
+});
+
+test("the way out that a quota notice names is one that helps", async () => {
+  const said: string[] = [], notify = spyOn(notifications, "notify").mockImplementation((async (t: string) => { said.push(t); return []; }) as any);
+  try {
+    const [a] = accounts(cfg, "claude");
+    for (const values of [{ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat-team" }, {}] as Record<string, string>[]) {
+      await share(values);
+      park({});
+      await reportFailure(a, "quota", "You've hit your weekly limit, try again in 90h", cfg);
+    }
+    expect(said.map((t) => t.includes("claude /login"))).toEqual([false, true]); // the shared token outranks a login
+  } finally { notify.mockRestore(); }
+});
+
+// A named account of the settings, or one on the shared token or key, has nothing to do with the machine's own Claude login, which
+// Claude Code writes anew every few hours to renew it. Each time a weekly limit was tried, hit and told to the owner again.
+test.skipIf(process.platform === "win32")("renewing the machine's own login does not end the limit of an account from the settings", () => {
+  const home = mkdtempSync(join(tmpdir(), "own-login-")), login = join(home, ".claude", ".credentials.json");
+  mkdirSync(join(home, ".claude"));
+  writeFileSync(login, "{}");
+  const proc = Bun.spawnSync([process.execPath, "--preload", "./test/preload.ts", "--eval", `
+    const { accounts, allAccounts, reportFailure, usable } = await import("./src/accounts"), { HOME_DIR, P } = await import("./src/core");
+    const { sharedSecrets, _resetSecretCache } = await import("./src/secrets"), fs = await import("node:fs");
+    fs.mkdirSync(P("journal"), { recursive: true });
+    const cfg = { cloud: { url: "https://hub.test" }, server: { token: "t" }, clis: { preference: ["claude"] }, notify: {} };
+    const out = {}, limit = "You've hit your weekly limit, try again in 90h";
+    let at = Date.now();
+    const renew = () => { at += 60_000; fs.utimesSync(${JSON.stringify(login)}, new Date(at), new Date(at)); };
+    const check = async (values, name) => {
+      fs.rmSync(HOME_DIR + "/accounts/state.json", { force: true });
+      _resetSecretCache();
+      await sharedSecrets(cfg, async () => Response.json({ values }));
+      const a = allAccounts(cfg, "claude").find((x) => x.name === name);
+      await reportFailure(a, "quota", limit, cfg);
+      const before = usable(a);
+      renew();
+      const after = usable(a);
+      _resetSecretCache(); // a restart: the shared keys are not read yet
+      return [before, after, usable(a)];
+    };
+    out.named = await check({ CLAUDE_ACCOUNT_WORK_TOKEN: "sk-ant-oat01-work" }, "work");
+    out.namedKey = await check({ CLAUDE_ACCOUNT_GW_API_KEY: "k" }, "gw");
+    out.shared = await check({ CLAUDE_CODE_OAUTH_TOKEN: "sk-ant-oat01-team" }, "default");
+    out.sharedKey = await check({ ANTHROPIC_API_KEY: "k" }, "api");
+    fs.writeFileSync(${JSON.stringify(join(home, ".claude", "settings.json"))}, JSON.stringify({ env: { _ANTHROPIC_API_KEY: "parked" } }));
+    out.machineKey = await check({}, "api");
+    out.own = await check({}, "default");
+    console.log("RESULT " + JSON.stringify(out));
+    process.exit(0);`],
+    { cwd: resolve(import.meta.dir, ".."), env: { PATH: "/usr/bin:/bin", TMPDIR: tmpdir(), HOME: home, CLAUDE_CONFIG_DIR: "" }, stdout: "pipe", stderr: "pipe" });
+  const line = proc.stdout.toString().split("\n").find((l) => l.startsWith("RESULT "));
+  const parked = [false, false, false];
+  expect(line ? JSON.parse(line.slice(7)) : proc.stderr.toString()).toEqual({ named: parked, namedKey: parked, shared: parked, sharedKey: parked, machineKey: parked,
+    own: [false, true, true] }); // the machine's own account is tried again, as before: the owner may have switched it
 });

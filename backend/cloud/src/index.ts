@@ -36,6 +36,7 @@ import { GUEST_TOKEN, guestApi, guestJoin, guestWho, guestsAdmin, initGuestSchem
 import { ACCOUNT_SECRET, seal, secretProblem, unseal } from "./secrets";
 import { type OAuthState, PENDING_TTL_MS, authorizeUrl, callbackPage, discover, freshTokens, oauthVar, pkceChallenge, randomToken, register, tokenRequest } from "./mcp-oauth";
 import { mcpServers } from "../../../src/state/mcp-servers";
+import { pageAsked } from "../../../src/state/task-pages";
 
 /** The settings view with one save laid over it, until the primary reports it applied. */
 function withSettingsPatch(view: any, patch: any): any {
@@ -87,7 +88,10 @@ const json = (d: unknown, status = 200) => Response.json(d, { status });
 const CHUNK = 1_000_000; // SQLite row limit is 2 MB
 const STALE_MS = 3 * 60_000;
 // Free-plan budget (backend/cloud/src/budget.ts): every request and every row read/written is metered below.
-const SHEDDABLE = new Set(["system", "daemon", "notice"]);
+/** Routine chatter, which a day over budget does without. Not `notice`: that is what machines say to the owner (the result of a task
+ *  they asked for, an error), some dozens a day at a few rows each; what a routine or a sub-step reports is `system`. Nor a
+ *  `system` line that belongs to something of theirs: an answer to their message, or a card withdrawn, whose buttons would stay. */
+const sheddable = (e: Partial<Ev>) => ["system", "daemon"].includes(String(e.kind ?? "")) && !e.assistant && !e.answers && !e.re && !e.withdrawn;
 const HOT = new Set(["status", "host_seen", "prs"]), HOT_PERSIST_MS = 5 * 60_000;
 const CODE_TTL = 10 * 60_000, CODE_TRIES = 5, RESEND_MS = 60_000, SENDS_PER_HOUR = 10, SEEN_EVERY = 3600_000;
 // Wrong code guesses are capped per UTC day across every code (authcode.ts: 31^8 codes), so guessing can't add up over
@@ -202,10 +206,11 @@ export const routeKey = (req: Request) => {
 
 type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 
-/** The base branch and review the app showed at the press: the host may read the message much later. */
-const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown }) => ({
+/** The base branch and review the app showed at the press, and when its list was read: the host may read the message much later. */
+const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown }) => ({
   ...(typeof b.baseRef === "string" && b.baseRef ? { baseRef: b.baseRef.slice(0, 250) } : {}),
   ...(typeof b.ledgerSeen === "string" ? { ledgerSeen: b.ledgerSeen.slice(0, 200) } : {}),
+  ...(typeof b.seenAt === "string" && Date.parse(b.seenAt) ? { seenAt: new Date(b.seenAt).toISOString() } : {}),
 });
 
 export class Hub extends DurableObject<Env> {
@@ -357,7 +362,7 @@ export class Hub extends DurableObject<Env> {
 
   // ---- free-plan budget. Past the daily allowance every DO operation of that kind errors until 00:00 UTC, so the Hub
   // meters itself (requests, and the rows each query really read and wrote) and gets frugal well before the cap:
-  // "lean" persists hot state rarely, "shed" refuses fleet chatter (heartbeats, journals, routine notices).
+  // "lean" persists hot state rarely, "shed" refuses fleet chatter (heartbeats, journals, what routines report).
   mem = new Map<string, string>();
   /** Public IPs machines called from lately (memory only, never billed): an allow-list edit that would shut one out asks twice. */
   machineIps = new Map<string, number>();
@@ -692,13 +697,36 @@ export class Hub extends DurableObject<Env> {
   async mcpOAuthWrite(name: string, s: OAuthState) {
     this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, sealed, updated) VALUES (?, ?, ?)", name, await seal(this.env.HUB_TOKEN, `mcp-oauth:${name}`, JSON.stringify(s)), new Date().toISOString());
   }
+  /** Changes what is kept of a server in one step, however long the caller was away: `change` gets what is there now, and null
+   *  leaves it. Returns what is kept then. */
+  async mcpOAuthChange(name: string, change: (now: OAuthState | null) => OAuthState | null): Promise<OAuthState | null> {
+    const row = () => this.sql.exec("SELECT sealed FROM mcp_oauth WHERE name = ?", name).toArray()[0]?.sealed;
+    for (;;) {
+      const was = row(), now = await this.mcpOAuthRead(name), next = change(now);
+      if (!next) return now;
+      const sealed = await seal(this.env.HUB_TOKEN, `mcp-oauth:${name}`, JSON.stringify(next));
+      if (row() !== was) continue; // somebody else was faster
+      this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, sealed, updated) VALUES (?, ?, ?)", name, sealed, new Date().toISOString());
+      return next;
+    }
+  }
+  /** The renewals under way: a refresh token works once, so everybody who asks meanwhile gets the same answer. */
+  renewals?: Map<string, Promise<string | null>>;
   /** The access token to hand a machine now (refreshed when it ends soon), or null. */
-  async mcpOAuthToken(name: string): Promise<string | null> {
-    const s = await this.mcpOAuthRead(name);
-    if (!s?.tokens) return null;
-    const { tokens, changed } = await freshTokens(fetch, s);
-    if (changed && tokens) await this.mcpOAuthWrite(name, { ...s, tokens });
-    return tokens?.access_token ?? null;
+  mcpOAuthToken(name: string): Promise<string | null> {
+    const all = (this.renewals ??= new Map()), busy = all.get(name);
+    if (busy) return busy;
+    const run = (async () => {
+      const s = await this.mcpOAuthRead(name), used = s?.tokens;
+      if (!used) return null;
+      const { tokens, changed, refused } = await freshTokens(fetch, s);
+      if (!changed) return tokens?.access_token ?? null;
+      // only the tokens that were used are replaced: who signed in again or out meanwhile wins
+      const kept = await this.mcpOAuthChange(name, (now) => now?.tokens?.access_token === used.access_token && now.tokens.refresh_token === used.refresh_token ? { ...now, tokens: tokens ?? undefined, refused } : null);
+      return kept?.tokens?.access_token ?? null;
+    })().finally(() => all.delete(name));
+    all.set(name, run);
+    return run;
   }
   /** What the app shows: signed in or not, until when; never a token. */
   async mcpOAuthList() {
@@ -720,11 +748,13 @@ export class Hub extends DurableObject<Env> {
     const found = await discover(fetch, server.url);
     if (!found) return json({ error: L("This server does not support signing in with OAuth", "这个服务不支持 OAuth 登录") }, 422);
     const prev = await this.mcpOAuthRead(name);
-    // reuse the registered client while the server's endpoints are unchanged
-    const client = prev && prev.meta.token_endpoint === found.meta.token_endpoint ? prev.client : await register(fetch, found.meta, redirect);
+    // reuse the registered client while the server's endpoints are unchanged; after a refusal only when there is no new one
+    const known = prev?.meta.token_endpoint === found.meta.token_endpoint ? prev.client : null;
+    const client = known && !prev?.refused ? known : ((await register(fetch, found.meta, redirect)) ?? known);
     if (!client) return json({ error: L("This server does not allow registering Zeno as a client", "这个服务不允许 Zeno 自动注册为客户端") }, 422);
-    const s: OAuthState = { meta: found.meta, resource: found.resource, client, ...(prev?.tokens ? { tokens: prev.tokens } : {}) };
-    await this.mcpOAuthWrite(name, s);
+    const s: OAuthState = { meta: found.meta, resource: found.resource, client };
+    // the tokens of now: they can have been renewed since, or refused together with this client
+    await this.mcpOAuthChange(name, (now) => ({ ...s, ...(now?.tokens ? { tokens: now.tokens } : {}), ...(now?.refused && now.client.client_id === client.client_id ? { refused: true as const } : {}) }));
     if (!(await signedIn())) return json({ error: "unauthorized" }, 401);
     const state = randomToken(), verifier = randomToken(48);
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE created < ?", Date.now() - PENDING_TTL_MS);
@@ -745,7 +775,7 @@ export class Hub extends DurableObject<Env> {
     const tokens = await tokenRequest(fetch, s, { grant_type: "authorization_code", code, redirect_uri: `${url.origin}/api/mcp-oauth/callback`, code_verifier: row.verifier as string });
     if (!tokens) return fail(L("The server did not issue a token.", "服务没有签发令牌。"));
     if (this.revokes !== revokes) return fail(L("This sign-in link expired. Start again from Zeno.", "登录链接已失效，请回到 Zeno 重新开始。"));
-    await this.mcpOAuthWrite(name, { ...s, tokens });
+    await this.mcpOAuthWrite(name, { ...s, tokens, refused: undefined });
     this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every computer uses it from its next task.`, `已登录 MCP 服务 ${name}，各电脑下一个任务起即可使用。`) });
     return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every computer can use it now. You can close this page.", "所有电脑都可以使用了，可以关闭这个页面。"));
   }
@@ -1053,7 +1083,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/merge" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number), headSha = String(b.headSha ?? "").trim();
       const method = typeof b.method === "string" && ["squash", "merge", "rebase"].includes(b.method) ? b.method : undefined;
       const subject = typeof b.subject === "string" ? b.subject.trim().slice(0, 256) : "";
@@ -1089,14 +1119,22 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/action" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown; client_id?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
       const allowed = new Set(["resolve_conflict", "resolve_conflict_and_merge", "followup_stale", "review", "fix_ci", "cancel_merge", "custom"]);
       const action = typeof b.action === "string" && allowed.has(b.action) ? b.action : "";
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !action)
         return json({ error: "repo, number and action required" }, 400);
       const opId = `action:${action}:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_action", repo, number, action, note: typeof b.note === "string" ? b.note.slice(0, 1200) : "",
+      // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+      if (action === "custom" && typeof b.client_id === "string" && /^[\w:-]{1,100}$/.test(b.client_id)) {
+        const said = (this.get("pr_said") ?? []) as { id: string; opId: string }[], had = said.find((x) => x.id === b.client_id);
+        if (had) return json({ ok: true, queued: true, opId: had.opId });
+        this.set("pr_said", [...said.slice(-19), { id: b.client_id, opId }]);
+      }
+      // the first words in a PR's conversation are a message, and go on as whole as one from the chat
+      const note = typeof b.note !== "string" ? "" : action === "custom" ? b.note : b.note.slice(0, 4000);
+      this.toInbox({ type: "pr_action", repo, number, action, note,
         ...(typeof b.headSha === "string" && /^[0-9a-f]{40}$/i.test(b.headSha) ? { headSha: b.headSha } : {}), ...prSeen(b), opId });
       return json({ ok: true, queued: true, opId });
     }
@@ -1187,7 +1225,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/settings" && m === "GET") return json(this.get("settings") ?? { current: {}, effective: {}, options: {} });
     if (p === "/api/tasks" && m === "GET") {
-      return json(taskHistory(this.mcp.store(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+      return json(taskHistory(this.mcp.store(), pageAsked(url.searchParams)));
     }
     if (p === "/api/tasks/get" && m === "GET") {
       const t = taskInfo(this.mcp.store(), url.searchParams.get("id") ?? "");
@@ -1301,7 +1339,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through
-      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? "")) && !e.assistant) return json({ dropped: "write budget" });
+      if (this.level() === "shed" && sheddable(e)) return json({ dropped: "write budget" });
       // the event id is the idempotency key: a host that never saw the reply (timeout, Worker restart, a retry after a
       // dropped response) posts the same event again, and storing it twice shows the same message twice in the chat.
       // Same rule ownerMessage already applies to client_id. The check and the insert below run without an await in
