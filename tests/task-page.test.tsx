@@ -1,4 +1,4 @@
-// The result a task's page shows while it is open.
+// What the owner writes on a task's page, and the result it shows while it is open.
 import { expect, open, test } from "nsh/test";
 
 const URL = "http://hub.test:8787";
@@ -33,6 +33,65 @@ async function start(reply: (n: number) => "ok" | "lost" | "refused" | Promise<"
   await app.waitFor("id:task-composer");
   return { app, s };
 }
+type App = Awaited<ReturnType<typeof start>>["app"];
+const leave = async (app: App) => { await app.press("id:page-today-open"); await app.waitFor("id:task-composer", { state: "gone" }); };
+const back = async (app: App, id = "T-0007") => { await app.press(`id:doing-${id}`); await app.waitFor("id:task-composer"); };
+const box = (app: App) => app.value("id:task-composer");
+
+test("what is typed on a task's page and not sent is still there after a look at another page, and only there", async () => {
+  const { app } = await start();
+  await app.type("id:task-composer", WORDS);
+  await leave(app);
+  await back(app, "T-0008");
+  expect(box(app)).toBe("");
+  await leave(app);
+  await back(app);
+  expect(box(app)).toBe(WORDS);
+});
+
+test("a message that could not be sent after its task's page was left is told of, and back in the box", async () => {
+  let fail!: () => void;
+  const held = new Promise<"refused">((done) => (fail = () => done("refused")));
+  const { app, s } = await start(() => held);
+  await app.type("id:task-composer", WORDS);
+  await app.press("id:task-send");
+  await app.waitUntil(() => s.posts === 1);
+  expect(box(app)).toBe(""); // reads as sent
+  await leave(app);
+  fail();
+  await app.waitFor("text:/Couldn’t send what you said about “Check the gallery”/");
+  await back(app);
+  expect(box(app)).toBe(WORDS);
+});
+
+test("a message sent again after a lost reply counts once; the same words said anew count again", async () => {
+  const { app, s } = await start((n) => (n === 1 ? "lost" : "ok"));
+  await app.type("id:task-composer", WORDS);
+  await app.press("id:task-send");
+  await app.waitUntil(() => s.posts === 1 && box(app) === WORDS);
+  await leave(app); // the page may be another one by then
+  await back(app);
+  await app.press("id:task-send");
+  await app.waitUntil(() => s.posts === 2 && app.count(`text:${WORDS}`) === 1);
+  expect(s.stored.map((m) => m.text)).toEqual([WORDS]);
+  expect(box(app)).toBe("");
+  await app.type("id:task-composer", WORDS);
+  await app.press("id:task-send");
+  await app.waitUntil(() => s.posts === 3);
+  expect(s.stored.length).toBe(2);
+});
+
+test("a message changed, or emptied out of the box, after it failed is another one", async () => {
+  const { app, s } = await start((n) => (n < 3 ? "lost" : "ok"));
+  const send = async (words: string, n: number) => { await app.clear("id:task-composer"); await app.type("id:task-composer", words); await app.press("id:task-send"); await app.waitUntil(() => s.posts === n); };
+  await send("Go on", 1);
+  await app.waitUntil(() => box(app) === "Go on");
+  await send("Go on, but slowly", 2);
+  await app.waitUntil(() => box(app) === "Go on, but slowly");
+  await send("Go on", 3);
+  expect(s.stored.map((m) => m.text)).toEqual(["Go on", "Go on, but slowly", "Go on"]);
+});
+
 test("a task that ends while its page is open shows the last run's result, not an earlier one's", async () => {
   const { app, s } = await start(undefined, { clock: {} });
   await app.waitFor("id:task-decisions");

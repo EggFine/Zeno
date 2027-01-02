@@ -25,6 +25,7 @@ import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
 import { ANSWER_MS, awaitingAnswer, openProposal, unanswered } from "../state/discuss";
+import type { createDrafts } from "../state/drafts";
 import { liquidGlassButton } from "../ui/glass";
 import { endsComposing } from "../ui/composing";
 import type { IconName } from "../ui/icons";
@@ -105,8 +106,10 @@ export type PrsHubBridge = {
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
   /** When the cloud last heard from a machine, in ms (undefined: not said). */
   hostSeen?: () => number | undefined;
-  /** `act`: an agreed step to carry out, not something to talk about. */
-  onSendToTask?: (taskId: string, text: string, act?: boolean) => Promise<void>;
+  /** What is being written about each PR, by its id: kept as its page closes, or as the detail moves beside the list. */
+  drafts: Pick<ReturnType<typeof createDrafts>, "of" | "set" | "leaving" | "giveBack">;
+  /** `id`: the message's own, by which the server takes it once. `act`: an agreed step to carry out, not something to talk about. */
+  onSendToTask?: (taskId: string, text: string, id: string, act?: boolean) => Promise<void>;
   pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
   prOpSettled?: () => { prId: string; kind: "merge" | "override"; ok: boolean; /** The PR left the open ones with it. */ gone?: boolean; message: string; at: number } | null;
   onMarkPrOpPending?: (prId: string, kind: "merge" | "override", opId?: string) => void;
@@ -379,9 +382,6 @@ const LAST_FILTER_KEY = "zeno.prs.lastFilter";
 const VALID_FILTERS = new Set<PrFilter>(["ready", "merging", "conflicts", "changes", "pending"]);
 let rememberedRepo = "";
 let rememberedFilter: PrFilter = "ready";
-/** What was typed for each PR and not sent, and whether it is an agreed step to carry out (`act`): kept as its page closes, or as
- *  the detail moves beside the list. */
-const drafts = signal<ReadonlyMap<string, { text: string; act: boolean }>>(new Map());
 
 /** What a page on a phone shows in the navigation bar instead of in its own content. */
 export type PrsBar = {
@@ -475,7 +475,6 @@ export function PrsPage(props: {
     loading: false,
   });
   const localChat = signal<HubEvent[]>([]);
-  let localChatSeq = 0;
 
   // Restore last selected repository & filter tab from local storage
   let filterPicked = false;
@@ -593,7 +592,7 @@ export function PrsPage(props: {
     }
     return list[0] ?? null;
   });
-  const draft = computed(() => drafts().get(current()?.id ?? ""));
+  const draft = computed(() => b.drafts.of(current()?.id ?? ""));
   const composerText = computed(() => draft()?.text ?? "");
   /** The box holds an agreed step: sent, it is done rather than discussed. */
   const acting = computed(() => !!draft()?.act);
@@ -683,15 +682,9 @@ export function PrsPage(props: {
     });
   });
 
-  /** `act` left out, the draft stays what it was: an agreed step until the box is empty. */
-  const setDraft = (id: string, text: string, act?: boolean) => {
-    drafts.update((d) => {
-      const next = new Map(d);
-      if (text) next.set(id, { text, act: !!text.trim() && (act ?? d.get(id)?.act ?? false) });
-      else next.delete(id);
-      return next;
-    });
-  };
+  const setDraft = b.drafts.set;
+  let left = false;
+  cleanup(() => { left = true; });
 
   function openEditTitle(pr: PrItem) {
     if (usesFormSheet) Keyboard.dismiss(); // the composer's keyboard would cover the sheet
@@ -758,26 +751,27 @@ export function PrsPage(props: {
     const text = untracked(composerText).trim();
     if (!text || untracked(composerSending)) return;
     const act = untracked(acting);
+    const as = b.drafts.leaving(pr.id, text, act);
     setDraft(pr.id, "");
-    await sendWords(pr, text, act);
+    await sendWords(pr, text, act, as);
   }
 
-  /** Says `text` there. `again`: not from the box, which keeps what is in it. */
-  async function sendWords(pr: PrItem, text: string, act: boolean, again = false) {
+  /** Says `text` there. `as`: its id, and the way it went before when it is sent once more: only there it is known by that id.
+   *  `again`: not from the box, which keeps what is in it. */
+  async function sendWords(pr: PrItem, text: string, act: boolean, as: { id: string; way?: string }, again = false) {
     if (untracked(composerSending)) return;
     composerSending.set(true);
     feedback.set(null);
     if (!untracked(talkAside)) detailTab.set("chat");
 
     // the conversation on screen takes it, finished task or not: the answer belongs where it was asked
-    const targetTaskId = untracked(focusedTaskId);
-    const tempId = `local-pr:${++localChatSeq}`;
+    const focused = untracked(focusedTaskId), targetTaskId = as.way ?? focused, tempId = as.id;
     const optimistic: HubEvent = {
       id: tempId,
       ts: new Date().toISOString(),
       from: "owner",
       kind: "owner",
-      ref: targetTaskId || pr.id,
+      ref: focused || pr.id,
       thread: true,
       ...(act ? { act } : {}),
       text,
@@ -786,13 +780,14 @@ export function PrsPage(props: {
     chatToEnd();
     /** It could not be sent: its words come back to the box, above what was typed since. */
     const giveBack = () => {
-      const now = untracked(drafts).get(pr.id)?.text ?? "";
-      setDraft(pr.id, now.trim() ? `${text}\n${now}` : text, act || undefined);
+      if (again) return;
+      b.drafts.giveBack(pr.id, { id: as.id, text, act, files: [], way: targetTaskId });
+      if (left || untracked(current)?.id !== pr.id) b.onToast?.(L(`Couldn’t send what you said about ${pr.id}. It is still in its box.`, `你在 ${pr.id} 里说的话没发出去，还在它的输入框里。`), "danger");
     };
 
     try {
       if (targetTaskId && b.onSendToTask) {
-        await b.onSendToTask(targetTaskId, text, act);
+        await b.onSendToTask(targetTaskId, text, as.id, act);
         activeChatTaskId.set(targetTaskId);
       } else {
         const r = await b.api("POST", "/api/prs/action", {
@@ -800,9 +795,10 @@ export function PrsPage(props: {
           number: pr.number,
           action: "custom",
           note: text,
+          client_id: as.id,
         });
         if (!r.ok) {
-          if (!again) giveBack();
+          giveBack();
           localChat.update((arr) => arr.filter((x) => x.id !== tempId));
           feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
@@ -814,7 +810,7 @@ export function PrsPage(props: {
         }
       }
     } catch (e) {
-      if (!again) giveBack();
+      giveBack();
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -1503,8 +1499,10 @@ export function PrsPage(props: {
       cleanup(() => clearTimeout(t));
     });
     const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now(), undefined, heard(), b.hostSeen?.()); });
+    /** Pressed again after a lost reply it counts once. */
+    const againIds = new Map<string, string>(), againAs = (of: string) => { const id = againIds.get(of) ?? `local:${crypto.randomUUID()}`; againIds.set(of, id); return { id }; };
     /** As on a task's page (App.tsx): sends the message that could not be handled once more. */
-    const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length && !composerSending() ? () => void sendWords(pr(), e.text, false, true) : undefined; };
+    const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length && !composerSending() ? () => void sendWords(pr(), e.text, false, againAs(e.id), true) : undefined; };
     const proposal = computed(() => openProposal(chatMessages())?.id);
     // the dots and the answer that takes their place stay above the composer; read further up, the page stays there
     const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${lost()?.event.id}:${proposal()}`);

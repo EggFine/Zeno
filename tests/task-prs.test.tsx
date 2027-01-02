@@ -115,6 +115,37 @@ test("a message about a pull request that could not be sent comes back also wher
   expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
 });
 
+for (const [name, to, linkedTasks] of [["in its task's conversation", "messages", pr.linkedTasks], ["before it has a task", "prs/action", []]] as const)
+  test(`a message about a pull request sent again after a lost reply (${name}) is the same one, the next is another`, async () => {
+    const posts: any[] = [];
+    const app = await start({ pr: { linkedTasks }, network: { [`POST ${URL}/api/${to}`]: (r: any) => {
+      const m = JSON.parse(r.body);
+      posts.push(m);
+      if (posts.length === 1) return { error: "response lost" };
+      return { body: to === "messages" ? { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } : { ok: true, queued: true } };
+    } } });
+    await go(app, "id:page-prs-open", "text:Fix login");
+    await app.waitFor("id:pr-composer-input");
+    const send = async (n: number) => { await app.press("id:pr-composer-send"); await app.waitUntil(() => posts.length === n); };
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await send(1);
+    await app.waitUntil(() => app.value("id:pr-composer-input") === "Is it safe?");
+    await send(2);
+    await app.waitUntil(() => app.value("id:pr-composer-input") === "");
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await send(3);
+    const ids = posts.map((m) => m.client_id);
+    expect([typeof ids[0], ids[1] === ids[0], ids[2] === ids[0]]).toEqual(["string", true, false]);
+  });
+
+test("a message about a pull request that could not be sent after its page was left is told of", async () => {
+  const { app, fail } = await failingMessage("messages", pr.linkedTasks);
+  await go(app, "id:page-tasks-open");
+  await app.waitUntil(() => !app.shows("id:pr-composer-input"));
+  fail();
+  await app.waitFor("text:/Couldn’t send what you said about acme/");
+});
+
 test("an agreed step keeps its hint on every page of the pull request, and emptied on one it is a question again on all", async () => {
   const posts: any[] = [];
   const app = await start({

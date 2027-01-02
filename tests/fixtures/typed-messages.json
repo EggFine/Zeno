@@ -1,5 +1,5 @@
 {
   "chat": { "text": "How does acme/app do it?", "client_id": "local:1" },
-  "task": { "text": "How does acme/app do it?", "reply_to": "T-0005", "thread": true },
-  "pr": { "text": "How does acme/app do it?", "reply_to": "T-0116", "thread": true }
+  "task": { "text": "How does acme/app do it?", "client_id": "local:2", "reply_to": "T-0005", "thread": true },
+  "pr": { "text": "How does acme/app do it?", "client_id": "local:3", "reply_to": "T-0116", "thread": true }
 }

@@ -887,6 +887,8 @@ export function readDataFile(path: string, root = DATA) {
   } catch { return undefined; }
 }
 
+/** What the owner wrote about a pull request lately, by the message's id. */
+const prSaid = new Map<string, ReturnType<typeof dispatchPrAction>>();
 export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
   if (process.env.NODE_ENV !== "test") void ensureWebClient(); // served as soon as it lands
   const s = cfg.server ?? {};
@@ -961,8 +963,12 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       }
       if (url.pathname === "/api/prs/action" && req.method === "POST") {
         const b = (await req.json().catch(() => ({}))) as any;
-        const r = await dispatchPrAction(loadConfig(), b);
-        if (r.ok) pushStatus(true);
+        // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+        const id = b.action === "custom" && typeof b.client_id === "string" ? b.client_id : "";
+        const going = prSaid.get(id) ?? dispatchPrAction(loadConfig(), b);
+        if (id) { prSaid.set(id, going); if (prSaid.size > 20) prSaid.delete(prSaid.keys().next().value!); }
+        const r = await going.catch((e: unknown) => { prSaid.delete(id); throw e; });
+        if (r.ok) pushStatus(true); else prSaid.delete(id);
         return r.ok ? json(r) : json(r, 400);
       }
       if (url.pathname === "/api/files/list" && req.method === "GET") {

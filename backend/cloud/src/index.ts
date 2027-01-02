@@ -1079,13 +1079,19 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/action" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown; client_id?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
       const allowed = new Set(["resolve_conflict", "resolve_conflict_and_merge", "followup_stale", "review", "fix_ci", "cancel_merge", "custom"]);
       const action = typeof b.action === "string" && allowed.has(b.action) ? b.action : "";
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !action)
         return json({ error: "repo, number and action required" }, 400);
       const opId = `action:${action}:${repo}#${number}:${Date.now()}`;
+      // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+      if (action === "custom" && typeof b.client_id === "string" && /^[\w:-]{1,100}$/.test(b.client_id)) {
+        const said = (this.get("pr_said") ?? []) as { id: string; opId: string }[], had = said.find((x) => x.id === b.client_id);
+        if (had) return json({ ok: true, queued: true, opId: had.opId });
+        this.set("pr_said", [...said.slice(-19), { id: b.client_id, opId }]);
+      }
       this.toInbox({ type: "pr_action", repo, number, action, note: typeof b.note === "string" ? b.note.slice(0, 1200) : "",
         ...(typeof b.headSha === "string" && /^[0-9a-f]{40}$/i.test(b.headSha) ? { headSha: b.headSha } : {}), ...prSeen(b), opId });
       return json({ ok: true, queued: true, opId });

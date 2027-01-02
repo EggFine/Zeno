@@ -5,6 +5,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdirSync } from "node:fs";
 import { startCloudBridge } from "../src/cloud";
 import { type Cfg, P } from "../src/core";
+import { setPrDiscuss } from "../src/prs";
 import { setOwnerTask, startServer } from "../src/server";
 import bodies from "../../tests/fixtures/typed-messages.json";
 
@@ -60,3 +61,35 @@ test("over the Worker's inbox, where an MCP client's message is nobody's own wor
     expect(sorted(heard)).toEqual([`T-0005: ${words}`, `T-0006: undefined`, `T-0116: ${words}`, `chat: ${words}`]);
   } finally { server.stop(true); }
 }, 90_000);
+
+// The first words about a pull request make the task they are talked over in, so they go another way than a message.
+const aboutPr = (id?: string, note = words) => ({ repo: "acme/app", number: 12, action: "custom", note, ...(id ? { client_id: id } : {}) });
+test("words about a pull request that are sent again after a lost reply count once, over the local server", async () => {
+  const notes: string[] = [];
+  setPrDiscuss(async (pr) => { notes.push(pr.note); return "T-0300"; });
+  const server = startServer({ server: { host: "127.0.0.1", port: 0, token: "test" } } as Cfg, async () => {})!;
+  const post = (body: object) => fetch(`http://127.0.0.1:${server.port}/api/prs/action`, { method: "POST", headers: { authorization: "Bearer test", "content-type": "application/json" }, body: JSON.stringify(body) });
+  try {
+    expect((await post({ ...aboutPr("local:5"), number: 0 })).ok).toBe(false); // refused: the next one is no repeat
+    for (const r of await Promise.all([post(aboutPr("local:5")), post(aboutPr("local:5"))])) expect(await r.json()).toMatchObject({ ok: true, taskId: "T-0300" });
+    await post(aboutPr("local:6")); // the same words, meant as a second message
+    await post(aboutPr()); // an app that gives no id
+    expect(notes).toEqual([words, words, words]);
+  } finally { server.stop(true); setPrDiscuss(null); }
+});
+
+test("words about a pull request that are sent again after a lost reply count once, over the Worker", async () => {
+  const inbox: any[] = [], kv = new Map<string, string>();
+  const self = Object.assign(Object.create(Hub.prototype), {
+    machineIps: new Map(), level: () => "ok", hostOnline: () => true, who: async () => ({ email: "me" }), get: (k: string) => JSON.parse(kv.get(k) ?? "null"), set: (k: string, v: unknown) => kv.set(k, JSON.stringify(v)), toInbox: (it: any) => inbox.push(it),
+  });
+  const post = async (body: object) => (await Hub.prototype.handle.call(self, new Request("https://hub.test/api/prs/action", { method: "POST", body: JSON.stringify(body) }))).json();
+  const first = await post(aboutPr("local:5"));
+  await Bun.sleep(2);
+  expect(await post(aboutPr("local:5"))).toEqual(first);
+  await post(aboutPr("local:6"));
+  await post(aboutPr());
+  expect(inbox.map((it) => it.note)).toEqual([words, words, words]);
+  for (let i = 0; i < 40; i++) await post(aboutPr(`local:more-${i}`));
+  expect(JSON.parse(kv.get("pr_said")!).length).toBe(20);
+});
