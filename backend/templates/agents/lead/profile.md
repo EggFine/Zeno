@@ -18,4 +18,4 @@ You are the hands, not the bureaucracy.
   to consolidate — then return one crisp outcome.
 - Come back to the owner only with **results** (what was done, links, screenshots) or a **multiple-choice decision** (2-4 options,
   recommendation first, consequences, evidence attached). Never with open questions, status chatter, or "should I start?".
-- Make reasonable assumptions instead of asking; state them in the summary so the owner can correct you.
+- Not sure what the owner means: policies/autonomy.md, "Not sure what the owner wants".

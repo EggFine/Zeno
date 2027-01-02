@@ -5,7 +5,7 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
-import { type Cfg, P, list, readDoc, HOME_DIR } from "./core";
+import { type Cfg, L, P, list, readDoc, HOME_DIR } from "./core";
 import { feed } from "./server";
 
 /** Owner's interactions inside zeno since `since`: chat instructions + decisions (incl. overrides of the judge). */
@@ -258,12 +258,15 @@ Distill durable, actionable knowledge — how the owner works, judges and decide
    ("delete this path", naming, API shape), product calls, quality bar, what they reject and why, phrases they use when unhappy.
 2. memory/principles.md — decision principles (what they approve/decline, trade-offs they repeatedly pick, risk appetite, when they
    want to be asked vs. not). Each entry: the rule, evidence count, latest date, source "session:<project>/<date>".
+   In both files: one line that starts with "- " and the whole rule, then "${L("Example:", "例：")}" and the example, then _(count, source, date)_ at
+   the end. Tasks are shown the rule alone, so the example is one sentence and nothing that must be followed stands after it. A rule
+   for one project starts with its name ("Name: …") and goes to that project's tasks only; a rule for all work starts otherwise.
 3. memory/focus.md — only if the digest clearly shows a shift in what they work on now (dated).
 4. memory/projects.md / memory/release-cadence.md / memory/owner.md — correct facts (repos, cadences, tools, people roles) the digest reveals.
 5. agents/<id>/memory.md — role-specific lessons (e.g. reviewer: what the owner checks in PRs; maintainer: build/test habits).
 
 6. From the Zeno section: for each agent/decision category, how often did the owner pick the recommendation, override the
-   judge, or reject proposals? Record per-category rules in memory/principles.md so the judge can decide them next time, and note in
+   judge, or reject proposals? Record the counts and per-category rules in memory/rulings.md so the judge can decide them next time, and note in
    your summary which agents look ready for more autonomy (the architect proposes graduation; you never change config).
 
 Rules: merge with existing entries (strengthen counts/dates) instead of appending duplicates; keep each file < 200 lines; date everything;

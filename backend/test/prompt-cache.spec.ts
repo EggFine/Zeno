@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { type Cfg, DATA, P, ROOT, writeDoc } from "../src/core";
 import { addUsage, dropSession, newEnough, newUsage, RESUME_CONTEXT, saveSession, textFile, usageLine, warmSession } from "../src/prompt-cache";
-import { buildPrompt, fixedPrompt, runAgent, runLimits, startTask, taskPrompt } from "../src/runner";
+import { buildPrompt, fixedPrompt, rulesPart, runAgent, runLimits, startTask, taskPrompt } from "../src/runner";
 import { RULES_FILE } from "../src/rules";
 import { computeMetrics } from "../src/metrics";
 import { ownerText } from "../src/sessions";
@@ -32,10 +32,10 @@ test("the fixed part is the same for every task, member, machine and minute", ()
   const named = [P("memory", "lessons.md"), P("memory", "zz-cache-archive.md")].filter((f) => !existsSync(f));
   for (const f of named) writeFileSync(f, "- old\n");
   const before = fixedPrompt(cfg);
-  expect(before).toMatch(/zz-cache-archive\.md[^\]]*; read them in <hub>/);
+  expect(before).toMatch(/zz-cache-archive\.md[^\]]*All in <hub>/);
   expect(before).not.toContain(ROOT);
   const rules = `# Not inlined\n\n- ${P("memory", "lessons.md")} (6 chars): append-only log\n`;
-  expect(fixedPrompt(cfg, rules, true)).not.toContain(ROOT);
+  expect(fixedPrompt(cfg, rules)).not.toContain(ROOT);
   appendFileSync(P("journal", "2027-01-01.md"), "- 10:00 `studio` ▶ T-0001 lead/claude: One\n"); // what changes all day long
   writeFileSync(P("agents", "lead", "memory.md"), "- learnt something\n");
   writeDoc(P("decisions", "closed", "D-9100.md"), { id: "D-9100", agent: "lead", question: "Blue?", answer: "Yes", answered_by: "owner", answered: "2027-01-01T10:00:00Z" }, "");
@@ -56,9 +56,9 @@ test("the two parts together still say everything", () => {
   expect(taskPrompt(lead, "THE-BODY", cfg, "", undefined, undefined, true)).toContain("You have worked on this task before, in this conversation.");
 });
 
-test("rules.md goes into the fixed part once, with nothing of it repeated", () => {
+test("rules.md goes into the judge's fixed part once, with nothing of it repeated", () => {
   const rules = `# Team rules (policies/)\n\n[policies/zz-cache.md]\n${readFileSync(P("policies", "zz-cache.md"), "utf8").trim()}\n`;
-  const fixed = fixedPrompt(cfg, rules, true);
+  const fixed = rulesPart(rules, true);
   expect(fixed.split("CACHE-POLICY")).toHaveLength(2);
   expect(fixed).toMatch(/in force, already above, each under its path in brackets: [^\]]*zz-cache\.md/);
 });

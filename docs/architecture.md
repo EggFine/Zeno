@@ -92,18 +92,25 @@ sentence goes depends on how often it changes:
 
 | Part | Holds | Cached |
 |---|---|---|
-| the fixed part (`fixedPrompt`) | policies, memory, the roster, channels, the result format | for every task, member and machine of an account |
-| the task message (`taskPrompt`) | who and where, profile and own memory, precedents, journal, load, deadline, the task | within the run |
+| the fixed part (`fixedPrompt`) | policies, what `memory/` holds for all work, the roster, channels, the result format | for every task, member and machine of an account |
+| the task message (`taskPrompt`) | who and where, profile and own memory, what `memory/` holds about the task's project, precedents, journal, load, deadline, the task | within the run |
 | the conversation | what the run did | within the run, and for the task's next run while it is warm |
 
 - The fixed part never names the task, the member, the host, its folder or the time (`backend/test/prompt-cache.spec.ts`).
   Claude Code gets it as part of its system prompt, so it also outlives a compaction of a long conversation; the run's own
   folder is moved out of that prompt with `--exclude-dynamic-system-prompt-sections`. Where `~/.claude/CLAUDE.md` imports
-  `rules.md`, the run leaves that import out and has the file in the fixed part; sub-agents get it by a flag of their own.
+  `rules.md`, the run leaves that import out, as its two parts have what it needs; sub-agents get the file by a flag of their own.
 - A task that goes on soon after its last run (the owner said something, the work window ended, a check came back) goes on
   in that conversation (`--resume`), with its current task message. It starts afresh when the cache is about to be
   dropped (an hour on a subscription, five minutes with an API key, as the run itself reported), after 150,000 tokens, after
   a stall or an error, and when the member, account, model, thinking level, folder or fixed part is another one.
+- `material.ts` decides what of `memory/`, the member's own memory and the journal a task is shown. The projects are the rows
+  of `memory/projects.md` that link to a GitHub repository; a task is about those its repository or title names (its text only adds to them), and gets
+  everything while they name none; so do routines and the idle menu. An entry goes to one project's tasks only when it starts
+  with that name or stands under its heading, and has no word like "any", "other" or "except"; any doubt makes it general:
+  after a line with a project's name that is no heading, all is shown up to the next heading. Its
+  example (after `例：` or `Example:`) stays in the file when nothing but the source (`_(…)_`) comes after it. Registers (`experiments.md`, `review-evals.md`, `rulings.md`), logs and archives are
+  named only, and a note says what else was left out and where it is. The judge and `rules.md` still get `memory/` whole.
 - Claude Code before 2.1.281, a custom `command`, Codex and Antigravity get one prompt with the fixed part first.
 - The judge works the same way: the owner's rules are its fixed part, past rulings and the question its message.
 - Each run's log names how much of its input came from the cache, and `zeno metrics` sums it up (`input_tokens`). A fall

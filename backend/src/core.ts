@@ -959,8 +959,13 @@ export function readAll(dir: string, tail = 12000, keep: string[] = [], loaded =
     .sort((a, b) => rank(a.name) - rank(b.name));
   const skipNote = (skipped.length ? `[not inlined (logs and archives): ${skipped.join(", ")}; read them in ${dir}]\n` : "")
     + (known.length ? `[in force, already ${where}: ${known.join(", ")}; if you do not see them there, read them in ${dir} before you start]\n` : "");
+  return skipNote + clipParts(parts, tail, keep, dir);
+}
+
+/** The last `tail` characters of the files' texts, with a line before them that names what is not shown, or shown in part. */
+export function clipParts(parts: { name: string; text: string }[], tail: number, keep: string[], dir: string): string {
   const joined = parts.map((x) => x.text).join("\n\n");
-  if (joined.length <= tail) return skipNote + joined;
+  if (joined.length <= tail) return joined;
   const cut = joined.length - tail;
   const gone: string[] = [];
   let partly = "";
@@ -983,7 +988,7 @@ export function readAll(dir: string, tail = 12000, keep: string[] = [], loaded =
   }
   if (!partly) shown = joined.slice(-tail);
   const note = `[… cut to the last ${tail} of ${joined.length} characters; not shown: ${gone.join(", ") || "none"}${partly ? `; partly shown: ${partly}` : ""}; read them in ${dir}]`;
-  return `${skipNote}${note}\n${shown}`;
+  return `${note}\n${shown}`;
 }
 
 /** The hub's daily journal files; agents may leave other notes in journal/ that sort after them by name. */
@@ -997,9 +1002,11 @@ const JOURNAL_NOISE = new RegExp("^- [\\d:]+ `[^`]*` (?:" + [
   "⏰ (?:routine `[^`]*`(?: skipped:| →|: \\S+ supersedes)|\\S+ (?:wait over|等待结束))",
   "↻ \\S+ requeued \\(", "⏸ \\d", "🔄 daemon self-update", "🟢 daemon started", "\\S+ hit usage limit", "⚠️ (?:Discord|Slack) connection .*reconnecting in (?!600s)",
 ].join("|") + ")", "u");
-export const recentJournal = (days = 2, tail = 3500) =>
+/** `keep`: which entries (a line with those under it) are wanted. */
+export const recentJournal = (days = 2, tail = 3500, keep?: (entry: string) => boolean) =>
   list(P("journal"), JOURNAL_DAY).slice(-days).map((p) => {
-    const text = readFileSync(p, "utf8").split("\n").filter((l) => !JOURNAL_NOISE.test(l)).join("\n");
+    const lines = readFileSync(p, "utf8").split("\n").filter((l) => !JOURNAL_NOISE.test(l)).join("\n");
+    const text = keep ? lines.split(/\n(?=\s*- )/).filter(keep).join("\n") : lines;
     if (text.length <= tail) return text;
     const end = text.slice(-tail);
     return end.slice(end.indexOf("\n") + 1) || end; // start on a whole line
