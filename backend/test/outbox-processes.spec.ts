@@ -98,6 +98,11 @@ test("the daemon of another computer keeps its messages with their pictures, and
   expect(h.got).toMatchObject([{ kind: "decision", ref: "D-0001", options: ["A: left", "B: right"], attachments: ["/media/up-1"] }, { id: "left", text: "from a command" }]);
   expect(h.files).toHaveLength(1);
   expect(existsSync(join(HOME_DIR, "cloud-outbox.json"))).toBe(false);
+  const moved = hub(); // the hub has a new address: what is said from now on goes there
+  startOutbox({ ...cfg, server: { ...cfg.server, url: moved.url } });
+  await notify("after the move", cfg);
+  await until(() => moved.got.length === 1);
+  expect([moved.texts(), h.got.length]).toEqual([["after the move"], 2]);
 });
 
 /** Two processes of one computer, without the processes. */
@@ -141,6 +146,29 @@ test("a command does not wait for ever, and what it could not send is there for 
   expect([got, p.left(), existsSync(join(p.home, "box.json"))]).toEqual([["one", "two"], 0, false]);
 });
 
+test("a message that the one that sends cannot write down stays where it is until it can", async () => {
+  quiet();
+  let up = false; const got: string[] = [];
+  const p = pair((e) => { if (up) got.push(e.text); return { ok: up, status: up ? 200 : 0, data: {} }; });
+  mkdirSync(join(p.home, "drop")); mkdirSync(join(p.home, "box.json.tmp")); // as on a full disk
+  writeFileSync(join(p.home, "drop", `${Date.now()}-000000-1.json`), JSON.stringify({ hub: ["https://zeno.example"], event: p.event("one") }));
+  const first = p.open(true); void first.flush(); await Bun.sleep(5); first.close(); // it ends before the hub is back
+  expect([got, p.left()]).toEqual([[], 1]);
+  rmSync(join(p.home, "box.json.tmp"), { recursive: true }); up = true;
+  await p.open(true).flush();
+  expect([got, p.left()]).toEqual([["one"], 0]);
+});
+
+test("a command that said nothing does not wait for what others left", async () => {
+  let asked = 0;
+  const p = pair(() => { asked++; return new Promise(() => {}); });
+  mkdirSync(join(p.home, "drop"), { recursive: true });
+  writeFileSync(join(p.home, "drop", `${Date.now()}-000000-1.json`), JSON.stringify({ hub: ["https://zeno.example"], event: p.event("left") }));
+  const command = p.open(false), at = performance.now();
+  expect(await command.finish()).toBe(true);
+  expect([performance.now() - at < 1_000, asked, p.left()]).toEqual([true, 0, 1]);
+});
+
 test("what waits is bounded, stays with its hub, and a file nobody can read is put aside", async () => {
   quiet();
   const got: string[] = [];
@@ -151,7 +179,7 @@ test("what waits is bounded, stays with its hub, and a file nobody can read is p
   writeFileSync(join(p.home, "drop", "1700000000000-000000-1.json"), "\0\0\0");
   writeFileSync(join(p.home, "drop", "1700000000000-000001-1.json"), JSON.stringify({ hub: ["https://other.example"], event: p.event("for another hub") }));
   up = true;
-  await p.open(false).finish(60_000);
+  await p.open(false).flush();
   expect([got.length, got[0], got.at(-1)]).toEqual([KEEP, "m2", `m${KEEP + 1}`]);
   expect(readdirSync(join(p.home, "drop"))).toEqual(["1700000000000-000000-1.json.bad"]);
 });

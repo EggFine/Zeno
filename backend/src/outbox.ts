@@ -62,13 +62,15 @@ export function createOutbox(o: {
     }
   };
   let items = load();
-  const save = () => {
+  /** False when it could not be written: the disk is full, or this process may not write there. */
+  const save = (): boolean => {
     try {
-      if (!items.length) return rmSync(o.file, { force: true });
+      if (!items.length) { rmSync(o.file, { force: true }); return true; }
       mkdirSync(dirname(o.file), { recursive: true });
       writeFileSync(`${o.file}.tmp`, JSON.stringify({ hub: o.hub, items }), { mode: 0o600 });
       renameSync(`${o.file}.tmp`, o.file);
-    } catch (err) { console.error(`cloud outbox: ${err}`); }
+      return true;
+    } catch (err) { console.error(`cloud outbox: ${err}`); return false; }
   };
 
   const leftOut = (f: Attached) => {
@@ -153,9 +155,12 @@ export function createOutbox(o: {
   })().finally(() => { flushing = null; if (due()) void flush(); }));
 
   return {
-    push(event: Event) {
-      if (!items.some((i) => i.event.id === event.id)) { items.push({ event }); save(); } // taken over twice, when the process ended in between
+    /** False when it is not on disk, and is only sent as long as this process lives. */
+    push(event: Event): boolean {
+      if (!items.some((i) => i.event.id === event.id)) items.push({ event }); // taken over twice, when the process ended in between
+      const kept = save();
       void flush();
+      return kept;
     },
     /** Send what is waiting, unless the pause after a failure is not over. Never rejects. */
     flush,
@@ -171,8 +176,8 @@ export function createOutbox(o: {
  *  runs (`stays`), else the command itself, which takes along what others left. The lock is SQLite's, as the system drops it with
  *  the process, however that ends. Nothing is asked of the Worker while nothing waits. */
 export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: string; lock: string; stays: boolean }) {
-  let box: ReturnType<typeof createOutbox> | undefined, held: Database | undefined, n = 0;
-  const taken = new Set<string>(); // one that could not be removed is not taken again
+  let box: ReturnType<typeof createOutbox> | undefined, held: Database | undefined, n = 0, said = false;
+  const taken = new Set<string>(); // one that could not be removed, or is the only copy on disk, is not taken again by this process
   const dropped = () => { try { return readdirSync(o.drop).filter((f) => /^\d{13}-.*\.json$/.test(f) && !taken.has(f)).sort(); } catch { return []; } };
   const leave = (event: Event): boolean => {
     try {
@@ -201,7 +206,7 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
       taken.add(name);
       try {
         const { hub, event } = JSON.parse(readFileSync(file, "utf8"));
-        if (hub.some((h: string) => o.hub.includes(h))) to.push(event);
+        if (hub.some((h: string) => o.hub.includes(h)) && !to.push(event)) continue;
         rmSync(file, { force: true });
         taken.delete(name);
       } catch (err) {
@@ -229,6 +234,7 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
   };
   return {
     push(event: Event) {
+      said = true;
       const to = o.stays ? sender() : undefined;
       if (to) { takeOver(to); to.push(event); } // after what others said before it
       else if (leave(event)) void flush();
@@ -236,8 +242,10 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
     },
     flush,
     wake() { box?.wake(); },
-    /** The command ends: what has not gone up within `ms` stays on disk for the next one that sends. False when a request is still under way. */
-    async finish(ms = 20_000): Promise<boolean> {
+    /** The command ends: what has not gone up within `ms` stays on disk for the next one that sends. One that said nothing does not wait
+     *  for what others left. False when a request is still under way. */
+    async finish(ms = 5_000): Promise<boolean> {
+      if (!said) { box?.stop(); return !running; }
       let t: ReturnType<typeof setTimeout> | undefined;
       const done = await Promise.race([flush().then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => { box?.stop(); r(false); }, ms); })]);
       clearTimeout(t);

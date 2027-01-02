@@ -42,6 +42,7 @@ export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | n
 }
 
 let outbox: ReturnType<typeof sharedOutbox> | undefined;
+let outboxLoop: ReturnType<typeof setInterval> | undefined;
 /** From here on, what this process says goes up to `url` by this computer's outbox. `stays`: it is the daemon, which sends for the others too. */
 function openOutbox(cfg: Cfg, url: string, stays: boolean, stamp = (e: Event) => e) {
   const to: Cfg = { cloud: { url }, server: { token: cfg.server.token } };
@@ -69,13 +70,12 @@ function openOwn(cfg: Cfg, stays: boolean) {
     return Date.now() - at < 60_000 ? { ...e, ts: undefined as unknown as string } : { ...e, ts: new Date(at + clockSkewMs()).toISOString() };
   }) : undefined;
 }
-/** The daemon of a computer that is not the primary: a look at the folder every few seconds, and a request only for a message. */
+/** The daemon of a computer that is not the primary, and again when the hub has moved: a look at the folder every few seconds, and a request only for a message. */
 export function startOutbox(cfg: Cfg) {
-  const box = openOwn(cfg, true);
-  if (!box) return;
+  if (!openOwn(cfg, true)) return;
   mkdirSync(join(FEED_DIR, "outbox"), { recursive: true }); // before an agent's sandbox is set up, which takes only folders that are there
-  void box.flush();
-  setInterval(() => void box.flush(), 3_000);
+  void outbox?.flush();
+  outboxLoop ??= setInterval(() => void outbox?.flush(), 3_000);
 }
 /** A `zeno` command, and its end: what it said has gone up, or waits on disk for the daemon. */
 export const commandOutbox = (cfg: Cfg) => void openOwn(cfg, false);

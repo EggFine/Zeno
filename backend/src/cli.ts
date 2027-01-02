@@ -1965,7 +1965,10 @@ async function daemon(cfg: Cfg) {
     awake = await stayAwake();
     if ("error" in awake && !("error" in was)) journal(host, L(`⚠️ lost the sleep block: ${awake.error}`, `⚠️ 阻止睡眠失效：${awake.error}`));
     if ("how" in awake && "error" in was) journal(host, `☕ awake again: ${awake.how}`);
-    if (adoptCloudUrl(c.cloud?.url)) journal(host, `☁️ hub moved: now syncing with ${c.cloud.url}`);
+    if (adoptCloudUrl(c.cloud?.url)) {
+      journal(host, `☁️ hub moved: now syncing with ${c.cloud.url}`);
+      if (!isPrimary(c, host)) startOutbox(loadConfig()); // what is said here goes there too
+    }
     if (!updating && existsSync(RESTART_FLAG())) { // `hub restart` (throttled) / `hub restart --force`
       const force = readFileSync(RESTART_FLAG(), "utf8").includes("force");
       if (takeStop()) void drainAndExit("stop", host);
