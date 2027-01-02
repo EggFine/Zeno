@@ -27,7 +27,7 @@ import type {
   PrSnapshot,
   PrStoryItem,
 } from "../../src/state/prs";
-import { coversPrAction, prExcerpt, prLedgerRejection, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
+import { cleanTitle, coversPrAction, prExcerpt, prLedgerRejection, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
 import { parseTaskBody, prLinks, runTexts, taskPrs } from "../cloud/src/tools";
 import { cutText } from "../../src/state/signature";
 import { type Cfg, L, P, _commitPush, fileId, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
@@ -1691,9 +1691,13 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     return later(entry, "resolving", note, 20_000, { taskId: task.taskId, rounds: entry.rounds + 1, tries: 0 });
   }
 
-  const subject = entry.subject ?? "";
-  const updatedTitle = entry.title || (subject ? subject.replace(new RegExp(`\\s*\\(#${number}\\)\\s*$`), "").trim() : "");
-  if (updatedTitle && updatedTitle !== (live.title ?? "").trim() && live.title === entry.oldTitle) {
+  let subject = entry.subject ?? "";
+  const title = (live.title ?? "").trim();
+  let named = subject.replace(new RegExp(`\\s*\\(#${number}\\)\\s*$`), "").trim();
+  // older apps fill in the title without its backticks; a newer one sends `title` with words that are the owner's
+  if (!entry.title && named === cleanTitle(title)) { subject = subject.replace(named, () => title); named = title; }
+  const updatedTitle = entry.title || named;
+  if (updatedTitle && updatedTitle !== title && live.title === entry.oldTitle) {
     const patch = await ghExec(["api", "-X", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `title=${updatedTitle}`]);
     if (patch.code !== 0) return refused(`Failed to update PR title before merge: ${(patch.err || patch.out).trim()}`);
     live.title = updatedTitle;

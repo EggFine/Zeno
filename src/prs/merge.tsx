@@ -6,15 +6,12 @@ import { computed, effect, Keyboard, signal, Text, untracked, View } from "nsh";
 import { Input as BaseInput } from "nsh/base";
 import { L } from "../state/i18n";
 import { dialogLayer } from "../state/layers";
-import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prStanding, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
+import { cleanTitle, coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prStanding, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
 import { withoutIcon } from "../state/signature";
 import { alpha, Button, colors, FormDialog, Icon, isDark, tints, usesFormSheet, corner, textSize, controlFont } from "../ui";
 import type { PrsHubBridge } from "./PrsPage";
 
-/** Clean display copy: strip markdown inline backticks so the UI stays refined and editorial. */
-export function cleanTitle(raw: string): string {
-  return raw.replace(/`([^`]+)`/g, "$1").trim();
-}
+export { cleanTitle };
 
 /** What is under way on a PR: pressed here, or running on the host. */
 export function prPending(b: PrsHubBridge, prId: string): "merge" | "override" | null {
@@ -163,7 +160,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
     if (usesFormSheet) Keyboard.dismiss(); // the composer's keyboard would cover the sheet
     if (!pr.allowedMethods.includes(untracked(method))) useDefaultMethod(pr);
     asked.set(pr);
-    subject.set(`${cleanTitle(pr.title)} (#${pr.number})`);
+    subject.set(`${pr.title.trim()} (#${pr.number})`); // as it is on GitHub: other words here rename the PR
     bodyEdit.set(null);
     open.set(true);
   }
@@ -175,6 +172,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
     const line = untracked(subject).replace(/\s*\n\s*/g, " ").trim(); // one line, though the sheet's field takes pasted breaks
     // the list carries no descriptions: one that has not arrived is left to GitHub's default, not sent as an empty one
     const body = untracked(bodyEdit) ?? (withoutIcon(pr.body ?? "") || (pr.detailFetchedAt ? "" : undefined));
+    const named = line.replace(new RegExp(`\\s*\\(#${pr.number}\\)$`), "");
     const failed = (text: string) => {
       b.onClearPrOpPending?.(pr.id);
       onError?.(text);
@@ -192,6 +190,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
         ledgerSeen: prLedgerRejection(pr.ledger),
         method: untracked(method),
         ...(line ? { subject: line } : {}),
+        ...(named && named !== pr.title.trim() ? { title: named } : {}),
         ...(body !== undefined ? { body } : {}),
       });
       if (!r.ok) {

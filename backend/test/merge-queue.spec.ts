@@ -330,6 +330,24 @@ describe("a merge the owner asked for", () => {
     expect(patched).toEqual([]);
   });
 
+  test("`code` in a title stays, also when an older app sends the title without the backticks", async () => {
+    const patched: string[] = [];
+    live.title = "Fix `Row::paint` on `arm`";
+    setPrRunners({ gh: async (args) => {
+      if (args[1] === "view") return { code: 0, out: JSON.stringify({ isDraft: false, baseRefName: "main", ...live }), err: "" };
+      if (args.includes("PATCH")) patched.push(args.at(-1)!);
+      if (args[1] === "merge") merges.push(args);
+      return { code: 0, out: "{}", err: "" };
+    }, git: fakeGit });
+    const subjectOf = async (over: object) => { await ownerMergePr(cfg, input(1, over)); return merges.at(-1)![merges.at(-1)!.indexOf("--subject") + 1]; };
+    expect(await subjectOf({ subject: "Fix `Row::paint` on `arm` (#1)" })).toBe("Fix `Row::paint` on `arm` (#1)");
+    expect(await subjectOf({ subject: "Fix Row::paint on arm (#1)" })).toBe("Fix `Row::paint` on `arm` (#1)");
+    expect(patched).toEqual([]);
+    // the owner took them out by hand
+    expect(await subjectOf({ subject: "Fix Row::paint on arm (#1)", title: "Fix Row::paint on arm" })).toBe("Fix Row::paint on arm (#1)");
+    expect(patched).toEqual(["title=Fix Row::paint on arm"]);
+  });
+
   test("another base branch is another PR: it stops, also when the head only took in that branch", async () => {
     live.baseRefName = "release"; refusals = ["HTTP 502"];
     await ownerMergePr(cfg, input());
