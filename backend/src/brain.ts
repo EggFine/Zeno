@@ -333,6 +333,8 @@ export class ClaudeModel implements Model {
   open(system: string) { return onAccount(() => this.candidates(), (a, prompt) => this.process(a).open(prompt), "Claude").open(system); }
 }
 
+/** False while models are only compared (chat-replay.ts): an account that hits its limit then is not parked for the real work, nor told about. */
+export const accountTrouble = { told: true };
 /** A conversation on the accounts of one CLI that work, in order: one that hits a limit or has no login is parked, as a task's
  *  would be, and the next one goes on. */
 export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, system: string) => ReturnType<Model["open"]>, name: string): Model {
@@ -347,7 +349,7 @@ export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, syst
           try { return await session.send(text, pictures); }
           catch (error) {
             const kind = classifyFor(a, String(error));
-            if (kind) await reportFailure(a, kind, String(error), cfg, login);
+            if (kind && accountTrouble.told) await reportFailure(a, kind, String(error), cfg, login);
             throw error;
           }
         },
@@ -435,7 +437,7 @@ export type BrainIn = {
 export type Before = { at: string; text: string; did: { tool: string; id?: string; text?: string }[] };
 /** A lookup's result as the assistant got it, and when. */
 export type Known = { at: string; call: string; result: string };
-export type BrainOut = { reply: string; calls: { tool: string; args: any; ok: boolean; result?: any; error?: string }[]; rounds: number; ms: { first_reply?: number; model: number[]; total: number }; fallback?: boolean; talk?: { system: string; turns: { sent: string; got: string }[] }; looked?: Omit<Known, "at">[] };
+export type BrainOut = { reply: string; calls: { tool: string; args: any; ok: boolean; result?: any; error?: string }[]; rounds: number; ms: { first_reply?: number; model: number[]; total: number }; fallback?: boolean; talk?: { system: string; turns: { sent: string; got: string }[]; check?: string }; looked?: Omit<Known, "at">[] };
 
 /** "2026-11-27 11:08, Asia/Shanghai (UTC+08:00)": the brain quotes the owner's own clock, never UTC. */
 export function localStamp(at = new Date()) {
@@ -587,7 +589,7 @@ const SO_FAR = "Tell the owner now what you found, and in a few words what you c
 
 /** The owner says the message before went to the wrong thing. What was sent there still stands: 2026-12-31 a task wound up early
  *  on words that were never about it. So before the right one gets this message, the assistant is asked once about the wrong one. */
-const CORRECTS = /(?<!是)不是|怎么(可能|会是)|(搞|弄|认|看|听|理解)错|错了|我(说|指|问)的是|(?<!\bwent )wrong|\bno\b[^.\n]{0,20}\bnot\b|\bnot (that|what|the (one|right))\b|\bI meant?\b/i;
+export const CORRECTS = /(?<!是)不是|怎么(可能|会是)|(搞|弄|认|看|听|理解)错|错了|我(说|指|问)的是|(?<!\bwent )wrong|\bno\b[^.\n]{0,20}\bnot\b|\bnot (that|what|the (one|right))\b|\bI meant?\b/i;
 function wrongTask(st: ToolStore, m: BrainIn, writes: { tool: string; args: any }[]): string | undefined {
   const sent = CORRECTS.test(m.text) ? m.before?.at(-1)?.did.filter((d) => /^(amend|create)_task$/.test(d.tool) && d.id) ?? [] : [];
   const left = sent.filter((d) => !writes.some((w) => w.args?.id === d.id) && ["inbox", "active", "waiting"].some((s) => st.read(`tasks/${s}/${d.id}.md`)));
@@ -689,7 +691,7 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
       if (last && round === MAX_ROUNDS - 1 && !writes.length && !turn.reply && reads.length) { rounds++; input = `No lookups are left. ${SO_FAR}: one JSON object, without calls.`; continue; }
       const again = checked || !writes.length ? "" : [wrongTask(st, m, writes), await touches(st, m, writes)].filter(Boolean).join("\n\n");
       checked = true;
-      if (again) { rounds = Math.max(rounds, round + 2); input = again; continue; }
+      if (again) { rounds = Math.max(rounds, round + 2); input = res.talk!.check = again; continue; }
       // final turn: post the reply, then run the writes. What is said about a new task waits until the task exists: "handed
       // over" used to be posted first, and stayed there when the task could not be made.
       const ref = m.replyTo ?? writes.map((c) => c.args?.id).find((x) => typeof x === "string" && /^T-/.test(x));
