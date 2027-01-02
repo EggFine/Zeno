@@ -65,6 +65,7 @@ import { DailyReport, telemetryUrl } from "./telemetry";
 import { checkAllowEdit, ipAllowed, normalizeAllowList, parseAllowList } from "./ipallow";
 import { notificationFor, type NotifyRules } from "../../../src/state/notify";
 import { pushBadge } from "../../../src/state/badge";
+import { optionButtons } from "../../../src/state/options";
 
 interface Env {
   HUB: DurableObjectNamespace<Hub>; HUB_TOKEN: string; ASSETS: Fetcher;
@@ -497,12 +498,13 @@ export class Hub extends DurableObject<Env> {
     const note = notificationFor(ev, (this.get("settings")?.current?.notify_prefs ?? {}) as NotifyRules);
     if (!note) return null;
     const ref = typeof ev.ref === "string" ? ev.ref : undefined;
-    const opts = Array.isArray(ev.options) ? (ev.options as unknown[]).map((o) => String(o).slice(0, 20)).slice(0, 3) : [];
+    // its buttons: whole names, or none
+    const opts = (kind === "decision" || kind === "menu") && !ev.read_first && Array.isArray(ev.options) ? optionButtons((ev.options as unknown[]).map(String), kind === "menu").slice(0, 3) : [];
     return {
       urgency: kind === "decision" || kind === "login" ? "high" : "normal",
       payload: {
         ...note,
-        ref, kind, options: kind === "decision" || kind === "menu" ? opts : [],
+        ref, kind, options: opts,
         url: ref ? `/?ref=${encodeURIComponent(ref)}` : "/", tag: ref ?? kind,
         badge: pushBadge(this.get("status"), ev),
       },

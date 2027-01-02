@@ -40,8 +40,9 @@ self.addEventListener("push", (e) => {
 async function show(p) {
   const ask = ASKS.includes(p.kind);
   const options = Array.isArray(p.options) ? p.options : [];
-  // Decisions get one-tap answers (the platforms show at most two actions), then "打开".
-  const actions = ask && p.ref ? options.slice(0, 2).map((o) => ({ action: `answer:${o}`, title: label(o) })) : [];
+  // Decisions get one-tap answers (the platforms show at most two actions), then "打开". The Worker sends whole names or nothing
+  // (src/state/options.ts), none of 20 characters. One from before that cut every option at 20: then there is only "打开".
+  const actions = ask && p.ref && options.every((o) => String(o).length < 20) ? options.slice(0, 2).map((o) => ({ action: `answer:${o}`, title: label(o) })) : [];
   actions.push({ action: "open", title: ZH ? "打开" : "Open" });
   const scope = self.registration.scope;
   if (typeof p.badge === "number" && self.navigator.setAppBadge) {
@@ -68,7 +69,7 @@ function label(o) {
   const s = String(o);
   if (/^all$/i.test(s)) return ZH ? "全部批准" : "Approve all";
   if (/^none$/i.test(s)) return ZH ? "都不要" : "None";
-  return s.length > 24 ? `${s.slice(0, 23)}…` : s;
+  return s;
 }
 /** "B: 升级" → "B"; "1 写测试" → "1". */
 function choice(o) {

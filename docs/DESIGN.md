@@ -7,8 +7,8 @@ legible. When a change here and the code disagree, fix one of them in the same c
 ## The layout
 
 - What waits for the owner comes first. The Today page takes one thing at a time (`FocusCard`): the question as a title, its
-  choices as rows the width of the card, the recommended one filled. "Next one first" goes round; nothing else on the page
-  is as loud. Under it: what the team is at, what is queued and why, what it finished, its computers.
+  choices as rows the width of the card, each its short name with all of what it does under it in a quieter line
+  (`src/state/options.ts`), the recommended one filled. "Next one first" goes round; nothing else on the page is as loud. Under it: what the team is at, what is queued and why, what it finished, its computers.
 - There is one place to decide. In a conversation an open question is one black line that leads to Today; an answered one
   keeps the question and the choice, and opens to the whole record.
 - Left, a narrow column of pages (`Rail`, `size.rail`): an icon over a word, the number that waits on Today. Right, the

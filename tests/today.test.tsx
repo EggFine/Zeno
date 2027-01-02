@@ -274,3 +274,19 @@ test("it opens on what this device showed last, and on quiet places where that i
   await again.waitFor("id:opt-D-0002-A"); // the whole card, with nothing from the server
   expect([again.shows("id:doing-T-0007"), again.count("id:welcome")]).toEqual([true, 0]);
 });
+
+test("a choice shows its short name and under it all of what it does; one without a name stays as it is written", async () => {
+  const named = card("D-0003", 5, "Merge the fix?\n\nRecommended: A", ["A: Merge, publish (recommended) — merge https://github.com/acme/app/pull/12 and publish 1.2.0; it cannot be taken back", "B: Not yet"]);
+  const plain = card("D-0004", 1, "Which server?\n\nRecommended: B", ["A: Keep the old server until the new certificate has been tested — about two days", "B: The new one"]);
+  const posts: any[] = [], app = await start({ events: [named, plain], decisions: [{ id: "D-0003", kind: "decision", question: "Merge the fix?", held: true }, { id: "D-0004", kind: "decision", question: "Which server?", held: true }], posts, size: PHONE });
+  await app.waitFor("id:ask-card-D-0004");
+  const lines = (ref: string, texts: string[]) => expect(texts.filter((t) => !app.shows(`id:opt-${ref} >> text:/^${t.replace(/[.#()]/g, "\\$&")}$/`))).toEqual([]);
+  lines("D-0004-A", ["Keep the old server until the new certificate has been tested — about two days"]);
+  await app.press("id:focus-next"); await app.waitFor("id:ask-card-D-0003"); await settled(app);
+  lines("D-0003-A", ["Merge, publish", "merge app#12 and publish 1.2.0; it cannot be taken back", "Recommended"]);
+  lines("D-0003-B", ["Not yet"]);
+  await app.press("id:opt-D-0003-A"); await app.waitFor("id:today-undo");
+  expect(app.shows("id:today-undo >> text:Chose “Merge, publish”")).toBe(true);
+  await app.waitUntil(() => posts.length === 1, { timeout: 8000 });
+  expect(posts[0]).toMatchObject({ text: "D-0003 A" });
+});

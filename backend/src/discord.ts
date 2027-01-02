@@ -17,7 +17,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Cfg, HOME_DIR, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
+import { type Cfg, HOME_DIR, L, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
 import { cleanSignature } from "../../src/state/signature";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 import { answeredCard, type Answered, cardRefusal, COMMIT_RE } from "./slack";
@@ -183,7 +183,7 @@ ${rows(events).join("\n")}
 
 Read the context with \`zeno discord thread <channel>\` (read-only). Never post to Discord any other way: every reply goes through \`zeno discord reply <channel> <message-id> --evidence <source> --text "<reply>"\`, which checks it in code, signs it, and refuses what is not allowed.
 
-The owner's own rules come first: before deciding, read every line about Discord in memory/work-style.md and memory/principles.md (\`grep -i discord\`). Where they differ from the defaults below (which messages to handle, asking before answering, tone), follow them. If they say to ask first, return needs_decision, one topic per card: the message and its id, options "A: <drafted reply>", "C: 不回复". When resumed, send the chosen reply with \`zeno discord reply <channel> <message-id> --decision <D-id> --text "<chosen reply or the owner's wording>"\` (for C or an ignored card send nothing), then ask about the next open topic if there is one.
+The owner's own rules come first: before deciding, read every line about Discord in memory/work-style.md and memory/principles.md (\`grep -i discord\`). Where they differ from the defaults below (which messages to handle, asking before answering, tone), follow them. If they say to ask first, return needs_decision, one topic per card: the message and its id, options "A: ${L("Zeno sends it", "由 Zeno 发送")} — <drafted reply>", "C: 不回复". When resumed, send the chosen reply with \`zeno discord reply <channel> <message-id> --decision <D-id> --text "<chosen reply without its name, or the owner's wording>"\` (for C or an ignored card send nothing), then ask about the next open topic if there is one.
 
 Defaults, for each message:
 - A technical question you can answer from a source you checked (the project's docs, an issue or PR, the code at a path) → reply in the asker's language, short and concrete, with the source link in the text and in --evidence.
