@@ -66,7 +66,7 @@ type MenuButtonProps = { testID?: string; accessibilityLabel?: string; title?: s
 const MenuButton = (nshBase as { MenuButton?: (props: MenuButtonProps) => JSX.Element }).MenuButton;
 import { createSettingsToast, SettingsToast } from "./src/settings/settings-toast";
 import { agentDisplayName } from "./src/state/avatars";
-import { ANSWER_MS, awaitingAnswer, openProposal, settleThinking, unanswered } from "./src/state/discuss";
+import { ANSWER_MS, awaitingAnswer, awaitingReply, openProposal, unanswered } from "./src/state/discuss";
 import { queueReason, type QueueReason, setupMissing } from "./src/state/queue";
 import { searchWords } from "./src/state/chat-search";
 import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
@@ -8578,29 +8578,35 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (remaining.length !== pending.length) outbox.set(remaining);
   });
 
-  // a "thinking" mark whose answer never came goes by itself
-  const thinkingTick = signal(0);
-  effect(() => {
-    const open = settleThinking(hub.events(), Date.now()).findLast((e) => e.thinking);
-    if (!open) return;
-    const t = setTimeout(() => thinkingTick.update((n) => n + 1), Math.max(0, Date.parse(open.ts) + ANSWER_MS - Date.now()) + 50);
-    cleanup(() => clearTimeout(t));
-  });
-  /** The timeline: the hub's events and the messages on their way. */
-  const shown = computed(() => {
+  /** Everything said in the conversation on screen: the hub's events and the messages on their way. */
+  const spoken = computed(() => {
     const slug = scope();
-    const outgoing = outbox().filter((o) => (o.channel ?? null) === slug).map((o) => ({
+    const sent = outbox().filter((o) => (o.channel ?? null) === slug), received = new Set(sent.length ? hub.events().flatMap((e) => e.client_id ?? []) : []);
+    const outgoing = sent.filter((o) => !received.has(o.id)).map((o) => ({
       id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined, channel: o.channel,
       attachments: o.files.length ? o.files.map((f) => f.preview) : undefined,
     }));
     if (slug) {
       const ch = untracked(scoped);
       const refs = scoped()?.refs ?? ch?.items.filter((i) => i.kind !== "report").map((i) => i.id) ?? [];
-      thinkingTick();
-      return merge(settleThinking(channelDigest(merge(channelFeed(), hub.events()), refs, slug, Infinity), Date.now()), outgoing);
+      return merge(channelDigest(merge(channelFeed(), hub.events()), refs, slug, Infinity), outgoing);
     }
+    return merge(hub.events().filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
+  });
+  /** The timeline's messages: a "thinking" mark is none, it makes the dots at the end stay. */
+  const shown = computed(() => (spoken().some((e) => e.thinking) ? spoken().filter((e) => !e.thinking) : spoken()));
+  // The answer still to come there, from the moment the message is sent; looked at again when it would be overdue.
+  const thinkingTick = signal(0);
+  const owed = computed(() => {
     thinkingTick();
-    return merge(settleThinking(hub.events(), Date.now()).filter((e) => !e.thread && !e.channel && !(e.kind === "system" && e.text.startsWith("⚙️ 设置已更新"))), outgoing);
+    const failed = new Set(outbox().filter((o) => o.state === "failed").map((o) => o.id));
+    return awaitingReply(failed.size ? spoken().filter((e) => !failed.has(e.id)) : spoken(), Date.now(), hub.events(), hub.status()?.hub?.seen);
+  });
+  effect(() => {
+    const w = owed();
+    if (!w) return;
+    const t = setTimeout(() => thinkingTick.update((n) => n + 1), Math.max(0, w.until - Date.now()) + 50);
+    cleanup(() => clearTimeout(t));
   });
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
   const answered = computed(() => answeredIds(merge(hub.events(), shown())));
@@ -8703,13 +8709,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   });
   // List diffs its items by identity: rebuilt rows would read as all replaced on every new message,
   // losing their measurements and the reader's place. Reuse each row while its event is the same.
-  type TimelineRow = Row | { key: string; unread: true } | { key: string; more: number } | { key: string; head: string };
+  type TimelineRow = Row | { key: string; unread: true } | { key: string; more: number } | { key: string; head: string } | { key: string; thinking: true };
   /** The newest messages shown; older ones wait behind 「加载更早的消息」 so the list stays short. */
   const PAGE = 200;
   const limit = signal(PAGE);
   let built = new Map<string, TimelineRow>();
   let timelineWindow = createTimelineWindow(PAGE);
-  const UNREAD: TimelineRow = { key: "unread", unread: true };
+  const UNREAD: TimelineRow = { key: "unread", unread: true }, THINKING: TimelineRow = { key: "thinking", thinking: true };
+  const owing = computed(() => !!owed());
   const timeline = computed((): TimelineRow[] => {
     const d = divider();
     const next = new Map<string, TimelineRow>();
@@ -8738,6 +8745,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       next.set(r.key, r);
       out.push(r);
     }
+    if (owing()) out.push(THINKING);
     built = next;
     return out;
   });
@@ -9475,7 +9483,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
             >
               {(item) => (
                 <View style={{ width: "100%", maxWidth: size.column + gutter() * 2, alignSelf: "center", paddingHorizontal: gutter() }}>
-                <Each of={[item()]} key={(r) => r.key}>
+                <Each of={[item()]} key={(r) => ("event" in r ? r.event.id : r.key)}>
                   {(r) => {
                     const row = r();
                     if ("head" in row) {
@@ -9498,6 +9506,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                         </View>
                       );
                     }
+                    if ("thinking" in row) return <ThinkingRow since={owed()?.event.ts ?? ""} />;
                     if ("unread" in row) {
                       return (
                         <View testID="unread" style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 16, marginBottom: 4 }}>

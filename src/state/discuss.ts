@@ -1,4 +1,5 @@
 // Discussing a task where it is: what still waits for an answer, and the step an answer proposes (backend/src/discuss.ts).
+import { isAck } from "./ack";
 import type { HubEvent } from "./hub";
 
 /** An answer that has not come by then is not shown as coming any more. */
@@ -9,7 +10,9 @@ const said = (events: HubEvent[], ref?: string) => events.filter((e) => !ref || 
 /** After a day a message without an answer is history. */
 const STALE_MS = 24 * 3600_000;
 
-const asked = (e: HubEvent) => e.from === "owner" && !!e.thread && !/^\s*[DLP]-[A-Z]?\d{4}\b/.test(e.text) && // a card's answer gets none
+const CARD = /^\s*[DLP]-[A-Z]?\d{4}\b/;
+
+const asked = (e: HubEvent) => e.from === "owner" && !!e.thread && !CARD.test(e.text) && // a card's answer gets none
   !e.id.startsWith("talk:"); // from the task's file (hub.ts), which keeps a question only with its answer
 /** An answer names the message it is for, wherever it is shown: an order in the general discussion is answered with the task made
  *  from it. One from an older hub only comes after it, in the same conversation. */
@@ -37,6 +40,18 @@ export function unanswered(events: HubEvent[], now: number, ref?: string, feed =
   if (told) return { event, told };
   if (all.some((x) => follows(x, event))) return undefined;
   return held ? { event, held } : age >= ANSWER_MS ? { event } : undefined;
+}
+
+/** The answer the main chat (or a channel) still owes the owner: to which message, and until when (ms) it is shown as coming. `view`:
+ *  what is said there, with what is on its way; `feed`, `seen`: as above. A discussion that is being thought about counts whatever
+ *  else its message brought. A card's answer and a bare "ok" get none, and nothing is worked on while no machine is there. */
+export function awaitingReply(view: HubEvent[], now: number, feed = view, seen?: number): { event: HubEvent; until: number } | undefined {
+  const until = (e: HubEvent) => Date.parse(e.ts) + ANSWER_MS, mark = settleThinking(view, now).findLast((e) => e.thinking);
+  if (mark) return { event: view.find((e) => e.id === mark.re) ?? mark, until: until(mark) };
+  const event = view.findLast((e, i) => e.from === "owner" && !e.thread && !CARD.test(e.text) && !CARD.test(e.ref ?? "") && (!isAck(e.text) || !!e.attachments?.length) &&
+    until(e) > now && !feed.some((x) => x.re === e.id || x.answers === e.id || holds(x, e, seen)) &&
+    !view.some((x, n) => n > i && !!x.assistant && /^hub/.test(x.from) && !x.re && !x.answers)); // an older hub does not say which message it answers
+  return event && { event, until: until(event) };
 }
 
 /** The answer whose proposed step can still be taken: the newest one, until the owner says something else. */

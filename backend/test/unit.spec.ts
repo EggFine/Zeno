@@ -491,7 +491,53 @@ test("recentChat: the channel before an owner message, without the message itsel
   appendEvent({ from: "owner", kind: "owner", text: "这个细节记录下来，以后都这样" });
   const lines = recentChat("这个细节记录下来，以后都这样");
   expect(lines.slice(-3).map((l) => l.slice(8))).toEqual(["Kai (T-0115): 已补写 gpui-kit v0.9.0 的更新日志", "owner: 不行，得留下贡献者名单", "hub (T-0116): 收到，接着 T-0115 处理（T-0116）"]);
-  expect(recentChat("x", { limit: 1 }).length).toBe(1);
+});
+
+test("recentChat: what the owner and Zeno said stays for a day, the team's messages are few and short", async () => {
+  const { appendEvent, recentChat } = await import("../src/server");
+  const channel = "day-long", at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+  appendEvent({ from: "owner", kind: "owner", text: "two days old", ts: at(2 * 24 * 60), channel });
+  appendEvent({ from: "owner", kind: "owner", text: "call it Harbor from now on", ts: at(20 * 60), channel });
+  appendEvent({ from: "hub", kind: "system", assistant: true, text: "Harbor it is.", ts: at(20 * 60 - 1), channel });
+  for (let i = 30; i > 0; i--) appendEvent({ from: "dev@pc", kind: "notice", text: `report ${i} ${"x".repeat(900)}`, ref: "T-0001", ts: at(60 + i), channel });
+  const id = appendEvent({ from: "owner", kind: "owner", text: "is that name taken?", ts: at(3), channel }).id;
+  appendEvent({ from: "owner", kind: "owner", text: "and another thing", ts: at(2), channel }); // has a turn of its own
+  appendEvent({ from: "hub", kind: "system", assistant: true, answers: "earlier", text: "the answer to one before it", ts: at(1), channel });
+  const lines = recentChat("is that name taken?", { channel, id }).map((l) => l.slice(8));
+  expect(lines.slice(0, 2)).toEqual(["owner: call it Harbor from now on", "hub: Harbor it is."]);
+  expect(lines.at(-1)).toBe("hub: the answer to one before it");
+  const reports = lines.filter((l) => l.startsWith("dev@pc"));
+  expect(reports.map((l) => l.match(/report (\d+)/)![1])).toEqual(["10", "9", "8", "7", "6", "5", "4", "3", "2", "1"]);
+  expect(reports.map((l) => l.length > 700)).toEqual([...Array(7).fill(false), true, true, true]); // "this" mostly means the newest
+  expect(Math.max(...reports.slice(0, 7).map((l) => l.length))).toBeLessThan(230);
+  expect(lines.length).toBe(13);
+});
+
+test("recentChat: a message's files are named, and the hub's status lines leave the team's newest messages whole", async () => {
+  const { appendEvent, recentChat } = await import("../src/server");
+  const channel = "with-files";
+  for (let i = 0; i < 3; i++) appendEvent({ from: "dev@pc", kind: "notice", text: `report ${i} ${"x".repeat(500)}`, channel });
+  appendEvent({ from: "owner", kind: "owner", text: "", attachments: ["/media/1798000000000-0a1b2c3d-home page.png", "/media/1798000000000-notes-2026.md"], channel });
+  appendEvent({ from: "owner", kind: "owner", text: "this one looks off", attachments: ["/media/1798000000000-0a1b2c3d-icon.png"], channel });
+  for (let i = 0; i < 9; i++) appendEvent({ from: "hub@pc", kind: "notice", text: `Got D-000${i}: A`, channel });
+  const lines = recentChat("", { channel }).map((l) => l.slice(8));
+  expect(lines.slice(0, 3).map((l) => l.length > 500)).toEqual([true, true, true]);
+  expect(lines[3]).toMatch(/^owner: \[(attached: |附件：)home page\.png(, |、)notes-2026\.md\]$/);
+  expect(lines[4]).toMatch(/^owner: this one looks off \[(attached: |附件：)icon\.png\]$/);
+  expect(lines.slice(5)).toEqual([5, 6, 7, 8].map((i) => `hub@pc: Got D-000${i}: A`));
+});
+
+test("recentChat: however much was said, it stays within its size and drops the oldest", async () => {
+  const { appendEvent, newestLines, recentChat } = await import("../src/server");
+  const channel = "much-said";
+  for (let i = 0; i < 60; i++) appendEvent({ from: i % 2 ? "hub" : "owner", kind: i % 2 ? "system" : "owner", ...(i % 2 ? { assistant: true as const } : {}), text: `no ${i} ${"y".repeat(990)}`, ts: new Date(Date.now() - (60 - i) * 60_000).toISOString(), channel });
+  const lines = recentChat("", { channel });
+  expect(lines.join("").length).toBeLessThanOrEqual(16_000);
+  expect(lines.length).toBe(15);
+  expect(lines.at(-1)).toContain("no 59 ");
+  expect(lines[0]).toContain("no 45 ");
+  expect(newestLines(["a".repeat(50), "b".repeat(50)], 10)).toEqual(["b".repeat(50)]); // never nothing at all
+  expect(newestLines([], 10)).toEqual([]);
 });
 
 test("recentChat: a timestamp is the machine's local time, not the UTC slice of the ISO string", async () => {
@@ -499,7 +545,7 @@ test("recentChat: a timestamp is the machine's local time, not the UTC slice of 
   const { hm } = await import("../src/core");
   const ts = new Date().toISOString();
   appendEvent({ from: "owner", kind: "owner", text: "时间显示", ts });
-  const line = recentChat("", { limit: 1 })[0];
+  const line = recentChat("").at(-1)!;
   expect(line.startsWith(`[${hm(ts)}]`)).toBe(true);
   if (new Date(ts).getTimezoneOffset() !== 0) expect(line.slice(1, 6)).not.toBe(ts.slice(11, 16));
 });
