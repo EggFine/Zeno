@@ -625,6 +625,24 @@ export async function setHostAuth(host: unknown, cli: unknown, mode: unknown): P
 }
 const AMEND_MS = 5 * 60_000;
 
+/** A picture as the model takes it, or null for anything else: 5 MB once encoded is the most it reads. */
+function pictureAt(f: string): { type: string; data: string } | null {
+  try {
+    if (statSync(f).size > 3_750_000) return null;
+    const bytes = readFileSync(f), type = sniffImage(bytes);
+    return /^image\/(png|jpeg|gif|webp)$/.test(type) ? { type, data: bytes.toString("base64") } : null;
+  } catch { return null; } // gone, or a folder
+}
+/** A picture from the last day's conversation by the name its line has there (`filesOf`), the newest of that name. */
+export function recentPicture(name: string, root = ATTACH_DIR): { type: string; data: string } | null {
+  const since = new Date(Date.now() - TALK.hours * 3600_000).toISOString();
+  const sent = feed(since, 5000).filter((e) => e.from === "owner").flatMap((e) => e.attachments ?? []).filter((p) => fileName(p) === name.trim()).at(-1);
+  if (!sent) return null;
+  const file = basename(sent), dirs = existsSync(root) ? readdirSync(root).map((d) => join(root, d)) : [];
+  for (const f of [...dirs, MEDIA].map((d) => join(d, file))) { const p = existsSync(f) ? pictureAt(f) : null; if (p) return p; }
+  return null;
+}
+
 /** The pictures of a message for the chat assistant to look at: files it came with (never another path someone wrote in it),
  *  at most four, and of the types and the size the model takes. */
 export function picturesIn(text: string, root = ATTACH_DIR): { type: string; data: string }[] {
@@ -633,11 +651,8 @@ export function picturesIn(text: string, root = ATTACH_DIR): { type: string; dat
     if (out.length >= 4) break;
     const f = resolve(path!.trim());
     if (!f.startsWith(resolve(root) + sep)) continue;
-    try {
-      if (statSync(f).size > 3_750_000) continue; // 5 MB once encoded
-      const bytes = readFileSync(f), type = sniffImage(bytes);
-      if (/^image\/(png|jpeg|gif|webp)$/.test(type)) out.push({ type, data: bytes.toString("base64") });
-    } catch { /* gone, or a folder */ }
+    const p = pictureAt(f);
+    if (p) out.push(p);
   }
   return out;
 }

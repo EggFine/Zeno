@@ -390,3 +390,12 @@ test("what a correction is about: the whole of a message that came twice, a page
   await chat.onMessage("that is wrong, check the review", { id: "w6", ...page });
   expect(seen.length).toBe(1);
 });
+
+test("an earlier picture the model refuses costs the owner no answer", async () => {
+  let n = 0;
+  const model: Model = { open: async () => ({ close: () => {}, send: async () => { if (n++ === 0) throw new Error("image dimensions exceed the limit"); return '{"calls":[],"reply":"I cannot open that one."}'; } }) };
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model });
+  await chat.onMessage("and in the picture from this morning?", { id: "s1" });
+  expect(answersTo("s1")).toEqual(["I cannot open that one."]);
+  expect(inbox()).toEqual([]);
+});

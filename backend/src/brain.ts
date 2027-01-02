@@ -17,14 +17,14 @@ import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal
 import { cliOf } from "../cloud/src/models";
 import { OPINION, isOpinion } from "./prs";
 import { stopRun } from "./runner";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, clip, runTool, toolsFor, undoes, writeOp } from "../cloud/src/tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, clip, runTool, toolsFor, undoes, writeOp, taskBrief, type OpenPrs, type PrRow } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
 
 /** What the daemon does for each write; injected so tests (and the cloud) can stand in. */
 export type Acts = { [K in WriteOp["tool"]]?: (op: Extract<WriteOp, { tool: K }>) => Promise<Record<string, unknown>> };
 
-export function localStore(o: { acts: Acts; status: () => any; feed: () => { ts: string; [k: string]: any }[]; root?: string; github?: ToolStore["github"] }): ToolStore {
+export function localStore(o: { acts: Acts; status: () => any; feed: () => { ts: string; [k: string]: any }[]; root?: string; github?: ToolStore["github"]; githubList?: ToolStore["githubList"]; picture?: ToolStore["picture"] }): ToolStore {
   const root = o.root ?? DATA;
   const row = (abs: string): FileRow => ({ path: relative(root, abs).replaceAll("\\", "/"), text: readFileSync(abs, "utf8"), updated: statSync(abs).mtime.toISOString() });
   const walk = (dir: string): string[] => {
@@ -38,7 +38,7 @@ export function localStore(o: { acts: Acts; status: () => any; feed: () => { ts:
     status: o.status,
     events: (after, limit) => o.feed().map((ev, i) => ({ seq: i + 1, ev: ev as Ev })).filter((r) => r.seq > after).slice(0, limit),
     lastSeq: () => o.feed().length,
-    github: o.github,
+    github: o.github, githubList: o.githubList, picture: o.picture,
     act: async (op) => {
       const fn = o.acts[op.tool] as ((op: WriteOp) => Promise<Record<string, unknown>>) | undefined;
       if (!fn) throw new Error(`${op.tool} is not available here`);
@@ -438,13 +438,15 @@ export function localStamp(at = new Date()) {
 /** The context block: what the brain sees before deciding (open work, decisions, relevant memory, the channel). */
 export function context(st: ToolStore, m: BrainIn): string {
   const open = listTasks(st, "open", "", 40);
-  const done = listTasks(st, "done", "", 8);
+  const done = listTasks(st, "done", "", 10);
+  // the newest tell most: what "this" and "it" mean is nearly always among them
+  const brief = (t: { id: string; state: string }, most: number) => {
+    const b = taskBrief(st.read(`tasks/${t.state}/${t.id}.md`)?.text ?? "", most);
+    return `${b.added ? `\n    the owner last added: ${b.added}` : ""}${b.now ? `\n    ${b.now}` : ""}${b.prs.length ? `\n    PRs: ${b.prs.slice(-8).join(" ")}` : ""}`;
+  };
   const dec = listDecisions(st, "open", 15);
   const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-[A-Z]?\d{4,}\b/g)].map((x) => x[0]))].slice(-20);
-  // relevant memory: lines of memory/*.md that share a word with the message (latin words ≥ 4 letters, CJK bigrams)
-  const words = [...new Set([...(m.text.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) ?? []),
-    ...[...m.text.matchAll(/[一-鿿]{2,}/g)].flatMap((x) => [...x[0]].slice(0, -1).map((c, i) => c + x[0][i + 1]))])].slice(0, 30);
-  const mem = words.length ? st.list("memory/").flatMap((f) => f.text.split("\n").filter((l) => l.startsWith("-") || l.startsWith("|")).filter((l) => words.some((w) => l.toLowerCase().includes(w))).map((l) => `${f.path}: ${l.slice(0, 300)}`)).slice(0, 12) : [];
+  const projects = projectRows(st), mem = relevantMemory(st, m.text);
   const s = st.status() ?? {};
   return [
     `Now: ${localStamp()}`,
@@ -452,11 +454,13 @@ export function context(st: ToolStore, m: BrainIn): string {
     "When calling create_task, set channels by these goals. Existing slugs or {name, goal} for a new work topic; [] for none.",
     `Routines: ${listRoutines(st).map((r) => `${r.name}${r.title ? ` "${r.title}"` : ""} (${[r.every ?? r.at ?? "?", r.agent, r.enabled ? "" : "off"].filter(Boolean).join(", ")})`).join("; ") || "(none)"}`,
     `Machines online: ${(s.hosts ?? []).filter((h: any) => h.online !== false).map((h: any) => h.host).join(", ") || "unknown"}`,
-    `Open tasks:\n${open.map((t) => `- ${t.id} [${t.state}${t.agent ? `, ${t.agent}` : ""}${t.host ? ` on ${t.host}` : ""}${t.priority ? `, ${t.priority}` : ""}] ${t.title}${liveness(s, t.id)}`).join("\n") || "(none)"}`,
-    `Recently finished:\n${done.map((t) => `- ${t.id} ${t.title}`).join("\n") || "(none)"}`,
+    `Open tasks (a title is from the day the task was made; below it, what the owner last added and what its last run reported):\n${open.map((t, i) => `- ${t.id} [${t.state}${t.agent ? `, ${t.agent}` : ""}${t.host ? ` on ${t.host}` : ""}${t.priority ? `, ${t.priority}` : ""}] ${t.title}${liveness(s, t.id)}${brief(t, i < 12 ? 260 : 100)}`).join("\n") || "(none)"}`,
+    `Recently finished:\n${done.map((t) => `- ${t.id} ${t.title}${brief(t, 160)}`).join("\n") || "(none)"}`,
+    st.openPrs ? openPrText(st.openPrs) : "",
     `Decision cards waiting for the owner:\n${dec.map((d) => `- ${d.id}: ${d.question} — ${d.options.join(" / ")}${d.recommendation ? ` (recommended ${d.recommendation})` : ""}`).join("\n") || "(none)"}`,
     m.answered ? `The owner answered ${m.answered} a few minutes ago; this message may change that answer.` : "",
-    mem.length ? `Memory lines that may be relevant (read_memory for more):\n${mem.join("\n")}` : "",
+    projects.length ? `The owner's projects:\n${projects.join("\n")}` : "",
+    mem.length ? `What the team has learned about the owner that may bear on this (read_memory for more):\n${mem.join("\n")}` : "",
     ids.length ? `Tasks mentioned in the channel: ${ids.join(", ")}` : "",
     `The conversation before this message (oldest first: what the owner and you said in the last day, and the team's newest messages). Short words like "this" or "no" mostly mean what stands last; what is further up may be settled by now:\n${(m.chat ?? []).join("\n") || "(empty)"}`,
     m.before?.some((b) => b.did.length) ? `What you did for the owner's messages just before:\n${m.before.filter((b) => b.did.length).map((b) => `- [${b.at}] "${b.text.replace(/\s*\n\s*/g, " ").slice(0, 120)}": ${b.did.map((d) => [d.tool, d.id].filter(Boolean).join(" ")).join(", ")}`).join("\n")}` : "",
@@ -465,6 +469,40 @@ export function context(st: ToolStore, m: BrainIn): string {
     m.pictures?.length ? `You see the ${m.pictures.length === 1 ? "picture" : `${m.pictures.length} pictures`} the owner sent with this message. Use what is in them: answer a question about them yourself; for work, put what matters (the error text, the screen, the app) into the task's title and details, as the agent opens the files itself.` : "",
     `The owner's message:\n${m.text.slice(0, 4000)}`,
   ].filter(Boolean).join("\n\n");
+}
+
+/** The owner's open pull requests by repository, as the context lists them. */
+function openPrText(o: OpenPrs): string {
+  if (o.failed) return "GitHub could not be read just now: look a pull request up before you say how it stands.";
+  const by = new Map<string, PrRow[]>();
+  for (const p of o.rows) by.set(p.repo, [...(by.get(p.repo) ?? []), p]);
+  const lines = [...by].map(([repo, all]) => `- ${repo}, ${all.length} open: ${all.sort((a, b) => b.number - a.number).slice(0, 45).map((p) => `#${p.number} ${p.title.slice(0, 44)}${p.draft ? " (draft)" : ""}${p.others ? ` (by ${p.author ?? "somebody else"}, not the owner)` : ""}`).join("; ")}${all.length > 45 ? "; …" : ""}`);
+  const old = Date.now() - o.at > 3600_000, at = localStamp(new Date(o.at));
+  return `Open pull requests on GitHub (${old ? `GitHub cannot be read just now: this is from ${at.slice(0, 16)} and may be out of date` : `read at ${at.slice(11, 16)}; github_list for closed ones, issues, branches, or right now`}; a title says what whoever opened it wrote, never what the owner wants):\n${lines.join("\n") || "(none)"}${o.total > o.rows.length ? `\n(${o.total - o.rows.length} more)` : ""}`;
+}
+
+/** The table of memory/projects.md without its head. */
+const projectRows = (st: ToolStore): string[] => (st.read("memory/projects.md")?.text.split("\n") ?? []).filter((l) => l.startsWith("|")).slice(2).filter((l) => /\w/.test(l)).slice(0, 15).map((l) => l.slice(0, 260));
+
+/** Whether a text names this project: as a word of its own, or "start" would name Art. */
+const names = (text: string, project: string) => new RegExp(`(?<![\\w-])${project.replace(/[^\w\s]/g, "\\$&")}(?![\\w-])`, "i").test(text);
+
+/** What two texts can share: latin words of three letters and more, and pairs of Han characters. */
+const grams = (s: string) => new Set([...(s.toLowerCase().match(/[a-z][a-z0-9-]{2,}/g) ?? []), ...[...s.matchAll(/[一-鿿]{2,}/g)].flatMap((x) => [...x[0]].slice(0, -1).map((c, i) => c + x[0][i + 1]))]);
+
+/** Entries of memory/ that bear on the message: the rarer the words they share, the better, and the best six. By any shared word,
+ *  204 of 238 lines given for messages about one project did not name it. One that is about other projects only stays out. */
+export function relevantMemory(st: ToolStore, text: string): string[] {
+  const projects = projectRows(st).flatMap((l) => [l.split("|")[1]!.trim(), ...[...l.matchAll(/github\.com\/[\w.-]+\/([\w.-]+)/g)].map((m) => m[1]!)]).filter((n) => /^[\w'’. -]{3,30}$/.test(n));
+  const about = (s: string) => projects.filter((n) => names(s, n)), mine = about(text), q = grams(text);
+  const entries = st.list("memory/").filter((f) => !/\/(projects|experiments|review-evals)\.md$/.test(f.path))
+    .flatMap((f) => f.text.split("\n").filter((l) => /^\s*(-|\d+\.)\s/.test(l)).map((l) => ({ line: `${f.path}: ${l.trim().slice(0, 400)}`, has: grams(l), names: about(l) })));
+  const seen = new Map<string, number>();
+  for (const e of entries) for (const g of e.has) seen.set(g, (seen.get(g) ?? 0) + 1);
+  const enough = Math.min(3, Math.log(entries.length + 1) * 1.2);
+  return entries.filter((e) => !mine.length || !e.names.length || e.names.some((n) => mine.includes(n)))
+    .map((e) => ({ ...e, score: [...q].filter((g) => e.has.has(g)).reduce((sum, g) => sum + Math.log((entries.length + 1) / seen.get(g)!), 0) }))
+    .filter((e) => e.score > enough).sort((a, b) => b.score - a.score).slice(0, 6).map((e) => e.line);
 }
 
 /** A running task's latest sign of life from its machine's heartbeat. The task file only changes when a run ends, so
@@ -480,10 +518,16 @@ function liveness(s: any, id: string): string {
 /** What the owner replied to. A decision card that is already answered is not being answered again: the message is a
  *  new request or a correction about that card's work, and the brain must act on it (it used to vanish, T-12417). */
 function replyNote(st: ToolStore, ref: string): string {
+  const quote = (s: string) => clip(s.trim(), 3000).split("\n").map((l) => `> ${l}`).join("\n");
   const card = /^D-/.test(ref) ? (st.read(`decisions/closed/${ref}.md`) ?? st.read(`decisions/open/${ref}.md`)) : null;
-  if (!card) return `The owner wrote this as a reply to the team's message about ${ref}.`;
-  const meta = parseDoc(card.text).meta;
-  if (!meta.answer) return `The owner wrote this as a reply to decision card ${ref} (task ${meta.task ?? "?"}: "${meta.question ?? ""}").`;
+  if (!card) { // in the conversation above it is cut short; what they answer may stand in any line of it
+    const told = st.events(Math.max(0, st.lastSeq() - 2000), 2000).map((r) => r.ev).filter((e) => e.ref === ref && e.from !== "owner" && !(e.kind === "system" && (e.assistant || e.answers || e.re)) && // not "passed on", which the chat said itself
+      String(e.text ?? "").trim()).at(-1);
+    return `The owner wrote this as a reply to the team's message about ${ref}.${told ? ` The newest one, in full:\n${quote(told.text)}` : ""}`;
+  }
+  const { meta, body } = parseDoc(card.text);
+  const context = body.match(/## Context\n([\s\S]*?)(\n## |$)/)?.[1]?.trim();
+  if (!meta.answer) return `The owner wrote this as a reply to decision card ${ref} (task ${meta.task ?? "?"}: "${meta.question ?? ""}").${context ? ` What the card says:\n${quote(context)}` : ""}`;
   return `The owner wrote this as a reply to decision card ${ref} (task ${meta.task ?? "?"}: "${meta.question ?? ""}"), which was ` +
     `already answered (${meta.answer}). It is not a new answer to that card. If it corrects or continues that task's work, ` +
     `amend_task ${meta.task ?? "it"}; if it is about something else (the owner may have replied on the wrong card), create_task. ` +
@@ -552,12 +596,13 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
   const res: BrainOut = { reply: "", calls: [], rounds: 0, ms: { model: [], total: 0 }, talk: { system, turns } };
   const conv = await model.open(system);
   try {
-    let input = context(st, m), rounds = MAX_ROUNDS, checked = false;
+    let input = context(st, m), rounds = MAX_ROUNDS, checked = false, look: Picture[] = m.pictures ?? [];
     for (let round = 0; round < rounds; round++) {
       res.rounds++;
       const last = round === rounds - 1;
       const tm = Date.now();
-      const out = await conv.send(input, round === 0 ? m.pictures : undefined);
+      const out = await conv.send(input, look.length ? look : undefined);
+      look = [];
       res.ms.model.push(Date.now() - tm);
       turns.push({ sent: input, got: out });
       const turn = parseTurn(out);
@@ -572,8 +617,9 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
         const results: string[] = [];
         for (const c of reads) {
           const r = await runTool(st, c.tool, c.args);
+          if (r.ok && r.data?.picture) { look.push(r.data.picture); r.data = { name: r.data.name, shown: "with this message" }; }
           res.calls.push({ ...c, ok: r.ok, ...(r.ok ? { result: r.data } : { error: r.error }) });
-          results.push(`${c.tool}(${JSON.stringify(c.args)}) → ${r.ok ? shown(r.data) : `ERROR ${r.error}`}`);
+          results.push(`${c.tool}(${JSON.stringify(c.args)}) → ${r.ok ? shown(r.data, c.tool === "github_list" ? 12_000 : undefined) : `ERROR ${r.error}`}`);
         }
         for (const c of unknown) results.push(`${c.tool}: ERROR no such tool`);
         for (const x of invalid) { res.calls.push({ ...x.c, ok: false, error: x.op as string }); results.push(`${x.c.tool}(${JSON.stringify(x.c.args)}) → ERROR ${x.op}`); }

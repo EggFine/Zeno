@@ -41,10 +41,11 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, openTaskFile, withParts } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, recentPicture, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, openTaskFile, withParts } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Before, type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
-import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
+import { type OpenPrs, type ToolStore, type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
+import { githubList, openPrReader } from "./github-list";
 import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, startOutbox } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, PICK, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
@@ -1755,7 +1756,7 @@ type OwnerMessage = { text: string; words: string; added?: string; chat: string[
 
 /** What the owner writes, from the app to the work that comes of it: the chat brain, the discussions on tasks, and the writes they
  *  share with MCP. `o` is for tests: the models that answer, and what happens when something new is queued. */
-export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: typeof discuss; startSoon?: () => void } = {}) {
+export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: typeof discuss; startSoon?: () => void; openPrs?: () => Promise<OpenPrs> } = {}) {
   // planned and started now, not after the next tick or two
   const startSoon = o.startSoon ?? (() => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {})));
   /** The words are in the task's file by then: a commit that fails goes up with the next one, and is no reason to say them again. */
@@ -1854,8 +1855,10 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   const picks = (m: OwnerMessage) => PICK.test(m.words.trim());
   /** What goes below the owner's words as not theirs: the assistant's own, and what Zeno said with the message. */
   const beside = (own: string | undefined, m: OwnerMessage | null) => [own, m?.added && !own?.includes(m.added) ? m.added : ""].filter(Boolean).join("\n\n") || undefined;
+  // a test's assistant asks no GitHub
+  const openPrs = o.openPrs ?? (o.model ? undefined : openPrReader());
   const actsFor = (m: OwnerMessage | null) => localStore({
-    status: hubStatus, feed: () => feed("", 2000), github: githubItem,
+    status: hubStatus, feed: () => feed("", 2000), github: githubItem, githubList, picture: m && !readsNoPictures() ? recentPicture : undefined,
     acts: {
       ...data,
       // back in the queue: planned and started now, not after the next tick or two
@@ -1928,7 +1931,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const text = added ? `${words}\n\n${added}` : words;
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
-    const from = messageOf(text, { ...said, added }, words), store = storeFor(from);
+    const from = messageOf(text, { ...said, added }, words), store: ToolStore = storeFor(from);
     const m = { before: lately(said), text, pictures: picturesIn(text), replyTo: reply, answered, chat: from.chat, sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
     const where = { ...(thread ? { thread } : {}), ...(re ? { [thread ? "re" : "answers"]: re } : {}), ...(room ? { channel: room.slug } : {}) }; // the app waits for what answers this very message
     const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
@@ -1944,9 +1947,11 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     }
     let out: BrainOut | undefined, stands = false;
     try {
+      if (openPrs && !isAck(words)) store.openPrs = await openPrs();
       // nothing has been done yet when a picture is refused (too many pixels, say): the words alone still get an answer
       out = await think(m, store, model(), post).catch((e) => {
-        if (!m.pictures.length || (!readsNoPictures() && !/image|pixel|dimension|too large/i.test(String(e)))) throw e;
+        if (!(m.pictures.length || store.picture) || (!(m.pictures.length && readsNoPictures()) && !/image|pixel|dimension|too large/i.test(String(e)))) throw e;
+        store.picture = undefined; // it may have been one from earlier in the day (see_picture)
         return think({ ...m, pictures: [] }, store, model(), post);
       });
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
