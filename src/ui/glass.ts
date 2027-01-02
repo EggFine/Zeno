@@ -152,9 +152,10 @@ export function clearComposerGlass(cornerRadius: number, active = false, materia
     borderCurve: "circular",
     borderWidth: 1,
     borderColor: active ? alpha(colors.accent, 0.45) : alpha(colors.text, dark ? 0.14 : 0.10),
+    // Firm enough that the placeholder reads over the owner's own dark bubble.
     backgroundColor: active
-      ? (dark ? "rgba(25, 26, 28, 0.78)" : "rgba(255, 255, 255, 0.72)")
-      : (dark ? "rgba(25, 26, 28, 0.72)" : "rgba(255, 255, 255, 0.56)"),
+      ? (dark ? "rgba(25, 26, 28, 0.80)" : "rgba(255, 255, 255, 0.80)")
+      : (dark ? "rgba(25, 26, 28, 0.76)" : "rgba(255, 255, 255, 0.76)"),
     backdropFilter: "blur(24px) saturate(1.6)",
     boxShadow: dark
       ? "inset 0 1px 0 rgba(255,255,255,0.12), 0 6px 24px rgba(0,0,0,0.30)"

@@ -3351,7 +3351,16 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   // long conversations (> 8 items) still open at the latest message so the owner sees recent progress immediately.
   const list = computed((): TaskRow[] => (t() ? [{ key: "head", head: true }, ...(props.beside() ? [] : [...(timeline().length ? [{ key: "talk", section: true as const }] : []), ...timeline(), ...waiting()]), ...(t()!.steps?.length ? [{ key: "activity", activity: true as const }] : [])] : []));
   const rowCount = computed(() => list().length);
-  effect(() => { const n = rowCount(); if (!untracked(props.beside) && n > 8 && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40); });
+  // A page that nearly fits opens at its top, title and all: it follows the end once the owner has moved it, or something new has come.
+  const follow = signal(false);
+  let readAt = 0;
+  effect(() => {
+    const n = rowCount();
+    if (untracked(props.beside)) return;
+    if (readAt && Date.now() - readAt > 1500) follow.set(true);
+    if (!readAt && untracked(timeline).length) readAt = Date.now();
+    if ((n > 8 || untracked(follow)) && untracked(atEnd)) setTimeout(() => page?.scrollToEnd({ animated: false }), 40);
+  });
   const taskRow = (row: TaskRow): JSX.Element => {
     if ("head" in row) return (
       <View style={{ paddingBottom: 14, gap: 18, ...(props.beside() ? {} : { borderBottomWidth: 0.5, borderBottomColor: colors.line }) }}>
@@ -3535,7 +3544,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       keyExtractor={(row) => row.key}
       alignment="top"
       fadingEdgeLength={{ start: 16, end: 20 }}
-      maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_TASK_END }}
+      maintainVisibleContentPosition={follow() ? { autoscrollToBottomThreshold: AT_TASK_END } : undefined}
       estimatedItemSize={120}
       ref={(r) => { page = r; }}
       scrollEventThrottle={100}
@@ -3544,6 +3553,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
         if (passed !== untracked(headPassed)) headPassed.set(passed);
         const end = ev.contentSize.height - ev.offset.y - ev.size.height <= AT_TASK_END;
         if (end !== untracked(atEnd)) atEnd.set(end);
+        if (ev.offset.y > 1) follow.set(true);
       }}
       onTouchStartCapture={releaseKeyboard}
       keyboardShouldPersistTaps="handled"
@@ -3959,18 +3969,19 @@ const stepText = (plan: { state: string }[]) => { const at = plan.filter((p) => 
 function ChoiceRow(props: { letter: string; text: string; named: boolean; main: boolean; note?: string; testID: string; onPress: () => void }) {
   const ink = () => (props.main ? colors.onAccent : colors.text);
   const said = () => { const o = nameOf(props.text); return o.name ? { name: props.note ? unmarked(o.name) : o.name, rest: o.rest } : { name: props.text, rest: "" }; };
-  // beside two lines the letter and the note stand on the name's line
-  const side = () => ({ lineHeight: 22, ...(said().rest ? { alignSelf: "flex-start" as const } : {}) });
   return (
     <View role="button" testID={props.testID} accessibilityLabel={[props.letter, said().name, said().rest, props.note].filter(Boolean).join(L(", ", "，"))} onPress={props.onPress}
       hoverStyle={props.main ? { opacity: 0.9 } : { backgroundColor: colors.hover }} activeStyle={sink()} focusVisibleStyle={focusRing(2, true)}
-      style={{ minHeight: 54, flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background, ...eases("transform", duration.settle) }}>
-      <If when={props.letter}><Text style={{ fontSize: textSize.body, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted, ...side() }}>{props.letter}</Text></If>
+      style={{ minHeight: 54, flexDirection: "row", alignItems: said().rest ? "flex-start" : "center", gap: 14, paddingHorizontal: isWide() ? 20 : 16, paddingVertical: said().rest ? 12 : 10, borderRadius: corner.item, borderCurve: "continuous", cursor: "pointer", backgroundColor: props.main ? colors.accentFill : colors.background, ...eases("transform", duration.settle) }}>
+      <If when={props.letter}><Text style={{ fontSize: textSize.body, lineHeight: 22, fontWeight: "600", color: props.main ? alpha(colors.onAccent, 0.75) : colors.muted }}>{props.letter}</Text></If>
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-        <Text style={{ fontSize: textSize.body, lineHeight: 22, fontWeight: said().rest || (props.named && columns(props.text) <= 40) ? "600" : "400", color: ink() }}>{said().name}</Text>
-        <If when={said().rest}><Text style={{ fontSize: textSize.note, lineHeight: 20, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{said().rest}</Text></If>
+        {/* the note stands on the name's line, and what the choice does has the whole width under both */}
+        <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12 }}>
+          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 22, fontWeight: said().rest || (props.named && columns(props.text) <= 40) ? "600" : "400", color: ink() }}>{said().name}</Text>
+          <If when={props.note}><Text testID={props.testID && `${props.testID}-note`} style={{ fontSize: textSize.note, lineHeight: 22, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{props.note}</Text></If>
+        </View>
+        <If when={said().rest}><Text testID={props.testID && `${props.testID}-rest`} style={{ fontSize: textSize.note, lineHeight: 20, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted }}>{said().rest}</Text></If>
       </View>
-      <If when={props.note}><Text style={{ fontSize: textSize.note, color: props.main ? alpha(colors.onAccent, 0.8) : colors.muted, ...side() }}>{props.note}</Text></If>
     </View>
   );
 }

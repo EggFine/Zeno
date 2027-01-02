@@ -42,3 +42,32 @@ test("phone: with no connection and nothing read, the page says so once", async 
   await app.waitFor("text:/The server has a problem/", { timeout: 15000 });
   expect(app.count("id:today-connection")).toBe(0);
 });
+
+const CARD = { id: "D-0001", ts: "2026-03-04T05:06:00Z", from: "hub", kind: "decision", ref: "D-0001", text: "Publish the docs?\n\nRecommended: A", options: ["A: Publish now — build the docs, upload them and tell the people who asked for them that they are there", "B: Not yet — keep them as they are"] };
+const AT_WORK = { id: "T-0001", title: "Move the four weekly checks of the public site into one, with a single report", agent: "lead", host: "studio", state: "active", activity: { at: "2026-03-04T05:06:00Z", step: "Read", steps: 1, plan: [{ text: "Read", state: "active" }, { text: "Write", state: "todo" }] } };
+const STATUS = {
+  tasks: {}, active: [AT_WORK], decisions: [{ id: "D-0001", kind: "decision", question: "Publish the docs?", held: true }], recent: [],
+  hosts: [{ host: "studio", caps: [], primary: true, seen: "2026-03-04T05:06:00Z", busy: 1, clis: ["claude"], accounts: [{ cli: "claude", name: "default", state: "ok" }], running: [], recent: [] }],
+};
+async function today(width: number) {
+  const app = await open("../App.tsx", { network: { [`GET ${URL}/api/feed`]: { body: { events: [CARD] } }, [`GET ${URL}/api/feed?*`]: { body: { events: [] }, delay: 500 }, [`GET ${URL}/api/status`]: { body: STATUS } }, storage: { ...store(), "hub.url": URL, "hub.token": "t" }, width, height: 900 } as never);
+  await app.waitFor("id:opt-D-0001-A-rest"); await app.waitFor("id:doing-T-0001");
+  return app;
+}
+
+test("phone: what a recommended choice does has the width of its card, not what the note beside its name leaves", async () => {
+  const app = await today(390);
+  const rest = app.layout("id:opt-D-0001-A-rest")!, note = app.layout("id:opt-D-0001-A-note")!, other = app.layout("id:opt-D-0001-B-rest")!;
+  expect(right(rest)).toBeGreaterThan(note.x);
+  expect(rest.y).toBeGreaterThan(note.y + note.height - 1);
+  expect(rest.x).toBe(other.x);
+});
+
+test("a long task title takes a second line on a phone, and one line where there is room", async () => {
+  const title = "id:doing-T-0001 >> text:/^Move the four weekly checks/";
+  const phone = await today(360);
+  expect(phone.layout(title)!.height).toBe(42);
+  phone.dispose();
+  const desk = await today(1280);
+  expect(desk.layout(title)!.height).toBe(21);
+});
