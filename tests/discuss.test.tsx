@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 
 /** The app in the in-app demo, where Zeno answers after about 2.6 s. */
 async function demo(o: { width?: number; height?: number; platform?: "macos" | "ios"; colorScheme?: "light" | "dark" } = {}) {

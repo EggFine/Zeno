@@ -1,5 +1,6 @@
 /** How much of an AI subscription is used, and when it starts over: on the computer's page and in Settings, AI accounts. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787", WEEK = 10080;
 const inHours = (h: number) => new Date(Date.now() + h * 3600_000).toISOString();

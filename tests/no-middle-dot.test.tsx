@@ -1,5 +1,6 @@
 /** The owner's rule for the app's words: no "·" anywhere on screen. Fields are parted by commas. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 for (const [lang, demo] of [["zh", "试用演示"], ["en", "Try the demo"]] as const) for (const [layout, size] of [["wide", { width: 1200, height: 900, platform: "macos" }], ["phone", { width: 390, height: 844, platform: "ios" }]] as const) {
   test(`${lang}, ${layout}: no "·" on the pages`, async () => {

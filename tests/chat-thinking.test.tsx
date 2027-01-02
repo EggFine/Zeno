@@ -1,5 +1,6 @@
 /** The main chat shows that an answer is coming from the moment a message is sent until it is there, and only where one is to come. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787", ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();
 const WIDE = { width: 1200, height: 820, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;

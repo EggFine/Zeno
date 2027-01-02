@@ -1,5 +1,6 @@
 /** After the owner writes on a task: that it is being handled, for how long, and that nothing came of it, with one press to send it again when it could not be handled. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787", ASK = "第二步为什么要放在最后";
 const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString();

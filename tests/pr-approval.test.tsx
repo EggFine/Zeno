@@ -1,5 +1,6 @@
 /** What an approval is worth, where the owner decides on merging: one for an older commit, and one of somebody GitHub does not count. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

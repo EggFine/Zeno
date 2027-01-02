@@ -1,6 +1,7 @@
 // A list in the settings is saved whole. What is changed in it goes onto the list as it is on the server at that moment: what another
 // device added stays, and nothing is saved when the list cannot be read.
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const mcp = (name: string) => ({ name, type: "http", url: `https://${name}.example.com/mcp`, headers: {}, enabled: true });

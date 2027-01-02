@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 
 describe("FormSheet", () => {
   test("the fields of a form that opens with the keyboard up end above the keyboard", async () => {

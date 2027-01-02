@@ -1,5 +1,6 @@
 /** What moves: only what changes while it is looked at, nothing with reduced motion, and never in the way of the next press. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const ts = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

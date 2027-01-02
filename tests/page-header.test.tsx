@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 
 // A page head's hairline reaches thousands of points past the page's edges. A scroll view whose content does not clip
 // it reports content that wide, and on iOS a vertical scroll view pans sideways over it (T-9123: a task page shifted
