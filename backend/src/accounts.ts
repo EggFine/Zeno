@@ -290,6 +290,7 @@ function usesGateway(a: Account): boolean {
  *  1 while it is signed in, so an account parked for having no login is used again once it has one. */
 function credStamp(a: Account, fresh = false): number {
   if (a.cli === "agy") return agySignedIn(fresh) ? 1 : 0;
+  if (a.auth === "api") return 0; // a key: no login on the machine says anything about it
   const dir = a.default ? join(homedir(), a.cli === "claude" ? ".claude" : ".codex") : a.dir;
   const f = join(dir, a.cli === "claude" ? ".credentials.json" : "auth.json");
   try { return statSync(f).mtimeMs; } catch {}
@@ -340,7 +341,8 @@ export function usable(a: Account): boolean {
     save(all);
     return true;
   }
-  if ((s.needs_login || s.cooldown_until) && s.cred !== undefined && credStamp(a) > s.cred && !renewing(a, s.cred)) {
+  // `s.key`: it ran on a token or key from the settings, which the machine's own login has nothing to do with
+  if ((s.needs_login || s.cooldown_until) && !s.key && s.cred !== undefined && credStamp(a) > s.cred && !renewing(a, s.cred)) {
     // the owner logged in again (maybe another account): try it right away instead of waiting out the old limit
     const next = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined };
     if (a.cli !== "claude" || !savedToken(a, s)) { all.accounts[key(a)] = next; save(all); return true; }
@@ -573,8 +575,9 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
         others.length
           ? L(`This machine can use ${others.join(", ")} where the member's CLI settings allow it.`, `本机的其他可用选项为 ${others.join("、")}，任务仍按角色配置分配。`)
           : L("No other configured account is available on this machine.", "本机配置的其他账号当前均不可用。"),
-        // Antigravity does not show that its account changed: it is used again at the time above
-        ...(a.cli === "agy" ? [] : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
+        // Antigravity does not show that its account changed, and a token shared in the settings outranks a login here: both are
+        // used again at the time above. Beside an account of its own in the settings, a login here is one more.
+        ...(a.cli === "agy" || (st.key && !a.shared && a.auth !== "api") ? [] : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
         cfg, { kind: "notice" });
     }
   } else if (turnedDown) {
