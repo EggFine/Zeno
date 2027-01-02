@@ -291,6 +291,16 @@ describe("a merge the owner asked for", () => {
     } finally { rmSync(file, { force: true }); }
   });
 
+  test("the owner merges over a Request Changes that an open question came after: the app showed the question", async () => {
+    const file = P("reviews", "longbridge__nsh#1.md");
+    mkdirSync(P("reviews"), { recursive: true });
+    try {
+      writeFileSync(file, `## 2026-12-29 · T-0001 · head ${HEAD.slice(0, 9)} · ❌ Request Changes\n- It leaks\n\n## 2026-12-30 · T-0002 · head ${HEAD.slice(0, 9)} · 💡 comment (own PR)\n- Is the new name right?\n`);
+      expect(await ownerMergePr(cfg, { ...input(), ledgerSeen: "" })).toMatchObject({ ok: true });
+      expect(merges.length).toBe(1);
+    } finally { rmSync(file, { force: true }); }
+  });
+
   test("a press that reaches this machine late is judged by what the app showed then", async () => {
     const file = P("reviews", "longbridge__nsh#1.md");
     mkdirSync(P("reviews"), { recursive: true });
