@@ -732,15 +732,23 @@ export function PrsPage(props: {
     }
   }
 
+  /** What is on screen as something is sent; asked later, whether it still is: the pull request, and the task picked in it. */
+  const sentFrom = (pr: PrItem) => {
+    const picked = untracked(activeChatTaskId), here = () => !left && untracked(current)?.id === pr.id;
+    return { here, same: () => here() && untracked(activeChatTaskId) === picked };
+  };
+
   async function runAction(pr: PrItem, action: PrActionKind, note = "") {
     if (busyOp() || untracked(() => prHeld(b, pr.id) || prActionOn(pr, action))) return;
     busyOp.set(action);
     feedback.set(null);
+    const now = sentFrom(pr);
     try {
       const r = await sendPrAction(b, pr, action, note);
-      if (r.taskId) activeChatTaskId.set(r.taskId);
-      feedback.set({ tone: r.ok ? "info" : "danger", text: r.text });
+      if (r.taskId && now.same()) activeChatTaskId.set(r.taskId);
+      if (now.here()) feedback.set({ tone: r.ok ? "info" : "danger", text: r.text });
       if (r.ok) b.onToast?.(r.text);
+      else if (!now.here()) b.onToast?.(L(`${pr.id}: ${r.text}`, `${pr.id}：${r.text}`), "danger");
     } finally {
       busyOp.set(null);
     }
@@ -779,17 +787,18 @@ export function PrsPage(props: {
     };
     localChat.update((arr) => [...arr, optimistic]);
     chatToEnd();
+    if (targetTaskId) activeChatTaskId.set(targetTaskId); // it stays the one talked with, whatever starts on the pull request meanwhile
+    const now = sentFrom(pr);
     /** It could not be sent: its words come back to the box, above what was typed since. */
     const giveBack = () => {
       if (again) return;
       b.drafts.giveBack(pr.id, { id: as.id, text, act, files: [], way: targetTaskId });
-      if (left || untracked(current)?.id !== pr.id) b.onToast?.(L(`Couldn’t send what you said about ${pr.id}. It is still in its box.`, `你在 ${pr.id} 里说的话没发出去，还在它的输入框里。`), "danger");
+      if (!now.here()) b.onToast?.(L(`Couldn’t send what you said about ${pr.id}. It is still in its box.`, `你在 ${pr.id} 里说的话没发出去，还在它的输入框里。`), "danger");
     };
 
     try {
       if (targetTaskId && b.onSendToTask) {
         await b.onSendToTask(targetTaskId, text, as.id, act);
-        activeChatTaskId.set(targetTaskId);
       } else {
         const r = await b.api("POST", "/api/prs/action", {
           repo: pr.repo,
@@ -801,19 +810,19 @@ export function PrsPage(props: {
         if (!r.ok) {
           giveBack();
           localChat.update((arr) => arr.filter((x) => x.id !== tempId));
-          feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
+          if (now.here()) feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
         }
         const taskId = typeof r.data.taskId === "string" ? r.data.taskId : "";
         if (taskId) {
-          activeChatTaskId.set(taskId);
+          if (now.same()) activeChatTaskId.set(taskId);
           localChat.update((arr) => arr.map((x) => (x.id === tempId ? { ...x, ref: taskId } : x)));
         }
       }
     } catch (e) {
       giveBack();
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
-      feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
+      if (now.here()) feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
       composerSending.set(false);
     }

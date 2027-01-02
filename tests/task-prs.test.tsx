@@ -155,6 +155,33 @@ test("words that could not be sent to one task go to the other one when that is 
   expect([posts.map((m) => m.reply_to), posts[1].client_id === posts[0].client_id]).toEqual([["T-0005", "T-0009"], false]);
 });
 
+const second = { ...pr, id: "acme/web#8", number: 8, title: "Other thing", headRef: "other", linkedTasks: [] };
+for (const [name, linkedTasks] of [["in its task's conversation", pr.linkedTasks], ["before it has a task", []]] as const)
+  test(`a reply that comes once another pull request is open (${name}) does not turn that one's words to the first one's task`, async () => {
+    const said: any[] = [], orders: any[] = [];
+    let reply!: () => void;
+    const held = new Promise<void>((done) => (reply = done)), first = () => said.length + orders.length === 1;
+    const app = await start({ network: {
+      [`GET ${URL}/api/prs`]: { body: { items: [{ ...pr, linkedTasks }, second], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
+      [`POST ${URL}/api/messages`]: async (r: any) => { const m = JSON.parse(r.body); said.push(m); if (first()) await held; return { body: { id: `o${said.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } }; },
+      [`POST ${URL}/api/prs/action`]: async (r: any) => { const m = JSON.parse(r.body); orders.push(m); if (first()) await held; return { body: { ok: true, taskId: `T-00${m.number}` } }; },
+    } });
+    await go(app, "id:page-prs-open", "text:Fix login");
+    await app.waitFor("id:pr-composer-input");
+    await app.type("id:pr-composer-input", "Is it safe?");
+    await app.press("id:pr-composer-send");
+    await app.waitUntil(first);
+    await app.press("text:Other thing");
+    await app.waitUntil(() => app.texts("id:pr-detail-title")[0] === "Other thing");
+    reply();
+    await app.waitUntil(() => !app.shows("id:pr-thinking"));
+    await app.type("id:pr-composer-input", "And this one?");
+    await app.press("id:pr-composer-send");
+    await app.waitUntil(() => said.length + orders.length === 2);
+    expect([orders.at(-1)?.number, orders.at(-1)?.note]).toEqual([8, "And this one?"]);
+    await app.waitFor("text:/T-008/"); // its own task is the one talked with from here
+  });
+
 test("a message about a pull request that could not be sent after its page was left is told of", async () => {
   const { app, fail } = await failingMessage("messages", pr.linkedTasks);
   await go(app, "id:page-tasks-open");
