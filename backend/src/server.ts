@@ -32,7 +32,7 @@ import { routineState, routineTimes } from "./routine-times";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
-import { isPick } from "../../src/state/answers";
+import { isPick, loginReply } from "../../src/state/answers";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
 import { ensureWebClient } from "./webclient";
@@ -762,7 +762,8 @@ function toCard(text: string, reply_to?: string) {
   const answer = (m ? m[2]! : text).trim();
   // a proposals card takes the numbers of its items, all or none; words ("just the docs one", "all but 2") go to the brain, which sees the items
   const batch = id?.startsWith("P-") ? P("decisions", "open", `${id}.md`) : "";
-  const words = !!ownerTask && !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined);
+  // a sign-in takes the code, "done" or "cancel"; a question about it is for the chat, and the sign-in goes on
+  const words = !!ownerTask && (id?.startsWith("L-") ? !loginReply(answer) : !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined));
   return { id, answer, words, answers: id && !words && !wordsToAnsweredCard(id, answer) ? id : null };
 }
 

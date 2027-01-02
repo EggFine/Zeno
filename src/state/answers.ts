@@ -28,3 +28,16 @@ export function picksOf(answer: string, lines: number): Set<number> | undefined 
 /** Whether what the owner wrote to a proposals card is a pick and nothing else. Words, also after a pick, go to the chat assistant, which
  *  makes a pick of them or leaves the card open. `lines`: how many items the card has, where that is known. */
 export const isPick = (answer: string, lines = 99): boolean => !/[:：]/.test(answer) && !!picksOf(answer, lines);
+
+/** What a reply to an AI account's sign-in (L-0001) asks for: the pasted code, or that it is done or cancelled, said as such. Anything else
+ *  is words (undefined), a question or a remark: the sign-in goes on. A code is one piece of letters, digits and a few signs; within a
+ *  sentence only a long one counts, and only when it is the only one. */
+export function loginReply(reply: string): { code: string } | "done" | "cancel" | undefined {
+  const t = reply.trim(), bare = t.replace(/[\s.。!！]+$/, "");
+  if (/^(?:done|signed in|logged in|all done|好了|登录好了|登好了|已登录|已经登录了?|登录了|完成了?|已完成|搞定了?)$/i.test(bare)) return "done";
+  if (/^(?:cancel|cancel it|skip|skip it|never ?mind|ignore|取消|忽略|跳过|算了|不用了|不登录了?)$/i.test(bare)) return "cancel";
+  const pieces = t.split(/\s+/).map((p) => p.replace(/^[`'"“”「（(<]+|[`'"“”」）)>.,;。，；!！?？]+$/g, ""));
+  const like = pieces.filter((p) => /^[\w#/+=.~%-]{6,}$/.test(p) && /[\d#]/.test(p) && !/^[A-Z]-[A-Z]?\d+$/.test(p));
+  const found = pieces.length === 1 ? like : like.filter((p) => p.length >= 20);
+  return found.length === 1 ? { code: found[0]! } : undefined;
+}
