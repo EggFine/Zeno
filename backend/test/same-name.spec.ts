@@ -75,6 +75,29 @@ test("a computer that replaces the primary can take its name, and is told what t
   typed = "";
 }, 60_000);
 
+test("a computer whose first join was cut off, or which was a second primary until now, gets its own name by joining again", () => {
+  hub = "double.sqlite";
+  const name = on("first", "-e", `const { machineName } = await import("./src/machine"), { P, writeDoc } = await import("./src/core"), { writeFileSync } = await import("node:fs");
+    writeDoc(P("tasks/active/T-0001.md"), { id: "T-0001", title: "work", agent: "lead" }, "work");
+    writeFileSync(P("config.toml"), '[fleet]\\nprimary = "' + machineName() + '"\\n'); writeFileSync(P("config.local.toml"), "[host]\\n");
+    ${beat} console.log(host);`).split("\n").at(-1)!;
+  // the data had come when it was cut off
+  const arrived = `const s = await import("./src/sync"), { pull } = await import("./src/core"); s.writeHubToml({ cloud: { url: "https://zeno.example" }, server: { token: "t" } }); await pull();`;
+  on("cut", "-e", arrived);
+  expect(join_("cut")).toContain(`now called ${name}-2`);
+  expect(role("cut")).toEqual({ host: `${name}-2`, primary: false, work: true });
+  // joined under the same name before this was looked at
+  on("double", "-e", `${arrived} const { P } = await import("./src/core"); (await import("node:fs")).writeFileSync(P("config.local.toml"), "[host]\\n");`);
+  expect(role("double")).toEqual({ host: name, primary: true, work: true });
+  role("first"); // the other one reports in
+  expect(on("double", "./src/cli.ts", "init")).toContain(`now called ${name}-3`);
+  expect(role("double")).toEqual({ host: `${name}-3`, primary: false, work: true });
+  // the primary itself goes on as one, also when all of Zeno was moved to another computer
+  role("first");
+  expect(on("first", "./src/cli.ts", "init")).not.toContain("now called");
+  expect(role("first")).toEqual({ host: name, primary: true, work: true });
+}, 60_000);
+
 const cfg = { fleet: { primary: "box" } } as Cfg, caps = [hostCaps(cfg).find((c) => c.startsWith("os:"))!], other = ["os:other"];
 /** The names in use: what the machine called `box` last reported, and when (minutes ago). */
 const team = (minutes: number, o: Partial<HostBeat>, name = "box") => {
@@ -88,6 +111,8 @@ test("a name is taken when another computer has it, at work or asleep", () => {
   expect(nameInTeam("box", {})).toBe("box");
   expect(nameInTeam("box", cfg)).toBe("box-2"); // the primary's, which has not reported yet
   for (const minutes of [1, 9999]) { team(minutes, { machine: "another", lan: "10.9.9.9" }); expect(nameInTeam("box", cfg)).toBe("box-2"); }
+  team(9999, { machine: "another", lan: "10.9.9.9" });
+  expect(nameInTeam("box", cfg, true)).toBe("box"); // silent, and its data is here: all of Zeno was moved to this computer
   team(1, { machine: "a third" }, "box-2");
   expect(nameInTeam("box", cfg)).toBe("box-3");
   if (!machineId()) return;

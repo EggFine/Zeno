@@ -643,10 +643,11 @@ function sameComputer(h: HostBeat, cfg: Cfg, joinedBefore: boolean): boolean {
   const online = onlineHosts(cfg).some((x) => x.host === h.host), lan = lanAddress();
   // copies of one disk image have one id: at work right now and elsewhere, it is a copy
   if (h.machine && h.machine === machineId()) return joinedBefore || !online || h.lan === lan;
+  if (joinedBefore && !online) return true; // moved to this computer with all of Zeno
   const os = (caps: string[]) => caps.find((c) => c.startsWith("os:"));
   if (os(h.caps) !== os(hostCaps(cfg))) return false; // Windows and the WSL in it
   const here = !!lan && h.lan === lan;
-  if (h.machine) return here && !online; // the same place, for one whose system was installed again
+  if (h.machine && machineId()) return here && !online; // the same place, for one whose system was installed again
   return here || joinedBefore || !online; // it reported before machines sent an id
 }
 /** The name this computer gets in the team: its own, or with a number when another computer there has that one. A machine is
