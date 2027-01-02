@@ -256,3 +256,21 @@ test("the same unclear pick in a second message is asked about again, not called
   }
   rmSync(P("decisions", "open", "P-9827.md"));
 });
+
+test("a pick on a proposals card that was replaced meanwhile starts nothing, and the owner hears where to choose", async () => {
+  const list_ = { kind: "proposals", items: "T-9841,T-9842", created: "2027-01-01T00:00:00Z" };
+  writeDoc(P("decisions", "closed", "P-9841.md"), { id: "P-9841", ...list_, answer: "superseded (rebuilt)", answered_by: "system" }, "1. Tidy the docs\n2. Add a test\n");
+  writeDoc(P("decisions", "open", "P-9842.md"), { id: "P-9842", ...list_ }, "1. Tidy the docs\n2. Add a test\n");
+  writeDoc(P("tasks", "proposed", "T-9841.md"), { id: "T-9841", title: "Tidy the docs", agent: "lead" }, "body");
+  try {
+    await ownerSaid("P-9841 1", "P-9841", { key: "pick-1" });
+    await handleReplies({}, "pc");
+    expect(feed("", 1)[0]!.text).toMatch(/P-9841.*P-9842/);
+    expect([inbox(), readDoc(P("tasks", "proposed", "T-9841.md")).meta.id]).toEqual([[], "T-9841"]);
+    rmSync(P("decisions", "open", "P-9842.md"));
+    await ownerSaid("P-9841 2", "P-9841", { key: "pick-2" });
+    await handleReplies({}, "pc");
+    expect(feed("", 1)[0]!.text).toMatch(/P-9841/);
+    expect(feed("", 1)[0]!.text).not.toMatch(/P-9842/);
+  } finally { for (const f of [P("decisions", "closed", "P-9841.md"), P("decisions", "open", "P-9842.md"), P("tasks", "proposed", "T-9841.md")]) rmSync(f, { force: true }); }
+});

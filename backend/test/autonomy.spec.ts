@@ -3,9 +3,9 @@ import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 
-const sent: string[] = [];
+const sent: string[] = [], tookBack: string[] = []; // what the owner is told, and the quiet lines that only close a card in the chat
 const realNotify = { ...await import("../src/notify") }; // a copy: the mock changes the module itself
-mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string) => { sent.push(t); return []; } }));
+mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string, _: unknown, o?: { ref?: string; quiet?: boolean; withdrawn?: string }) => { if (o?.quiet && o.withdrawn) tookBack.push(o.ref!); else sent.push(t); return []; } }));
 const core = await import("../src/core");
 const A = await import("../src/autonomy");
 const { P, readDoc, writeDoc, nextId, setIdTag, idTagFor } = core;
@@ -13,7 +13,7 @@ const { P, readDoc, writeDoc, nextId, setIdTag, idTagFor } = core;
 if (!core.DATA.startsWith(tmpdir())) throw new Error(`refusing to run: DATA=${core.DATA} is not a temp dir`);
 
 afterAll(() => { rmSync(core.DATA, { recursive: true, force: true }); mock.module("../src/notify", () => realNotify); }); // a mock outlives its file
-beforeEach(() => { rmSync(core.DATA, { recursive: true, force: true }); mkdirSync(P("journal"), { recursive: true }); sent.length = 0; setIdTag(""); });
+beforeEach(() => { rmSync(core.DATA, { recursive: true, force: true }); mkdirSync(P("journal"), { recursive: true }); sent.length = tookBack.length = 0; setIdTag(""); });
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 const task = (state: string, id: string, source: string, created = ago(60)) =>
@@ -46,6 +46,7 @@ test("open batch with stale tasks is closed and rebuilt (no deadlock)", async ()
   await A.proposeBatch(cfg, "pc");
   expect(files("decisions", "closed")).toEqual(["P-0001.md"]);
   expect(files("decisions", "open")).toEqual(["P-0002.md"]);
+  expect(tookBack).toEqual(["P-0001"]); // the chat stops offering it
   // the task the owner never saw (T-0003) comes first: a rebuild must surface it, not bury it behind T-0002
   expect(readDoc(P("decisions", "open", "P-0002.md")).meta.items).toBe("T-0003,T-0002");
   expect(sent.length).toBe(2);

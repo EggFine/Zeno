@@ -49,7 +49,7 @@ import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
-import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
+import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, batchReplaced, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
 import { CODE, inflight, track, turnsByKey, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, refreshQuotas, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
@@ -675,6 +675,12 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
         journal(host, `${r.id} owner approved: ${r.answer}`);
         await say(L(`${r.id} queued as you chose`, `${r.id} 已按你的选择排队`));
       } else if (open.has(r.id) && (r.message || !unclear.has(`${r.id} ${r.answer}`)) && unclear.add(`${r.id} ${r.answer}`)) await say(L(`${r.id} is still open: reply with item numbers (\`${r.id} 1,3\`), all or none`, `${r.id} 还没定：请回复编号（\`${r.id} 1,3\`）、all 或 none`));
+      else if (batchReplaced(r.id)) { // the pick crossed the newer list, or comes from an app that had not heard of it
+        const next = [...openDecisionIds()].find((id) => id.startsWith("P-"));
+        journal(host, L(`↩️ ${r.id} was replaced before the owner's answer (${r.answer}), nothing was started`, `↩️ ${r.id} 在老板回答（${r.answer}）前已换成新的，没有开始任何一项`));
+        await say(next ? L(`${r.id} was replaced by ${next} before your answer arrived, so nothing was started. Please choose on ${next}`, `${r.id} 在收到你的回答前已换成 ${next}，所以没有开始任何一项，请在 ${next} 上再选一次`)
+          : L(`${r.id} was closed before your answer arrived, as nothing on it was waiting any more`, `${r.id} 在收到你的回答前已关闭，上面的事都不用再选了`));
+      }
       return told;
     }
     if (r.id.startsWith("L-")) {
