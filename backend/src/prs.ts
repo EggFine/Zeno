@@ -244,6 +244,8 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   sentBack?: PrLedgerEntry;
   /** The last Request Changes, answered or not. */
   lastSentBack?: PrLedgerEntry;
+  /** Every Request Changes, the oldest first. */
+  sentBacks: PrLedgerEntry[];
   rounds: PrLedgerEntry[];
   reportPaths: string[];
   risks: PrRiskFlags;
@@ -255,7 +257,7 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
 } {
   const risks: PrRiskFlags = { apiChange: false, perfRegression: false };
   const rawSections = content.split(/^##\s+/m).slice(1);
-  if (!rawSections.length) return { rounds: [], reportPaths: [], risks, approvedOn: [] };
+  if (!rawSections.length) return { sentBacks: [], rounds: [], reportPaths: [], risks, approvedOn: [] };
 
   const entries: (PrLedgerEntry & { raw: string })[] = [];
   const reportPaths = new Set<string>();
@@ -342,12 +344,12 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
     if (latest.matchesHead && !/NOT REVIEWED YET/i.test(latest.raw)) unreviewedHead = false;
   }
 
-  const sentBack = standingRejection(entries), lastSentBack = entries.findLast((e) => e.verdict === "changes_requested");
+  const sentBack = standingRejection(entries), sentBacks = entries.filter((e) => e.verdict === "changes_requested"), lastSentBack = sentBacks.at(-1);
   const all = entries.map(({ raw: _, ...e }) => e).reverse(), rounds = all.slice(0, 6), no = all.find((e) => e.verdict === "changes_requested");
   if (no && !rounds.includes(no)) rounds[5] = no; // it may still stand: the owner has to see it, however much came after
-  if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
+  if (!latest) return { sentBacks, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
-  return { entry, sentBack, lastSentBack, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
+  return { entry, sentBack, lastSentBack, sentBacks, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
 }
 
 /** Text of the `## Public API` section of a PR description, up to the next heading of its level or above, "" without one. */
@@ -1533,12 +1535,15 @@ function ledgerSeenBy(id: string, { ledgerSeen, seenAt }: PrSeen): string {
   const listed = !pr || [pr.ledger, ...(pr.ledgerRounds ?? [])].some((e) => prLedgerRejection(e) === last);
   return listed && (seen === undefined || seen === prLedgerRejection(entry)) ? last : seen ?? "";
 }
-/** The last Request Changes in the ledger by name, "" without one, and whether one stands against merging: by the rule that
- *  agents' merges go by, and for each of `heads`. The only place such a review shows on the owner's own PRs, where GitHub
+/** The last Request Changes in the ledger by name, "" without one, and whether one that the owner has not `seen` stands against
+ *  merging `head`, by the rule that agents' merges go by. A ✅ for `approved`, the commit that the owner looked at, answers too,
+ *  but only what was said about that same commit. The only place such a review shows on the owner's own PRs, where GitHub
  *  refuses a formal one. */
-function ledgerRejection(repo: string, number: number, heads: string[]): { last: string; stands: boolean } {
-  const ledger = readLedgerFile(repo, number) ?? "", at = heads.map((head) => parseReviewLedger(ledger, head));
-  return { last: prLedgerRejection(at[0]!.lastSentBack), stands: at.every((x) => x.sentBack) };
+function ledgerRejection(repo: string, number: number, head: string, approved: string, seen = ""): { last: string; stands: boolean } {
+  const ledger = readLedgerFile(repo, number) ?? "", { sentBack, lastSentBack } = parseReviewLedger(ledger, head), last = prLedgerRejection(lastSentBack);
+  if (!sentBack || last === seen) return { last, stands: false };
+  const before = parseReviewLedger(ledger, approved), unseen = before.sentBacks.slice(before.sentBacks.map(prLedgerRejection).lastIndexOf(seen) + 1);
+  return { last, stands: !!before.sentBack || !unseen.every((e) => e.matchesHead) };
 }
 /** The Request Changes in the ledger that keeps an agent from merging `head`. The owner's own merge goes by `ledgerRejection`. */
 export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
@@ -1763,11 +1768,10 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.baseRef !== baseRef) {
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
-  // A ✅ for the commit that the owner approved counts as well: what came on top of that one is looked at below.
-  const ledger = ledgerRejection(repo, number, [live.headRefOid, entry.headSha]);
+  const ledger = ledgerRejection(repo, number, live.headRefOid, entry.headSha, entry.ledgerSeen);
   const owner = String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase(); // who has seen their own review, in whatever list
   const since = (login: string) => (owner && login.toLowerCase() === owner ? entry.requestedAt : entry.seenAt ?? entry.requestedAt);
-  if (rejectedAfter(live.reviews ?? [], since) || (ledger.stands && ledger.last !== entry.ledgerSeen)) {
+  if (rejectedAfter(live.reviews ?? [], since) || ledger.stands) {
     // the list shows it then, and a press of Merge in that one goes over it
     if (snapshot.items.some((x) => x.id === id)) void refreshPrSnapshot(cfg, { force: true, repo }).catch(() => {});
     return hold(entry, L("A review requested changes that you had not seen when you pressed Merge. Look at it, then merge again.", "有评审要求修改，你点合并时还没看到，请看过后再点一次合并。"), hooks);

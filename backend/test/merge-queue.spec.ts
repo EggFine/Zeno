@@ -371,12 +371,28 @@ describe("a merge the owner asked for", () => {
         for (const head of looks ? heads : heads.slice(1).concat(heads[2]!)) { live.headRefOid = head; await runMergeQueue(cfg, {}, LATER()); }
         expect([merges.length, mergeEntries()]).toEqual([3, []]);
       }
-      // sent back again, on the new commit
-      putMergeEntry({ id: ID, repo: REPO, number: 1, headSha: HEAD, method: "squash", requestedAt: ago(60), ledgerSeen: "", baseRef: "main", oldTitle: "Fix it", state: "waiting", note: "", nextAt: 0, tries: 0, errors: 0, rounds: 0 });
-      live.headRefOid = NEXT;
-      writeFileSync(file, both + round(3, "❌ Request Changes", NEXT));
-      await runMergeQueue(cfg, {}, LATER());
-      expect(mergeEntry(ID)?.state).toBe("held");
+    });
+
+    test("an approval of the commit before does not answer a Request Changes for the one that goes in", async () => {
+      const no = "❌ Request Changes", yes = "✅ Approve", between = "c".repeat(40);
+      const after = async (ledger: string, over: object = {}) => {
+        merges = [];
+        putMergeEntry({ id: ID, repo: REPO, number: 1, headSha: HEAD, method: "squash", requestedAt: ago(60), ledgerSeen: "", baseRef: "main", oldTitle: "Fix it", state: "waiting", note: "", nextAt: 0, tries: 0, errors: 0, rounds: 0, ...over });
+        live.headRefOid = NEXT;
+        writeFileSync(file, ledger);
+        await runMergeQueue(cfg, {}, LATER());
+        return mergeEntry(ID)?.state ?? `merged ${merges.length}`;
+      };
+      pushed = "base-only";
+      expect(await after(round(1, no) + round(2, yes) + round(3, no, NEXT))).toBe("held");
+      expect(await after(round(1, no, NEXT) + round(2, yes))).toBe("held"); // the approval came late
+      expect(await after(round(1, no, NEXT) + round(2, no) + round(3, yes))).toBe("held"); // so did both for the commit before
+      expect(await after(round(1, no, between) + round(2, no) + round(3, yes))).toBe("held"); // the base branch was merged in twice
+      // one that the owner merged over stays answered; an approval of the commit that goes in answers all
+      expect(await after(round(1, no, between) + round(2, no) + round(3, yes), { ledgerSeen: `2026-12-29|${between.slice(0, 9)}|1|T-0001` })).toBe("merged 1");
+      expect(await after(round(1, no, NEXT) + round(2, yes) + round(3, yes, NEXT))).toBe("merged 1");
+      pushed = "resolved"; // edited by hand, and handed over by an agent
+      expect(await after(round(1, no, NEXT) + round(2, yes), { handover: NEXT, rounds: 1 })).toBe("held");
     });
   });
 
