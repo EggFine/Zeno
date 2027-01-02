@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, sortPrs } from "../../src/state/prs";
+import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, type PrLedgerEntry, sortPrs } from "../../src/state/prs";
 import { list, newTask, P, readDoc, writeDoc } from "../src/core";
 import {
   apiSectionOf,
@@ -257,6 +257,17 @@ describe("ledger parsing & authoritative review status", () => {
     });
     expect(overridden.status).toBe("changes_requested");
     expect(overridden.source).toBe("owner");
+  });
+
+  test("an Approve from before the last push is marked, until somebody approves the new commit", () => {
+    const review = (oid: string) => ({ state: "APPROVED", author: { login: "huacnlee" }, submittedAt: "2026-12-28T01:00:00Z", commit: { oid } });
+    const of = (reviews: ReturnType<typeof review>[], ledger?: PrLedgerEntry) =>
+      resolveReviewStatus({ author: "alice", reviewDecision: "APPROVED", opinionatedReviews: reviews, headSha: "2222222aaaa", ...(ledger ? { ledger } : {}) });
+    expect(of([review("1111111aaaa")])).toMatchObject({ status: "approved", source: "github", stale: true });
+    expect(of([review("2222222aaaa")]).stale).toBe(false);
+    expect(of([review("1111111aaaa"), review("2222222aaaa")]).stale).toBe(false);
+    const seen: PrLedgerEntry = { date: "2026-12-28", headSha: "2222222", verdict: "approve", summary: "ok", matchesHead: true };
+    expect(of([review("1111111aaaa")], seen).stale).toBe(false);
   });
 });
 
@@ -653,6 +664,27 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     expect(snap.items[0].id).toBe("longbridge/nsh#42");
     expect(snap.items[0].reviewStatus).toBe("approved");
     expect(getPrSnapshot().items.length).toBe(1);
+  });
+
+  test("counts the reviews of people who can push to the repository", async () => {
+    const review = (login: string, can: boolean) => ({ can, state: "APPROVED", submittedAt: "2026-12-28T04:00:00Z", author: { login }, commit: { oid: "1234567890abcdef" } });
+    const list = (reviews: ReturnType<typeof review>[]) => setPrRunners({
+      gh: async (args) => {
+        const query = args.find((a) => a.startsWith("query=")) ?? "";
+        const shown = /latestOpinionatedReviews\([^)]*writersOnly: true/.test(query) ? reviews.filter((r) => r.can) : reviews; // as GitHub does
+        const node = {
+          number: 43, url: "https://github.com/longbridge/nsh/pull/43", title: "engine: Faster text", isDraft: false, createdAt: "2026-12-27T00:00:00Z", updatedAt: "2026-12-28T05:00:00Z",
+          baseRefName: "main", headRefName: "fix/text", headRefOid: "1234567890abcdef", mergeable: "MERGEABLE", reviewDecision: null, author: { login: "alice" },
+          repository: { nameWithOwner: "longbridge/nsh", squashMergeAllowed: true, mergeCommitAllowed: true, rebaseMergeAllowed: true }, labels: { nodes: [] }, latestOpinionatedReviews: { nodes: shown },
+        };
+        return query.includes("pullRequests(") ? { code: 0, out: JSON.stringify({ data: { rateLimit: { remaining: 4990, cost: 1 }, r0: { pullRequests: { nodes: [node] } } } }), err: "" } : { code: 0, out: "{}", err: "" };
+      },
+    });
+    const status = async () => (await refreshPrSnapshot({ github: { repos: ["longbridge/nsh"] } }, { force: true })).items.find((x) => x.number === 43)?.reviewStatus;
+    list([review("passer-by", false)]);
+    expect(await status()).toBe("pending");
+    list([review("passer-by", false), review("huacnlee", true)]);
+    expect(await status()).toBe("approved");
   });
 
   test("2-tier incremental sync reuses unchanged PR details, sorts discussions newest-first, and supports per-repo refresh", async () => {
