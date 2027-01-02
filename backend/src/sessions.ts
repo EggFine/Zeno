@@ -40,12 +40,91 @@ const SECRET = [
   /\bBearer\s+[\w.~+\/-]{16,}=*/g, /\b[a-z][a-z0-9+.-]*:\/\/[^\s:\/@]+:[^\s\/@]+@/gi,
   /((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)["']?\s*[:=：]\s*)(?:"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\S+)/gi, /\b[0-9a-f]{32,}\b/gi,
 ];
+// Secrets called by their name. English names with a colon are in SECRET already; one that is part of a longer word or file name
+// ("password-reset", "password.spec.ts", "tokens") is no name.
+const NAME = /密码|密碼|口令|暗号|暗號|[密秘私][钥鑰]|令牌|验证码|驗證碼|(?:passwords?|passwd|secret|token|(?:api|access|private)[ _-]?key)(?![\w-]|\.\w)/gi;
+/** Made up or typed by people, so a plain word or a few digits are one too. A token or key has to look random: "token 是 12000" is
+ *  a count, "密钥：GitHub Actions 里的" a place. */
+const PASSWORD = /[码碼]|口令|暗[号號]|passw/i;
+/** What links a name to its value: a colon ("密码：", "密码（家里）：", "密码给你："), a word ("密码现在是", "password is"), or nothing. */
+const LINK = /^(?:(?:[（(][^（()）\n]{1,12}[）)]|发?给你|发你|在这里?|如下)?[ \t\u3000]*(?<colon>[:=：])|(?<by>(?:现在|現在|已经|一直|应该|應該|[还還都就改换換设設])*[是为為成])[ \t\u3000]*(?<then>[:：])?|(?<use>用)|(?<en>is)(?=\s)|(?<open>[（(]))?/iu;
+const QUOTES: Record<string, string> = { '"': '"', "'": "'", "`": "`", "“": "”", "‘": "’", "「": "」", "『": "』" };
+/** Not the secret itself: where it is kept, an empty value, how it is encoded, the tool or standard that is meant. */
+const NOT_SECRET = /^(?:https?:\/\/|[~.]{0,2}\/\w|\$|\[REDACTED|(?:null|none|nil|undefined|true|false|empty|string|required|optional|here|not|[bs]crypt|passkey|1password|oauth\d?|sso|t?otp|rfc[- ]?\d+)\b|(?:hmac|id)[-_]|v?\d+\.\d+\.\d+|(?:base|sha|md|aes|rsa|ed|hs|rs|es|utf|argon|pbkdf|v)-?\d+(?:id|[-_][\w-]+)?$)/i;
+/** After digits: a count or a year, not a code. */
+const UNIT = /^\s*(?:[位个個年天次条條字秒人元块塊遍件种種倍页頁行万萬%％]|月(?![底初末内內])|日(?![前内內])|分钟|分鐘|小时|小時|bits?\b|bytes?\b)/i;
+/** What goes on after a plain word: then it is part of a sentence ("密码是 GitHub 的"), unless it only ends it ("letmein 了"). */
+const GOES_ON = /^[ \t\u3000]*(?![了哦喔啊呀啦哈])[\p{L}\p{N}]/u;
+
+const isMixed = (v: string) => /\d/.test(v) && /[a-z]/i.test(v);
+/** Letters and digits mixed in a run of `n` characters, or in two groups of four: "Zx9kQw7L", "X7K9-2MQ4", not "claude-opus-5". */
+const looksRandom = (v: string, n: number) => {
+  const runs = v.split(/[-._/:,+~]/).filter(isMixed);
+  return runs.some((r) => r.length >= n) || runs.filter((r) => r.length >= 4).length > 1;
+};
+
+/** Whether `v`, found after the name of a secret, is that secret and not the rest of a sentence ("密码是什么"). */
+function isSecret(name: string, link: Record<string, string | undefined>, v: string, quoted: boolean, rest: string): boolean {
+  if (v.length < 4 || NOT_SECRET.test(v)) return false;
+  const password = PASSWORD.test(name), colon = !!(link.colon || link.then), said = colon || !!link.by;
+  if (/\p{Script=Han}/u.test(v)) { // a pass phrase; after the other names it says what the key is for or where it is made
+    if (v.length > 12 || /[怎哪什没沒不]|至少/.test(v)) return false;
+    return quoted ? /[密口暗][码碼令号號]/.test(name) && (colon || /^[^改换換设設]*[是为為]$/.test(link.by ?? "")) : colon && /口令|暗/.test(name) && /^\s*(?:$|[，。！；,.!;\n])/.test(rest);
+  }
+  if (link.use) return v.split(/[-._/:,+~]/).some((r) => r.length >= 6 && isMixed(r)); // "密码用 1Password 管理" names a tool
+  if (/^[\d.,:/~-]+$/.test(v)) {
+    const digits = v.replace(/\D/g, "").length, count = UNIT.test(rest) || v.includes(",");
+    if (digits < 4 || (!(password && said) && /^\d{4}([-/.])\d\d?\1\d\d?$/.test(v))) return false; // a date
+    return password ? (said && digits >= 6) || (!count && (said || digits === v.length)) : colon && digits >= 6 && !count;
+  }
+  if (!password) return looksRandom(v, colon || (said && quoted) ? 6 : 8) || (colon && /^[a-z]{16,}$/i.test(v) && !/^[A-Z]?[a-z]{2,}([A-Z][a-z]{2,})+$/.test(v));
+  if (colon) return true;
+  if (isMixed(v)) return said ? v.length >= 6 : looksRandom(v, link.en || link.open ? 6 : 8) || /[a-z]{3}[-_.@#]?\d{4}/i.test(v);
+  return said && (quoted || !GOES_ON.test(rest));
+}
+
+/** Drop the value of every secret that is called by its name, and keep the name. It is judged by its first 200 characters, so a
+ *  long text full of names stays fast; one that is longer goes whole. */
+function redactNamed(s: string): string {
+  const skip = (i: number, what: RegExp) => { while (i < s.length && what.test(s[i])) i++; return i; };
+  let out = "", at = 0;
+  NAME.lastIndex = 0;
+  for (let m; (m = NAME.exec(s));) {
+    const from = m.index + m[0].length, after = skip(skip(from, /["'`”’」』*]/), /[ \t\u3000]/);
+    const found = s.slice(after, after + 40).match(LINK)!, link = found.groups ?? {};
+    let to = skip(after + found[0].length, link.colon || link.by ? /\s/ : /[ \t\u3000]/);
+    const close = QUOTES[s[to]], near = s.slice(to + 1, to + 201), line = near.split("\n", 1)[0];
+    let quoted = false, v = "", end = to;
+    if (close && (line.includes(close) || line.length === 200)) { // closed, or too long to tell
+      quoted = true;
+      v = line.split(close, 1)[0];
+      end = to + 1 + v.length + (line.includes(close) ? 1 : 0);
+    } else {
+      if (close) to++; // its other half is missing
+      v = s.slice(to, to + 200).match(/^(?:[!-~]+|\p{Script=Han}{4,12})/u)?.[0] ?? "";
+      end = to + v.length;
+    }
+    const whole = quoted ? line.includes(close) : v.length < 200;
+    if (!quoted) { let n = v.length; while (n && `.,;!?)]}"'\``.includes(v[n - 1])) n--; v = v.slice(0, n); }
+    // names of two things on a screen: "把「口令」改成「访问密码」"
+    if (quoted && !link.colon && !isMixed(v) && /["'`“‘「『]/.test(s[m.index - 1] ?? "") && /["'`”’」』]/.test(s[from] ?? "")) continue;
+    if (!isSecret(m[0], link, v, quoted, s.slice(end, end + 20))) continue;
+    if (!whole) {
+      while (end < s.length && (quoted ? s[end] !== close && s[end] !== "\n" : /[!-~]/.test(s[end]))) end++;
+      if (quoted && s[end] === close) end++;
+    }
+    out += `${s.slice(at, to)}[REDACTED]`;
+    NAME.lastIndex = at = end;
+  }
+  return out + s.slice(at);
+}
+
 export function redact(s: string): string {
   let out = s.replace(/[\w.+-]{2000,}/g, "[REDACTED]"); // not prose, and the email and URL patterns go quadratic on it
   out = out.replace(/(\bhttps?:\/\/(?:[\w.-]+|\[[\da-f:.]+\])(?::\d+)?\/login\?)([^\s"'`<>()[\]#*]+)/gi,
     (_url, endpoint, query) => endpoint + query.replace(/(^|&)(cli=)[^&]+?(?=&|[.,;:!?]{0,3}$)/gi, "$1$2[REDACTED]"));
   for (const re of SECRET) out = out.replace(re, (_m, g1) => (typeof g1 === "string" && /[:=：]\s*$/.test(g1) ? `${g1}[REDACTED]` : "[REDACTED]"));
-  return out.replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[email]");
+  return redactNamed(out).replace(/[\w.+-]+@[\w-]+\.[\w.]+/g, "[email]");
 }
 
 // ---------------------------------------------------------------- filters

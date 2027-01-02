@@ -26,7 +26,7 @@ import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { dropOldRequest, init, install, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
+import { dropOldRequest, init, install, killTree, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
 import { computeMetrics, evolutionMetrics } from "./metrics";
@@ -1151,16 +1151,25 @@ function markWaitsReady(ids: Set<string>) {
     if (meta.wait_ready !== "yes") writeDoc(p, { ...meta, wait_ready: "yes" }, body);
   }
 }
-/** Run a wait_check once: its exit code, or undefined when it timed out. */
+/** The shells of the checks that run now. */
+const checkShells = new Set<Bun.Subprocess>();
+/** Run a wait_check once: its exit code, or undefined when it timed out. What it started (`gh`, `sleep`) goes with it then. */
 export async function runWaitCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
+  // a group of its own can be ended whole; it then no longer ends with the daemon by itself
+  const group = { detached: process.platform !== "win32", windowsHide: true };
+  if (!process.listeners("exit").includes(endChecks)) process.on("exit", endChecks);
   // Non-login: the service already carries the user's PATH, and sourcing their profile can cost seconds (conda, etc.).
-  const proc = Bun.spawn([shellBash(), "-c", cmd], { stdout: "ignore", stderr: "ignore", cwd: homedir(),
+  const proc = Bun.spawn([shellBash(), "-c", cmd], { ...group, stdout: "ignore", stderr: "ignore", cwd: homedir(),
     env: { ...process.env, ...(id ? taskTmpEnv(id) : {}) } }); // `$TMPDIR` means what it meant to the agent that wrote the check
-  const timer = setTimeout(() => proc.kill(), timeoutMs);
+  checkShells.add(proc);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; killTree(proc); }, timeoutMs);
   const code = await proc.exited;
   clearTimeout(timer);
-  return proc.signalCode ? undefined : code;
+  checkShells.delete(proc);
+  return timedOut || proc.signalCode ? undefined : code;
 }
+function endChecks() { for (const proc of checkShells) killTree(proc); }
 /** The baseline a parked wait is compared against, taken when it parks: the agent has just seen the condition unmet.
  * Taking it at the daemon's first check instead lost a wait whose condition came true in between: T-11872 parked at
  * 16:10:47 on `test -f …/done/T-11867.md`, T-11867 finished at 16:11:25, the first check recorded 0 as the baseline,
@@ -1170,41 +1179,88 @@ export async function parkedWaitBase(cmd: string | undefined, timeoutMs = 20_000
   const code = await runWaitCheck(cmd, timeoutMs, id);
   return code === undefined ? undefined : `${code} ${cmd}`;
 }
-export async function checkWaits(now = Date.now(), everyMs?: number, host?: string, primary = true): Promise<Set<string>> {
-  const ready = new Set<string>();
-  const due: [string, string, string][] = [];
+/** So many checks run at once; the others wait for a place. */
+const CHECKS_AT_ONCE = 8;
+/** How long a tick waits for the checks it starts. Most end within a second and still count in the daemon's tick; what a slower
+ * one says is taken by a later tick, so one that hangs holds up nothing. `zeno tick` by hand has no later tick, so it waits
+ * longer, for all of them together. */
+const checksHoldMs = (background: boolean) => background ? 2000 : 60_000;
+type CheckResult = { path: string; cmd: string; park: string; code: number | undefined; at: number };
+/** Tasks whose check runs or waits for a place: never two checks of one task at a time. */
+const checking = new Set<string>();
+/** What the checks said since the last tick took it. */
+const checkResults = new Map<string, CheckResult>();
+const checkQueue: (() => Promise<void>)[] = [];
+let checksRunning = 0;
+function runCheckQueue() {
+  while (checksRunning < CHECKS_AT_ONCE && checkQueue.length) {
+    checksRunning++;
+    void checkQueue.shift()!().finally(() => { checksRunning--; runCheckQueue(); });
+  }
+}
+/** Tells one wait from another, as a check may still run when its task has gone on, closed, been paused or parked again. */
+const parkOf = (meta: Record<string, string>) => meta.paused ? undefined : JSON.stringify([meta.wait_check, meta.wait_check_base, meta.parked_at, meta.waiting_since]);
+const stillParked = (path: string, park: string | undefined) => existsSync(path) && parkOf(readDoc(path).meta) === park;
+/** Starts the checks that are due, and is done once they have all ended. They only leave their results: the tick alone
+ * changes task files (`finishedWaits`). */
+export async function startWaitChecks(now = Date.now(), host?: string, primary = true): Promise<void> {
   const waiting = new Set<string>();
+  const started: Promise<void>[] = [];
+  for (const path of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
+    const { meta } = readDoc(path);
+    if (meta.paused || meta.wait_ready === "yes" || !(meta.wake_at || meta.wait_kind) || !meta.wait_check) continue;
+    if (host !== undefined && !runsCheckHere(meta, host, primary)) continue;
+    const id = meta.id, cmd = meta.wait_check, park = parkOf(meta)!;
+    waiting.add(id);
+    if (checking.has(id) || checkResults.has(id)) continue;
+    const c = waitChecks.get(id);
+    if (c && c.cmd === cmd && c.next > now) continue;
+    checking.add(id);
+    started.push(new Promise((done) => checkQueue.push(async () => {
+      try {
+        // it may have waited for a place longer than its task waited
+        if (stillParked(path, park)) checkResults.set(id, { path, cmd, park, code: await runWaitCheck(cmd, undefined, id).catch(() => undefined), at: now });
+      } catch (e) { console.error(`wait check of ${id}: ${e}`); }
+      checking.delete(id);
+      done();
+    })));
+  }
+  for (const id of waitChecks.keys()) if (!waiting.has(id)) waitChecks.delete(id);
+  runCheckQueue();
+  await Promise.all(started);
+}
+/** The waits that are over: their check exits differently from when they parked, or another host saw that. A result counts
+ * only for the wait it was taken for; a tick calls this after its pull, so it meets the task as it is now. */
+export function finishedWaits(host?: string, everyMs?: number): Set<string> {
+  const ready = new Set<string>();
   for (const p of list(P("tasks", "waiting"), /^T-.*\.md$/)) {
     const { meta } = readDoc(p);
-    if (meta.paused) continue;
-    if (meta.wait_ready === "yes") { ready.add(meta.id); continue; } // another host saw its check change
-    if (!(meta.wake_at || meta.wait_kind) || !meta.wait_check) continue;
-    if (host !== undefined && !runsCheckHere(meta, host, primary)) continue;
-    waiting.add(meta.id);
-    const c = waitChecks.get(meta.id);
-    if (c && c.cmd === meta.wait_check && c.next > now) continue;
-    due.push([meta.id, meta.wait_check, p]);
+    if (!meta.paused && meta.wait_ready === "yes") ready.add(meta.id); // another host saw its check change
   }
-  await Promise.all(due.map(async ([id, cmd, path]) => {
-    const code = await runWaitCheck(cmd, undefined, id);
-    if (code === undefined) return; // timed out: no answer this round
+  for (const [id, { path, cmd, park, code, at }] of checkResults) {
+    checkResults.delete(id);
+    if (!stillParked(path, park)) continue;
     const prev = waitChecks.get(id);
-    const same = prev && prev.cmd === cmd;
-    const n = same ? prev.n + 1 : 0;
+    const n = prev?.cmd === cmd ? prev.n + 1 : 0;
+    waitChecks.set(id, { cmd, next: at + (everyMs ?? backoffMinutes(n) * 60_000), n });
+    if (code === undefined) continue; // timed out: no answer, and no reason to spend another minute on it at once
     // The baseline lives in the task file only: parking writes it (parkedWaitBase), so neither a daemon restart nor an
     // in-memory baseline left from an earlier park of the same check can stand in for it.
-    const doc = existsSync(path) ? readDoc(path) : undefined;
-    const saved = doc?.meta.wait_check_base?.match(/^(-?\d+) ([\s\S]*)$/);
+    const { meta, body } = readDoc(path);
+    const saved = meta.wait_check_base?.match(/^(-?\d+) ([\s\S]*)$/);
     const base = saved && saved[2] === cmd ? Number(saved[1]) : undefined;
-    if (base === undefined && doc) writeDoc(path, { ...doc.meta, wait_check_base: `${code} ${cmd}` }, doc.body);
-    waitChecks.set(id, { cmd, next: now + (everyMs ?? backoffMinutes(n) * 60_000), n });
+    if (base === undefined) writeDoc(path, { ...meta, wait_check_base: `${code} ${cmd}` }, body);
     // 127 on a host that did not park the wait: it lacks the command, which says nothing about the wait
-    if (base !== undefined && code !== base && !(code === 127 && waitHost(doc!.meta) !== host)) {
+    if (base !== undefined && code !== base && !(code === 127 && waitHost(meta) !== host)) {
       ready.add(id); waitChecks.delete(id);
     }
-  }));
-  for (const id of waitChecks.keys()) if (!waiting.has(id)) waitChecks.delete(id);
+  }
   return ready;
+}
+/** Both in one go, for a caller that waits for every answer. */
+export async function checkWaits(now = Date.now(), everyMs?: number, host?: string, primary = true): Promise<Set<string>> {
+  await startWaitChecks(now, host, primary);
+  return finishedWaits(host, everyMs);
 }
 
 // ------------------------------------------------------------------ idle → ask owner with a concrete menu
@@ -1314,14 +1370,18 @@ function cardAsks(id: string): string {
   return JSON.stringify([meta.question, meta.options, meta.recommendation, body]);
 }
 
-export async function tick(cfg: Cfg, background = false) {
+export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(background)) {
   const host = hostName(cfg);
   // first thing: a measurement whose process died (or overran) must not leave the other agents paused (backend/src/bench.ts)
   const resumed = recoverLease();
   if (resumed.length) journal(host, L(`▶ resumed ${resumed.length} process(es) a dead benchmark left paused`, `▶ 已恢复已退出的基准测量暂停的 ${resumed.length} 个进程`));
   const primary = isPrimary(cfg, host);
   // Every host runs the checks of waits it parked (local files, Xcode); the primary also runs the rest.
-  const ready = await checkWaits(Date.now(), undefined, host, primary).catch(() => new Set<string>());
+  const limit = Promise.withResolvers<"late">(), timer = setTimeout(limit.resolve, holdMs, "late");
+  const checks = startWaitChecks(Date.now(), host, primary).catch((e) => console.error(`wait checks: ${e}`));
+  const late = await Promise.race([checks, limit.promise]) === "late";
+  clearTimeout(timer);
+  if (late && !background) { checkQueue.length = 0; endChecks(); } // nobody is left to take their answers
   await locked(async () => {
     const synced = await _pull();
     try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }
@@ -1334,13 +1394,13 @@ export async function tick(cfg: Cfg, background = false) {
       try { const id = maybeCompactMemory(host); if (id) journal(host, `🗜 memory over budget → ${id} compaction`); } catch (e) { journal(host, `💥 memory compaction: ${e}`); }
       if (synced) joinNotes(host);
       reapStale(cfg, host, !synced); // without a sync every other host looks silent: judge only our own
-      wakeParents(host, ready);
+      wakeParents(host, finishedWaits(host));
       maybeSupervise(cfg, host);
       await proposeBatch(cfg, host);
       noteUnservable(cfg, host);
     } else {
       reapStale(cfg, host, true);
-      markWaitsReady(ready); // the primary wakes them on its next tick
+      markWaitsReady(finishedWaits(host)); // the primary wakes them on its next tick
     }
     await _commitPush(`[${host}] tick`, { force: back }); // with the heartbeat, or the primary requeues them again
   });

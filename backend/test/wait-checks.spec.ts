@@ -1,0 +1,113 @@
+// The checks of waiting tasks run beside the tick: one that hangs holds up nothing, and what it says late counts only
+// for the wait it was started for.
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { finishedWaits, runWaitCheck, startWaitChecks } from "../src/cli";
+import { P, readDoc, writeDoc } from "../src/core";
+import { tickCases } from "./tick-cases";
+
+/** Bash reads a Windows "C:\..." path as an escape. */
+const posix = (p: string) => p.replace(/\\/g, "/");
+const dir = () => posix(mkdtempSync(join(tmpdir(), "zeno-checks-")));
+const until = async (ok: () => boolean) => { for (let i = 0; i < 600 && !ok(); i++) await Bun.sleep(50); expect(ok()).toBe(true); };
+const waiting = (id: string) => P("tasks", "waiting", `${id}.md`);
+const park = (id: string, cmd: string, extra: Record<string, string> = {}) =>
+  writeDoc(waiting(id), { id, title: "wait", wait_kind: "event", parked_at: "2026-12-31T10:00:00Z", wait_check: cmd, wait_check_base: `1 ${cmd}`, ...extra }, "x");
+/** A check that says when it runs, and exits 0 once `go` is there. */
+const held = (d: string) => `echo x >> ${d}/runs; until test -f ${d}/go; do sleep 0.05; done`;
+const runs = (d: string) => existsSync(`${d}/runs`) ? readFileSync(`${d}/runs`, "utf8").trim().split("\n").length : 0;
+
+tickCases({
+  "a tick does not wait for a check that hangs; a later tick takes its answer": `
+    const dir = P("check").replace(/\\\\/g, "/");
+    mkdirSync(dir, { recursive: true });
+    const cmd = "until test -f " + dir + "/go; do sleep 0.05; done; echo over > " + dir + "/over";
+    writeDoc(file("waiting", "T-9701"), { id: "T-9701", title: "wait", wait_kind: "event", parked_at: core.now(), wait_check: cmd, wait_check_base: "1 " + cmd }, "x");
+    here = "primary";
+    await tick(cfg, true);
+    assert.ok(existsSync(file("waiting", "T-9701")), "woken without an answer");
+    writeFileSync(dir + "/go", "");
+    for (let i = 0; i < 400 && !existsSync(dir + "/over"); i++) await Bun.sleep(50);
+    assert.ok(existsSync(dir + "/over"), "the tick waited until the check was ended");
+    for (let i = 0; i < 100 && existsSync(file("waiting", "T-9701")); i++) { await Bun.sleep(100); await tick(cfg, true); }
+    assert.ok(!existsSync(file("waiting", "T-9701")), "its answer was lost");`,
+  "a tick by hand ends at its limit, however many checks hang, and leaves none running": `
+    const dir = P("check").replace(/\\\\/g, "/");
+    mkdirSync(dir, { recursive: true });
+    for (let i = 10; i < 20; i++) {
+      const id = "T-97" + i, cmd = "touch " + dir + "/" + id + "; until test -f " + dir + "/go; do sleep 0.05; done; touch " + dir + "/over";
+      writeDoc(file("waiting", id), { id, title: "wait", wait_kind: "event", parked_at: core.now(), wait_check: cmd, wait_check_base: "1 " + cmd }, "x");
+    }
+    here = "primary";
+    const t0 = Date.now();
+    await tick(cfg, false, 1500);
+    assert.ok(Date.now() - t0 < 30_000, "it took " + (Date.now() - t0) + " ms");
+    const begun = list(dir, /^T-/).length;
+    await Bun.sleep(500);
+    assert.equal(list(dir, /^T-/).length, begun, "another check was started");
+    writeFileSync(dir + "/go", "");
+    await Bun.sleep(500);
+    if (process.platform !== "win32") assert.ok(!existsSync(dir + "/over"), "a check was left running");`, // see the last test
+});
+
+test("one check per task at a time, and its answer is taken once", async () => {
+  const d = dir(), id = "T-9711";
+  park(id, held(d));
+  const t0 = Date.now();
+  const first = startWaitChecks(t0);
+  await until(() => runs(d) === 1);
+  await startWaitChecks(t0 + 3600_000); // due again by the clock, but the first has not ended
+  expect(finishedWaits().size).toBe(0);
+  writeFileSync(`${d}/go`, "");
+  await first;
+  await startWaitChecks(t0 + 7200_000); // ended, and its answer not taken yet
+  expect(runs(d)).toBe(1);
+  expect([...finishedWaits()]).toEqual([id]);
+  expect(finishedWaits().size).toBe(0);
+  rmSync(waiting(id));
+});
+
+test("an answer for a wait that is over by then is thrown away", async () => {
+  const change: Record<string, (id: string, cmd: string) => void> = {
+    "T-9721": (id) => rmSync(waiting(id)), // woken, or closed
+    "T-9722": (id, cmd) => park(id, cmd, { parked_at: "2026-12-31T11:00:00Z" }), // ran and parked again on the same check
+    "T-9723": (id) => park(id, "false"), // parked on something else
+    "T-9724": (id, cmd) => park(id, cmd, { paused: "yes" }),
+  };
+  const d = dir(), cmd = held(d), ids = Object.keys(change);
+  for (const id of [...ids, "T-9725"]) park(id, cmd);
+  const all = startWaitChecks();
+  await until(() => runs(d) === 5);
+  for (const id of ids) change[id](id, cmd);
+  writeFileSync(`${d}/go`, "");
+  await all;
+  expect([...finishedWaits()]).toEqual(["T-9725"]); // the one that still waits
+  expect(readDoc(waiting("T-9723")).meta.wait_check_base).toBe("1 false"); // not overwritten by the old check
+  for (const id of [...ids.slice(1), "T-9725"]) rmSync(waiting(id));
+});
+
+test("eight checks run at once, the others after them", async () => {
+  const d = dir(), ids = Array.from({ length: 11 }, (_, i) => `T-97${30 + i}`);
+  for (const id of ids) park(id, held(d));
+  const all = startWaitChecks();
+  await until(() => runs(d) === 8);
+  await Bun.sleep(300);
+  expect(runs(d)).toBe(8);
+  writeFileSync(`${d}/go`, "");
+  await all;
+  expect(runs(d)).toBe(11);
+  expect([...finishedWaits()].sort()).toEqual(ids);
+  for (const id of ids) rmSync(waiting(id));
+});
+
+// Git Bash's children are not in the Windows process tree
+test.skipIf(process.platform === "win32")("a check over its time limit ends with everything it started", async () => {
+  const d = dir();
+  expect(await runWaitCheck(`(while sleep 0.05; do echo x >> ${d}/runs; done) & wait`, 1500)).toBeUndefined();
+  await Bun.sleep(200);
+  const last = runs(d);
+  await Bun.sleep(600);
+  expect(runs(d)).toBe(last);
+});

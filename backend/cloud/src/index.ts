@@ -63,6 +63,7 @@ import { alertTime, L, setLang } from "./i18n";
 import { DailyReport, telemetryUrl } from "./telemetry";
 import { checkAllowEdit, ipAllowed, normalizeAllowList, parseAllowList } from "./ipallow";
 import { notificationFor, type NotifyRules } from "../../../src/state/notify";
+import { pushBadge } from "../../../src/state/badge";
 
 interface Env {
   HUB: DurableObjectNamespace<Hub>; HUB_TOKEN: string; ASSETS: Fetcher;
@@ -496,14 +497,13 @@ export class Hub extends DurableObject<Env> {
     if (!note) return null;
     const ref = typeof ev.ref === "string" ? ev.ref : undefined;
     const opts = Array.isArray(ev.options) ? (ev.options as unknown[]).map((o) => String(o).slice(0, 20)).slice(0, 3) : [];
-    const decisions = (this.get("status")?.decisions ?? []) as { held?: boolean }[];
     return {
       urgency: kind === "decision" || kind === "login" ? "high" : "normal",
       payload: {
         ...note,
         ref, kind, options: kind === "decision" || kind === "menu" ? opts : [],
         url: ref ? `/?ref=${encodeURIComponent(ref)}` : "/", tag: ref ?? kind,
-        badge: decisions.filter((d) => !d.held).length,
+        badge: pushBadge(this.get("status"), ev),
       },
     };
   }
@@ -548,7 +548,7 @@ export class Hub extends DurableObject<Env> {
       return json({ ok: true });
     }
     if (p === "/api/push/test") {
-      const r = await this.pushAll({ title: "Zeno", body: L("Test notification: phone push is working.", "测试通知：手机推送已开通。"), kind: "notice", url: "/", tag: "test", options: [], badge: 0 }, "normal", who.session);
+      const r = await this.pushAll({ title: "Zeno", body: L("Test notification: phone push is working.", "测试通知：手机推送已开通。"), kind: "notice", url: "/", tag: "test", options: [], badge: pushBadge(this.get("status")) }, "normal", who.session);
       return json({ ok: true, ...r });
     }
     return json({ error: "not found" }, 404);
