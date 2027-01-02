@@ -39,7 +39,7 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type WriteOp, addTaskPrs, isWrite, runTool } from "../cloud/src/tools";
@@ -49,7 +49,7 @@ import { type Discussions, type Said, createDiscussions, type discuss, isGeneral
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
-import { CODE, turnsByKey, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
+import { CODE, inflight, track, turnsByKey, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
 import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
@@ -914,9 +914,6 @@ let running = 0;
 let draining = false;
 /** A new version is being tested while tasks run: start no benchmark beside its test suite. */
 let updating = false;
-/** Follow-up work a finished task still owes (retry bookkeeping etc.): drain waits for it too. */
-const inflight = new Set<Promise<unknown>>();
-const track = <T,>(p: Promise<T>) => { inflight.add(p); void p.finally(() => inflight.delete(p)).catch(() => {}); return p; };
 const LAST_RESTART = () => P("logs", "last-restart");
 /** At most one voluntary restart (self-update, `hub restart`) per hour unless forced; signals are never throttled. */
 export function restartAllowed(force = false, file = LAST_RESTART(), t = Date.now(), minGapMs = 60 * 60_000): boolean {
@@ -942,6 +939,7 @@ async function drainAndExit(why: string, host: string) {
   if (running) console.log(`${why}: waiting for ${running} running task(s) to finish`);
   // `running` covers each task from claim until its agent process exited and its result was committed
   while (running > 0 || inflight.size > 0) { await Bun.sleep(3000); await Promise.allSettled([...inflight]); }
+  holdChat();
   try {
     mkdirSync(P("logs"), { recursive: true });
     writeFileSync(LAST_RESTART(), new Date().toISOString());
@@ -1621,7 +1619,7 @@ export const closeTask = (host: string, tid: string, done = false) => locked(asy
 
 /** The owner message something is done for, and how a task made from it is shown. */
 /** `confirmed`: it answered a card, and what came of that is said by itself. `worked`: something else was done for it as well. */
-type OwnerMessage = { text: string; chat: string[]; confirmed?: boolean; worked?: boolean; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; card?: (task: { id: string; title: string; agent: string }) => void };
+type OwnerMessage = { text: string; chat: string[]; settled?: readonly string[]; confirmed?: boolean; worked?: boolean; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; card?: (task: { id: string; title: string; agent: string }) => void };
 
 /** What the owner writes, from the app to the work that comes of it: the chat brain, the discussions on tasks, and the writes they
  *  share with MCP. `o` is for tests: the models that answer, and what happens when something new is queued. */
@@ -1700,7 +1698,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
    *  order it twice. Noted as each write succeeds; the answer to a card is left out, as that is why it comes again. */
   const doneFor = new Map<string, string[]>();
   const storeFor = (m: OwnerMessage | null) => {
-    const st = actsFor(m);
+    const st = { ...actsFor(m), settled: m?.settled };
     return !m ? st : { ...st, act: async (op: WriteOp) => {
       const before = m.confirmed;
       m.confirmed = false;
@@ -1750,10 +1748,10 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   const readsNoPictures = () => !o.model && assistantModel().clis.includes("agy"); // Antigravity reads none, whoever failed after it
   if (!o.model && isPrimary(cfg, host)) assistantModel().warm(systemPrompt());
   /** A message as the tasks made from it need it: its words, what was said before it, and where what comes of it is shown. */
-  const messageOf = (text: string, { reply, thread, channel, now: atOnce, id, chat }: Said): OwnerMessage => {
+  const messageOf = (text: string, { reply, thread, channel, now: atOnce, id, chat, settled }: Said): OwnerMessage => {
     const room = channel && channels().some((c) => c.slug === channel) ? channel : undefined;
     const where = { ...(thread ? { thread } : {}), ...(id ? { [thread ? "re" : "answers"]: id } : {}), ...(room ? { channel: room } : {}) };
-    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main", id }), reply, thread, channel: room, now: atOnce, id,
+    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main", id }), reply, thread, channel: room, now: atOnce, id, settled,
       card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
   };
   /** One message through the chat brain. `said`: the message as it came (startServer's handler). */
@@ -1785,7 +1783,11 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       });
       // out of rounds with no reply and nothing done (only lookups): the message would vanish, so it becomes work
       // or no reply, nothing done and more than an acknowledgement ("ok", "好的"): silence would lose the request
-      if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) throw new Error("no answer");
+      if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) {
+        const left = out.calls.map((c) => String(c.args?.id)).find((x) => from.settled?.includes(x)); // it was for something the owner has settled since
+        if (!left) throw new Error("no answer");
+        post(L(`You have settled ${left} since this message, so it stays as it is.`, `发出这条消息后你已经处理了 ${left}，所以它保持原样。`));
+      }
       // What came of it is said where it was written. A new task says so with its card, a discussion brings its own answer, and an
       // answered card is confirmed by itself; in the main chat "ok" and "thanks" need no answer
       const did = out.calls.filter((c) => isWrite(c.tool) && c.ok), made = did.find((c) => c.tool === "create_task")?.result as { id?: string } | undefined;

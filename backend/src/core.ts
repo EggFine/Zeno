@@ -125,6 +125,10 @@ export function turnsByKey() {
   return Object.assign(inTurn, { busy: (key: string) => turns.has(key) });
 }
 
+/** Work that a planned stop or restart waits for, beside the running tasks (cli.ts `drainAndExit`). */
+export const inflight = new Set<Promise<unknown>>();
+export const track = <T,>(p: Promise<T>) => { inflight.add(p); void p.finally(() => inflight.delete(p)).catch(() => {}); return p; };
+
 export const hasRemote = async () => (await sync.syncMode()) === "remote";
 
 export const pull = (opts?: Parameters<typeof sync.pull>[0]) => locked(() => _pull(opts));

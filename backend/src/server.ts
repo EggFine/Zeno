@@ -18,7 +18,7 @@ import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
-import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, turnsByKey, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, track, turnsByKey, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
 import { type Ask, CLAUDE_MODELS, EFFORTS, assistantPatch, cliOrder, runWithPatch } from "../cloud/src/models";
 import { assistantView } from "./assistant";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
@@ -132,7 +132,7 @@ const enqueue = (r: Inbound) => { queue([...pendingInbound(), r]); answerCame?.(
 /** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through zeno's tools. `reply`: the task
  * whose message the owner replied to ("T-0125"), or whose page they wrote on; `answered`: the decision the owner answered
  * moments ago (the message may change that answer); `sentAt`: when the owner sent it (for latency). */
-type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string }) => Promise<void>;
+type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; settled?: readonly string[] }) => Promise<void>;
 let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
@@ -732,33 +732,40 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 /** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
 const arriving = turnsByKey();
 
+/** What a message says to a card, named in it or replied to. `answers`: it is that card's answer, and not words for the chat. */
+function toCard(text: string, reply_to?: string) {
+  const m = text.match(ID);
+  const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
+  const answer = (m ? m[2]! : text).trim();
+  // a proposals card takes item numbers, all or none; words ("just the docs one", "1 no 2 yes") go to the brain, which sees the items
+  const words = !!ownerTask && !!id?.startsWith("P-") && !/^(all|none)\b|^[\d\s,，]+$/i.test(answer);
+  return { id, answer, words, answers: id && !words && !wordsToAnsweredCard(id, answer) ? id : null };
+}
+
 export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
-  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean } = {},
+  att: { settled?: string[]; paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean } = {},
 ) {
   const paths = att.paths ?? [], page = reply_to ?? "";
   if (paths.length || arriving.busy(page)) {
     const files = await arriving(page, async () => (paths.length ? saveAttachments(att.key ?? crypto.randomUUID(), paths, att.fetch) : []));
     if (paths.length) text = withAttachments(text, files, paths.length - files.length);
   }
-  const m = text.match(ID);
-  const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
+  const { id, answer, words, answers } = toCard(text, reply_to);
   // a reply to an agent's message about a task (or a message on its page): it goes to that task, whatever came just before
   const replyTask = !id && reply_to && /^T-\d{4,}$/.test(reply_to) ? reply_to : undefined;
-  const answer = (m ? m[2] : text).trim();
-  // a proposals card takes item numbers, all or none; words ("just the docs one", "1 no 2 yes") go to the brain, which sees the items
-  const words = !!ownerTask && !!id?.startsWith("P-") && !/^(all|none)\b|^[\d\s,，]+$/i.test(answer);
-  if (id && !words && !wordsToAnsweredCard(id, answer)) {
-    enqueue({ id, answer, source: "chat" });
-    if (id.startsWith("D-")) lastAnswer = { id, at: Date.now() };
+  const settled = att.settled ? { settled: att.settled } : {};
+  if (answers) {
+    enqueue({ id: answers, answer, source: "chat" });
+    if (answers.startsWith("D-")) lastAnswer = { id: answers, at: Date.now() };
   } else if (ownerTask && id?.startsWith("D-") && !words) {
     // words to a card that is already answered (a reply on an old card, or "D-0001 <sentence>"): not an answer, a new
     // message about that card's work. As an answer it was dropped ("already answered"), and the owner's request with it.
-    await ownerTask(answer, { reply: id, sentAt: att.sentAt, ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { id: att.key } : {}) });
+    await ownerTask(answer, { reply: id, sentAt: att.sentAt, ...settled, ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { id: att.key } : {}) });
   } else if (ownerTask) {
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;
-    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
+    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, ...settled, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
       ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}) });
   }
 }
@@ -770,11 +777,31 @@ export function sayUnhandled(err: unknown, m: { ref?: string; thread?: boolean; 
     text: L("Something went wrong while handling this message, so it may not have taken effect. Send it again if it is still needed.", "处理这条消息时出了错，可能没有生效。需要的话请再发一次。") });
 }
 
+/** The chat takes one message at a time, in the order they came. */
+const inTurn = turnsByKey();
+let leaving = false;
+/** The daemon is about to exit: the chat begins no other message (the next daemon does, see cloud.ts). */
+export const holdChat = (hold = true) => { leaving = hold; };
+/** For each message the chat is not done with: what the owner has cancelled, closed or answered since. */
+const since = new Set<string[]>();
+export const ownerSettled = (id: string) => { for (const settled of since) settled.push(id); };
+
 /** `handleOwnerMessage` for a message that just came in: it ends in something the owner sees, whatever fails on the way. Until
- *  then a failure was only in the daemon's log, and the page went on waiting for an answer that would never come. */
-export const ownerSaid = (text: string, reply_to?: string, att: Parameters<typeof handleOwnerMessage>[3] = {}): Promise<void> =>
-  handleOwnerMessage(text, reply_to, false, att).catch((err) => sayUnhandled(err, {
-    ...(/^T-/.test(reply_to ?? "") ? { ref: reply_to, ...(att.thread ? { thread: true } : {}) } : {}), ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { re: att.key } : {}) }));
+ *  then a failure was only in the daemon's log, and the page went on waiting for an answer that would never come.
+ *  A message to the chat waits for its turn; the answer to a card and a message on a task's page do not. `begins`: it is taken up. */
+export function ownerSaid(text: string, reply_to?: string, { begins, settled = [], ...att }: Parameters<typeof handleOwnerMessage>[3] & { begins?: () => void } = {}): Promise<void> {
+  const handle = () => {
+    begins?.();
+    return track(handleOwnerMessage(text, reply_to, false, { ...att, settled }).catch((err) => sayUnhandled(err, {
+      ...(/^T-/.test(reply_to ?? "") ? { ref: reply_to, ...(att.thread ? { thread: true } : {}) } : {}), ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { re: att.key } : {}) })));
+  };
+  let card: string | null = null;
+  try { card = toCard(text, reply_to).answers; } catch {} // a card nobody can read: handling the message fails on it too, and says so
+  if (card) ownerSettled(card);
+  if (card || att.thread) return handle();
+  since.add(settled);
+  return inTurn("chat", async () => { if (!leaving) await handle(); }).finally(() => since.delete(settled));
+}
 
 /** The card was answered already and `text` is more than that answer again (a bare letter, the same words, 忽略):
  *  the owner is saying something new, which must reach the brain instead of being ignored as a duplicate answer. */
@@ -939,6 +966,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/tasks/cancel" && req.method === "POST") {
         const { id, done } = (await req.json().catch(() => ({}))) as { id?: string; done?: boolean };
         if (!id || !/^T-[\w]*\d{4}$/.test(id)) return json({ error: "id required" }, 400);
+        ownerSettled(id);
         return json({ ok: true, result: await cancelTask(id, done === true) });
       }
       if (url.pathname === "/api/tasks/act" && req.method === "POST") { // pause, resume, retry, reassign, reprioritise
