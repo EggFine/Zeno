@@ -38,8 +38,9 @@ export type MergeEntry = {
   /** Times the base branch was merged in because GitHub wants that first, and when the last one was (epoch ms). */
   updates?: number;
   updatedAt?: number;
-  /** It is in GitHub's own merge queue, or GitHub merges it by itself once the checks pass: looked at, not pressed again. */
-  queued?: boolean;
+  /** It is in GitHub's own merge queue, or GitHub merges it by itself once the checks pass: looked at, not pressed again, and
+   *  kept until GitHub has let go of it. "before": through an earlier press; if GitHub has dropped that, this one goes in anew. */
+  queued?: true | "before";
   /** Times git could not say what changed since `headSha`. */
   unsure?: number;
   /** The branch the owner saw the PR go into. Another one means another diff, and other commits count as "its base". */

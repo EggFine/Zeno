@@ -605,6 +605,105 @@ describe("a merge the owner asked for", () => {
     expect(mergeEntry(`${REPO}#5`)).toMatchObject({ state: "held", note: expect.stringContaining("它还在 GitHub 的合并队列里") });
   });
 
+  describe("while GitHub has it in its own queue, or merges it by itself once the checks pass", () => {
+    const ID = `${REPO}#1`;
+    let at: { state: string; isInMergeQueue: boolean; autoMergeRequest: object | null }, asked: number, stuck: boolean, onMerge: () => unknown;
+    beforeEach(() => {
+      at = { state: "OPEN", isInMergeQueue: false, autoMergeRequest: null }; asked = 0; stuck = false; onMerge = () => {};
+      setPrRunners({ gh: async (args) => {
+        const json = (data: unknown) => ({ code: 0, out: JSON.stringify(data), err: "" }), q = args.at(-1)!;
+        if (args[1] === "view") return json({ title: "Fix it", ...live });
+        if (args[1] === "merge") { merges.push(args); at.autoMergeRequest = {}; await onMerge(); return { code: 0, out: "", err: "! The merge strategy for main is set by the merge queue" }; }
+        if (args[1] !== "graphql") return json({});
+        if (!q.includes("mutation")) { asked++; return json({ data: { repository: { pullRequest: { id: "PR1", ...at } } } }); }
+        if (stuck) return { code: 1, out: "", err: "HTTP 502" };
+        at.autoMergeRequest = null;
+        return json({ data: { auto: {} } });
+      }, git: fakeGit });
+    });
+    const turn = (notices: string[] = []) => runMergeQueue(cfg, { onNotice: (t) => notices.push(t) }, LATER());
+
+    test("it is taken out before an agent works on the PR, and what the agent hands over goes in again", async () => {
+      for (const change of [{ mergeable: "CONFLICTING" }, { headRefOid: NEXT }]) { // conflicts; a merge of the base branch edited by hand
+        live = { state: "OPEN", mergeable: "MERGEABLE", headRefOid: HEAD };
+        await ownerMergePr(cfg, input());
+        expect(at.autoMergeRequest).not.toBeNull();
+        live = { ...live, ...change };
+        await turn();
+        expect([mergeEntry(ID)?.state, at.autoMergeRequest]).toEqual(["resolving", null]);
+        live = { ...live, mergeable: "MERGEABLE", headRefOid: NEXT };
+        finish(mergeEntry(ID)!.taskId!, `Done. merge-head: ${NEXT}`);
+        merges = [];
+        await turn();
+        expect([merges.length, mergeEntry(ID)?.queued]).toEqual([1, true]);
+        dropMergeEntry(ID);
+      }
+    });
+
+    test("it is taken out as well when an agent is on the conflicts already", async () => {
+      await ownerMergePr(cfg, input());
+      expect(await dispatchPrAction(cfg, { repo: REPO, number: 1, action: "resolve_conflict", headSha: HEAD })).toMatchObject({ ok: true });
+      live.mergeable = "CONFLICTING";
+      await turn();
+      expect([mergeEntry(ID)?.state, at.autoMergeRequest]).toEqual(["resolving", null]);
+    });
+
+    test("when GitHub does not let go of it, no agent starts, the owner is told, and a cancel tries once more", async () => {
+      const notices: string[] = [];
+      await ownerMergePr(cfg, input());
+      live.mergeable = "CONFLICTING"; stuck = true;
+      await turn(notices);
+      expect(openTasks()).toEqual([]);
+      expect(mergeEntry(ID)).toMatchObject({ state: "held", note: expect.stringContaining("它还在 GitHub 的合并队列里") });
+      expect(notices).toEqual([expect.stringContaining("它还在 GitHub 的合并队列里")]);
+      expect(await dispatchPrAction(cfg, { repo: REPO, number: 1, action: "cancel_merge" })).toMatchObject({ ok: false });
+      expect(mergeEntry(ID)).toMatchObject({ state: "held", queued: true }); // still to be seen, and canceled again
+      await ownerMergePr(cfg, input());
+      stuck = false;
+      expect(await dispatchPrAction(cfg, { repo: REPO, number: 1, action: "cancel_merge" })).toMatchObject({ ok: true });
+      expect(at.autoMergeRequest).toBeNull();
+    });
+
+    test("a second press knows it too: what stops that one takes it out", async () => {
+      await ownerMergePr(cfg, input());
+      live.reviews = [{ state: "CHANGES_REQUESTED", submittedAt: "2099-01-01T00:00:00Z", author: { login: "bob" } }];
+      expect(await ownerMergePr(cfg, input())).toMatchObject({ ok: false });
+      expect(at.autoMergeRequest).toBeNull();
+      // the second press came while GitHub was taking the first
+      live.reviews = [];
+      let second: Promise<unknown> | undefined;
+      onMerge = () => { second ??= (live.reviews = [{ state: "CHANGES_REQUESTED", submittedAt: "2099-01-01T00:00:00Z", author: { login: "bob" } }], ownerMergePr(cfg, input())); };
+      await ownerMergePr(cfg, input());
+      expect(await second).toMatchObject({ ok: false });
+      expect(at.autoMergeRequest).toBeNull();
+    });
+
+    test("a second press after GitHub took it out puts it there again", async () => {
+      await ownerMergePr(cfg, input());
+      at.autoMergeRequest = null;
+      expect(await ownerMergePr(cfg, input())).toMatchObject({ ok: true, waiting: true });
+      expect([merges.length, mergeEntry(ID)?.queued]).toEqual([2, true]);
+      expect(await ownerMergePr(cfg, input())).toMatchObject({ ok: true, waiting: true }); // it is there
+      expect(merges.length).toBe(2);
+    });
+
+    test("canceled while GitHub was taking it: taken out, or the owner hears that it is still there", async () => {
+      onMerge = () => dispatchPrAction(cfg, { repo: REPO, number: 1, action: "cancel_merge" });
+      expect(await ownerMergePr(cfg, input())).toMatchObject({ ok: true });
+      expect([at.autoMergeRequest, mergeEntries()]).toEqual([null, []]);
+      stuck = true;
+      expect(await ownerMergePr(cfg, input())).toMatchObject({ ok: false, error: expect.stringContaining("它还在 GitHub 的合并队列里") });
+      expect(mergeEntry(ID)).toMatchObject({ state: "held", queued: true });
+    });
+
+    test("it is looked at every minute, however long it takes", async () => {
+      await ownerMergePr(cfg, input());
+      for (let i = 0; i < 9; i++) await turn();
+      expect(asked).toBe(9);
+      expect(mergeEntry(ID)!.nextAt).toBeLessThan(Date.now() + 61_000);
+    });
+  });
+
   test("a press is answered in the same list that its PR has left, closed or merged: an app takes one that is gone for merged", async () => {
     const followed = { ...cfg, github: { repos: [REPO] } };
     const node = (number: number) => ({ number, title: "Fix it", createdAt: "2026-12-29T00:00:00Z", updatedAt: "2026-12-29T00:00:00Z", headRefOid: HEAD, repository: { nameWithOwner: REPO }, author: { login: "alice" } });
