@@ -99,12 +99,39 @@ export function parsePairs(text: string, sep: "=" | ":" = "="): Record<string, s
   }
   return out;
 }
-/** A command line split like a shell would (quotes kept together, also those inside a word), first word the command. */
+/** One word of a command line from `at` on, and where it ends. `escapes`: a backslash makes the quote, space or backslash after it an
+ *  ordinary one; null when a quote then stays open. Otherwise, and in '…', a backslash is a character like any other. */
+function wordAt(line: string, at: number, escapes: boolean): { word: string; end: number } | null {
+  let word = "", i = at;
+  while (i < line.length && !/\s/.test(line[i]!)) {
+    const c = line[i]!, close = c === '"' || c === "'" ? line.indexOf(c, i + 1) : -1;
+    if (escapes && c === "\\" && /^[ "'\\]$/.test(line[i + 1] ?? "")) { word += line[i + 1]; i += 2; }
+    else if (escapes && c === '"' && close > 0) {
+      let said = "", j = i + 1;
+      while (j < line.length && line[j] !== '"') { if (line[j] === "\\" && /^["\\]$/.test(line[j + 1] ?? "")) j++; said += line[j++]; }
+      if (j >= line.length) return null;
+      word += said; i = j + 1;
+    } else if (close > 0) { word += line.slice(i + 1, close); i = close + 1; }
+    else { word += c; i++; }
+  }
+  return { word, end: i };
+}
+/** A command line split like a shell would (quotes kept together, also those inside a word), first word the command. A backslash is an
+ *  escape only where the word before it does not read as a Windows path: a drive, a share, or a name after a backslash. */
 export function splitCommand(line: string): string[] {
-  return (line.match(/(?:"[^"]*"|'[^']*'|\S)+/g) ?? []).map((w) => w.replace(/"([^"]*)"|'([^']*)'/g, (_, a, b) => a ?? b));
+  const out: string[] = [];
+  for (let i = 0; i < line.length; ) {
+    if (/\s/.test(line[i]!)) { i++; continue; }
+    const plain = wordAt(line, i, false)!, raw = line.slice(i, plain.end + 1), first = raw.search(/\\[ "'\\]/);
+    const windows = /\\\w/.test(raw.slice(0, first)) || /(^|["'=])([A-Za-z]:\\|\\\\\w)/.test(raw.slice(0, first + 3));
+    const { word, end } = (first >= 0 && !windows && wordAt(line, i, true)) || plain;
+    out.push(word);
+    i = end;
+  }
+  return out;
 }
 /** The line again: `splitCommand` gives the same parts for it. */
-export const joinCommand = (parts: string[]) => parts.map((p) => (!p || /[\s"']/.test(p) ? `'${p.replace(/'/g, `'"'"'`)}'` : p)).join(" ");
+export const joinCommand = (parts: string[]) => parts.map((p) => (!p || /[\s"']|\\(\\|$)/.test(p) ? `'${p.replace(/'/g, `'"'"'`)}'` : p)).join(" ");
 
 // ---------------------------------------------------------------- handing them to the agent CLIs
 

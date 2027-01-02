@@ -86,7 +86,14 @@ describe("shared MCP servers", () => {
     expect(splitCommand(`npx -y "a b" 'c'`)).toEqual(["npx", "-y", "a b", "c"]);
     const line = 'npx -y mcp-remote https://mcp.example.com --header="Authorization: Bearer ${TOKEN}" --note=\'a "b"\'';
     expect(splitCommand(line)).toEqual(["npx", "-y", "mcp-remote", "https://mcp.example.com", "--header=Authorization: Bearer ${TOKEN}", '--note=a "b"']);
-    for (const parts of [splitCommand(line), ["x", "", "it's", `both ' and "`, "C:\\tools\\mcp.exe"]]) expect(splitCommand(joinCommand(parts))).toEqual(parts); // as the editor opens it again
+    // a backslash as in a shell, where it cannot be part of a Windows path
+    expect(splitCommand(String.raw`x "say \"hi\" now" /Users/sam/My\ Folder it\'s '{"a\b"}' "{\"dir\":\"/tmp\"}" "ends\\"`)).toEqual(["x", 'say "hi" now', "/Users/sam/My Folder", "it's", '{"a\\b"}', '{"dir":"/tmp"}', "ends\\"]);
+    for (const [line, parts] of [[String.raw`C:\tools\mcp.exe C:\Users\sam\ "C:\Program Files\" "D:\x"`, ["C:\\tools\\mcp.exe", "C:\\Users\\sam\\", "C:\\Program Files\\", "D:\\x"]], [String.raw`\\nas\team --dir="C:\My Files\a" "my dir\" next`, ["\\\\nas\\team", "--dir=C:\\My Files\\a", "my dir\\", "next"]]] as const)
+      expect(splitCommand(line)).toEqual([...parts]);
+    // whatever the parts are, the editor opens them again as they were
+    const some = ["a", " ", '"', "'", "\\", ":"], words = some.reduce<string[]>((all) => [...all, ...all.filter((w) => w.length === all.at(-1)!.length).flatMap((w) => some.map((c) => w + c))], [""]).filter((w) => w.length < 5);
+    expect(words.length).toBe(1555);
+    for (const w of words) for (const parts of [["x", w, "y"], [w, w]]) expect(splitCommand(joinCommand(parts))).toEqual(parts);
     expect(parsePairs("A=1\n\nB = x=y\nbad", "=")).toEqual({ A: "1", B: "x=y" });
     expect(parsePairs("Authorization: Bearer ${X}", ":")).toEqual({ Authorization: "Bearer ${X}" });
   });
