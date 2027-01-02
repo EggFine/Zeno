@@ -67,6 +67,31 @@ test("journal lines go up once, whoever wrote in between", async () => {
   expect(get(day).match(/one|two|three|four|five|six/g)!.sort()).toEqual(["five", "four", "one", "six", "three", "two"]);
 });
 
+test("what was written offline comes out whole beside another machine's lines, its blank and repeated lines too", async () => {
+  const f = "memory/lessons.md", part = (what: string) => `\n## ${what}\n\nRun:\n\n\`\`\`sh\n${what}\n\`\`\`\n`;
+  put(f, "# Lessons\n"); await sync.commitPush("first");
+  appendFileSync(join(home, f), part("make")); await offline("mine");
+  as("b"); await sync.pull(); appendFileSync(join(home, f), part("test")); await sync.commitPush("theirs");
+  as("a"); expect(await sync.commitPush("mine again")).toBe(true);
+  expect(get(f)).toBe(`# Lessons\n${part("test")}${part("make")}`);
+  // stored without an answer, and another machine went on from it: the part that arrived goes up once, the rest whole
+  appendFileSync(join(home, f), part("lint")); await unanswered("more");
+  as("b"); await sync.pull(); appendFileSync(join(home, f), part("ship")); await sync.commitPush("theirs too");
+  as("a"); appendFileSync(join(home, f), part("lint twice")); expect(await sync.commitPush("more again")).toBe(true);
+  expect(get(f)).toBe(`# Lessons\n${["test", "make", "lint", "ship", "lint twice"].map(part).join("")}`);
+});
+
+test("a claim taken back is not mistaken for an earlier move that got no answer", async () => {
+  const [inbox, active, waiting] = ["inbox", "active", "waiting"].map((d) => `tasks/${d}/T-0001.md`);
+  put(inbox, "work\n"); await sync.commitPush("new");
+  remove(inbox); put(waiting, "work\n"); await offline("parked");
+  remove(waiting); put(inbox, "work, woken\n"); await offline("woken");
+  remove(inbox); put(active, "work, claimed\n"); await unanswered("claim", { takenBack: [active, inbox] });
+  sync.revertLocal([active, inbox]); if (!has(inbox)) put(inbox, "work, woken\n");
+  await sync.pull(); await sync.commitPush("next");
+  for (const h of ["a", "b"] as const) { as(h); await sync.pull(); expect([has(inbox), has(active)]).toEqual([false, true]); }
+});
+
 test("a task moved on after an unanswered commit does not come back to its old folder", async () => {
   put("tasks/active/T-0001.md", "run 1\n"); await sync.commitPush("claim");
   put("tasks/active/T-0001.md", "run 1, note\n"); await unanswered("note");
