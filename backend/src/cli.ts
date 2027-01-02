@@ -1158,24 +1158,39 @@ function markWaitsReady(ids: Set<string>) {
     if (meta.wait_ready !== "yes") writeDoc(p, { ...meta, wait_ready: "yes" }, body);
   }
 }
+/** What gh, git and ssh say when GitHub cannot be reached, is down or takes no more questions for now. Only GitHub: a check may
+ *  well wait for another server to come up or go away, and then a refused connection is its answer. */
+const NO_GITHUB = new RegExp(["^error connecting to \\S", "could not resolve host(?:name)?:? \\S*github\\.com", "HTTP 5\\d\\d\\b.*github\\.com", "API rate limit (?:already )?exceeded", "secondary rate limit",
+  "github\\.com\\b.*(?:no such host|could not resolve|(?:failed to|couldn't) connect|connection (?:reset|refused|closed|timed out)|network is unreachable|no route to host|timeout|timed out|deadline exceeded|\\bEOF\\b)"].join("|"), "im");
+/** The end of what a process says on `stream`; a check that never stops talking must not fill the memory. */
+async function lastWords(stream: ReadableStream<Uint8Array>, keep = 4000): Promise<string> {
+  let out = "";
+  const decoder = new TextDecoder();
+  try { for await (const part of stream) out = (out + decoder.decode(part, { stream: true })).slice(-keep); } catch {}
+  return out;
+}
 /** The shells of the checks that run now. */
 const checkShells = new Set<Bun.Subprocess>();
-/** Run a wait_check once: its exit code, or undefined when it timed out. What it started (`gh`, `sleep`) goes with it then. */
+/** Run a wait_check once: its exit code, or undefined when that says nothing: it timed out, or could not ask GitHub. What it
+ *  started (`gh`, `sleep`) goes with it when its time is over. */
 export async function runWaitCheck(cmd: string, timeoutMs = 60_000, id?: string): Promise<number | undefined> {
   // a group of its own can be ended whole; it then no longer ends with the daemon by itself
   const group = { detached: process.platform !== "win32", windowsHide: true };
   if (!process.listeners("exit").includes(endChecks)) process.on("exit", endChecks);
   // Non-login: the service already carries the user's PATH, and sourcing their profile can cost seconds (conda, etc.).
-  const proc = Bun.spawn([shellBash(), "-c", cmd], { ...group, stdout: "ignore", stderr: "ignore", cwd: homedir(),
+  const proc = Bun.spawn([shellBash(), "-c", cmd], { ...group, stdout: "ignore", stderr: "pipe", cwd: homedir(),
     // `$TMPDIR` means what it meant to the agent that wrote the check, and the check is read-only, so never behind an approval
     env: { ...process.env, ...(id ? taskTmpEnv(id) : {}), ...gateEnv(loadConfig()) } });
   checkShells.add(proc);
+  const said = lastWords(proc.stderr);
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; killTree(proc); }, timeoutMs);
   const code = await proc.exited;
   clearTimeout(timer);
   checkShells.delete(proc);
-  return timedOut || proc.signalCode ? undefined : code;
+  if (timedOut || proc.signalCode) return undefined;
+  // also when it exits 0: `test "$(gh …)" != OPEN` is true of no answer at all. Something it left running may hold the pipe
+  return NO_GITHUB.test(await Promise.race([said, Bun.sleep(500).then(() => "")])) ? undefined : code;
 }
 function endChecks() { for (const proc of checkShells) killTree(proc); }
 /** The baseline a parked wait is compared against, taken when it parks: the agent has just seen the condition unmet.
@@ -1251,7 +1266,7 @@ export function finishedWaits(host?: string, everyMs?: number): Set<string> {
     const prev = waitChecks.get(id);
     const n = prev?.cmd === cmd ? prev.n + 1 : 0;
     waitChecks.set(id, { cmd, next: at + (everyMs ?? backoffMinutes(n) * 60_000), n });
-    if (code === undefined) continue; // timed out: no answer, and no reason to spend another minute on it at once
+    if (code === undefined) continue; // no answer, and no reason to spend another minute on it at once
     // The baseline lives in the task file only: parking writes it (parkedWaitBase), so neither a daemon restart nor an
     // in-memory baseline left from an earlier park of the same check can stand in for it.
     const { meta, body } = readDoc(path);

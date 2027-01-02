@@ -1,9 +1,9 @@
 // The checks of waiting tasks run beside the tick: one that hangs holds up nothing, and what it says late counts only
 // for the wait it was started for.
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { finishedWaits, runWaitCheck, startWaitChecks } from "../src/cli";
 import { P, readDoc, writeDoc } from "../src/core";
 import { tickCases } from "./tick-cases";
@@ -110,4 +110,36 @@ test.skipIf(process.platform === "win32")("a check over its time limit ends with
   const last = runs(d);
   await Bun.sleep(600);
   expect(runs(d)).toBe(last);
+});
+
+test.skipIf(process.platform === "win32")("a check that cannot reach GitHub says nothing about the wait", async () => {
+  const d = dir(), path = process.env.PATH;
+  // gh, as it exits and speaks: with the checks still pending, and without a connection
+  writeFileSync(`${d}/gh`, `#!/bin/sh\nif [ -e "${d}/says" ]; then cat "${d}/says" >&2; exit 1; fi\necho pending; exit 8\n`);
+  chmodSync(`${d}/gh`, 0o755);
+  process.env.PATH = `${d}${delimiter}${path}`;
+  try {
+    const cmd = "gh pr checks 123 -R acme/app", id = "T-9741";
+    park(id, cmd, { wait_kind: "ci", wait_check_base: `8 ${cmd}` });
+    for (const says of ["error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com",
+      'Post "https://api.github.com/graphql": dial tcp: lookup api.github.com on 127.0.0.53:53: no such host', 'Post "https://api.github.com/graphql": net/http: TLS handshake timeout',
+      "HTTP 502: Bad Gateway (https://api.github.com/graphql)", "GraphQL: API rate limit already exceeded for user ID 1."]) {
+      writeFileSync(`${d}/says`, `${says}\n`);
+      expect([says, await runWaitCheck(cmd)]).toEqual([says, undefined]);
+      expect(await runWaitCheck(`test "$(gh pr view 123 --json state -q .state)" != OPEN`)).toBeUndefined(); // no answer is not another state
+    }
+    await startWaitChecks();
+    expect(finishedWaits().size).toBe(0);
+    rmSync(`${d}/says`);
+    expect(await runWaitCheck(cmd)).toBe(8);
+    writeFileSync(`${d}/says`, "no pull requests found\n"); // an answer
+    expect(await runWaitCheck(cmd)).toBe(1);
+    rmSync(waiting(id));
+  } finally { process.env.PATH = path; }
+  // another server that refuses connections is what such a check asks about
+  expect(await runWaitCheck("echo 'curl: (7) Failed to connect to localhost port 3000: Connection refused' >&2; exit 7")).toBe(7);
+  // and nobody waits for a process the check left behind with its output open
+  const t0 = Date.now();
+  expect(await runWaitCheck("sleep 20 & exit 3")).toBe(3);
+  expect(Date.now() - t0).toBeLessThan(10_000);
 });
