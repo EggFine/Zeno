@@ -20,7 +20,8 @@ function unmoved(from: readonly string[], to: readonly string[]): Set<string> {
 }
 
 /** The change that made `to` of `from`: what was taken off goes, and what was added or moved goes before the one it stands before
- *  (last, when it stands last). What another device added stays, and what it took off is not brought back. */
+ *  (last, when it stands last). What another device added stays, and what it took off is not brought back. Nothing stands there twice,
+ *  also when it was saved twice. */
 export const listChange = (from: readonly string[], to: readonly string[]): ListChange => {
   const stay = unmoved(from, to);
   return (now) => {
@@ -30,6 +31,6 @@ export const listChange = (from: readonly string[], to: readonly string[]): List
       const next = to.slice(i + 1).find((y) => out.includes(y));
       out.splice(next === undefined ? out.length : out.indexOf(next), 0, x);
     }
-    return out;
+    return [...new Set(out)];
   };
 };

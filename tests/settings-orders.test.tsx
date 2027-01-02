@@ -50,6 +50,8 @@ test("a change of a list, made on the list as it is by then", () => {
   expect(on("abc", "ac", "dabc")).toBe("dac");
   expect(on("ab", "", "abc")).toBe("c");
   expect(on("", "ab", "c")).toBe("cab");
+  expect(on("aab", "ab", "aab")).toBe("ab"); // saved twice before: one can be taken out
+  expect(on("aab", "aabc", "aab")).toBe("abc");
   for (const to of ["abcd", "dcba", "bd", "cxay", ""]) expect(on("abcd", to, "abcd")).toBe(to); // nothing changed elsewhere: what was made here
 });
 
