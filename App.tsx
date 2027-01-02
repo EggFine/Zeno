@@ -5482,14 +5482,13 @@ function createSettings(hub: Hub) {
     if (!settingsHere(v)) throw new Error(L("The team’s settings are not here yet: no computer has reported them", "还没有团队的设置：没有电脑上报过"));
     return v;
   };
-  let loading = false;
-  const load = () => {
-    if (loading) return;
-    loading = true;
+  let loading: Promise<void> | null = null;
+  const load = (): Promise<void> => {
+    if (loading) return loading;
     error.set("");
     loadError.set("");
     const started = revision;
-    read()
+    return loading = read()
       .then((v) => {
         if (started === revision && !saving()) {
           const prev = confirmed;
@@ -5506,7 +5505,7 @@ function createSettings(hub: Hub) {
         if (started === revision && !saving()) loadError.set(String((e as { message?: unknown })?.message ?? e));
       })
       .finally(() => {
-        loading = false;
+        loading = null;
       });
   };
   /** Whether it was saved. What a control was editing must stay in it until this says so. `said`: what the toast says instead of
@@ -9291,12 +9290,22 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const cmdSel = signal(0);
   effect(() => { slash(); cmdSel.set(0); });
   const pickedCommand = () => commands()[Math.min(cmdSel(), commands().length - 1)];
-  effect(() => { if (slash() != null && !untracked(settings.view)) settings.load(); });
+  // read each time the list opens: a command changed on another device must not send its old words
+  const choosing = computed(() => slash() != null);
+  let commandsRead: Promise<void> = Promise.resolve();
+  effect(() => { if (choosing()) commandsRead = untracked(settings.load); });
   function runCommand(c: CommandItem) {
     draft.set("");
     inputHeight.set(28);
-    if (c.action === "update-fleet") void updateAllMachines(hub);
-    else if (c.text) void send(c.text, null);
+    if (c.action === "update-fleet") return void updateAllMachines(hub);
+    if (!c.text) return;
+    const id = `local:${crypto.randomUUID()}`;
+    send(c.text, null, id);
+    // sent before they were read: the message is still held here for Undo, and takes the words as they are now
+    void commandsRead.then(() => {
+      const now = savedCommands(untracked(settings.view)).find((x) => x.name === c.name)?.text;
+      if (now) outbox.update((l) => l.map((o) => (o.id === id && o.state === "held" ? { ...o, text: now } : o)));
+    });
   }
 
   /** The card on screen as the message was begun: a bare "B" is for that one, also when another came up before it was sent. */
