@@ -259,8 +259,9 @@ export function isPlain(tid: string, text: string, files = false): boolean {
 
 /** An owner message with where it was said: `id` is its event, `act` an order already agreed in the discussion, `now` that a
  *  running task stops to hear it, `files` that it came with some, `chat` what was said before it when that is known already, `own` what of it
- *  the owner typed themselves. Without `own` the words may be anybody's, and no public project named in them is fetched. */
-export type Said = { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[]; own?: string };
+ *  the owner typed themselves (without it the words may be anybody's, and no public project named in them is fetched), `settled` what the
+ *  owner pressed after it (tools.ts `ToolStore`; it grows while the message waits and is handled). */
+export type Said = { settled?: readonly string[]; reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[]; own?: string };
 export type Discussions = ReturnType<typeof createDiscussions>;
 
 /** The daemon's discussions. What they hand on goes through the ways the daemon already has (`o`). */

@@ -38,6 +38,9 @@ export interface ToolStore {
   lastSeq(): number;
   /** Performs (local) or forwards (cloud) a write; returns what happened. */
   act(op: WriteOp): Promise<Record<string, unknown>>;
+  /** What the owner pressed after the message this is done for, which stands: the id of a task or card that is to be left alone
+   *  (cancelled, done, paused, answered), or "set_priority T-0184" when only that write would undo it. */
+  settled?: readonly string[];
   /** Live state of a GitHub PR or issue (only where `gh` runs: the daemon). */
   github?(repo: string, number: number): Promise<Record<string, unknown>>;
 }
@@ -428,10 +431,13 @@ export const isWrite = (name: string) => !!TOOLS.find((t) => t.name === name)?.w
 export type ToolResult = { ok: true; data: any } | { ok: false; error: string };
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
+export const undoes = (settled: ToolStore["settled"], tool: string, id: unknown) => !!settled?.some((x) => x === id || x === `${tool} ${id}`);
+
 /** Validates a write's arguments; the op, or the problem. */
 export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
   a ??= {};
   const open = (id: string, dirs = ["inbox", "active", "waiting", "blocked"]) => dirs.some((d) => st.read(`tasks/${d}/${id}.md`));
+  if (undoes(st.settled, name, s(a.id))) return `after this message the owner has ${s(a.id).startsWith("T-") ? "changed" : "answered or closed"} ${s(a.id)} in the app, and that stands; leave it, make no task of it, and say so in the reply`;
   switch (name) {
     case "send_message": return s(a.text) ? { tool: name, text: s(a.text).slice(0, 20_000), ...(s(a.reply_to) ? { reply_to: s(a.reply_to) } : {}) } : "text required";
     case "create_task": {

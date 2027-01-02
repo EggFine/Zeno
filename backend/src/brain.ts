@@ -17,7 +17,7 @@ import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal
 import { cliOf } from "../cloud/src/models";
 import { OPINION, isOpinion } from "./prs";
 import { stopRun } from "./runner";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, undoes, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
 
@@ -604,6 +604,8 @@ export { isAck } from "../../src/state/ack";
  *  saying where it went (`note`), and `why` is the one-line reason for the journal. */
 export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?: string; why: unknown }): Promise<{ ok: boolean; id?: string; amended: boolean; note: string; why: string }> {
   const why = String(o.why).split("\n")[0].slice(0, 160);
+  if (o.reply && undoes(st.settled, "amend_task", o.reply))
+    return { ok: false, id: o.reply, amended: false, why, note: L(`The chat assistant is unavailable right now. You have changed ${o.reply} since this message, so it stays as it is.`, `聊天助手暂时不可用。发出这条消息后你已经处理了 ${o.reply}，所以它保持原样。`) };
   if (o.reply) {
     const r = await st.act({ tool: "amend_task", id: o.reply, text: o.text });
     if (r.ok) return { ok: true, id: o.reply, amended: true, why, note: L(`The chat assistant is unavailable right now, so I added this to ${o.reply}.`, `聊天助手暂时不可用，已把这句话追加到 ${o.reply}。`) };

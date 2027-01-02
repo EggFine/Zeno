@@ -3,7 +3,7 @@
 //   workers: forward events/media straight to the Worker (cfg.server.url points there).
 // `hub cloud deploy` deploys the Worker into the owner's Cloudflare account (wrangler login once) and records the URL.
 import { $ } from "bun";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Jwk, newVapidKeys } from "../cloud/src/push";
@@ -20,7 +20,7 @@ import { build as telemetryBuild, telemetryUrl } from "./telemetry";
 import { ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
-import { type Event, FEED_DIR, MEDIA, appendEvent, applyOp, ownerSaid, saveSettings, setMirror, settingsView, status, typedInApp, cancelTask, setHostAuth, updateFleet } from "./server";
+import { type Event, FEED_DIR, MEDIA, appendEvent, applyOp, ownerCancels, ownerSaid, placeOf, saveSettings, sayUnhandled, setMirror, settingsView, status, typedInApp, setHostAuth, updateFleet } from "./server";
 import { dispatchPrAction, getPrSnapshot, hydratePrDetail, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
 
 const base = (cfg: Cfg) => String(cfg.cloud?.url ?? "").replace(/\/$/, "");
@@ -61,7 +61,13 @@ export function startCloudBridge(cfg: Cfg) {
   const saved = (() => { try { return JSON.parse(readFileSync(cursorFile, "utf8")); } catch { return {}; } })();
   const sameHub = saved.url === base(cfg);
   const seen: string[] = Array.isArray(saved.seen) ? saved.seen : [];
-  const saveCursor = () => { try { writeFileSync(cursorFile, JSON.stringify({ url: base(cfg), after, seen: seen.slice(-500) })); } catch {} };
+  // messages that are not done with: the Worker has dropped them by then, so a restart finds them here
+  const waiting: { event: Event; settled: string[]; begun?: boolean }[] = Array.isArray(saved.waiting) ? saved.waiting : [];
+  const left = [...waiting];
+  const saveCursor = () => { try {
+    writeFileSync(`${cursorFile}.tmp`, JSON.stringify({ url: base(cfg), after, seen: seen.slice(-500), waiting }));
+    renameSync(`${cursorFile}.tmp`, cursorFile); // whole, whenever the process ends
+  } catch {} };
   let after = sameHub ? Number(saved.after) || 0 : 0, n = 0, busy = false, lastStatus = "", lastShape = "", lastPush = 0, lastSlack = "", lastPrs = "";
   let watchers = 1; // owner clients connected (the Worker reports it); until it says otherwise, assume someone looks
   let prsPushing = false, prsAgain = false, prsForce = false;
@@ -123,21 +129,31 @@ export function startCloudBridge(cfg: Cfg) {
   // pings are answered without waking it), then the items come over plain GETs, so the chat brain here gets an owner
   // message within milliseconds (the owner's model login never leaves this machine; only the message and the reply travel)
   let live = false, lastDrain = 0, draining = false, again = false;
+  const done = (m: (typeof waiting)[number]) => { waiting.splice(waiting.indexOf(m), 1); saveCursor(); };
+  const hear = (m: (typeof waiting)[number]) => {
+    const e = m.event;
+    void ownerSaid(e.text, e.ref, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true, act: e.act === true, typed: typedInApp(e),
+      settled: m.settled, begins: () => { m.begun = true; saveCursor(); } }).finally(() => { if (m.begun) done(m); });
+  };
+  /** What the daemon before this one left. One it had begun may be half done: it is not done again, the owner decides. */
+  const takeOver = (m: (typeof waiting)[number]) => {
+    if (!m.begun) return hear(m);
+    done(m);
+    sayUnhandled("the daemon ended during its turn", placeOf(m.event.ref, { ...m.event, key: m.event.id }));
+  };
   const handle = async (it: any) => {
     if (it.type === "message") {
       const e = it.event as Event;
-      const fresh = claimInboxMessage(seen, e.id); // redelivered (restart, Worker switch): already handled
+      const fresh = claimInboxMessage(seen, e.id), m = { event: e, settled: [] }; // not fresh: redelivered (restart, Worker switch)
+      if (fresh) waiting.push(m);
       after = it.seq; saveCursor(); // before handling, so a restart mid-message doesn't replay it
       if (!fresh) return;
       appendEvent(e, { mirror: false }); // keep the local record (learning reads it); the cloud already has it
-      const handled = ownerSaid(e.text, e.ref, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true, act: e.act === true, typed: typedInApp(e) });
-      // a discussion thinks for a while: the main chat, cards and merges behind it do not wait for it
-      // nor for the chat, which takes its messages one by one: a cancel or an answer on a card counts while it thinks
-      return void handled;
+      return hear(m); // the chat and a discussion think for a while: what comes behind the message does not wait for them
     } else if (it.type === "op" && it.op) {
       await applyOp(it.op);
     } else if (it.type === "cancel" && typeof it.id === "string") {
-      await cancelTask(it.id, it.done === true);
+      await ownerCancels(it.id, it.done === true);
     } else if (it.type === "channel" && typeof it.slug === "string") {
       await locked(async () => { if (typeof updateChannel(it.slug, it) !== "string") await _commitPush(`channel ${it.slug}`); });
     } else if (it.type === "allow_ips" && typeof it.value === "string") {
@@ -203,6 +219,7 @@ export function startCloudBridge(cfg: Cfg) {
         again = false;
         for (let page = 0; page < 20; page++) {
           const r = await call(cfg, `/api/host/inbox?after=${after}`);
+          if (r) for (const m of left.splice(0)) takeOver(m); // these came first
           const items = r?.items ?? [];
           if (r?.items) outbox.wake(); // the Worker is there: what waits for it need not
           for (const it of items) await handle(it);
