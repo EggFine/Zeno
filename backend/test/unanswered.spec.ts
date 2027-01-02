@@ -79,7 +79,7 @@ test("the same for a pull request's conversation and a question from the main ch
 test("an answer that could not be written down is still the answer, and a yes after a failure keeps the step it agrees to", async () => {
   const chats: string[] = [], file = P("tasks", "blocked", `${T}.md`), was = readFileSync(file);
   let broken = false;
-  const talks = createDiscussions({ host: "pc", chat: async (t) => { if (broken) throw new Error("no"); chats.push(t); }, inOrder: (w) => w(), followUp: async () => "", newTask: async () => "T-1", unanswered: async () => ({ note: "" }),
+  const talks = createDiscussions({ host: "pc", chat: async (t, said) => { if (broken) throw new Error("no"); chats.push(`${t} + ${said.added}`); }, inOrder: (w) => w(), followUp: async () => "", newTask: async () => "T-1", unanswered: async () => ({ note: "" }),
     think: async (_, t) => {
       if (/^ok/.test(t)) return { mode: "work", text: "" };
       rmSync(file); mkdirSync(file); // from here on the record cannot be written

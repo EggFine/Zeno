@@ -1011,7 +1011,15 @@ export function precedents(n = 30): string {
   return list(P("decisions", "closed")).map((p) => readDoc(p).meta)
     .filter((m) => !m.superseded_by && m.answered_by !== "system")
     .sort((a, b) => (at(a) < at(b) ? -1 : at(a) > at(b) ? 1 : 0)).slice(-n)
-    .map((meta) => `- ${meta.id} [${meta.agent}] Q: ${meta.question}\n  → **${meta.answer}** (by ${meta.answered_by})`).join("\n");
+    .map((meta) => `- ${meta.id} [${meta.agent}] Q: ${meta.question}\n  → **${meta.answer}**${pickedText(meta)} (by ${meta.answered_by})`).join("\n");
+}
+/** What the letters of an answer stand for: "A" says nothing to an agent that never saw the card. An answer in words says it itself. */
+function pickedText(meta: Record<string, string>): string {
+  // as `choice` reads it (decisions.ts): several letters only when they are the whole answer ("B，A 不行" picks B), and "A new port" picks none
+  const said = (meta.answer ?? "").trim();
+  const letters = said.match(/^[A-Z](?:\s*[,，、+&]\s*[A-Z])*(?=\s*[.。!！]?$)/)?.[0].split(/[^A-Z]+/) ?? said.match(/^[A-Z](?=\s*[:：.,，。、(（)）]|\s+[^\sa-z])/) ?? [];
+  const picked = (meta.options ?? "").split(" | ").filter((o) => letters.includes(o.trim()[0] ?? "") && /^\s*[A-Z]\s*[:：.]/.test(o)).map((o) => o.trim());
+  return picked.length ? `: ${picked.join(" / ").slice(0, 400)}` : "";
 }
 
 /** The GitHub login `backend/templates/config.toml` ships with, until `fillOwnerLogin` (github.ts) finds the owner's. It is a real

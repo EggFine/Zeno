@@ -246,7 +246,7 @@ const CONTROL = /^(?:please\s+|请)?(?:pause|resume|continue|go on|go ahead|carr
 /** Opens with a yes: short, it agrees to what was proposed last. Any other order stands on its own. */
 const AGREES = /^(?:yes|yep|yeah|sure|ok|okay|agreed|go\b|do (?:it|that|this)|please do|sounds good|好|行|可以|同意|嗯|对|就这么|就这样|按你|按这个|做吧|开始|继续|那就)/i;
 /** The answer to a card in its short form: a letter, item numbers, all or none, ignore. */
-const PICK = /^(?:[a-h]|[\d\s,，、]+|all|none|ignore|全部|都不要|忽略)[\s.!。！]*$/i;
+export const PICK = /^(?:[a-h]|[\d\s,，、]+|all|none|ignore|全部|都不要|忽略)[\s.!。！]*$/i;
 /** Goes the way it always did, without being talked over first. */
 export function isPlain(tid: string, text: string, files = false): boolean {
   const file = taskFile(tid), t = text.trim();
@@ -259,8 +259,9 @@ export function isPlain(tid: string, text: string, files = false): boolean {
 /** An owner message with where it was said: `id` is its event, `act` an order already agreed in the discussion, `now` that a
  *  running task stops to hear it, `files` that it came with some, `chat` what was said before it when that is known already, `own` what of it
  *  the owner typed themselves (without it the words may be anybody's, and no public project named in them is fetched), `settled` what the
- *  owner pressed after it (tools.ts `ToolStore`; it grows while the message waits and is handled). */
-export type Said = { settled?: readonly string[]; reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[]; own?: string };
+ *  owner pressed after it (tools.ts `ToolStore`; it grows while the message waits and is handled), `added` what Zeno says with it: the
+ *  owner did not write that, so it never stands among their words. */
+export type Said = { settled?: readonly string[]; reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; chat?: string[]; own?: string; added?: string };
 export type Discussions = ReturnType<typeof createDiscussions>;
 
 /** The daemon's discussions. What they hand on goes through the ways the daemon already has (`o`). */
@@ -278,6 +279,8 @@ export function createDiscussions(o: {
   /** No model answered a question from the main chat: where it went instead, in words for the owner. `said` is that very
    *  message: by now others may be in the chat brain. */
   unanswered: (text: string, why: unknown, said: Said) => Promise<{ note: string; id?: string }>;
+  /** A message on a task's page was answered there, and no other way heard of it. */
+  answered?: (text: string, said: Said) => void;
   track?: <T>(p: Promise<T>) => Promise<T>;
   think?: typeof discuss;
   prFacts?: typeof prForDiscussion;
@@ -323,7 +326,7 @@ export function createDiscussions(o: {
     // "ok, do it" alone says little to whoever does it: the step it agrees to, the last one they saw, goes along
     const agrees = isAck(text) || (text.length < 30 && AGREES.test(text.trim()));
     const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re && !e.failed).at(-1)?.proposal : undefined;
-    const toChat = () => o.chat(last ? `${text}\n\n(What was proposed just before, in case this agrees to it: ${last})` : text, said);
+    const toChat = () => o.chat(text, last ? { ...said, added: `(What was proposed just before, in case this agrees to it: ${last})` } : said);
     const say = (t: string, proposal?: string) => appendEvent({ from: "hub", kind: "notice", assistant: true, ref: tid, thread: true, text: t,
       ...(said.id ? { re: said.id } : {}), ...(proposal ? { proposal } : {}), ...(said.channel ? { channel: said.channel } : {}) });
     if (said.act) {
@@ -354,6 +357,7 @@ export function createDiscussions(o: {
       if (talk?.mode !== "reply") return;
       if (waits) talk = await ask(tid, text, { answerOnly: true, own: said.own }).catch(failed) ?? talk;
       say(talk.text, talk.proposal);
+      o.answered?.(text, said);
       await keep(tid, { question: text, answer: talk.text, proposal: talk.proposal });
     });
     return (await first) ? answered : sent;
