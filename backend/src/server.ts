@@ -128,7 +128,7 @@ const enqueue = (r: Inbound) => { queue([...pendingInbound(), r]); answerCame?.(
 /** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through zeno's tools. `reply`: the task
  * whose message the owner replied to ("T-0125"), or whose page they wrote on; `answered`: the decision the owner answered
  * moments ago (the message may change that answer); `sentAt`: when the owner sent it (for latency). */
-type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string }) => Promise<void>;
+type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; own?: string }) => Promise<void>;
 let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
@@ -708,10 +708,17 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 /** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
 const arriving = turnsByKey();
 
+/** Whether the owner typed a message in the app: the main chat gives it a `client_id`, a task's or a PR's page says `thread`. An MCP
+ *  client can give neither: `send_message` takes a text and what it replies to (cloud/src/mcp.ts `act`). */
+export const typedInApp = (e: { client_id?: string; thread?: boolean }): boolean => !!e.client_id || e.thread === true;
+
+/** `typed`: the owner wrote it in the app. An outside program says things in their name too (MCP `send_message`), and its words fetch
+ *  nothing (public-code.ts). */
 export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
-  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean } = {},
+  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; typed?: boolean } = {},
 ) {
+  const own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
   const paths = att.paths ?? [], page = reply_to ?? "";
   if (paths.length || arriving.busy(page)) {
     const files = await arriving(page, async () => (paths.length ? saveAttachments(att.key ?? crypto.randomUUID(), paths, att.fetch) : []));
@@ -735,7 +742,7 @@ export async function handleOwnerMessage(
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;
     await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
-      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}) });
+      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}), ...own });
   }
 }
 
@@ -994,7 +1001,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
         const thread = inThread === true && /^T-/.test(reply_to ?? "");
         const ev = appendEvent({ from: "owner", kind: "owner", text, ref: reply_to, ...(client_id ? { client_id: client_id as string } : {}), ...(files.length ? { attachments: files } : {}), ...(thread ? { thread } : {}), ...(thread && inAct === true ? { act: true } : {}), ...(channel ? { channel } : {}) });
-        const handled = ownerSaid(text, reply_to, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act });
+        const handled = ownerSaid(text, reply_to, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act, typed: typedInApp(ev) });
         // a discussion answers in its own time: the message itself is in at once
         if (!thread) await handled;
         return json(ev);

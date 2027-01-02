@@ -1,6 +1,6 @@
 // What the chat assistant (brain.ts) runs on: Claude Code, Codex or Antigravity, in the order and with the models and thinking
 // levels chosen in Settings → Members → Chat assistant (`[assistant]`). Each answers from the conversation alone: no tools of its own, no
-// project files. Claude and Antigravity keep a process waiting for the next message; Codex starts one per answer.
+// project files. Only a discussion (discuss.ts) lets Codex search the web. Claude and Antigravity keep a process waiting for the next message; Codex starts one per answer.
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -61,16 +61,17 @@ export function assistantChoices(cfg: Cfg, has = installedFor(cfg), ready = (cli
 
 export type Assistant = { key: string; /** Who may answer, in order. */ clis: string[]; model: Model; /** Have the next answer's process ready. */ warm(system: string): void; cool(): void };
 
-/** The assistant as the settings have it now; `was` again when nothing changed, with its waiting process. */
-export function assistantFor(cfg: Cfg, was?: Assistant | null): Assistant {
+/** The assistant as the settings have it now; `was` again when nothing changed, with its waiting process. `web`: it may search the
+ *  web, where its CLI can do that and nothing more (Codex). */
+export function assistantFor(cfg: Cfg, was?: Assistant | null, web = false): Assistant {
   const list = assistantChoices(cfg), patience = (cfg.router?.timeout_seconds ?? 45) * 1000;
-  const key = JSON.stringify([list, patience]);
+  const key = JSON.stringify([list, patience, web]);
   if (was?.key === key) return was;
   was?.cool();
   const claude = claudeCommand(cfg), here = installedFor(cfg)(list[0]!.cli);
   const models = list.map((c): Model & { warm?(system: string): void; cool?(): void } => {
     const timeout = patience * (["high", "xhigh", "max"].includes(c.effort) ? 3 : 1); // it was asked to take its time
-    return c.cli === "claude" ? new ClaudeModel(c.model, claude, timeout, c.effort) : c.cli === "agy" ? new AgyModel(c, timeout) : new CodexModel(c, timeout);
+    return c.cli === "claude" ? new ClaudeModel(c.model, claude, timeout, c.effort) : c.cli === "agy" ? new AgyModel(c, timeout) : new CodexModel(c, timeout, web);
   });
   const label = (i: number) => `${list[i]!.cli}${list[i]!.model ? `/${list[i]!.model}` : ""}`;
   return { key, clis: list.map((c) => c.cli), warm: (system) => { if (here) models[0]!.warm?.(system); }, cool: () => { for (const m of models) m.cool?.(); },
@@ -92,7 +93,7 @@ function deadline<T>(work: Promise<T>, ms: number): Promise<T> {
 /** Codex as a chat model: `codex exec` answers once and ends, so each message sends the conversation so far again. Its
  *  start is the same every time, and that part comes from the provider's cache. */
 export class CodexModel implements Model {
-  constructor(private with_: Pick<Choice, "model" | "effort">, private timeoutMs = 45_000) {}
+  constructor(private with_: Pick<Choice, "model" | "effort">, private timeoutMs = 45_000, private web = false) {}
   open(system: string) {
     return onAccount((cfg) => accounts(cfg, "codex"), async (a, prompt) => {
       let talk = prompt;
@@ -109,7 +110,7 @@ export class CodexModel implements Model {
           talk += `\n\n# Message\n${text}`;
           const ask = async (lean: boolean): Promise<string> => {
             const input = promptStdin(talk);
-            const run = proc = Bun.spawn(unshim(codexChatCommand(this.with_, pics, lean, lean ? codexMcpOff(accountEnv(a).CODEX_HOME) : [])), { cwd: dir, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...accountEnv(a) } });
+            const run = proc = Bun.spawn(unshim(codexChatCommand(this.with_, pics, lean, lean ? codexMcpOff(accountEnv(a).CODEX_HOME) : [], this.web)), { cwd: dir, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...accountEnv(a) } });
             input.done();
             const err = tail(run.stderr as ReadableStream<Uint8Array>);
             const out = await new Response(run.stdout as ReadableStream<Uint8Array>).text();
@@ -139,10 +140,11 @@ export function codexMcpOff(home = process.env.CODEX_HOME ?? join(homedir(), ".c
 }
 
 /** `lean` leaves out what an answer does not need: the shell, the web, apps, and a saved session, which the apprentice would
- *  take for the owner's own work. The pictures stand before another flag, as Codex takes every word after `-i` for one. */
-export function codexChatCommand(c: Pick<Choice, "model" | "effort">, pictures: string[] = [], lean = true, more: string[] = []): string[] {
+ *  take for the owner's own work. `web` lets it search: in OpenAI's own copy of the web ("cached"), so that no address it opens
+ *  is ever visited from here or for us. The pictures stand before another flag, as Codex takes every word after `-i` for one. */
+export function codexChatCommand(c: Pick<Choice, "model" | "effort">, pictures: string[] = [], lean = true, more: string[] = [], web = false): string[] {
   return ["codex", "exec", ...pictures.flatMap((p) => ["-i", p]), "--json", "--skip-git-repo-check", "--sandbox", "read-only", "-c", 'approval_policy="never"',
-    ...(lean ? ["--ephemeral", "--web-search", "disabled", "--no-subagents", ...["shell_tool", "apps", "plugins", "browser_use", "computer_use"].flatMap((f) => ["--disable", f])] : []),
+    ...(lean ? ["--ephemeral", "--web-search", web ? "cached" : "disabled", "--no-subagents", ...["shell_tool", "apps", "plugins", "browser_use", "computer_use"].flatMap((f) => ["--disable", f])] : []),
     ...(c.model ? ["-m", c.model] : []), ...(c.effort ? ["-c", `model_reasoning_effort="${c.effort}"`] : []), ...more, "-"];
 }
 

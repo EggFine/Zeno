@@ -1673,7 +1673,7 @@ export const closeTask = (host: string, tid: string, done = false) => locked(asy
 });
 
 /** The owner message something is done for, and how a task made from it is shown. */
-type OwnerMessage = { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; card?: (task: { id: string; title: string; agent: string }) => void };
+type OwnerMessage = { text: string; chat: string[]; reply?: string; thread?: boolean; channel?: string; now?: boolean; id?: string; /** As the owner typed it. */ own?: string; card?: (task: { id: string; title: string; agent: string }) => void };
 
 /** What the owner writes, from the app to the work that comes of it: the chat brain, the discussions on tasks, and the writes they
  *  share with MCP. `o` is for tests: the models that answer, and what happens when something new is queued. */
@@ -1773,10 +1773,10 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   const readsNoPictures = () => !o.model && assistantModel().clis.includes("agy"); // Antigravity reads none, whoever failed after it
   if (!o.model && isPrimary(cfg, host)) assistantModel().warm(systemPrompt());
   /** A message as the tasks made from it need it: its words, what was said before it, and where what comes of it is shown. */
-  const messageOf = (text: string, { reply, thread, channel, now: atOnce, id, chat }: Said): OwnerMessage => {
+  const messageOf = (text: string, { reply, thread, channel, now: atOnce, id, chat, own }: Said): OwnerMessage => {
     const room = channel && channels().some((c) => c.slug === channel) ? channel : undefined;
     const where = { ...(thread ? { thread, ...(id ? { re: id } : {}) } : {}), ...(room ? { channel: room } : {}) };
-    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main" }), reply, thread, channel: room, now: atOnce, id,
+    return { text, chat: chat ?? recentChat(text, { channel, task: thread && reply ? reply : "main" }), reply, thread, channel: room, now: atOnce, id, own,
       card: (task) => appendEvent({ from: "hub", kind: "system", assistant: true, text: L(`New task ${task.id}: ${task.title}`, `新任务 ${task.id}：${task.title}`), ref: task.id, task, ...where }) };
   };
   /** One message through the chat brain. `said`: the message as it came (startServer's handler). */

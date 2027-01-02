@@ -235,9 +235,9 @@ export const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUD
 
 /** `claude -p` in stream-json mode, spawned ahead of time so a message only pays for the model call (~1.5 s), not the
  * CLI start (~2 s). One process per conversation (no history carries over); the next one is spawned as this one is used. */
-/** What a session may use beyond talking: `tools` (read-only ones), what of it stays refused (`deny`), where it runs, and folders
- *  it may also read. */
-export type Session = { tools?: string; deny?: string[]; cwd?: string; dirs?: string[] };
+/** What a session may use beyond talking: `tools` (read-only ones), those that need no permission (`allow`), what of it stays
+ *  refused (`deny`), where it runs, and folders it may also read. */
+export type Session = { tools?: string; allow?: string; deny?: string[]; cwd?: string; dirs?: string[] };
 
 class ClaudeProcessModel implements Model {
   private next: { proc: ReturnType<typeof Bun.spawn>; system: string } | null = null;
@@ -246,7 +246,7 @@ class ClaudeProcessModel implements Model {
     mkdirSync(BRAIN_DIR, { recursive: true });
     const authEnv = this.account ? accountEnv(this.account) : {};
     const proc = Bun.spawn([this.cli, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", this.session.tools ?? "", ...(this.session.deny?.length ? ["--disallowedTools", this.session.deny.join(",")] : []), ...(this.session.dirs ?? []).flatMap((d) => ["--add-dir", d]), "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", this.session.tools ?? "", ...(this.session.allow ? ["--allowedTools", this.session.allow] : []), ...(this.session.deny?.length ? ["--disallowedTools", this.session.deny.join(",")] : []), ...(this.session.dirs ?? []).flatMap((d) => ["--add-dir", d]), "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
       "--no-session-persistence", "--system-prompt", system, ...claudeAuthArgs(authEnv)], { cwd: this.session.cwd ?? BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...userSettingsEnv(), ...authEnv } });
     return { proc, system };
   }
