@@ -467,7 +467,7 @@ export function context(st: ToolStore, m: BrainIn): string {
     `Now: ${localStamp()}`,
     channelPrompt(),
     "When calling create_task, set channels by these goals. Existing slugs or {name, goal} for a new work topic; [] for none.",
-    `Routines: ${listRoutines(st).map((r) => `${r.name} (${r.every ?? r.at ?? "?"}, ${r.agent}${r.enabled ? "" : ", off"})`).join("; ") || "(none)"}`,
+    `Routines: ${listRoutines(st).map((r) => `${r.name}${r.title ? ` "${r.title}"` : ""} (${[r.every ?? r.at ?? "?", r.agent, r.enabled ? "" : "off"].filter(Boolean).join(", ")})`).join("; ") || "(none)"}`,
     `Machines online: ${(s.hosts ?? []).filter((h: any) => h.online !== false).map((h: any) => h.host).join(", ") || "unknown"}`,
     `Open tasks:\n${open.map((t) => `- ${t.id} [${t.state}${t.agent ? `, ${t.agent}` : ""}${t.host ? ` on ${t.host}` : ""}${t.priority ? `, ${t.priority}` : ""}] ${t.title}${liveness(s, t.id)}`).join("\n") || "(none)"}`,
     `Recently finished:\n${done.map((t) => `- ${t.id} ${t.title}`).join("\n") || "(none)"}`,

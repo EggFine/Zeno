@@ -3,7 +3,7 @@
 import { existsSync, unlinkSync } from "node:fs";
 import { PICK, picksOf } from "../../src/state/answers";
 import { type Cfg, L, P, fileId, journal, list, nextId, now, readDoc, writeDoc } from "./core";
-import { isShipped } from "./builtin-routines";
+import { isShipped } from "./shipped-routines";
 import { notify } from "./notify";
 
 export type Level = "onboarding" | "assisted" | "autonomous";

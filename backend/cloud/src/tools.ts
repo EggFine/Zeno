@@ -6,6 +6,7 @@
 // owner→fleet inbox — so a write has exactly one implementation, on the machine that owns the data.
 // Never exposed here: merge, release, settings, machine credentials (policies/autonomy.md hard gates).
 import { askOf, CLAUDE_MODELS, EFFORTS, validModel } from "./models";
+import { BUILTIN_ROUTINES } from "../../src/builtin-routines";
 
 export type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 export type FileRow = { path: string; text: string; updated: string };
@@ -263,19 +264,28 @@ export function listAgents(st: ToolStore) {
     return { name, about: prof.split("\n").find((l) => l.trim())?.replace(/^#\s*/, "").slice(0, 200) ?? "", memory_lines: mem.split("\n").filter((l) => l.trim()).length };
   });
 }
-/** Routines from config.toml ([[routine]] blocks): name, schedule, agent, enabled, and the first line of the prompt. */
+/** The routines as the scheduler has them (core.ts loadConfig): config.toml's [[routine]] blocks, the ones that come with Zeno
+ *  once the owner switched one on, and those the owner wrote in the app; each with the first line of what it does. */
 export function listRoutines(st: ToolStore) {
   const toml = st.read("config.toml")?.text ?? "";
-  // changes made from the UI live in settings.json and win over config.toml, as they do for the scheduler (loadConfig)
-  let ui: Record<string, { enabled?: boolean; every?: string }> = {};
+  // what the app changed lives in settings.json and wins; "" there gives a field back to the routine's own
+  let ui: Record<string, Record<string, any> | undefined> = {};
   try { ui = JSON.parse(st.read("settings.json")?.text ?? "{}").routines ?? {}; } catch {}
-  return toml.split(/^\[\[routine\]\]\s*$/m).slice(1).map((b) => {
+  const rows: Record<string, any>[] = toml.split(/^\[\[routine\]\]\s*$/m).slice(1).map((b) => {
     const block = b.split(/^\[/m)[0];
     const v = (k: string) => block.match(new RegExp(`^${k}\\s*=\\s*"""([\\s\\S]*?)"""|^${k}\\s*=\\s*"([^"]*)"|^${k}\\s*=\\s*(\\w+)`, "m"));
     const g = (k: string) => { const m = v(k); return m ? (m[1] ?? m[2] ?? m[3]) : undefined; };
-    const change = ui[g("name") ?? ""] ?? {};
-    return { name: g("name"), every: change.every ?? g("every"), at: g("at"), agent: g("agent"), enabled: change.enabled ?? g("enabled") !== "false", about: (g("desc") ?? g("prompt") ?? "").split("\n")[0].slice(0, 200) };
+    return { name: g("name"), every: g("every"), at: g("at"), agent: g("agent"), enabled: g("enabled") !== "false", title: g("title"), desc: g("desc"), prompt: g("prompt") };
   }).filter((r) => r.name);
+  const known = new Set(rows.map((r) => r.name));
+  for (const b of BUILTIN_ROUTINES as Record<string, any>[])
+    if (ui[b.name] && !known.has(b.name)) rows.push({ ...b, agent: b.agent && !st.read(`agents/${b.agent}/profile.md`) ? "lead" : b.agent });
+  for (const [name, t] of Object.entries(ui)) if (t?.custom === true && t.deleted !== true && t.prompt && !known.has(name)) rows.push({ name, agent: "lead" });
+  return rows.map((r) => {
+    const g = (k: string) => { const t = ui[r.name]?.[k]; return t === undefined || t === "" ? r[k] : t; };
+    return { name: String(r.name), title: (g("title") || undefined) as string | undefined, every: g("every") as string | undefined, at: r.at as string | undefined, agent: g("agent") as string | undefined,
+      enabled: g("enabled") !== false, about: String(g("desc") ?? g("prompt") ?? "").trim().split("\n")[0].slice(0, 200) };
+  });
 }
 /** Lines of the journal (journal/YYYY-MM-DD.md) that contain every word of the query, newest day first. */
 export function searchJournal(st: ToolStore, query: string, days = 14, limit = 40) {
@@ -359,7 +369,7 @@ export const TOOLS: Tool[] = [
   { name: "list_agents", title: "List agents", annotations: RO, inputSchema: obj({}),
     description: "The agent roster: each agent's name, what it is for, and how much memory it keeps. Use the names with create_task/reassign_task." },
   { name: "list_routines", title: "List routines", annotations: RO, inputSchema: obj({}),
-    description: "The fleet's recurring routines (name, schedule, agent, enabled, what it does)." },
+    description: "The fleet's recurring routines (name, the owner's title for it, schedule, agent, enabled, what it does)." },
   { name: "read_memory", title: "Read memory", annotations: RO,
     inputSchema: obj({ file: str("Optional: memory/<name>.md, agents/<name>/memory.md, agents/<name>/profile.md or policies/<name>.md; omit to list memory files"),
       query: str("Optional: only lines containing this text (case-insensitive)") }),

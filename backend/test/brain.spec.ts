@@ -288,6 +288,39 @@ test("list_routines: a change made in settings wins over config.toml, as it does
   expect(rows.map((r) => [r.name, r.enabled, r.every])).toEqual([["macos-check", false, "1d"], ["nightly", true, "2h"]]);
 });
 
+test("list_routines: as the scheduler runs them, with those written in the app and the built-in ones switched on", () => {
+  const files: Record<string, string> = {
+    "config.toml": `[[routine]]\nname = "nightly"\nevery = "1d"\nagent = "lead"\nprompt = "y"\n`,
+    "settings.json": JSON.stringify({ routines: {
+      nightly: { every: "", agent: "reviewer", title: "Night check" },
+      "r-1": { custom: true, enabled: true, title: "Photo copies", prompt: "Copy the new photos to the second disk.\nSay how many.", every: "daily 09:00" },
+      "r-2": { custom: true, enabled: false, title: "Stale branches", desc: "Lists old branches", prompt: "z", every: "1d", agent: "reviewer" },
+      "r-3": { custom: true, deleted: true, title: "Gone", prompt: "z", every: "1d" },
+      "usage-report": { enabled: true, every: "weekly FRI 17:00" },
+      "security-check": { enabled: true },
+    } }),
+  };
+  const st = { read: (p: string) => (files[p] === undefined ? null : { text: files[p] }), list: () => [], status: () => ({}) } as any;
+  const rows = listRoutines(st);
+  expect(rows.map((r) => [r.name, r.title, r.every, r.agent, r.enabled])).toEqual([
+    ["nightly", "Night check", "1d", "reviewer", true],
+    ["security-check", undefined, "weekly MON 09:00", "lead", true], // this fleet has no ops-watcher
+    ["usage-report", undefined, "weekly FRI 17:00", undefined, true], // counted by code: no member runs it
+    ["r-1", "Photo copies", "daily 09:00", "lead", true],
+    ["r-2", "Stale branches", "1d", "reviewer", false],
+  ]);
+  expect(rows.slice(3).map((r) => r.about)).toEqual(["Copy the new photos to the second disk.", "Lists old branches"]);
+  expect(context(st, { text: "what runs on its own?" })).toContain(`usage-report (weekly FRI 17:00); r-1 "Photo copies" (daily 09:00, lead); r-2 "Stale branches" (1d, reviewer, off)`);
+});
+
+test("the Worker takes nothing only Node or Bun has", async () => {
+  const found: string[] = [];
+  const out = await Bun.build({ entrypoints: [join(import.meta.dir, "../cloud/src/index.ts")], target: "browser", external: ["cloudflare:*"],
+    plugins: [{ name: "builtins", setup: (b) => void b.onResolve({ filter: /^(node:|bun(:|$))/ }, (a) => { found.push(`${a.path} in ${a.importer}`); return { path: a.path, external: true }; }) }] });
+  expect(out.success).toBe(true);
+  expect(found).toEqual([]);
+});
+
 test("a reply on an answered card tells the brain it is new work, not a second answer (T-12417)", () => {
   put("decisions/closed/D-0165.md", "---\nid: D-0165\ntask: T-0405\nquestion: NSH #3822 怎么处理？\nanswer: B\n---\n## Context\nctx\n");
   const c = context(store().st, { text: "我仍不能接受，快捷键应该始终保持英文", replyTo: "D-0165" });

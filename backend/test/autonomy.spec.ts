@@ -434,7 +434,7 @@ test("built-in routines: every config has security-check (read-only, each machin
 
 test("a routine that is still the one Zeno ships runs without approval, at most once a day; a changed one under its name asks", async () => {
   const { readFileSync } = await import("node:fs");
-  const { isShipped } = await import("../src/builtin-routines");
+  const { isShipped } = await import("../src/shipped-routines");
   const ships = (Bun.TOML.parse(readFileSync(`${import.meta.dir}/../templates/config.toml`, "utf8")) as any).routine as any[];
   for (const name of ["workflow-coach", "weekly-report"]) {
     const ship = { ...ships.find((r) => r.name === name), enabled: true };
