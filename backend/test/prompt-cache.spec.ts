@@ -127,6 +127,7 @@ function fakeClaude(version: string) {
 if (args[0] === "--version") { console.log(${JSON.stringify(version)} + " (Claude Code)"); process.exit(0); }
 fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, prompt: fs.readFileSync(0, "utf8") }) + "\\n");
 if (args.includes("--resume") && fs.existsSync(${JSON.stringify(join(dir, "gone"))})) { console.error("No conversation found with session ID"); process.exit(1); }
+if (fs.existsSync(${JSON.stringify(join(dir, "empty"))})) { fs.unlinkSync(${JSON.stringify(join(dir, "empty"))}); process.exit(0); }
 const answer = '\`\`\`json\\n{"status":"done","summary":"ok"}\\n\`\`\`', usage = { input_tokens: 5, cache_read_input_tokens: 95, cache_creation_input_tokens: 0 };
 console.log(JSON.stringify({ type: "assistant", message: { id: "m" + process.pid, content: [{ type: "text", text: answer }], usage } }));
 console.log(JSON.stringify({ type: "result", num_turns: 1, result: answer }));
@@ -172,8 +173,14 @@ test("a run gives Claude the fixed part by file, goes on in its conversation, an
     const again = await run("fourth", "another"), [d, e] = claude.calls().slice(3);
     expect([d!.args.includes("--resume"), e!.args.includes("--resume"), e!.args.includes("--session-id")]).toEqual([true, false, true]);
     expect(again.out).toContain('"status":"done"');
-    expect(again.launch.usage).toMatchObject({ total: 100 });
+    expect(again.launch).toMatchObject({ usage: { total: 100 }, reported: true });
     expect(readFileSync(again.log, "utf8")).toContain("started afresh");
+
+    dropSession("T-0088");
+    writeFileSync(join(claude.dir, "empty"), "");
+    const second = await run("fifth");
+    expect(readFileSync(second.log, "utf8")).toContain("retried after an empty response");
+    expect(second.launch.reported).toBe(true);
   } finally { dropSession("T-0088"); }
 }, 30_000);
 
