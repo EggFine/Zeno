@@ -6,13 +6,14 @@
 //   GET  /api/stream                      → WebSocket, pushes Event JSON as it happens
 //   POST /api/messages {text, reply_to?, attachments?}  → owner message: answers D-/P-/L- ids, otherwise becomes a task for `lead`
 //   POST /api/uploads (multipart file)    → { url }   (the owner's files for a message: any type, ≤ 25 MB)
+//   POST /api/uploads/part?n=&of= (bytes) → { url }   (the same in parts: &name=&type= with the first, &id= with the others)
 //   GET  /api/status                      → queue, decisions, hosts, accounts
 //   POST /api/slack/check                → Settings → Slack → Check: tokens, scopes and channels, asked of Slack
 //   POST /api/fleet/update               → every machine updates to the latest code; the designated host redeploys the cloud
 //   POST /api/media (multipart file)      → { url }   (workers upload screenshots/recordings here)
 //   GET  /media/<file>                    → attachment
 //   GET  /api/files/list?prefix=  · GET /api/files/read?path=   → read-only rules & memory (same shape as the Worker)
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
@@ -21,7 +22,7 @@ import { cliCommand, startModel } from "./runner";
 import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, turnsByKey, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
 import { type Ask, CLAUDE_MODELS, EFFORTS, assistantPatch, cliOrder, runWithPatch } from "../cloud/src/models";
 import { assistantView } from "./assistant";
-import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, UPLOAD_PART, uploadId, uploadPart, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
 import { describeMember } from "../../src/state/roles";
@@ -949,6 +950,17 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         const name = uploadId(f.name);
         await Bun.write(join(MEDIA, name), bytes);
         return json({ url: `/media/${name}` });
+      }
+      if (url.pathname === "/api/uploads/part" && req.method === "POST") { // the same in parts, in order; one may come again when its answer got lost
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        const part = uploadPart(url.searchParams, bytes.length);
+        if ("error" in part) return json({ error: part.error }, part.status);
+        mkdirSync(MEDIA, { recursive: true });
+        const file = join(MEDIA, part.id), at = part.n * UPLOAD_PART;
+        if (at && (!existsSync(file) || statSync(file).size < at)) return json({ error: "upload not found" }, 409);
+        const fd = openSync(file, at ? "r+" : "w");
+        try { for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done, at + done); } finally { closeSync(fd); }
+        return json({ url: `/media/${part.id}` });
       }
       if (url.pathname === "/api/events" && req.method === "POST") return json(appendEvent(await req.json() as Event));
       if (url.pathname === "/api/messages" && req.method === "POST") {

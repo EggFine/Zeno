@@ -5,6 +5,24 @@ export const MAX_UPLOAD = 25 * 1024 * 1024;
 /** The fleet's own files, for a message to the owner. */
 export const MAX_MEDIA = 30_000_000;
 export const MAX_ATTACHMENTS = 10;
+/** The app sends a larger file in parts of this size (POST /api/uploads/part), each a request of its own. A phone waits a
+ *  minute for a request's answer, which a poor uplink does not reach with a whole picture (an Android emulator held to
+ *  40 kbit/s not even with 128 KB); a part gets through, and only the part that was cut off is sent again. */
+export const UPLOAD_PART = 32 * 1024;
+
+/** The parts of a file in one request (?n=&of=, then &name=&type= with the first, &id= with the others): which one they
+ *  start with and the id they are stored under, or why they are refused. On a good connection a request carries several.
+ *  Every part but the last is full, so `n` says where the bytes belong, whenever they come, and `of` keeps the whole under
+ *  MAX_UPLOAD. */
+export function uploadPart(q: URLSearchParams, size: number): { id: string; n: number } | { error: string; status: number } {
+  const whole = (k: string) => (/^\d{1,4}$/.test(q.get(k) ?? "") ? Number(q.get(k)) : NaN);
+  const n = whole("n"), of = whole("of"), id = n === 0 ? uploadId(q.get("name") ?? "") : q.get("id") ?? "";
+  if (!(of >= 1) || !(n < of) || !/^\d{13}-[0-9a-f]{8}-/.test(id) || !isMediaPath(`/media/${id}`)) return { error: "bad part", status: 400 };
+  if (of * UPLOAD_PART >= MAX_UPLOAD + UPLOAD_PART) return uploadProblem(MAX_UPLOAD + 1)!;
+  const end = n + Math.ceil(size / UPLOAD_PART);
+  if (!size || end > of || (end < of && size % UPLOAD_PART)) return { error: "bad part size", status: 400 };
+  return { id, n };
+}
 
 /** The image's real type from its first bytes. Phone clients often send no type, "image/jpg" or
  * "application/octet-stream" for photos; trusting the bytes is both more lenient and safer. */

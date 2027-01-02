@@ -6,6 +6,7 @@
 //   GET /api/feed?since=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
 //   GET /api/status  · GET|PUT /api/settings  · POST /api/media (multipart) · GET /media/<id>
 //   POST /api/uploads (multipart `file`; the owner's files for a message: any type, ≤ 25 MB) → {url: "/media/<id>"}
+//   POST /api/uploads/part?n=&of= (the bytes; &name=&type= with the first, &id= with the others) → {url}: the same, in parts
 // Fleet API (primary host):
 //   POST /api/events (event)  · PUT /api/host/state {status, settings}  · GET /api/host/inbox?after=<seq>
 //   POST /api/host/revoke-sessions (HUB_TOKEN only)
@@ -25,7 +26,7 @@ import { AGENT_CLIS, type Ask, askOf } from "./models";
 import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
 import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
-import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "./uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, UPLOAD_PART, uploadId, uploadPart, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
 import { loginCodeMail, mimeBody } from "./codemail";
 import { MAX_MEDIA } from "./uploads"; // the fleet's files; the owner's are above
@@ -974,6 +975,21 @@ export class Hub extends DurableObject<Env> {
       const id = uploadId(f.name);
       for (let i = 0, n = 0; i < bytes.length; i += CHUNK, n++)
         this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n, type, bytes.slice(i, i + CHUNK));
+      return json({ url: `/media/${id}` });
+    }
+    if (p === "/api/uploads/part" && m === "POST") { // the same in parts, in order; one may come again when its answer got lost
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      const part = uploadPart(url.searchParams, bytes.length);
+      if ("error" in part) return json({ error: part.error }, part.status);
+      const { id, n } = part;
+      // One row per request (1 MB at most, as CHUNK), numbered by its first part: rows written are billed, and a request may carry many parts.
+      const end = this.sql.exec("SELECT n, length(data) AS size FROM media WHERE id = ? ORDER BY n DESC LIMIT 1", id).toArray()[0];
+      const have = end ? Number(end.n) + Math.ceil(Number(end.size) / UPLOAD_PART) : 0;
+      if (n > have) return json({ error: "upload not found" }, 409);
+      for (let at = have - n; at * UPLOAD_PART < bytes.length; at += 32) { // the parts before `have` are there already
+        const type = n + at ? "" : sniffImage(bytes.subarray(0, 16), url.searchParams.get("type") ?? ""); // the first row's counts
+        this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n + at, type, bytes.slice(at * UPLOAD_PART, (at + 32) * UPLOAD_PART));
+      }
       return json({ url: `/media/${id}` });
     }
 

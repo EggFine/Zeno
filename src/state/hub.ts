@@ -352,6 +352,8 @@ export type Attachment = { id: string; name: string; type: string; size: number;
 
 export const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACH_MAX_COUNT = 10;
+/** A larger file goes up in parts of this size (UPLOAD_PART in backend/cloud/src/uploads.ts). */
+export const ATTACH_PART_BYTES = 32 * 1024;
 const IMAGE_EXT: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif", bmp: "image/bmp",
 };

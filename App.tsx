@@ -203,6 +203,7 @@ import {
   type Attachment,
   attachProblem,
   ATTACH_MAX_BYTES,
+  ATTACH_PART_BYTES,
   textDocName,
   ATTACH_MAX_COUNT,
   type Ask,
@@ -700,14 +701,62 @@ function createHub(cfg: Config) {
     };
   }
 
+  /** How far the files of messages not sent yet have come: a retry goes on from there. */
+  const uploaded = new WeakMap<Attachment, { url: string; parts: number }>();
+  /** A request sent again when it got lost on the way or the server stumbled: up to four times, none later than a minute after the first. */
+  async function persist<R extends { status: number }>(go: () => Promise<R>): Promise<R> {
+    const until = Date.now() + 60_000;
+    for (let wait = 1000; ; wait *= 3) {
+      const last = () => disposed || wait > 9000 || Date.now() + wait > until;
+      try {
+        const r = await go();
+        if (r.status < 500 || last()) return r;
+      } catch (e) {
+        if (last()) throw e;
+      }
+      await new Promise((done) => setTimeout(done, wait));
+    }
+  }
   /** Uploads one file the owner attaches; resolves with its media path ("/media/…"). */
   async function upload(a: Attachment): Promise<string> {
+    const size = a.file.size, count = Math.ceil(size / ATTACH_PART_BYTES);
+    const post = async (path: string, body: Blob | FormData, type?: string) => {
+      const r = await hubFetch(`${cfg.url}/api/uploads${path}`, { method: "POST", headers: { Authorization: headers.Authorization, ...(type ? { "Content-Type": type } : {}) }, body });
+      return { status: r.status, url: r.ok ? ((await r.json()) as { url: string }).url : "" }; // an answer cut off is a lost one
+    };
+    const taken = (r: { status: number; url: string }) => {
+      if (r.status === 401) conn.set("unauthorized");
+      if (r.status === 409) uploaded.delete(a); // the server no longer has its beginning
+      if (!r.url) throw new Error(L(`Couldn’t upload ${a.name} (${r.status})`, `${a.name} 上传失败（${r.status}）`));
+      return r.url;
+    };
+    const lost = () => { throw new Error(L(`${a.name} didn’t get through: the connection is too slow or was cut`, `${a.name} 没传上去，网络太慢或断开了`)); };
+    let { url, parts } = uploaded.get(a) ?? { url: "", parts: 0 };
+    // In one request a picture has a minute to get through and is lost whole when the connection breaks, so on a poor one no retry ever helped.
+    // Each request takes more of them while they go fast, and one again when they no longer do.
+    for (let many = 1; count > 1 && parts < count; ) {
+      const at = parts * ATTACH_PART_BYTES, from = parts ? `id=${encodeURIComponent(url.slice(7))}` : `name=${encodeURIComponent(a.name)}&type=${encodeURIComponent(a.type)}`;
+      let sent = 0, started = 0;
+      const go = () => persist(() => {
+        if (sent) many = 1;
+        sent = Math.min(many, count - parts); started = Date.now();
+        return post(`/part?n=${parts}&of=${count}&${from}`, a.file.slice(at, at + sent * ATTACH_PART_BYTES), "application/octet-stream");
+      });
+      const r = await go().catch((e) => { if (sent === 1 || disposed) throw e; return go(); }).catch(lost); // several may have taken all the time there was: one may still get through
+      if (r.status === 404) { uploaded.delete(a); url = ""; break; } // a server from before this takes it whole
+      url = taken(r);
+      parts += sent;
+      uploaded.set(a, { url, parts });
+      const took = Date.now() - started;
+      if (took < 4000) many = Math.min(many * 2, 32);
+      else if (took > 15_000) many = 1;
+    }
+    if (url) return url;
     const fd = new FormData();
     fd.append("file", a.file, a.name);
-    const r = await hubFetch(`${cfg.url}/api/uploads`, { method: "POST", headers: { Authorization: headers.Authorization }, body: fd });
-    if (r.status === 401) conn.set("unauthorized");
-    if (!r.ok) throw new Error(L(`Couldn’t upload ${a.name} (${r.status})`, `${a.name} 上传失败（${r.status}）`));
-    return ((await r.json()) as { url: string }).url;
+    url = taken(await post("", fd).catch(lost));
+    uploaded.set(a, { url, parts: count });
+    return url;
   }
 
   async function send(text: string, replyTo: string | null, files: Attachment[] = [], thread = false, clientId?: string, channel?: string, how: { ask?: Ask; now?: boolean; act?: boolean } = {}) {
@@ -717,9 +766,12 @@ function createHub(cfg: Config) {
       method: "POST",
       headers,
       body: JSON.stringify({ text, ...(clientId ? { client_id: clientId } : {}), ...(replyTo ? { reply_to: replyTo } : {}), ...(attachments.length ? { attachments } : {}), ...(thread ? { thread } : {}), ...(channel ? { channel } : {}), ...how }),
-    });
+    }).catch(() => { throw new Error(L("Can’t reach the server", "连不上服务器")); });
     if (r.status === 401) conn.set("unauthorized");
-    if (!r.ok) throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
+    if (!r.ok) {
+      if (r.status === 400) for (const f of files) uploaded.delete(f); // it may be the files it does not find: a retry sends them anew
+      throw new Error(L(`Send failed (${r.status})`, `发送失败（${r.status}）`));
+    }
     const ev = (await r.json()) as HubEvent;
     if (ev?.id) events.update((evs) => merge(evs, [ev]));
     return ev?.id;
@@ -1784,7 +1836,7 @@ function SendStatusPill(props: { state: SendState }) {
 }
 
 /** A message the owner sent that the hub has not confirmed yet: it reads as sent unless delivery fails. */
-type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask };
+type Outgoing = { id: string; ts: string; text: string; ref: string | null; files: Attachment[]; state: "held" | "sending" | "failed"; channel?: string; ask?: Ask; /** Why it failed, in the owner's words. */ why?: string };
 
 /** From this window width on, the app lays out for a desktop or tablet rather than a phone. */
 const WIDE = 860;
@@ -2006,6 +2058,9 @@ function OwnerBubble(props: { hub: Hub; event: HubEvent; out?: Outgoing; onRetry
             <Text style={{ fontSize: size.tiny, color: colors.danger }}>{L("Couldn’t send", "发送失败")}</Text>
             <Text style={{ fontSize: size.tiny, fontWeight: "600", color: colors.danger }}>{L("Retry", "重试")}</Text>
           </View>
+          <If when={props.out?.why}>
+            <Text testID="send-why" style={{ fontSize: size.tiny, lineHeight: 17, color: colors.muted, textAlign: "right" }}>{props.out!.why}</Text>
+          </If>
         </If>
         {/* what this answers, quoted above the bubble; press previews the original in place, "Go to message" scrolls there */}
         <If when={ref && ref !== props.about}>
@@ -8913,8 +8968,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       markSent(await hub.send(text, ref, files, false, id, channel, who ? { ask: who } : {}));
       delivered.update((d) => [...d.slice(-50), o]); // until the hub's own event arrives
       outbox.update((o) => o.filter((x) => x.id !== id));
-    } catch {
-      outbox.update((o) => o.map((x) => (x.id === id ? { ...x, state: "failed" } : x)));
+    } catch (e) {
+      outbox.update((o) => o.map((x) => (x.id === id ? { ...x, state: "failed", why: e instanceof Error ? e.message : undefined } : x)));
       // its bubble says so too, but the reader up in the history cannot see it
       if (!untracked(atEnd) && untracked(outbox).some((x) => x.id === id) && (channel ?? null) === untracked(scope)) statusId.set(id);
     }
