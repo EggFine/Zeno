@@ -6,15 +6,12 @@ import { computed, effect, Keyboard, signal, Text, untracked, View } from "nsh";
 import { Input as BaseInput } from "nsh/base";
 import { L } from "../state/i18n";
 import { dialogLayer } from "../state/layers";
-import { coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prStanding, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
+import { cleanTitle, coversPrAction, isPrMergeRequested, isPrReadyToMerge, prLedgerRejection, prStanding, prTaskFor, shortRepoName, type PrActionKind, type PrItem, type PrMergeMethod, type PrStanding } from "../state/prs";
 import { withoutIcon } from "../state/signature";
 import { alpha, Button, colors, FormDialog, Icon, isDark, tints, usesFormSheet, corner, textSize, controlFont } from "../ui";
 import type { PrsHubBridge } from "./PrsPage";
 
-/** Clean display copy: strip markdown inline backticks so the UI stays refined and editorial. */
-export function cleanTitle(raw: string): string {
-  return raw.replace(/`([^`]+)`/g, "$1").trim();
-}
+export { cleanTitle };
 
 /** What is under way on a PR: pressed here, or running on the host. */
 export function prPending(b: PrsHubBridge, prId: string): "merge" | "override" | null {
@@ -105,20 +102,29 @@ export const prActionOnLabel = (action: PrActionKind) =>
           : action === "cancel_merge" ? L("Canceling…", "取消中…")
             : L("Resolving conflicts…", "解决冲突中…");
 
-/** Asks the team for something on a PR. `text`: what came of it, in words. */
-export async function sendPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note = ""): Promise<{ ok: boolean; taskId: string; text: string }> {
+/** What this device shows of a PR as Merge is pressed: the host holds a merge over what came after it. `seenAt`: when the list was
+ *  read, or the PR's details if those are newer and the press is `onPage`, where its reviews are. `ledgerSeen`: the last Request
+ *  Changes, also one with a comment after it. */
+const seenOf = (b: PrsHubBridge, pr: PrItem, onPage: boolean) => ({
+  headSha: pr.headSha, baseRef: pr.baseRef,
+  ledgerSeen: prLedgerRejection(pr.ledger) || prLedgerRejection(pr.ledgerRounds?.find((r) => r.verdict === "changes_requested")),
+  seenAt: [untracked(b.prs).repoUpdatedAt?.[pr.repo] ?? "", (onPage && pr.detailFetchedAt) || ""].sort()[1] || undefined,
+});
+
+/** Asks the team for something on a PR. `text`: what came of it, in words. `onPage`: pressed on the PR's own page. */
+export async function sendPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note = "", onPage = false): Promise<{ ok: boolean; taskId: string; text: string }> {
   if (action === "cancel_merge") forget(`${headKey(pr)}resolve_conflict_and_merge`);
   if (action === "resolve_conflict_and_merge") forget(`${headKey(pr)}cancel_merge`);
-  if (action === "custom") return postPrAction(b, pr, action, note);
+  if (action === "custom") return postPrAction(b, pr, action, note, onPage);
   const undo = markPrAction(pr, action);
-  const r = await postPrAction(b, pr, action, note);
+  const r = await postPrAction(b, pr, action, note, onPage);
   if (!r.ok) undo();
   return r;
 }
 
-async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note: string): Promise<{ ok: boolean; taskId: string; text: string }> {
+async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note: string, onPage: boolean): Promise<{ ok: boolean; taskId: string; text: string }> {
   try {
-    const r = await b.api("POST", "/api/prs/action", { repo: pr.repo, number: pr.number, action, note, headSha: pr.headSha, baseRef: pr.baseRef, ledgerSeen: prLedgerRejection(pr.ledger) });
+    const r = await b.api("POST", "/api/prs/action", { repo: pr.repo, number: pr.number, action, note, ...seenOf(b, pr, onPage) });
     if (!r.ok) return { ok: false, taskId: "", text: String(r.data.error ?? L("Dispatch failed.", "派发失败。")) };
     const taskId = typeof r.data.taskId === "string" ? r.data.taskId : "";
     return {
@@ -137,8 +143,9 @@ async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, n
 
 export type PrMerge = ReturnType<typeof createPrMerge>;
 
-/** The confirmation's state and the request behind it. `onError`: why it did not go through; null as a new one starts. */
-export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) => void) {
+/** The confirmation's state and the request behind it. `onError`: why it did not go through; null as a new one starts. `onPage`:
+ *  it is asked for on the PR's own page. */
+export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) => void, onPage = false) {
   const open = signal(false);
   const subject = signal("");
   /** The description as edited here; null shows the PR's own, which may still be on its way. */
@@ -163,7 +170,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
     if (usesFormSheet) Keyboard.dismiss(); // the composer's keyboard would cover the sheet
     if (!pr.allowedMethods.includes(untracked(method))) useDefaultMethod(pr);
     asked.set(pr);
-    subject.set(`${cleanTitle(pr.title)} (#${pr.number})`);
+    subject.set(`${pr.title.trim()} (#${pr.number})`); // as it is on GitHub: other words here rename the PR
     bodyEdit.set(null);
     open.set(true);
   }
@@ -175,6 +182,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
     const line = untracked(subject).replace(/\s*\n\s*/g, " ").trim(); // one line, though the sheet's field takes pasted breaks
     // the list carries no descriptions: one that has not arrived is left to GitHub's default, not sent as an empty one
     const body = untracked(bodyEdit) ?? (withoutIcon(pr.body ?? "") || (pr.detailFetchedAt ? "" : undefined));
+    const named = line.replace(new RegExp(`\\s*\\(#${pr.number}\\)$`), "");
     const failed = (text: string) => {
       b.onClearPrOpPending?.(pr.id);
       onError?.(text);
@@ -187,11 +195,10 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
         number: pr.number,
-        headSha: pr.headSha,
-        baseRef: pr.baseRef,
-        ledgerSeen: prLedgerRejection(pr.ledger),
+        ...seenOf(b, pr, onPage),
         method: untracked(method),
         ...(line ? { subject: line } : {}),
+        ...(named && named !== pr.title.trim() ? { title: named } : {}),
         ...(body !== undefined ? { body } : {}),
       });
       if (!r.ok) {

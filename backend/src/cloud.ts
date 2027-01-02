@@ -168,8 +168,11 @@ export function startCloudBridge(cfg: Cfg) {
     } else if (it.type === "slack_check") { // Settings → Slack → Check: the result rides on the Slack status, pushed when it changes
       await checkSlack(loadConfig()).catch((e) => console.error(`slack check: ${e}`));
     } else if (it.type === "pr_refresh") {
-      await refreshPrSnapshot(loadConfig(), { force: it.force === true, repo: typeof it.repo === "string" ? it.repo : undefined }).catch((e) => console.error(`pr refresh: ${e}`));
-      await pushPrs(true);
+      after = it.seq; saveCursor(); // it may wait for another read to end: what the owner says next does not
+      void refreshPrSnapshot(loadConfig(), { force: it.force === true, repo: typeof it.repo === "string" ? it.repo : undefined })
+        .catch((e) => console.error(`pr refresh: ${e}`))
+        .finally(() => { void pushPrs(true); });
+      return;
     } else if (it.type === "pr_detail") {
       after = it.seq; saveCursor();
       void hydratePrDetail(loadConfig(), String(it.repo ?? ""), Number(it.number))

@@ -4,6 +4,7 @@ import { existsSync, unlinkSync } from "node:fs";
 import { PICK, picksOf } from "../../src/state/answers";
 import { type Cfg, L, P, fileId, journal, list, nextId, now, readDoc, writeDoc } from "./core";
 import { isShipped } from "./builtin-routines";
+import { tellWithdrawn } from "./decisions";
 import { notify } from "./notify";
 
 export type Level = "onboarding" | "assisted" | "autonomous";
@@ -241,6 +242,8 @@ export async function proposeBatch(cfg: Cfg, host: string) {
     const age = Date.now() - Date.parse(meta.notified ?? meta.created);
     if (alive && age < waitHours * 3600_000) return;
     closeBatch(openPath, all.length ? "superseded (rebuilt)" : "superseded (nothing left)");
+    // the chat still offers it: closed there as a withdrawn decision card is, or a pick on it would start nothing
+    await tellWithdrawn(meta.id!, all.length ? L("a newer list takes its place", "已换成新的一张") : L("nothing on it is waiting any more", "上面的事都不用再选了"), cfg);
     if (!all.length) return;
   } else {
     if (!all.length) return;
@@ -294,6 +297,12 @@ function closeBatch(path: string, answer: string) {
   const { meta, body } = readDoc(path);
   writeDoc(P("decisions", "closed", `${meta.id}.md`), { ...meta, answer, answered_by: "system", answered: now() }, body + `\n## Answer\n${answer}\n`);
   unlinkSync(path);
+}
+
+/** This list was closed by Zeno itself, not by an answer of the owner (closeBatch). */
+export function batchReplaced(id: string): boolean {
+  const f = P("decisions", "closed", `${id}.md`);
+  return existsSync(f) && readDoc(f).meta.answered_by === "system";
 }
 
 /** One-based selections in a batch reply. An empty set represents an explicit "none". Words without a pick ("1 no 2 yes", "all but 2") and

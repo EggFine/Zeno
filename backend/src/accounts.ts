@@ -6,7 +6,7 @@
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, setBeatAccounts, teamClis, unshim, HOME_DIR } from "./core";
+import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, list, readDoc, setBeatAccounts, teamClis, unshim, watchClis, HOME_DIR } from "./core";
 import type { QuotaWindow } from "../../src/state/quota";
 import { notify } from "./notify";
 import { askQuota, keepQuota, keptQuotas, quotaDue, quotaOf } from "./quota";
@@ -19,6 +19,10 @@ const STATE = join(HOME, "state.json");
 export type Account = { cli: string; name: string; dir: string; default?: boolean; auth?: "oauth" | "api";
   /** A named account from Settings, AI accounts: the <NAME> of its CLAUDE_ACCOUNT_<NAME>_* keys. */ shared?: string };
 type AState = { cooldown_until?: string; needs_login?: boolean; last_error?: string; login_id?: string; token?: string; cred?: number; told?: string; login_fails?: number; login_tried?: number; key?: string;
+  /** Claude: the machine's own login goes before `token`, as the owner signed in here after it. The token waits for when that
+   *  login is refused or gone. */ own?: boolean;
+  /** Who was signed in to Claude Code here when the account was parked (machineLogin); "" for nobody, or a login that is refused. */ who?: string;
+  /** `cred` of a login on this machine that was refused: until its file is written again it counts as nobody's. */ dead?: number;
   /** When the cooldown was last set, on the server's clock: compared with the owner's switch-on time (AccountPref.on_at). */ limited_at?: string };
 type State = { accounts: Record<string, AState>; seq: number; alerted?: Record<string, string>; modes?: Record<string, AuthMode> };
 
@@ -195,9 +199,21 @@ export function claudeApiEnv(dir = join(homedir(), ".claude"), shared: Record<st
 }
 
 /** The subscription login: a `claude setup-token` token shared in Settings, AI accounts (one login, every machine),
- *  else the one this machine's assisted login saved. */
+ *  else the one this machine's assisted login saved, unless the owner signed in on the machine after it. */
 export function claudeOAuthToken(a: Account, shared: Record<string, string> = cachedSecrets()): string | undefined {
-  return shared.CLAUDE_CODE_OAUTH_TOKEN || load().accounts[key(a)]?.token;
+  return shared.CLAUDE_CODE_OAUTH_TOKEN || savedToken(a, load().accounts[key(a)] ?? {});
+}
+/** The token from Zeno's sign-in link, where runs use it. */
+const savedToken = (a: Account, st: AState): string | undefined => (st.own && machineLogin(a) !== "" ? undefined : st.token);
+
+/** Who is signed in to Claude Code itself, as a fingerprint: "" for nobody, undefined when its file cannot be read. */
+function machineLogin(a: Account): string | undefined {
+  const f = join(a.default ? homedir() : a.dir, ".claude.json");
+  if (!existsSync(f)) return "";
+  try {
+    const o = JSON.parse(readFileSync(f, "utf8"))?.oauthAccount, who = o?.accountUuid ?? o?.emailAddress;
+    return who ? Bun.hash(`${who} ${o.organizationUuid ?? ""}`).toString(36) : "";
+  } catch { return undefined; }
 }
 
 /** Override user-level API auth without rewriting settings or putting secrets in argv. */
@@ -271,6 +287,7 @@ function usesGateway(a: Account): boolean {
  *  1 while it is signed in, so an account parked for having no login is used again once it has one. */
 function credStamp(a: Account, fresh = false): number {
   if (a.cli === "agy") return agySignedIn(fresh) ? 1 : 0;
+  if (a.auth === "api") return 0; // a key: no login on the machine says anything about it
   const dir = a.default ? join(homedir(), a.cli === "claude" ? ".claude" : ".codex") : a.dir;
   const f = join(dir, a.cli === "claude" ? ".credentials.json" : "auth.json");
   try { return statSync(f).mtimeMs; } catch {}
@@ -321,11 +338,21 @@ export function usable(a: Account): boolean {
     save(all);
     return true;
   }
-  if ((s.needs_login || s.cooldown_until) && s.cred !== undefined && credStamp(a) > s.cred && !renewing(a, s.cred)) {
+  // `s.key`: it ran on a token or key from the settings, which the machine's own login has nothing to do with
+  if ((s.needs_login || s.cooldown_until) && !s.key && s.cred !== undefined && credStamp(a) > s.cred && !renewing(a, s.cred)) {
     // the owner logged in again (maybe another account): try it right away instead of waiting out the old limit
-    all.accounts[key(a)] = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined };
-    save(all);
-    return true;
+    const next = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined };
+    if (a.cli !== "claude" || !savedToken(a, s)) { all.accounts[key(a)] = next; save(all); return true; }
+    // Runs use the token of Zeno's link, which outranks that login. Claude Code also writes its login anew to renew it, so a
+    // token that is only out of quota gives way to another account than the one signed in here when it ran out (or to the
+    // first one), and a token that was refused to any.
+    const who = machineLogin(a);
+    const own = !!who && (s.needs_login || (s.who !== undefined && who !== s.who));
+    if (own || s.who === undefined) { // parked by a version that did not note who: the token is tried again, as it was then
+      all.accounts[key(a)] = { ...next, own: own || undefined };
+      save(all);
+      return true;
+    }
   }
   if (s.needs_login) return false;
   return !s.cooldown_until || Date.parse(s.cooldown_until) < Date.now();
@@ -370,11 +397,12 @@ export async function onAccounts<T>(cfg: Cfg, cli: string, attempt: (a: Account)
   const tries = list.filter(usable);
   if (!tries.length && !tryParked) return null;
   for (const a of tries.length ? tries : list.slice(0, 1)) {
+    const login = loginOf(a);
     const { result, output } = await attempt(a);
     if (result !== null) return result;
     const kind = classifyFor(a, output);
     if (!kind) break;
-    await reportFailure(a, kind, output, cfg);
+    await reportFailure(a, kind, output, cfg, login);
   }
   return null;
 }
@@ -455,56 +483,104 @@ export function classifyFor(a: Account, output: string): Failure {
 
 /** Try to read the reset time from messages like "resets at 3pm", "resets 7:20pm", "try again in 2h 13m". */
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH = String.raw`(${MONTHS.join("|")})(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.?`;
 export function resetTime(output: string, now = new Date()): Date {
   return statedReset(output, now) ?? new Date(now.getTime() + 60 * 60_000);
 }
 
-/** The reset time the message itself names; null when it names none (the caller then guesses 1h). */
+/** An account is tried this long after its reset. */
+const GRACE = 2 * 60_000;
+/** The longest limits are for a month. */
+const LONGEST = 32 * 86_400_000;
+/** "7:20pm", "3:38 PM", "19:20": hour, minute, am/pm. */
+const TIME = String.raw`(\d{1,2})(?::(\d{2}))?(?::\d{2})?(?![\d:-])\s*(?:([ap]m)\b)?`;
+/** The zone right behind a time, as Claude Code names its own: "(Asia/Singapore)", "(UTC)". */
+const ZONE = String.raw`(?:\s*\(([a-z][\w+-]*(?:\/[\w+-]+)*)\))?`;
+/** The zone in which to read a clock; undefined (this machine's) for a name that is none. */
+const zoneNamed = (name?: string): string | undefined => { try { return name && new Intl.DateTimeFormat("en-US", { timeZone: name }) ? name : undefined; } catch { return undefined; } };
+/** What a clock in `zone` (this machine's without one) shows at a moment, in the UTC fields of a Date. */
+function clock(at: number, zone?: string): Date {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })
+    .formatToParts(at).map((x) => [x.type, +x.value]));
+  return new Date(Date.UTC(p.year!, p.month! - 1, p.day, p.hour, p.minute, p.second));
+}
+/** The moment at which a clock in `zone` shows `wall` (see `clock`), by that day's own offset: summer time may begin or end before. */
+function moment(wall: number, zone?: string): number {
+  let t = wall;
+  for (let i = 0; i < 2; i++) t = wall - (clock(t, zone).getTime() - Math.floor(t / 1000) * 1000);
+  return t;
+}
+
+/** The reset time the message itself names; null when it names none (the caller then guesses 1h). Claude Code writes
+ *  "resets 7:20pm (Asia/Singapore)", for a day further on "resets Dec 1, 4pm (…)", with the year only when it is another one
+ *  ("resets Jan 3, 2027, 5am (…)") and for a month's limit no time; Codex "try again at 3:38 PM" or "… at Dec 10th, 2026 3:38 PM"
+ *  on this machine's clock; Antigravity and the APIs "Resets in 2h6m7s", "will reset after 21h34m18s", "try again in 2 days 3 hours". */
 export function statedReset(output: string, now = new Date()): Date | null {
-  // only the end of a run is its failure message: earlier log lines ("passed in 812ms") are not reset hints
-  const text = output.slice(-4000);
-  // Claude names its zone: "resets 7:20pm (Asia/Singapore)". Read the clock in that zone, not this machine's,
-  // so a host on another zone does not park the account hours too long or too short.
-  const zone = text.match(/\(([A-Za-z]+\/[A-Za-z_+\-\/]+)\)/)?.[1];
-  let shift = 0, wall = now;
-  if (zone) try { wall = new Date(now.toLocaleString("en-US", { timeZone: zone })); wall.setMilliseconds(now.getMilliseconds()); shift = now.getTime() - wall.getTime(); } catch { wall = now; }
-  const back = (d: Date) => new Date(d.getTime() + shift);
-  // A weekly limit names a date: "resets Dec 1, 4pm (Asia/Singapore)". Without this the account got a 1h cooldown
-  // and every hour another run was spent finding out the subscription was still out.
-  // Codex names the date and year on this machine's clock: "try again at Dec 10th, 2026 3:38 PM". Unparsed, a Codex
-  // out for two days was retried, and the owner told it was "back in an hour", after every task.
-  const day = text.match(/(?:resets?|again\s+at)\s+(?:on\s+)?([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
-  const mon = day ? MONTHS.indexOf(day[1].toLowerCase()) : -1;
-  if (day && mon >= 0) {
-    const h = day[6] ? +day[4] % 12 + (day[6].toLowerCase() === "pm" ? 12 : 0) : +day[4];
-    const d = new Date(wall); d.setFullYear(day[3] ? +day[3] : wall.getFullYear(), mon, +day[2]); d.setHours(h, +(day[5] ?? 0) + 2, 0, 0);
-    if (!day[3] && d.getTime() < wall.getTime() - 86_400_000) d.setFullYear(d.getFullYear() + 1);
-    if (d > wall) return back(d);
+  // Only the end of a run is its failure message, and the run's own words may name any time ("the cookie resets after 30 days"):
+  // what counts is a line about a limit, or the one below when that names no time. A CLI may add a line or two that speak of
+  // limits as well ("/upgrade to increase your usage limit"), so up to two above the last such line are looked at too, from the
+  // end on. What follows the exit code is another program's word, and may leave the time out.
+  const tail = output.slice(-4000), exit = tail.search(/^\[exit \d+\]/m), at = now.getTime();
+  let limited = false;
+  for (const part of exit < 0 ? [tail] : [tail.slice(exit), tail.slice(0, exit)]) {
+    const lines = part.split("\n").filter((l) => l.trim()), last = lines.findLastIndex((l) => ABOUT_LIMIT.test(l));
+    for (let i = last; i >= 0 && i >= last - 2; i--) {
+      const from = lines[i]!.search(ABOUT_LIMIT);
+      if (from < 0) continue;
+      limited = true;
+      // behind the limit any "in 4h" is the reset ("you can continue in 4h")
+      const reset = resetIn(lines[i]!, at) ?? resetIn(lines[i]!.slice(from), at, true) ?? resetIn(lines[i + 1] ?? "", at);
+      if (reset) return new Date(reset);
+    }
   }
+  const reset = limited ? undefined : resetIn(tail, at);
+  return reset ? new Date(reset) : null;
+}
+const ABOUT_LIMIT = new RegExp(`${QUOTA.source}|limit|quota|credit|上限|额度`, "i");
+/** The reset that a text names last, two minutes of grace included. `bare`: an "in 4h" without "resets" or "again" before it counts. */
+function resetIn(text: string, at: number, bare = false): number | undefined {
+  const found: { index: number; at: number }[] = [];
+  /** `read` gives the moment that a match names, or several that it may mean, the likeliest first. */
+  const look = (re: RegExp, read: (m: RegExpMatchArray) => number | number[] | undefined) => {
+    for (const m of text.matchAll(re)) for (const t of [read(m) ?? []].flat()) {
+      // a time just gone (a late report, clock skew) is now; one long gone, or further off than any limit lasts, is no answer
+      if (!(t + GRACE > at - 30 * 60_000 && t < at + LONGEST)) continue;
+      found.push({ index: m.index!, at: Math.max(t, at) + GRACE });
+      break;
+    }
+  };
+  /** Hour and minute of the three groups from `i` on; undefined where they are no time of day. */
+  const time = (m: RegExpMatchArray, i: number): [number, number] | undefined => {
+    const pm = m[i + 2]?.toLowerCase(), h = pm ? +m[i]! % 12 + (pm === "pm" ? 12 : 0) : +m[i]!, min = +(m[i + 1] ?? 0);
+    return h < 24 && min < 60 && !(pm && +m[i]! > 12) ? [h, min] : undefined;
+  };
+  look(/(?:resets?|again)\s+(?:(?:at|on)\s+)?(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)\s?(Z|UTC|[+-]\d\d:?\d\d)?/gi,
+    (m) => Date.parse(`${m[1]}T${m[2]}${/^(?:Z|UTC)$/i.test(m[3] ?? "") ? "Z" : m[3] ?? ""}`));
+  look(/limit reached\|(\d{10})\b/gi, (m) => +m[1]! * 1000); // older versions of Claude Code
+  look(new RegExp(String.raw`(?:resets?|again\s+at)\s+(?:(?:at|on)\s+)?${MONTH}\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d)(?:,?\s+(\d{4})(?![\d:]))?(?:,?\s+(?:at\s+)?${TIME})?${ZONE}`, "gi"), (m) => {
+    const mon = MONTHS.indexOf(m[1]!.toLowerCase()), zone = zoneNamed(m[7]);
+    const [h, min] = m[4] && (m[5] || m[6]) ? time(m, 4) ?? [0, 0] : [0, 0]; // a limit for the month names no time
+    const year = clock(at, zone).getUTCFullYear(), on = (y: number) => moment(Date.UTC(y, mon, +m[2]!, h, min), zone);
+    // without a year it is the nearest such day: in December January is next year's, and in January December was last year's
+    return m[3] ? on(+m[3]) : [year - 1, year, year + 1].map(on).sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0];
+  });
   // The API gateway's daily budget: "今日 Claude 模型的用量已达上限 $600（分组 vip），明天 0 点恢复". Unparsed it fell to a 1h
   // cooldown, so every machine spent another run on a key that stays refused until midnight (T-13928).
-  const cn = text.match(/(今天|明天)\s*(\d{1,2})\s*[点時时](?:\s*(\d{1,2})\s*分)?\s*恢复/);
-  if (cn) {
-    const d = new Date(now); d.setHours(+cn[2], +(cn[3] ?? 0) + 2, 0, 0);
-    if (cn[1] === "明天") d.setDate(d.getDate() + 1);
-    if (d > now) return d;
-  }
-  // Claude's 5-hour limit says "resets 7:20pm (Asia/Singapore)" with no "at": unparsed it fell to a 1h cooldown,
-  // so Settings showed "back at 16:35" for a subscription that stayed out until 19:20 (T-14132). Without am/pm
-  // the hour must carry minutes ("resets 19:20"), so a bare number elsewhere is not read as a time.
-  const at = text.match(/(?:resets?|again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)
-    ?? text.match(/(?:resets?|again)\s+at\s+(\d{1,2})(?::(\d{2}))?()/i)
-    ?? text.match(/(?:resets?|again)\s+(\d{1,2}):(\d{2})()/i);
-  if (at) {
-    const h = at[3] ? +at[1] % 12 + (at[3].toLowerCase() === "pm" ? 12 : 0) : +at[1];
-    const d = new Date(wall); d.setHours(h, +(at[2] ?? 0) + 2, 0, 0);
-    // a time just gone (a late report, clock skew) is now, not tomorrow
-    if (d < wall) d.setTime(wall.getTime() - d.getTime() < 30 * 60_000 ? wall.getTime() + 2 * 60_000 : d.getTime() + 86_400_000);
-    return back(d);
-  }
-  const m = text.match(/\bin\s+(?=\d)(?:(\d+)\s*h(?:ours?)?(?![a-z]))?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?(?![a-z]))?/i);
-  if (m && (m[1] || m[2])) return new Date(now.getTime() + ((+m[1] || 0) * 60 + (+m[2] || 0) + 2) * 60_000);
-  return null;
+  look(/(今天|明天)\s*(\d{1,2})\s*[点時时](?:\s*(\d{1,2})\s*分)?\s*恢复/g, (m) => {
+    const d = clock(at);
+    return moment(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + (m[1] === "明天" ? 1 : 0), +m[2]!, +(m[3] ?? 0)));
+  });
+  // Without am/pm the hour must carry minutes or an "at" ("resets 19:20"), so a bare number elsewhere is not read as a time.
+  look(new RegExp(String.raw`(?:resets?|again)\s+(at\s+)?${TIME}${ZONE}`, "gi"), (m) => {
+    const t = time(m, 2), zone = zoneNamed(m[5]), d = clock(at, zone);
+    if (!t || !(m[1] || m[3] || m[4])) return;
+    return [-1, 0, 1].map((day) => moment(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + day, ...t), zone));
+  });
+  const LENGTH = String.raw`(?=\d)(?:(\d+)\s*d(?:ays?)?(?![a-z])[\s,]*)?(?:(\d+)\s*h(?:ours?|rs?)?(?![a-z])[\s,]*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?(?![a-z])[\s,]*)?(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?(?![a-z]))?`;
+  const length = (m: RegExpMatchArray) => (m[1] || m[2] || m[3] || m[4]
+    ? at + (((+(m[1] ?? 0) * 24 + +(m[2] ?? 0)) * 60 + +(m[3] ?? 0)) * 60 + +(m[4] ?? 0)) * 1000 : undefined);
+  look(new RegExp(String.raw`${bare ? String.raw`\bin` : String.raw`(?:reset(?:s|ting)?|again|retry|available|back)\s+(?:in|after)`}\s+${LENGTH}`, "gi"), length);
+  return found.sort((a, b) => a.index - b.index).at(-1)?.at;
 }
 
 /** Keep concurrent failures in the same cooldown episode so they share one notification; a later failure that
@@ -516,14 +592,35 @@ export function quotaCooldownUntil(current: string | undefined, output: string):
   return stated && stated.getTime() - Date.parse(current) > 5 * 60_000 ? stated.toISOString() : current;
 }
 
-export async function reportFailure(a: Account, kind: Failure, output: string, cfg: Cfg) {
+/** The end of a cooldown for the owner, with the date when it is on another day. */
+function backAt(iso: string): string {
+  const until = new Date(iso), loc = L("en-US", "zh-CN");
+  const day = until.toDateString() === new Date().toDateString() ? "" : `${until.toLocaleDateString(loc, { month: "short", day: "numeric" })} `;
+  return day + until.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
+}
+
+/** Whose sign-in an account runs with now, as a fingerprint or a name, never the secret: to tell whether a reading of its quota, or
+ *  the end of a run that started a while ago, is still about the same one. */
+export function loginOf(a: Account): string {
+  const claude = a.cli === "claude" && a.auth !== "api", token = claude ? claudeOAuthToken(a) : undefined;
+  return sharedKeyId(a) || (token ? Bun.hash(token).toString(36) : (claude ? machineLogin(a) : accountIdentity(a)) ?? "");
+}
+
+/** `login`: loginOf when the run started. Two runs may be refused at once, or one end long after the owner signed in as somebody
+ *  else: what an earlier login ran into says nothing about the one the account has now. */
+export async function reportFailure(a: Account, kind: Failure, output: string, cfg: Cfg, login = loginOf(a)) {
   if (!kind) return;
+  if (login !== loginOf(a)) {
+    journal(hostName(cfg), `${key(a)}: a run on its earlier login ${kind === "quota" ? "hit the usage limit" : "was refused"}; it has another one by now`);
+    return;
+  }
   const s = load();
   const st = (s.accounts[key(a)] ??= {});
   const host = hostName(cfg);
   st.last_error = output.slice(-300);
   st.cred = credStamp(a, kind === "auth");
   st.key = sharedKeyId(a);
+  if (a.cli === "claude") st.who = st.dead === st.cred ? "" : machineLogin(a);
   const turnedDown = kind === "auth" && agyRefused(a, output);
   const gateway = kind === "auth" && !turnedDown && usesGateway(a);
   // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings, AI accounts helps.
@@ -536,16 +633,17 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       st.told = st.cooldown_until;
       const same = accounts(cfg, a.cli).filter((other) => key(other) !== key(a) && usable(other)).map((other) => `${other.cli}/${other.name}`);
       const others = [...same, ...clisInUse(cfg).filter((c) => c !== a.cli && Bun.which(c) && accounts(cfg, c).some(usable))];
-      const until = new Date(st.cooldown_until), loc = L("en-US", "zh-CN");
-      // Include the date when the cooldown ends on a different day.
-      const day = until.toDateString() === new Date().toDateString() ? "" : `${until.toLocaleDateString(loc, { month: "short", day: "numeric" })} `;
-      const at = day + until.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
+      const at = backAt(st.cooldown_until);
       void notify([L(`${cliName(a.cli)} (${host}) is out of quota. This account is on cooldown until ${at}.`, `${cliName(a.cli)}（${host}）额度用完了。此账号冷却至 ${at}。`),
         others.length
           ? L(`This machine can use ${others.join(", ")} where the member's CLI settings allow it.`, `本机的其他可用选项为 ${others.join("、")}，任务仍按角色配置分配。`)
           : L("No other configured account is available on this machine.", "本机配置的其他账号当前均不可用。"),
-        // Antigravity does not show that its account changed: it is used again at the time above
-        ...(a.cli === "agy" ? [] : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
+        // Antigravity does not show that its account changed, and a token shared in the settings outranks a login here: both are
+        // used again at the time above. Beside an account of its own in the settings, a login here is one more.
+        ...(a.cli === "agy" || (st.key && !a.shared && a.auth !== "api") ? []
+          // signing in again as the one who is signed in here looks like Claude Code renewing its login (usable)
+          : a.cli === "claude" && !st.key && st.who && savedToken(a, st) ? [L(`To recover now: run ${loginHint(a.cli)} on this machine and sign in with another account than the one signed in there now; then it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)}，换成一个和现在登录的不同的账号，登录后会自动接着用，不用等。`)]
+          : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
         cfg, { kind: "notice" });
     }
   } else if (turnedDown) {
@@ -588,6 +686,11 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       void notify(L(`Claude (${host}) was refused with the subscription token shared in Settings, AI accounts. Tasks go to the other accounts for now. Replace the token in Settings, AI accounts (claude setup-token); every machine picks it up at once.`,
         `Claude（${host}）用设置 的 AI 账号里共享的订阅令牌被拒绝，任务暂时交给其他账号。请在设置 的 AI 账号换一个令牌（用 claude setup-token 生成），各机器会立刻改用新令牌。`), cfg, { kind: "notice" });
     }
+  } else if (st.token && !savedToken(a, st)) {
+    // the login that took the place of Zeno's own token does not work any more: that token may
+    st.own = undefined;
+    st.dead = st.cred;
+    journal(host, `🔑 ${key(a)}: the login on this machine was refused, back to the token of the last sign-in link`);
   } else {
     if (!st.needs_login) {
       st.login_tried = undefined;
@@ -600,7 +703,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
     st.needs_login = true;
   }
   save(s);
-  if (kind === "auth" && !turnedDown && !gateway && !sharedToken && loginRetryDue(st)) await startLogin(a, cfg);
+  if (st.needs_login && kind === "auth" && !turnedDown && !gateway && !sharedToken && loginRetryDue(st)) await startLogin(a, cfg);
   await alertIfAllExhausted(cfg);
 }
 
@@ -623,6 +726,20 @@ export async function reportNetworkBlock(cfg: Cfg, host: string) {
 const clisInUse = (cfg: Cfg): string[] => [...new Set([...teamClis(cfg),
   ...Object.entries(cfg.clis?.agents ?? {}).flatMap(([id, own]) => (existsSync(P("agents", id, "profile.md")) ? cliOrder(own) : []))])];
 
+/** Whether anything here still runs on a CLI: an order that some member has, the assistant's (without one of its own, the CLI it
+ *  tries first), Slack's or Discord's, the judge's and the router's own where the members have no order, or a task that waits. */
+async function inUse(cfg: Cfg, cli: string): Promise<boolean> {
+  const { assistantOrder } = await import("./assistant"); // which imports this
+  const chat = cliOrder(cfg.assistant?.clis).length ? assistantOrder(cfg) : assistantOrder(cfg).slice(0, 1);
+  const own = cliOrder(cfg.clis?.preference).length ? [] : [cfg.judge?.cli, cfg.router?.cli];
+  if ([...clisInUse(cfg), ...chat, ...watchClis(cfg.slack?.cli), ...watchClis(cfg.discord?.cli), ...own].includes(cli)) return true;
+  // asked on every tick for as long as the CLI is signed out: the files of the tasks are read every ten minutes only
+  if (Math.abs(Date.now() - (lookedForTasks.get(cli) ?? 0)) < 10 * 60_000) return false;
+  lookedForTasks.set(cli, Date.now());
+  return list(P("tasks", "inbox")).some((f) => { try { return allowedClis(readDoc(f).meta, cfg).includes(cli); } catch { return false; } });
+}
+const lookedForTasks = new Map<string, number>();
+
 async function alertIfAllExhausted(cfg: Cfg) {
   const installed = clisInUse(cfg).filter((c) => Bun.which(c));
   if (pickAccount(cfg, installed)) return;
@@ -636,7 +753,7 @@ async function alertIfAllExhausted(cfg: Cfg) {
   save(s);
   const lines = on.map((a) => {
     const st = load().accounts[key(a)] ?? {};
-    return L(`• ${key(a)}: ${st.needs_login ? "needs login" : st.cooldown_until ? `out of quota, back around ${new Date(st.cooldown_until).toLocaleTimeString()}` : "?"}`, `• ${key(a)}：${st.needs_login ? "需要登录" : st.cooldown_until ? `额度用尽，约 ${new Date(st.cooldown_until).toLocaleTimeString()} 恢复` : "?"}`);
+    return L(`• ${key(a)}: ${st.needs_login ? "needs login" : st.cooldown_until ? `out of quota, back around ${backAt(st.cooldown_until)}` : "?"}`, `• ${key(a)}：${st.needs_login ? "需要登录" : st.cooldown_until ? `额度用尽，约 ${backAt(st.cooldown_until)} 恢复` : "?"}`);
   });
   await notify([L(`All AI accounts on ${hostName(cfg)} are unavailable, so the team is paused:`, `${hostName(cfg)} 上所有 AI 账号都不可用，团队先暂停：`), ...lines,
     L("You can finish a sign-in that is waiting, or add an account in Settings, AI accounts.", "可以完成还没做完的登录，或者在 设置 的 AI 账号 里加一个账号。")].join("\n"), cfg);
@@ -710,7 +827,7 @@ export async function startLogin(a: Account, cfg: Cfg) {
       journal(host, `🔑 ${id} login link sent for ${k}`);
     }
     const token = buf.match(/\b(sk-ant-oat[\w-]+)/)?.[1];
-    if (token) { const st = load(); st.accounts[k] = { ...st.accounts[k], token }; save(st); }
+    if (token) { const st = load(); st.accounts[k] = { ...st.accounts[k], token, own: undefined }; save(st); }
   };
   const pump = async (stream: ReadableStream<Uint8Array>) => {
     const dec = new TextDecoder();
@@ -720,11 +837,19 @@ export async function startLogin(a: Account, cfg: Cfg) {
   proc.exited.then(async (code) => {
     const started = pending.get(id)?.started; // this attempt's own start, kept across a mid-flight backoff reset
     pending.delete(id);
-    const st = load();
     const ok = code === 0;
     if (a.cli === "agy") agyLogin = { at: 0, ok: false }; // ask it again
-    const fails = nextLoginFails(st.accounts[k]?.login_fails ?? 0, ok);
+    if (!ok) usable(a); // sees a sign-in on the machine that nobody has looked at yet
+    const st = load();
     const prev = st.accounts[k] ?? {};
+    if (!ok && !prev.needs_login) {
+      // Nobody used the link, and the account was signed in another way since: it works, and a limit it ran into meanwhile stays.
+      st.accounts[k] = { ...prev, login_id: undefined };
+      save(st);
+      journal(host, `${k} is signed in by now, login ${id} ended unused`);
+      return;
+    }
+    const fails = nextLoginFails(prev.login_fails ?? 0, ok);
     st.accounts[k] = { ...prev, needs_login: !ok, login_id: undefined, cooldown_until: undefined, login_fails: fails || undefined };
     // A reportFailure while this login was pending resets login_tried, and startLogin's pending guard then records
     // nothing: a failed attempt must still re-arm the backoff from when it began, or the next retry skips it.
@@ -775,7 +900,7 @@ function loginRetryDue(st: AState): boolean {
   return st.login_tried === undefined || Date.now() - st.login_tried >= loginBackoffMs(st.login_fails ?? 0);
 }
 
-/** Periodically retry logins for accounts still flagged (e.g. after an expired link). */
+/** Periodically retry logins for accounts still flagged (e.g. after an expired link), of the CLIs that are still used. */
 export async function retryLogins(cfg: Cfg) {
   const s = load();
   for (const cli of AGENT_CLIS) for (const a of accounts(cfg, cli)) {
@@ -793,7 +918,7 @@ export async function retryLogins(cfg: Cfg) {
       journal(hostName(cfg), `${key(a)} is gateway-authenticated; cleared the stale login flag instead of sending an OAuth link`);
       continue;
     }
-    if (loginRetryDue(st)) await startLogin(a, cfg);
+    if (loginRetryDue(st) && await inUse(cfg, cli)) await startLogin(a, cfg);
   }
 }
 
@@ -840,9 +965,6 @@ export const signedOut = (a: Account) => !!a.default && !a.shared && a.auth !== 
 
 export type AccountInfo = { cli: string; name: string; label?: string; priority?: number; auth: "oauth" | "api"; mode: AuthMode; identity?: string; active?: boolean;
   state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string; quota?: QuotaWindow[] };
-
-/** Whose sign-in an account runs with, to tell whether a reading of its quota is still about the same one. */
-const loginOf = (a: Account) => `${sharedKeyId(a)} ${accountIdentity(a) ?? ""}`;
 
 let asking = false;
 /** The account whose CLI is being asked, and when its login was written before that. The CLI may renew the login to answer: that
@@ -903,7 +1025,7 @@ export function accountsStatus(cfg: Cfg): string[] {
   return AGENT_CLIS.filter((c) => Bun.which(c)).flatMap((c) => allAccounts(cfg, c)).map((a) => {
     const st = s.accounts[key(a)] ?? {};
     const state = !enabled(a, cfg) ? "off" : st.needs_login ? "needs login" : st.cooldown_until && Date.parse(st.cooldown_until) > Date.now()
-      ? `cooldown → ${new Date(st.cooldown_until).toLocaleTimeString()}` : "ok";
+      ? `cooldown → ${backAt(st.cooldown_until)}` : "ok";
     return `${key(a).padEnd(20)} ${state}`;
   });
 }

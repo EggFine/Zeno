@@ -201,10 +201,11 @@ export const routeKey = (req: Request) => {
 
 type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 
-/** The base branch and review the app showed at the press: the host may read the message much later. */
-const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown }) => ({
+/** The base branch and review the app showed at the press, and when its list was read: the host may read the message much later. */
+const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown }) => ({
   ...(typeof b.baseRef === "string" && b.baseRef ? { baseRef: b.baseRef.slice(0, 250) } : {}),
   ...(typeof b.ledgerSeen === "string" ? { ledgerSeen: b.ledgerSeen.slice(0, 200) } : {}),
+  ...(typeof b.seenAt === "string" && Date.parse(b.seenAt) ? { seenAt: new Date(b.seenAt).toISOString() } : {}),
 });
 
 export class Hub extends DurableObject<Env> {
@@ -1043,7 +1044,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/merge" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number), headSha = String(b.headSha ?? "").trim();
       const method = typeof b.method === "string" && ["squash", "merge", "rebase"].includes(b.method) ? b.method : undefined;
       const subject = typeof b.subject === "string" ? b.subject.trim().slice(0, 256) : "";
@@ -1079,7 +1080,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/action" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown; client_id?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown; client_id?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
       const allowed = new Set(["resolve_conflict", "resolve_conflict_and_merge", "followup_stale", "review", "fix_ci", "cancel_merge", "custom"]);
       const action = typeof b.action === "string" && allowed.has(b.action) ? b.action : "";
@@ -1092,7 +1093,9 @@ export class Hub extends DurableObject<Env> {
         if (had) return json({ ok: true, queued: true, opId: had.opId });
         this.set("pr_said", [...said.slice(-19), { id: b.client_id, opId }]);
       }
-      this.toInbox({ type: "pr_action", repo, number, action, note: typeof b.note === "string" ? b.note.slice(0, 1200) : "",
+      // the first words in a PR's conversation are a message, and go on as whole as one from the chat
+      const note = typeof b.note !== "string" ? "" : action === "custom" ? b.note : b.note.slice(0, 4000);
+      this.toInbox({ type: "pr_action", repo, number, action, note,
         ...(typeof b.headSha === "string" && /^[0-9a-f]{40}$/i.test(b.headSha) ? { headSha: b.headSha } : {}), ...prSeen(b), opId });
       return json({ ok: true, queued: true, opId });
     }

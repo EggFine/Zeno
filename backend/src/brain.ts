@@ -8,7 +8,7 @@
 // owner messages reach this daemon over the existing owner→fleet inbox (long-polled, so within milliseconds), and the
 // reply goes back as a normal feed event.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { type Account, accountEnv, accounts, claudeAuthArgs, classify, classifyFor, gatewayRefused, reportFailure, sharedKeyId, usable } from "./accounts";
+import { type Account, accountEnv, accounts, claudeAuthArgs, classify, classifyFor, gatewayRefused, loginOf, reportFailure, usable } from "./accounts";
 import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
@@ -302,10 +302,11 @@ export class ClaudeModel implements Model {
     return accounts(loadConfig(), "claude").filter(usable);
   }
   private process(a: Account) {
-    // The shared token is part of the key: a process spawned with an old (or no) token keeps that env for good.
-    const key = `${a.name}:${a.auth ?? "default"}:${sharedKeyId(a)}`;
+    // The login is part of the key: a process spawned with an old (or no) token keeps that env for good.
+    const same = `${a.name}:${a.auth ?? "default"}:`, key = same + loginOf(a);
     let model = this.processes.get(key);
     if (!model) {
+      for (const [k, old] of this.processes) if (k.startsWith(same)) { old.cool(); this.processes.delete(k); }
       model = new ClaudeProcessModel(this.model, this.cli, this.timeoutMs, a, this.effort, this.session);
       this.processes.set(key, model);
     }
@@ -326,14 +327,14 @@ export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, syst
     const cfg = loadConfig();
     await sharedSecrets(cfg).catch(() => {});
     const models: Model[] = list(cfg).filter(usable).map((a) => ({ open: async (prompt: string) => {
-      const session = await open(a, prompt);
+      const login = loginOf(a), session = await open(a, prompt);
       return {
         close: () => session.close(),
         send: async (text: string, pictures?: Picture[]) => {
           try { return await session.send(text, pictures); }
           catch (error) {
             const kind = classifyFor(a, String(error));
-            if (kind) await reportFailure(a, kind, String(error), cfg);
+            if (kind) await reportFailure(a, kind, String(error), cfg, login);
             throw error;
           }
         },
