@@ -18,6 +18,8 @@ export type MergeEntry = {
   title?: string;
   deleteBranch?: boolean;
   requestedAt: string;
+  /** When the list was read that the owner pressed in, if that is known: a review after it was not on their screen. */
+  seenAt?: string;
   state: PrMergeRequest["state"];
   note: string;
   /** Epoch ms of the next try. */

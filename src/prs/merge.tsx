@@ -102,6 +102,10 @@ export const prActionOnLabel = (action: PrActionKind) =>
           : action === "cancel_merge" ? L("Canceling…", "取消中…")
             : L("Resolving conflicts…", "解决冲突中…");
 
+/** What this device shows of a PR as Merge is pressed: the host holds a merge over what came after it. */
+const seenOf = (b: PrsHubBridge, pr: PrItem) =>
+  ({ headSha: pr.headSha, baseRef: pr.baseRef, ledgerSeen: prLedgerRejection(pr.ledger), seenAt: untracked(b.prs).repoUpdatedAt?.[pr.repo] });
+
 /** Asks the team for something on a PR. `text`: what came of it, in words. */
 export async function sendPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note = ""): Promise<{ ok: boolean; taskId: string; text: string }> {
   if (action === "cancel_merge") forget(`${headKey(pr)}resolve_conflict_and_merge`);
@@ -115,7 +119,7 @@ export async function sendPrAction(b: PrsHubBridge, pr: PrItem, action: PrAction
 
 async function postPrAction(b: PrsHubBridge, pr: PrItem, action: PrActionKind, note: string): Promise<{ ok: boolean; taskId: string; text: string }> {
   try {
-    const r = await b.api("POST", "/api/prs/action", { repo: pr.repo, number: pr.number, action, note, headSha: pr.headSha, baseRef: pr.baseRef, ledgerSeen: prLedgerRejection(pr.ledger) });
+    const r = await b.api("POST", "/api/prs/action", { repo: pr.repo, number: pr.number, action, note, ...seenOf(b, pr) });
     if (!r.ok) return { ok: false, taskId: "", text: String(r.data.error ?? L("Dispatch failed.", "派发失败。")) };
     const taskId = typeof r.data.taskId === "string" ? r.data.taskId : "";
     return {
@@ -185,9 +189,7 @@ export function createPrMerge(b: PrsHubBridge, onError?: (text: string | null) =
       const r = await b.api("POST", "/api/prs/merge", {
         repo: pr.repo,
         number: pr.number,
-        headSha: pr.headSha,
-        baseRef: pr.baseRef,
-        ledgerSeen: prLedgerRejection(pr.ledger),
+        ...seenOf(b, pr),
         method: untracked(method),
         ...(line ? { subject: line } : {}),
         ...(named && named !== pr.title.trim() ? { title: named } : {}),

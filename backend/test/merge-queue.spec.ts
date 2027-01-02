@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { filterPrs, prCounts } from "../../src/state/prs";
 import { P, list, readDoc, writeDoc } from "../src/core";
-import { classifyRefusal, headChange, mergeEntries, mergeEntry } from "../src/merge-queue";
+import { classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry } from "../src/merge-queue";
 import { dispatchPrAction, getPrSnapshot, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
 
 const work = mkdtempSync(join(tmpdir(), "zeno-mq-")); // a checkout of the repo, for its place only: git is faked below
@@ -270,6 +270,28 @@ describe("a merge the owner asked for", () => {
     const r = await ownerMergePr(cfg, { ...input(), opId: `merge:${REPO}#1:${Date.now() - 60_000}` }); // reached this machine a minute late
     expect(r.ok).toBe(false);
     expect(merges).toEqual([]);
+  });
+
+  test("changes requested before the press that the owner's list did not show yet stop it; pressed again in a new list, it goes in", async () => {
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString(), followed = { ...cfg, github: { repos: [REPO] } };
+    const node = { number: 1, title: "Fix it", createdAt: ago(900), updatedAt: ago(900), headRefOid: HEAD, baseRefName: "main", reviewDecision: "APPROVED", repository: { nameWithOwner: REPO }, author: { login: "alice" } };
+    setPrRunners({ gh: async (args) => {
+      if (args[1] === "merge") merges.push(args);
+      return { code: 0, err: "", out: JSON.stringify(args[1] === "graphql" ? { data: { r0: { pullRequests: { nodes: [node] } } } } : { title: "Fix it", ...live }) };
+    }, git: fakeGit });
+    await refreshPrSnapshot(followed, { force: true, repo: REPO });
+    live.reviews = [{ state: "CHANGES_REQUESTED", submittedAt: ago(60), author: { login: "bob" } }];
+    expect(await ownerMergePr(followed, { ...input(), seenAt: ago(120) })).toMatchObject({ ok: false });
+    await Bun.sleep(5);
+    expect(Date.parse(getPrSnapshot().repoUpdatedAt![REPO])).toBeGreaterThan(Date.now() - 10_000); // read again
+    // an older app does not say when: no newer than the list here
+    dropMergeEntry(`${REPO}#1`);
+    getPrSnapshot().repoUpdatedAt![REPO] = ago(120);
+    expect(await ownerMergePr(followed, input())).toMatchObject({ ok: false });
+    expect(merges).toEqual([]);
+    await Bun.sleep(5);
+    expect(await ownerMergePr(followed, input())).toMatchObject({ ok: true });
+    expect(merges.length).toBe(1);
   });
 
   test("a Request Changes in the review ledger after the press stops it: the owner's own PRs have it nowhere else", async () => {

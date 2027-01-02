@@ -34,7 +34,7 @@ async function confirming(list: Record<string, unknown>) {
   await app.waitFor("id:pr-merge-subject-input");
   return { app, posts };
 }
-const listed = (title = "Fix login") => ({ items: [pr(7, title), pr(8, "Faster search")], repos: ["acme/web"], updatedAt: at(1), ops: [] as object[] });
+const listed = (title = "Fix login") => ({ items: [pr(7, title), pr(8, "Faster search")], repos: ["acme/web"], updatedAt: at(1), repoUpdatedAt: { "acme/web": at(9).slice(0, 19) + "Z" }, ops: [] as object[] });
 
 test("merging leaves a title with `code` in it alone, and sends the words the owner put there instead", async () => {
   const { app, posts } = await confirming(listed("Fix `Row::paint` on arm"));
@@ -49,4 +49,11 @@ test("merging leaves a title with `code` in it alone, and sends the words the ow
   await edited.app.press("id:pr-merge-confirm-btn");
   await edited.app.waitUntil(() => edited.posts.length === 1);
   expect([edited.posts[0].subject, edited.posts[0].title]).toEqual(["Fix Row::paint on arm (#7)", "Fix Row::paint on arm"]);
+});
+
+test("a merge says when the list was read that the owner looked at", async () => {
+  const list = listed(), { app, posts } = await confirming(list);
+  await app.press("id:pr-merge-confirm-btn");
+  await app.waitUntil(() => posts.length === 1);
+  expect(posts[0]).toMatchObject({ headSha: "aaaa", baseRef: "main", ledgerSeen: "", seenAt: list.repoUpdatedAt["acme/web"] });
 });

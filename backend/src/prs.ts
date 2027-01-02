@@ -1353,6 +1353,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     const read = new Set<string>(); // the repositories GitHub answered for
     const errors: string[] = [];
     let lastRateLimit = snapshot.rateLimit;
+    const readAt = now(); // before the question: what comes while GitHub answers may not be in it
 
     // Fast Tier 1: single warm HTTP/2 GraphQL index query (~300-600ms, ~1 point/repo).
     // Never blocks on Tier-2 heavy comments/CI hydration — details load on-demand when opening a PR!
@@ -1441,7 +1442,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     const allRepos = repos.length ? repos : [...new Set(items.map((i) => i.repo))];
     const syncedAt = now();
     const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
-    for (const r of queryRepos.length ? read : errors.length ? [] : allRepos) nextRepoUpdatedAt[r] = syncedAt;
+    for (const r of queryRepos.length ? read : errors.length ? [] : allRepos) nextRepoUpdatedAt[r] = readAt;
     lastRefreshMs = Date.now();
     errors.push(...lostNotes(repos));
     snapshot = {
@@ -1482,7 +1483,7 @@ export type MergePrInput = {
 } & PrSeen;
 
 /** What the app showed at the press. Older apps do not send it. */
-type PrSeen = { baseRef?: string; ledgerSeen?: string };
+type PrSeen = { baseRef?: string; ledgerSeen?: string; /** When its list of this repository was read. */ seenAt?: string };
 
 /** Withdraw any open pure-merge decision cards that only ask about this PR, so no stale cards stay in chat. */
 export function withdrawMergeCardsForPr(repo: string, number: number): string[] {
@@ -1507,12 +1508,16 @@ export function withdrawMergeCardsForPr(repo: string, number: number): string[] 
 type MergeResult = { ok: true; message: string; withdrawnCards: string[]; waiting?: boolean } | { ok: false; error: string };
 
 /** What the owner had before them at the press. What comes after it (another base branch, a review) they have not seen. */
-function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry, "requestedAt" | "baseRef" | "ledgerSeen" | "oldTitle"> {
+function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry, "requestedAt" | "seenAt" | "baseRef" | "ledgerSeen" | "oldTitle"> {
   const at = Number(String(input.opId ?? "").match(/:(\d{13})$/)?.[1]); // the press itself: the message can reach this machine much later
   const pr = getPrSnapshot().items.find((x) => x.id === id);
   const baseRef = typeof input.baseRef === "string" && input.baseRef ? input.baseRef : pr?.baseRef;
+  const pressed = at && at < Date.now() ? new Date(at).toISOString() : now();
+  // an older app's list is at best as new as the one here
+  const listed = Date.parse(typeof input.seenAt === "string" ? input.seenAt : pr ? snapshot.repoUpdatedAt?.[pr.repo] ?? "" : "");
   return {
-    requestedAt: at && at < Date.now() ? new Date(at).toISOString() : now(),
+    requestedAt: pressed,
+    ...(listed < Date.parse(pressed) ? { seenAt: new Date(listed).toISOString() } : {}),
     ...(baseRef ? { baseRef } : {}),
     ledgerSeen: ledgerSeenBy(id, typeof input.ledgerSeen === "string" ? input.ledgerSeen : undefined),
     ...(pr ? { oldTitle: pr.title } : {}),
@@ -1705,8 +1710,10 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
   const ledger = ledgerRejection(repo, number, live.headRefOid);
-  if (rejectedAfter(live.reviews ?? [], entry.requestedAt) || (ledger && ledger !== entry.ledgerSeen)) {
-    return hold(entry, L("A review requested changes after you pressed Merge.", "你点合并之后，有评审要求修改。"), hooks);
+  if (rejectedAfter(live.reviews ?? [], entry.seenAt ?? entry.requestedAt) || (ledger && ledger !== entry.ledgerSeen)) {
+    // the list shows it then, and a press of Merge in that one goes over it
+    if (snapshot.items.some((x) => x.id === id)) void refreshPrSnapshot(cfg, { force: true, repo }).catch(() => {});
+    return hold(entry, L("A review requested changes that you had not seen when you pressed Merge. Look at it, then merge again.", "有评审要求修改，你点合并时还没看到，请看过后再点一次合并。"), hooks);
   }
 
   // Is this still the PR the owner approved?
