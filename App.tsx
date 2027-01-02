@@ -5486,27 +5486,29 @@ function createSettings(hub: Hub) {
     if (!settingsHere(v)) throw new Error(L("The team’s settings are not here yet: no computer has reported them", "还没有团队的设置：没有电脑上报过"));
     return v;
   };
-  let loading: Promise<void> | null = null;
-  const load = (): Promise<void> => {
+  let loading: Promise<boolean> | null = null;
+  /** Whether what the server has now is shown. */
+  const load = (): Promise<boolean> => {
     if (loading) return loading;
     error.set("");
     loadError.set("");
     const started = revision;
     return loading = read()
       .then((v) => {
-        if (started === revision && !saving()) {
-          const prev = confirmed;
-          confirmed = v;
-          try {
-            refresh();
-          } catch (e) {
-            confirmed = prev;
-            throw e;
-          }
+        if (started !== revision || saving()) return false;
+        const prev = confirmed;
+        confirmed = v;
+        try {
+          refresh();
+        } catch (e) {
+          confirmed = prev;
+          throw e;
         }
+        return true;
       })
       .catch((e) => {
         if (started === revision && !saving()) loadError.set(String((e as { message?: unknown })?.message ?? e));
+        return false;
       })
       .finally(() => {
         loading = null;
@@ -9256,6 +9258,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (untracked(statusId) === o.id) statusId.set(null);
     clearTimeout(holds.get(o.id));
     holds.delete(o.id);
+    unreadWords.delete(o.id);
     outbox.update((list) => list.filter((x) => x.id !== o.id));
     if (o.card) chosen.set(o.card.ref); // back on the page, wherever it stood in the queue
     if (!/^[DLP]-[A-Z]?\d{4} \S+$/.test(o.text) || o.ref || o.files.length) {
@@ -9279,6 +9282,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   async function deliver(id: string) {
     const o = outbox().find((x) => x.id === id);
     if (!o || o.state === "sending") return;
+    keepWords(id);
     const { text, ref, files, channel, ask: who, card } = o;
     // pressed on a card settled elsewhere meanwhile (another device, a withdrawal): nothing is left to answer
     const st = untracked(hub.status);
@@ -9321,7 +9325,14 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const pickedCommand = () => commands()[Math.min(cmdSel(), commands().length - 1)];
   // read each time the list opens: a command changed on another device must not send its old words
   const choosing = computed(() => slash() != null);
-  let commandsRead: Promise<void> = Promise.resolve();
+  let commandsRead = Promise.resolve(true);
+  /** Messages made from a command whose words are still being read, with its name. */
+  const unreadWords = new Map<string, string>();
+  /** Such a message goes out as it is. */
+  const keepWords = (id: string) => {
+    const name = unreadWords.get(id);
+    if (unreadWords.delete(id)) settings.toast.show(L(`Couldn’t read the newest words of “/${name}” in time. It goes out with those this device has.`, `没来得及读到「/${name}」的最新内容，按这台设备上的内容发出。`), "danger");
+  };
   effect(() => { if (choosing()) commandsRead = untracked(settings.load); });
   function runCommand(c: CommandItem) {
     draft.set("");
@@ -9331,7 +9342,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const id = `local:${crypto.randomUUID()}`;
     send(c.text, null, id);
     // sent before they were read: the message is still held here for Undo, and takes the words as they are now
-    void commandsRead.then(() => {
+    unreadWords.set(id, c.name);
+    void commandsRead.then((read) => {
+      if (!read) return keepWords(id);
+      if (!unreadWords.delete(id)) return;
       const now = savedCommands(untracked(settings.view)).find((x) => x.name === c.name)?.text;
       if (now) outbox.update((l) => l.map((o) => (o.id === id && o.state === "held" ? { ...o, text: now } : o)));
     });
