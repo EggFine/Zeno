@@ -401,7 +401,8 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       break;
     }
     res = parseResult(out);
-    const failure = res.status === "failed" ? classifyFor(acct, out) : null;
+    // an agent that reported had its model to the end: a 401 or a rate limit in its words is some other service's
+    const failure = res.status === "failed" && !launch.reported ? classifyFor(acct, out) : null;
     if (!failure) break;
     await reportFailure(acct, failure, out, cfg); // puts this account on cooldown / needs-login
     const next: typeof first | null = hop < 4 ? failoverAccount(cfg, acct, wanted, installed, crossOk) : null;
