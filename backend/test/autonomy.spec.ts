@@ -331,6 +331,19 @@ test("a copy parked in tasks/blocked by needs_decision counts while its decision
   expect(A.routineParkedOnDecision("pr-review")).toBe("");
 });
 
+test("a card that another computer asked counts like one of the primary's", () => {
+  writeDoc(P("decisions", "open", "D-J0009.md"), { id: "D-J0009", question: "q" }, "x");
+  const blocked = P("tasks", "blocked", "T-J0213.md"), waiting = P("tasks", "waiting", "T-J0214.md"), meta = { source: "routine:site-check" };
+  writeDoc(blocked, { ...meta, id: "T-J0213", status: "needs_decision", decision: "D-J0009" }, "");
+  expect(A.routineParkedOnDecision("site-check")).toBe("T-J0213");
+  unlinkSync(blocked);
+  writeDoc(waiting, { ...meta, id: "T-J0214", wait_kind: "human", waiting_on: "the owner answers decisions/open/D-J0009.md" }, "");
+  expect(A.routineParkedOnDecision("site-check")).toBe("T-J0214");
+  unlinkSync(P("decisions", "open", "D-J0009.md"));
+  expect(A.routineParkedOnDecision("site-check")).toBe("");
+  unlinkSync(waiting);
+});
+
 test("waiting on CI or on a merge is not waiting on a decision", () => {
   writeDoc(P("decisions", "open", "D-0004.md"), { id: "D-0004", question: "q" }, "x");
   writeDoc(P("tasks", "waiting", "T-0202.md"), {

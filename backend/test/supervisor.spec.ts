@@ -100,6 +100,8 @@ test("parked on the owner: human waits and blocked waits naming an open card are
   expect(classify(task({ id: "T-2", ...late, wait_kind: "human" }, "blocked"), ctx())).toBeNull();
   expect(classify(task({ id: "T-3", ...late, waiting_on: "等待主人答复 decisions/open/D-9.md" }, "blocked"),
     ctx({ decision: (d) => (d === "D-9" ? "open" : undefined) }))).toBeNull();
+  expect(classify(task({ id: "T-J0003", ...late, waiting_on: "等待主人答复 decisions/open/D-J0009.md" }, "blocked"),
+    ctx({ decision: (d) => (d === "D-J0009" ? "open" : undefined) }))).toBeNull(); // a card asked on another computer
   // an answered card still resumes first (the refresh path), even when parked on the owner
   const r = classify(task({ id: "T-4", ...late, wait_kind: "human", decision: "D-7" }, "blocked"),
     ctx({ decision: (d) => (d === "D-7" ? "closed" : undefined) }))!;
