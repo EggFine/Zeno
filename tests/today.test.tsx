@@ -153,14 +153,19 @@ test("phone: four tabs, the numbers on them, and the way from a question in the 
 
 test("without the conversation on screen, whose message box says so, today tells of a lost connection", async () => {
   const down = { status: 503, body: {} }, net = { [`GET ${URL}/api/feed`]: down, [`GET ${URL}/api/feed?*`]: down, [`GET ${URL}/api/status`]: down };
+  // with nothing read yet the page is about that alone, and says it once
   const phone = await start({ size: PHONE, net });
-  await phone.waitFor("id:today-connection", { timeout: 15000 });
+  await phone.waitFor("text:/The server has a problem/", { timeout: 15000 });
+  expect(phone.count("id:today-connection")).toBe(0);
   phone.dispose();
-  const wide = await start({ net });
-  await wide.waitFor("text:/The server has a problem/", { timeout: 15000 });
-  expect(wide.count("id:today-connection")).toBe(0);
+  // with the team on the page, a line over it says so
+  let up = true;
+  const live = (path: string, body: unknown) => ({ [`GET ${URL}/api/${path}`]: () => (up ? { body } : down) });
+  const wide = await start({ net: { ...live("feed", { events: [] }), ...live("feed?*", { events: [] }), ...live("status", { tasks: {}, active: [active], decisions: [], recent: [], hosts: [host] }) } });
+  await wide.waitFor("id:doing-T-0007");
+  up = false;
   await wide.keyboard.press("mod+b");
-  await wide.waitFor("id:today-connection");
+  await wide.waitFor("id:today-connection", { timeout: 20000 });
 });
 
 test("phone: an address that is not on the allow-list is named, to be copied", async () => {

@@ -3819,7 +3819,7 @@ function Welcome(props: { hub: Hub; onAccounts: () => void; onStart: (text: stri
     <View testID="welcome" style={{ alignItems: "center", paddingTop: isWide() ? 120 : 64, paddingBottom: 32, gap: 12 }}>
       <Mark size={44} />
       <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, letterSpacing: -0.4, textAlign: "center" }}>{lost() ? (props.hub.trouble() >= 500 ? L("The server has a problem", "服务器出错了") : L("Can’t reach Zeno", "连不上 Zeno")) : setup() ? L("A few steps to go", "还差几步就能开始") : greeting()}</Text>
-      <Text style={text}>{lost() ? (props.hub.trouble() >= 500 ? L("The server answers with an error. Your messages show here once it works again.", "服务器返回了错误，恢复后这里会显示你的消息。") : L("Check this device’s network. Your messages show here once it is connected.", "请检查这台设备的网络，连上后这里会显示你的消息。"))
+      <Text style={text}>{lost() ? (props.hub.trouble() >= 500 ? L("The server answers with an error. Your messages show here once it works again.", "服务器返回了错误，恢复后这里会显示你的消息。") : L("Trying again. Check this device’s network. Your messages show here once it is connected.", "正在重试，请检查这台设备的网络。连上后这里会显示你的消息。"))
         : setup() ? L("The team can work once these three are in place.", "下面三样齐了，团队就能干活。") : L("Tell the team what you need done. It asks here when something needs your decision.", "把要做的事发给团队。等你决定时，会在这里问你。")}</Text>
       <If when={setup()}>
         <View testID="setup-steps" style={{ width: "100%", maxWidth: 460, marginTop: 12, borderRadius: radius.inset, borderCurve: "continuous", backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
@@ -4082,7 +4082,8 @@ function Today(props: {
     <View style={{ flex: 1 }}>
     <Scroll testID="today" fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
       <View style={{ width: "100%", maxWidth: size.column, alignSelf: "center", gap: 26, paddingHorizontal: isWide() ? 32 : 16, paddingTop: isWide() ? 4 : 12, paddingBottom: 32 }}>
-        <If when={props.alone() && trouble()}>
+        {/* with nothing read yet the page itself says it, once */}
+        <If when={props.alone() && trouble() && !(fresh() && props.hub.conn() === "offline" && !s())}>
           <View testID="today-connection" style={{ ...gap, flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 12 }}>
             <Text style={{ flex: 1, fontSize: textSize.note, lineHeight: 20, color: colors.text }}>{props.hub.conn() === "unauthorized" ? L("Your session expired. Please sign in again.", "登录已过期，请重新登录。")
               : props.hub.conn() === "blocked" ? L(`This device’s IP ${props.hub.blockedIp()} is not on the allow-list. Add it in Settings, IP allow-list, on a device that can connect.`, `这台设备的 IP ${props.hub.blockedIp()} 不在 IP 白名单里。请在能连上的设备上打开“设置”的“IP 白名单”加上它。`)
