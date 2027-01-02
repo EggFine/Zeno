@@ -1053,6 +1053,18 @@ describe("channel", () => {
     expect(app.shows("text:/Lead: nsh #812 +主要修的是文字排版/")).toBe(true);
   });
 
+  test("a message about a task made on another computer (T-H…) leads to that task and is quoted in the reply like any other", async () => {
+    const said = ["The docs site is checked", "The blog is checked too"].map((text, i) => ({ id: `e${8 + i}`, ts: ts(8 + i), from: "Kai@lb", kind: "notice", ref: "T-H0125", text }));
+    const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
+      ...hub([], said), [`GET ${URL}/api/status`]: { body: { ...status, recent: [{ ...status.recent[0], id: "T-H0125" }] } },
+    } });
+    await app.waitFor("id:reply-e8");
+    expect(app.count("id:task-ref-T-H0125")).toBe(2);
+    await app.hover("text:The docs site is checked");
+    await app.press("id:reply-e8");
+    await app.waitFor("id:reply-chip >> text:The docs site is checked"); // the message pressed, not the task's newest
+  });
+
   test("a question can be left to the team, and the next one takes its place", async () => {
     const posts: { text: string; reply_to?: string }[] = [];
     const app = await open("./App.tsx", { storage: STORAGE, network: hub(posts, [{ ...prDecision, ts: ts(59) }]), width: 1200, height: 800, platform: "macos" });

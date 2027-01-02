@@ -457,7 +457,7 @@ export function context(st: ToolStore, m: BrainIn): string {
   const open = listTasks(st, "open", "", 40);
   const done = listTasks(st, "done", "", 8);
   const dec = listDecisions(st, "open", 15);
-  const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-\d{4}\b/g)].map((x) => x[0]))].slice(-20);
+  const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-[A-Z]?\d{4,}\b/g)].map((x) => x[0]))].slice(-20);
   // relevant memory: lines of memory/*.md that share a word with the message (latin words ≥ 4 letters, CJK bigrams)
   const words = [...new Set([...(m.text.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) ?? []),
     ...[...m.text.matchAll(/[一-鿿]{2,}/g)].flatMap((x) => [...x[0]].slice(0, -1).map((c, i) => c + x[0][i + 1]))])].slice(0, 30);

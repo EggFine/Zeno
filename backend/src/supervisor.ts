@@ -171,7 +171,7 @@ export function cardFor(cause: string, items: { id: string; title: string; reaso
 /** How many parked tasks a stall card lists by id before it summarizes the rest. */
 const CARD_TASK_LINES = 12;
 
-const taskNum = (id: string) => Number(id.match(/^T-(\d+)/)?.[1] ?? 0);
+const taskNum = (id: string) => Number(id.match(/^T-[A-Z]?(\d+)/)?.[1] ?? 0);
 
 /** A stall card's face is written once, when it is created: folding other cards in or parking new stalls on it only
  * updated the `tasks` metadata, so D-0197 still asked "what to do with 5 task(s)?" while 473 tasks were parked behind

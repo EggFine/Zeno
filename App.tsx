@@ -2293,7 +2293,7 @@ function Message(props: {
   /** In the main chat: a message about a task can be talked over there, in its own conversation. */
   const onDiscuss = () => (!ask && props.taskRef && /^T-/.test(e.ref ?? "") ? () => discussTask(e.ref!) : undefined);
   // an agent's message about a task can be replied to: the reply goes to that task
-  const replyable = !ask && !isHub(e.from) && !!e.ref && /^T-\d{4,}$/.test(e.ref);
+  const replyable = !ask && !isHub(e.from) && !!e.ref && /^T-[A-Z]?\d{4,}$/.test(e.ref);
   const over = signal(false);
   const tag = TAGS()[e.kind];
   // what the message is about, for its bare "#746": the card's options, the task's title, the thread it belongs to

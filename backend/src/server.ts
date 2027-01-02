@@ -784,7 +784,7 @@ export async function handleOwnerMessage(
   }
   const { id, answer, words, answers } = toCard(text, reply_to);
   // a reply to an agent's message about a task (or a message on its page): it goes to that task, whatever came just before
-  const replyTask = !id && reply_to && /^T-\d{4,}$/.test(reply_to) ? reply_to : undefined;
+  const replyTask = !id && reply_to && /^T-[A-Z]?\d{4,}$/.test(reply_to) ? reply_to : undefined;
   const settled = att.settled ? { settled: att.settled } : {};
   if (answers) {
     enqueue({ id: answers, answer, source: "chat" });

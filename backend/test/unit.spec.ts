@@ -585,6 +585,8 @@ test("a reply to an agent's message goes to the brain with that task, never as a
   await handleOwnerMessage("D-0001 A"); // just answered a decision: the brain hears it may be amended
   await handleOwnerMessage("为何我看图片不清晰呢", "T-0125"); // a reply names its task: never an amendment
   expect(calls).toEqual([["为何我看图片不清晰呢", { reply: "T-0125", answered: undefined }]]);
+  await handleOwnerMessage("博客也看一下", "T-H0125"); // a task made on another computer has its letter
+  expect(calls.at(-1)).toEqual(["博客也看一下", { reply: "T-H0125", answered: undefined }]);
   await handleOwnerMessage("等等，选 B");
   expect(calls.at(-1)).toEqual(["等等，选 B", { reply: undefined, answered: "D-0001" }]);
   expect(pendingInbound()).toEqual([{ id: "D-0001", answer: "A", source: "chat" }]);

@@ -214,8 +214,8 @@ test("brain: a lookup that never ends still answers on the last round", async ()
 
 test("context: open work, decisions, relevant memory, channel and reply target", () => {
   const { st } = store();
-  const c = context(st, { text: "dark mode 不平衡", replyTo: "T-0184", answered: "D-0099", chat: ["owner: hi"] });
-  for (const s of ["T-0184 [active, lead on h1] zeno: MCP server", "D-0099: 合并吗？", "memory/taste.md: - Dark mode must be balanced.", "owner: hi",
+  const c = context(st, { text: "dark mode 不平衡", replyTo: "T-0184", answered: "D-0099", chat: ["owner: hi", "dev: T-0042 and T-H0043 are done"] });
+  for (const s of ["Tasks mentioned in the channel: T-0042, T-H0043", "T-0184 [active, lead on h1] zeno: MCP server", "D-0099: 合并吗？", "memory/taste.md: - Dark mode must be balanced.", "owner: hi",
     "reply to the team's message about T-0184", "answered D-0099"]) expect(c).toContain(s);
   expect(parseTurn('noise {"reply":"hi"} noise')).toEqual({ calls: [], reply: "hi" });
   expect(parseTurn("no json")).toBeNull();

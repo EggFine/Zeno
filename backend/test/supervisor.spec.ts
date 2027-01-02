@@ -230,6 +230,9 @@ test("refreshCardFace: a card that absorbed tasks states the full count, not the
   expect(out.body).toContain("8"); // "the other 8 stay parked"
   expect(out.body).toContain("## Options");
   expect(out.body).not.toContain("old face");
+  // tasks of another computer have its letter before the number
+  const mixed = refreshCardFace(card, [...tasks, { id: "T-H0030", title: "theirs" }], body).body;
+  expect(mixed.match(/^- T-.*/m)?.[0]).toBe("- T-H0030 theirs");
   // a hand-written body (no generated Context/Options shape) and a question without a count are left alone
   const plain = refreshCardFace(card, tasks, "ctx");
   expect(plain.body).toBe("ctx");
