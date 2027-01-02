@@ -2,7 +2,7 @@
 // It stores only its own guest token (no HUB_TOKEN, no DATA mirror, no memory, no GitHub credentials of ours) in
 // ZENO_GUEST_HOME (default ~/.zeno-guest). Each OS account / person on a shared machine uses its own home, so several
 // people's guests on one device never see each other. Tasks run in a fresh scratch folder with this machine's own
-// claude/codex login; the answer (text + `git diff`) goes back as an untrusted result the primary reviews.
+// claude/codex login; the answer (text + a patch of all it changed) goes back as an untrusted result the primary reviews.
 //   zeno guest join <url> <code>   ·   zeno guest run [--cli claude|codex] [--once]   ·   zeno guest install | uninstall
 // Primary (machine key): zeno guest invite <label> · zeno guest list · zeno guest assign <G-id> <T-id> [title] [-b body] [--repo url] · zeno guest results · zeno guest revoke <G-id>
 import { $ } from "bun";
@@ -10,6 +10,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync
 import { homedir, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { GUEST_IDLE_MS } from "../cloud/src/budget";
+import { MAX_RESULT } from "../cloud/src/guests";
 
 const HOME = () => process.env.ZENO_GUEST_HOME || join(homedir(), ".zeno-guest");
 type GuestCfg = { url: string; id: string; token: string };
@@ -41,7 +42,44 @@ export function guestCommand(cli: string): string[] {
 
 class Revoked extends Error {}
 
+/** Everything that differs from `base` in a clone, new files and pictures too, whether the agent staged or committed it or not.
+ *  Plumbing, as the settings of this account (colours, prefixes) would make a patch nobody can apply. */
+function changes(cwd: string, base: string): string {
+  const git = (...a: string[]) => Bun.spawnSync(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", ...a], { cwd, stdout: "pipe", stderr: "ignore" }).stdout.toString();
+  git("add", "-u"); // by itself: the next one gives up altogether on some things an agent can leave behind (an empty repository)
+  git("add", "-A", "--ignore-errors");
+  return git("diff-index", "--cached", "-p", "--binary", "--no-ext-diff", "--no-textconv", base);
+}
+
+/** Its length as the Worker counts it: inside the request. */
+const size = (s: string) => JSON.stringify(s).length;
+/** What of an answer fits into one result. The patch goes first, by whole files, so what arrives can be applied; `left`: the
+ *  files that did not fit. Of the text its end stays, where the report is. */
+export function fitResult(text: string, patch: string, max = MAX_RESULT - 4_000): { text: string; patch: string; left: string[] } {
+  const tail = (s: string, n: number) => { for (let j = size(s); j > n; j = size(s)) s = s.slice(-Math.floor((s.length * n * 0.99) / j)); return s; };
+  text = tail(text, Math.max(max - size(patch), Math.floor(max / 4)));
+  let room = max - size(text), fits = "";
+  const left: string[] = [];
+  for (const file of patch.split(/^(?=diff --git )/m).filter(Boolean)) {
+    if (size(file) <= room) { fits += file; room -= size(file); } else left.push(file.match(/^diff --git a\/.* b\/(.*)$/m)?.[1] ?? "?");
+  }
+  return { text, patch: fits, left };
+}
+
+/** Finished work that is not handed in yet. It stays here until the Worker has it, also over a restart. */
+const RESULT = () => join(HOME(), "result.json");
+/** Hands it in. False when that has to be tried again: no network, or the Worker is not taking it right now. */
+async function handIn(c: GuestCfg): Promise<boolean> {
+  const body = readFileSync(RESULT(), "utf8"), { id, ok } = (() => { try { return JSON.parse(body); } catch { return {}; } })();
+  const res = id ? await call(c, "/api/guest/result", { method: "POST", body }) : null;
+  const again = !!id && (!res || res.status >= 500 || res.status === 408 || res.status === 429);
+  if (!again) rmSync(RESULT(), { force: true }); // taken, or refused for good (the first try had arrived, the task is gone)
+  if (id) console.log(`${ok ? "✓" : "✗"} ${id} ${again ? "is done and will be handed in later" : "reported"} (${res?.status ?? "network error"})`);
+  return !again;
+}
+
 async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
+  if (existsSync(RESULT()) && !(await handIn(c))) return false; // no new work before the last is off our hands
   const r = await call(c, "/api/guest/next"); // also the heartbeat: the Worker refreshes last_seen on every guest request
   if (r?.status === 401) throw new Revoked("this guest was revoked or its token is invalid: run `zeno guest join` again");
   const t = r?.ok ? ((await r.json()) as any).task : null;
@@ -50,25 +88,32 @@ async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
   const dir = mkdtempSync(join(tmpdir(), "zeno-guest-"));
   let ok = false, text = "", patch = "";
   try {
-    let cwd = dir;
+    let cwd = dir, base = "";
     if (t.repo) {
       if (!/^https:\/\/[^\s]+$/.test(String(t.repo))) throw new Error("only https:// repositories are allowed");
       // `--` keeps a hostile URL from being read as a git option; no hooks/templates from outside the clone
       const clone = Bun.spawnSync(["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "clone", "--depth", "50", "--no-recurse-submodules", "--", t.repo, "repo"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.toString().slice(-500)}`);
       cwd = join(dir, "repo");
+      base = Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd }).stdout.toString().trim();
     }
     const cmd = guestCommand(cli);
     const p = Bun.spawn(cmd, { cwd, stdin: new Blob([guestPrompt(t)]), stdout: "pipe", stderr: "pipe" });
     const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
     ok = (await p.exited) === 0;
-    text = (out || err).slice(-200_000);
-    if (t.repo) patch = Bun.spawnSync(["git", "diff"], { cwd }).stdout.toString().slice(0, 50_000);
+    text = out || err;
+    if (base) patch = changes(cwd, base);
   } catch (e) { text = String((e as Error).message ?? e); }
   finally { rmSync(dir, { recursive: true, force: true }); }
-  const res = await call(c, "/api/guest/result", { method: "POST", body: JSON.stringify({ id: t.id, ok, text, ...(patch ? { patch } : {}) }) });
-  console.log(`${ok ? "✓" : "✗"} ${t.id} reported (${res?.status ?? "network error"})`);
-  return true;
+  const fit = fitResult(text, patch);
+  if (fit.left.length) { // the rest stays here, whole
+    const kept = join(HOME(), `${t.id}.patch`);
+    writeFileSync(kept, patch, { mode: 0o600 });
+    const shown = fit.left.slice(0, 20).map((f) => f.slice(0, 100)).join(", ");
+    fit.text += `\n\n[The changes are too long for one result. Not in the patch: ${shown}${fit.left.length > 20 ? ` and ${fit.left.length - 20} more files` : ""}. All of them are in ${kept} on this machine.]`;
+  }
+  writeFileSync(RESULT(), JSON.stringify({ id: t.id, ok, text: fit.text, ...(fit.patch ? { patch: fit.patch } : {}) }), { mode: 0o600 });
+  return handIn(c);
 }
 
 /** Untrusted text for a terminal: drop C0/C1 controls and DEL (escape sequences could rewrite the screen or the clipboard). */
