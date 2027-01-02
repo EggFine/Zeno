@@ -13,7 +13,8 @@ const notice = (id: string, min: number, more: Partial<Event> = {}): Event => ({
 function server(log: Event[], most = 300) {
   const asked: string[] = [];
   let current: object = {};
-  const feed = (r: { url: string }) => {
+  const feed = (r: { url: string }): object => {
+    if (self.down) return { status: 503, body: {} };
     const q = new URLSearchParams(r.url.split("?")[1] ?? ""), after = q.get("after"), since = q.get("since") ?? "", before = Number(q.get("before"));
     asked.push(r.url.split("?")[1] ?? "");
     if (after && before) { const from = Math.max(Number(after), before - 1 - most); return { body: { events: log.slice(from, before - 1), ...(from > Number(after) ? { more: from + 1 } : {}) } }; }
@@ -21,11 +22,12 @@ function server(log: Event[], most = 300) {
     const inTime = log.filter((e) => e.ts > since).sort((a, b) => (a.ts < b.ts ? -1 : 1)).slice(-most);
     return { body: { events: log.filter((e) => late.includes(e) || inTime.includes(e)), seq, ...(after && seq - Number(after) > most ? { more: seq - most + 1 } : {}) } };
   };
-  return { log, asked, prefs: (p: object) => { current = { notify_prefs: p }; }, network: {
+  const self = { down: false, log, asked, prefs: (p: object) => { current = { notify_prefs: p }; }, network: {
     [`GET ${URL}/api/feed`]: feed, [`GET ${URL}/api/feed?*`]: feed,
     [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [], hosts: [{ host: "pc", caps: [], primary: true, clis: ["claude"], accounts: [{ cli: "claude", name: "work", state: "ok" }] }] } },
     [`GET ${URL}/api/settings`]: () => ({ body: { current, effective: { agents: [], routines: [], max_parallel: 2 }, options: { clis: [], autonomy: [] } } }),
   } };
+  return self;
 }
 type Shown = { id: string; title: string; body: string };
 async function start(s: ReturnType<typeof server>, o: { storage?: Record<string, string>; height?: number } = {}) {
@@ -104,6 +106,24 @@ test("a late message in a channel is read on screen there, also when the channel
   await app.press("id:channel-picker"); await app.press("id:channel-web");
   await app.waitFor("text:Message w2");
   await app.waitUntil(() => !!record(app).ids?.includes("w2"));
+});
+
+test("everything marked as read while the server is out of reach: what comes late after that is unread, what was there is not", async () => {
+  const s = server(long(40, -400)), { app } = await start(s);
+  await app.waitFor("text:Message old-39");
+  await app.waitUntil(() => record(app).ids?.length === 40);
+  await app.press("id:toggle-read-old-39");
+  await app.waitFor("id:channel-unread");
+  s.down = true;
+  await app.press("id:channel-picker"); await app.press("id:read-all");
+  await app.waitUntil(() => !!record(app).through);
+  const storage = app.storage();
+  app.dispose();
+  s.down = false;
+  s.log.push(notice("late", -395));
+  const again = (await start(s, { storage })).app;
+  await again.waitUntil(() => unread(again) === "1");
+  expect(record(again).late).toEqual(["late"]);
 });
 
 test("a message from before everything was marked as read, but sent on only while the app was closed, is unread", async () => {

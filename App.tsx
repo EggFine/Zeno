@@ -2591,9 +2591,14 @@ function createMessageReads(hub: Hub) {
     toggle: (e: HubEvent) => persist(toggleMessageRead(untracked(state), e)),
     all: () => {
       const through = untracked(hub.events).reduce((ts, e) => e.ts > ts ? e.ts : ts, untracked(state).through);
-      persist({ through, ids: [], marked: [] });
-      // and how far the server had come, for what comes in late while the app is closed
-      void hub.loadFeed().then((ok) => { const seq = hub.reached(); if (ok && seq !== undefined && untracked(state).through === through) persist({ ...untracked(state), seq }); });
+      // and how far the server had come, for what comes in late while the app is closed. Until it says so now, as far as it was known to
+      // have come; what was pushed since then is kept by name, or it would count as late.
+      const had = new Set(untracked(hub.events).map((e) => e.id)), then = hub.reached();
+      persist({ through, ids: then === undefined ? [] : [...had], marked: [], ...(then === undefined ? {} : { seq: then }) });
+      void hub.loadFeed().then((ok) => {
+        const seq = hub.reached(), now = untracked(state);
+        if (ok && seq !== undefined && now.through === through) persist({ ...now, ids: now.ids.filter((id) => !had.has(id)), seq });
+      });
     },
   };
 }
@@ -9081,12 +9086,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   // tells them only when they are others, not when another row, or another conversation, has come to stand in the same ones. It tells
   // them VIEWED_MS after the rows changed, so until well after that the ones known here may be from before.
   effect(() => {
+    scope();
     if (!reads.loaded() || !reads.state().late?.length || lifecycle() !== "active" || !onChannel()) return;
     const on = visibleMessages(), all = timeline();
     const t = setTimeout(() => reads.seen(all.slice(Math.max(0, on.rows[0]), on.rows[1] + 1).flatMap((r) => ("event" in r ? [r.event] : []))), VIEWED_MS + 400);
     cleanup(() => clearTimeout(t));
   });
-    scope();
   const pending = computed(() => hub.events().filter((e) => isAsk(e) && !answered().has(e.ref!)));
   /** The badge and the tray count the hub's open cards, as the Today page does (see badge.ts). */
   const waitingCount = computed(() => badgeCount(hub.status(), answered(), pending().length));
@@ -9649,12 +9654,12 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     // (the app was away, or a computer sends all it has) is told once, however much it is; only a card that waits for an answer has a
     // notification of its own, which opens it and goes when it is answered.
     const MANY = "zeno:many";
+    type Told = { id: string; title: string; body: string };
     let came: HubEvent[] = [], many = 0, telling: ReturnType<typeof setTimeout> | undefined;
     hub.onArrival((fresh, _, rest) => {
       if (rest || untracked(lifecycle) === "active" || !untracked(push.info)?.subscribed) return;
       came.push(...fresh);
       telling ??= setTimeout(() => void tell(), TELL_MS);
-    type Told = { id: string; title: string; body: string };
     });
     cleanup(() => clearTimeout(telling));
     effect(() => { if (lifecycle() === "active") { many = 0; closeNotification(MANY); } });
