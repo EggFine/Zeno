@@ -689,13 +689,36 @@ export class Hub extends DurableObject<Env> {
   async mcpOAuthWrite(name: string, s: OAuthState) {
     this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, sealed, updated) VALUES (?, ?, ?)", name, await seal(this.env.HUB_TOKEN, `mcp-oauth:${name}`, JSON.stringify(s)), new Date().toISOString());
   }
+  /** Changes what is kept of a server in one step, however long the caller was away: `change` gets what is there now, and null
+   *  leaves it. Returns what is kept then. */
+  async mcpOAuthChange(name: string, change: (now: OAuthState | null) => OAuthState | null): Promise<OAuthState | null> {
+    const row = () => this.sql.exec("SELECT sealed FROM mcp_oauth WHERE name = ?", name).toArray()[0]?.sealed;
+    for (;;) {
+      const was = row(), now = await this.mcpOAuthRead(name), next = change(now);
+      if (!next) return now;
+      const sealed = await seal(this.env.HUB_TOKEN, `mcp-oauth:${name}`, JSON.stringify(next));
+      if (row() !== was) continue; // somebody else was faster
+      this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, sealed, updated) VALUES (?, ?, ?)", name, sealed, new Date().toISOString());
+      return next;
+    }
+  }
+  /** The renewals under way: a refresh token works once, so everybody who asks meanwhile gets the same answer. */
+  renewals?: Map<string, Promise<string | null>>;
   /** The access token to hand a machine now (refreshed when it ends soon), or null. */
-  async mcpOAuthToken(name: string): Promise<string | null> {
-    const s = await this.mcpOAuthRead(name);
-    if (!s?.tokens) return null;
-    const { tokens, changed } = await freshTokens(fetch, s);
-    if (changed && tokens) await this.mcpOAuthWrite(name, { ...s, tokens });
-    return tokens?.access_token ?? null;
+  mcpOAuthToken(name: string): Promise<string | null> {
+    const all = (this.renewals ??= new Map()), busy = all.get(name);
+    if (busy) return busy;
+    const run = (async () => {
+      const s = await this.mcpOAuthRead(name), used = s?.tokens;
+      if (!used) return null;
+      const { tokens, changed } = await freshTokens(fetch, s);
+      if (!changed) return tokens?.access_token ?? null;
+      // only the tokens that were used are replaced: who signed in again or out meanwhile wins
+      const kept = await this.mcpOAuthChange(name, (now) => now?.tokens?.access_token === used.access_token && now.tokens.refresh_token === used.refresh_token ? { ...now, tokens: tokens ?? undefined } : null);
+      return kept?.tokens?.access_token ?? null;
+    })().finally(() => all.delete(name));
+    all.set(name, run);
+    return run;
   }
   /** What the app shows: signed in or not, until when; never a token. */
   async mcpOAuthList() {
@@ -720,8 +743,8 @@ export class Hub extends DurableObject<Env> {
     // reuse the registered client while the server's endpoints are unchanged
     const client = prev && prev.meta.token_endpoint === found.meta.token_endpoint ? prev.client : await register(fetch, found.meta, redirect);
     if (!client) return json({ error: L("This server does not allow registering Zeno as a client", "这个服务不允许 Zeno 自动注册为客户端") }, 422);
-    const s: OAuthState = { meta: found.meta, resource: found.resource, client, ...(prev?.tokens ? { tokens: prev.tokens } : {}) };
-    await this.mcpOAuthWrite(name, s);
+    const s: OAuthState = { meta: found.meta, resource: found.resource, client };
+    await this.mcpOAuthChange(name, (now) => ({ ...s, ...(now?.tokens ? { tokens: now.tokens } : {}) })); // those of now: they can have been renewed since
     if (!(await signedIn())) return json({ error: "unauthorized" }, 401);
     const state = randomToken(), verifier = randomToken(48);
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE created < ?", Date.now() - PENDING_TTL_MS);
