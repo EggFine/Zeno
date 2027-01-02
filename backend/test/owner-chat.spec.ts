@@ -274,3 +274,19 @@ test("a pick on a proposals card that was replaced meanwhile starts nothing, and
     expect(feed("", 1)[0]!.text).not.toMatch(/P-9842/);
   } finally { for (const f of [P("decisions", "closed", "P-9841.md"), P("decisions", "open", "P-9842.md"), P("tasks", "proposed", "T-9841.md")]) rmSync(f, { force: true }); }
 });
+
+test("another letter over MCP changes the answer, or the owner hears that it is too late", async () => {
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain(() => { throw new Error("a letter alone is no message"); }) });
+  const said = { id: "D-9843", task: "T-9843", agent: "lead", question: "Which colour?", options: "A: red | B: blue", answer: "A", answered_by: "owner(chat)" };
+  writeDoc(P("decisions", "closed", "D-9843.md"), said, "## Answer\nA\n");
+  writeDoc(P("tasks", "inbox", "T-9843.md"), { id: "T-9843", title: "Paint the button", agent: "lead", decision: "D-9843" }, "Paint it.\n\n## Decision D-9843\nA\n");
+  await chat.onOp({ tool: "answer_decision", id: "D-9843", answer: "B" });
+  await handleReplies({}, "pc");
+  expect(inbox()[0]!.body).toMatch(/Owner correction to D-9843[^\n]*\nB\n/);
+  rmSync(P("tasks", "inbox", "T-9843.md")); // its task is over and gone
+  await chat.onOp({ tool: "answer_decision", id: "D-9843", answer: "A" });
+  await handleReplies({}, "pc");
+  expect(feed("", 1)[0]!.text).toMatch(/D-9843/);
+  expect(readDoc(P("decisions", "closed", "D-9843.md")).meta.answer).toBe("B");
+  rmSync(P("decisions", "closed", "D-9843.md"));
+});

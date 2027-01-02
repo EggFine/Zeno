@@ -692,7 +692,9 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
       if (tid) {
         journal(host, `${r.id} owner correction: ${r.answer}`);
         await say(L(`Updated ${r.id} (${tid}) with your correction, the earlier choice no longer applies`, `已按你的纠正更新 ${r.id}（${tid}），之前的选择作废`));
-      } else await asMessage(r.message ? `${own}\n\n(${r.id} is settled and its task takes no more changes: what is new in this is work of its own.)` : r.answer);
+      } else if (!r.message && /^[A-Za-z]$/.test(r.answer.trim())) // a letter from Claude or ChatGPT (MCP): alone it means nothing to the chat
+        await say(L(`Nothing was changed: ${r.id} was settled already.`, `没有改动：${r.id} 之前已经定了。`));
+      else await asMessage(r.message ? `${own}\n\n(${r.id} is settled and its task takes no more changes: what is new in this is work of its own.)` : r.answer);
       return told;
     }
     if (open.has(r.id) && r.answer.trim() === IGNORE && await settle(r.id, () => ignoreDecision(r.id, `owner(${r.source})`), `🙈 ${r.id} owner ignored it`)) {

@@ -20,7 +20,7 @@
 // Never exposed: merge, release, settings, machine credentials.
 
 import { L } from "./i18n";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, DECISION_ID, TASK_ID, feedView, getTask, listDecisions, listTasks, runTool, statusView, toolsFor } from "./tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, DECISION_ID, TASK_ID, feedView, getTask, listDecisions, listTasks, parseDoc, runTool, statusView, toolsFor } from "./tools";
 export { parseDoc, listTasks, getTask, listDecisions } from "./tools";
 
 export interface McpSql { exec(query: string, ...bindings: any[]): { toArray(): any[] } }
@@ -442,7 +442,12 @@ export class Mcp {
       act: async (op) => {
         // owner-equivalent messages stay messages; everything else is performed by the daemon that owns the data
         if (op.tool === "send_message") { const ev = h.say(op.text, op.reply_to); return { ok: true, id: ev.id, ts: ev.ts }; }
-        if (op.tool === "answer_decision") { const ev = h.say(`${op.id} ${op.answer}`, op.id); return { ok: true, id: ev.id }; }
+        if (op.tool === "answer_decision") {
+          // A changed answer goes as the tool call it is: as a message, the primary takes its letter for a second tap on the card
+          const closed = readFile(h.sql, `decisions/open/${op.id}.md`) ? null : readFile(h.sql, `decisions/closed/${op.id}.md`);
+          if (!closed) { const ev = h.say(`${op.id} ${op.answer}`, op.id); return { ok: true, id: ev.id }; }
+          if (parseDoc(closed.text).meta.answer?.trim().toLowerCase() === op.answer.trim().toLowerCase()) return { ok: true, id: op.id, note: "That is the answer already; nothing was changed." };
+        }
         h.enqueue(op);
         return { ok: true, queued: true, host_online: h.hostOnline?.() ?? undefined,
           note: "Handed to the fleet's primary machine, which applies it within seconds and reports in the feed (watch with wait_for_events)." };
