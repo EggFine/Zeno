@@ -834,7 +834,7 @@ export function groupRules(lists: Record<string, DataFile[]>, roleName: (id: str
   const decisions = [...md("decisions/closed/")].sort(newest).map((f) => plain(f));
   return [
     { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, ruleTitle(f.path))), older: [] },
-    { key: "memory", title: L("My preferences", "我的偏好"), hint: L("Your preferences, principles and lessons the team has noted. Archives hold superseded entries.", "团队记下的你的偏好、原则和教训。归档里是被替换的旧条目。"), items: memory.filter((it) => !isArchived(it.path)), older: memory.filter((it) => isArchived(it.path)) },
+    { key: "memory", title: L("Memory", "记忆"), hint: L("Your preferences, principles and lessons the team has noted. Archives hold superseded entries.", "团队记下的你的偏好、原则和教训。归档里是被替换的旧条目。"), items: memory.filter((it) => !isArchived(it.path)), older: memory.filter((it) => isArchived(it.path)) },
     { key: "agents", title: L("Members", "成员"), hint: L("Each member's profile and memory.", "每个成员的档案和记忆。"), items: agents, older: [] },
     { key: "decisions", title: L("Precedents", "以前的决定"), hint: L("Settled decisions, newest first; similar questions follow them.", "已经定下来的事，最新的在前，以后同类的事照着做。"), items: decisions.slice(0, RECENT_PRECEDENTS), older: decisions.slice(RECENT_PRECEDENTS) },
   ];

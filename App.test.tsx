@@ -1365,13 +1365,13 @@ describe("channel", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-version");
-    await app.waitFor("Update shell to 0.3.19", { timeout: 15000 });
+    await app.waitFor("Update the app to 0.3.19", { timeout: 15000 });
     expect(calls).toEqual(["package-check", "package-download", "shell-check"]);
     expect(downloads).toBe(0);
     expect(app.shows("id:shell-update-dot")).toBe(true);
     // The OTA is not hidden behind the shell: the sidebar still restarts into it.
     expect(app.shows("id:app-update")).toBe(true);
-    await app.press("label:Update shell to 0.3.19");
+    await app.press("label:Update the app to 0.3.19");
     // NSH's window shows the notes, then downloads and installs; the button itself downloads nothing.
     await app.waitUntil(() => prompts.some((o) => (o as { quiet?: boolean }).quiet === false));
     expect(prompts.at(-1)).toEqual({ quiet: false, locale: "en" });
@@ -3329,7 +3329,7 @@ describe("rules and memory", () => {
     await app.press("id:user-menu");
     await app.press("id:menu-memory");
     await app.waitFor("id:rules-policies");
-    for (const t of ["Rules", "My preferences", "Members", "Precedents", "fleet", "projects/app", "About you", "dev’s profile", "dev’s memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
+    for (const t of ["Rules", "Memory", "Members", "Precedents", "fleet", "projects/app", "About you", "dev’s profile", "dev’s memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
     expect(app.shows("text:notes")).toBe(false);
     await app.press("id:rule-policies/fleet.md");
     await app.waitFor("全队规则");

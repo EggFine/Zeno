@@ -39,6 +39,7 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 | `LoadError` | In place of what could not be read: one sentence and Retry; retries once by itself when the connection is back. |
 | `Kbd` | A key or shortcut. |
 | `Separator` | Hairline; `top` lays it on a row's top edge, `vertical` for columns. |
+| `RowLine` | The hairline over a row of a settings card, from its text to the card's trailing edge; `inset` when an icon stands in front of the text. |
 | `Tooltip` | Hover bubble with an optional shortcut, for an element's `tooltip`; `TooltipContent` is its bubble. |
 
 ## Preview

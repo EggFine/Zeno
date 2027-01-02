@@ -9,15 +9,20 @@ import { L } from "../state/i18n";
 import { Radio, RadioGroup } from "nsh/base";
 import { Icon, type IconName } from "./icons";
 import { alpha, colors, isDark } from "./theme";
-import { controlFont, corner, eases, textSize, touch } from "./tokens";
+import { controlFont, corner, eases, size, textSize, touch } from "./tokens";
 
-/** A row's side inset: on a touch screen the one of the phone's `SetRow`, so both kinds of row line up on a page. */
-const rowInset = touch ? 16 : 12;
+/** A settings row's side inset, the same for every kind of row, so they line up on a page. */
+export const rowInset = touch ? 16 : 12;
 /** A row's label, the same size in every kind of settings row. */
 const rowFont = controlFont;
 
 /** Subtle inset hairline between rows inside a settings card. */
 export const cardEdge = () => alpha(colors.text, isDark() ? 0.08 : 0.07);
+
+/** The hairline over a row of a card: from where the rows' text starts (`inset`) to the card's trailing edge, the same for every kind of row. */
+export function RowLine(props: { inset?: number }) {
+  return <View style={{ position: "absolute", top: 0, left: props.inset ?? rowInset, right: 0, height: 0.5, backgroundColor: touch ? colors.line : cardEdge() }} />;
+}
 
 /** The card's surface fill: clean borderless Nex / macOS System Settings elevation. */
 export const cardFill = () => (isDark() ? "rgba(255,255,255,0.05)" : "rgba(0,0,0,0.032)");
@@ -32,7 +37,7 @@ export function SettingsHint(props: { text: string; style: TextStyle & { padding
       <Text style={look()}>{parts()[0]}</Text>
       <If when={parts().length > 1}>
         <If when={open()}><Text style={look()}>{parts().slice(1).join("\n\n")}</Text></If>
-        <View role="button" testID="hint-more" aria-expanded={open()} accessibilityLabel={open() ? L("Show less", "收起") : L("Learn more", "了解更多")} onPress={() => open.update((o) => !o)} style={{ alignSelf: "flex-start", cursor: "pointer" }} hoverStyle={{ opacity: 0.75 }} hitSlop={8}>
+        <View role="button" testID="hint-more" aria-expanded={open()} accessibilityLabel={open() ? L("Show less", "收起") : L("Learn more", "了解更多")} onPress={() => open.update((o) => !o)} style={{ alignSelf: "flex-start", cursor: "pointer" }} hoverStyle={{ opacity: 0.75 }} hitSlop={touch ? { top: (size.control - 19) / 2, bottom: (size.control - 19) / 2, left: 12, right: 12 } : 8}>
           <Text style={{ ...look(), color: colors.text, fontWeight: "500" }}>{open() ? L("Show less", "收起") : L("Learn more", "了解更多")}</Text>
         </View>
       </If>
@@ -115,7 +120,7 @@ export function SettingsRow(props: {
       }}
     >
       <If when={!props.first}>
-        <View style={{ position: "absolute", top: 0, left: rowInset, right: rowInset, height: 0.5, backgroundColor: cardEdge() }} />
+        <RowLine />
       </If>
       <If when={props.leading}>{props.leading}</If>
       <View style={{ flex: props.stacked ? undefined : 1, minWidth: 0, gap: 2 }}>
@@ -160,7 +165,7 @@ export function SettingsItem(props: { first?: boolean; /** What a press does, fo
       }}
     >
       <If when={!props.first}>
-        <View style={{ position: "absolute", top: 0, left: rowInset, right: rowInset, height: 0.5, backgroundColor: cardEdge() }} />
+        <RowLine />
       </If>
       {props.children}
     </View>
@@ -197,7 +202,7 @@ export function SettingsChoices(props: { label: string; choices: SettingsChoice[
             }}
           >
             <If when={i() > 0}>
-              <View style={{ position: "absolute", top: 0, left: rowInset, right: rowInset, height: 0.5, backgroundColor: cardEdge() }} />
+              <RowLine />
             </If>
             <View style={{ flex: 1, gap: 2 }}>
               <Text style={{ fontSize: rowFont, color: colors.text }}>{c().label}</Text>
