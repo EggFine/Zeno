@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inZenosWords, keepWorkerName, migrate, ownRepairs, renameIn, type Services, swaps } from "../../scripts/migrate-from-noop";
@@ -279,7 +279,7 @@ test("a work folder on another disk, linked in, is changed there; another linked
   expect(read(disk, "accounts", "env.sh")).toBe(sdk.replace(".noop", ".zeno"));
   expect(statSync(join(disk, "accounts", "env.sh")).mtimeMs).toBe(OLD.getTime());
   expect(read(disk, "photos", "env.sh")).toBe(sdk); // may be anybody's
-  expect(r.text).toContain(`not looked into: photos → ${join(disk, "photos")}`);
+  expect(r.text).toContain(`not looked into: photos → ${realpathSync(join(disk, "photos"))}`); // a Mac's temporary folder is a link itself
 });
 
 test("edits that Noop's installer stashed in its code are kept", () => {
