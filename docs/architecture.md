@@ -140,7 +140,7 @@ Auth: the machine token (hosts) or an owner session (clients), from a one-time p
 | Route | Who | Purpose |
 |---|---|---|
 | `POST /api/auth/start`, `/verify`, `/logout` | public / session | email one-time code login |
-| `GET /api/feed?since=&after=`, `WS /api/stream`, `POST /api/messages` | session | chat timeline: the newest 300 events, or those that came in after the `seq` of the last answer (an event keeps the time of the machine that wrote it, so `since` alone misses a late one) |
+| `GET /api/feed?since=&after=`, `WS /api/stream`, `POST /api/messages` | session | chat timeline: the newest 300 events, or with `after` (the `seq` of the last answer) the newest 300 that came in since then, whatever their time, and the newest 300 later than `since` (an event keeps the time of the machine that wrote it, so `since` alone misses a late one) |
 | `GET /api/feed/search?q=&before=` | session | messages with every word of `q`, newest first: at most 1,000 rows looked at per request (`src/state/chat-search.ts`), and only when the owner presses Return or "Look further back" |
 | `GET /api/status`, `GET/PUT /api/settings` | session | dashboard, UI-adjustable settings |
 | `POST /api/media`, `GET /media/<id>` | both | screenshots and recordings |

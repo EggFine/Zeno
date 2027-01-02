@@ -33,6 +33,15 @@ test("an event that came in late, or from a slow clock, is in the next answer", 
   expect(await w.feed("?since=2027-01-01T10:01:00Z&after=3")).toEqual({ texts: [], seq: 3 });
 });
 
+test("a message in time is not pushed out by the old ones a machine uploads at once behind it", async () => {
+  const w = worker();
+  w.add("question", "2027-01-01T10:00:00Z");
+  w.add("in time", "2027-01-01T10:05:00Z");
+  for (let i = 0; i < 300; i++) w.add(`late ${i}`, `2027-01-01T09:00:00.${String(i).padStart(3, "0")}Z`);
+  const { texts, seq } = await w.feed("?since=2027-01-01T10:00:00Z&after=1");
+  expect([texts.length, texts[0], texts[1], texts.at(-1), seq]).toEqual([301, "in time", "late 0", "late 299", 302]);
+});
+
 test("by time without `after`, and when it is from another hub; never more than the newest 300", async () => {
   const w = worker();
   for (let i = 0; i < 400; i++) w.add(`m${i}`, `2027-01-01T10:00:00.${String(i).padStart(3, "0")}Z`);
