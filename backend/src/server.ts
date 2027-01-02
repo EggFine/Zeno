@@ -92,7 +92,7 @@ export type Event = {
 
 export const MEDIA = join(DATA, "..", "media");
 const NSH_WEB = join(import.meta.dir, "../..", "dist", "web", "zeno"); // built NSH web client
-export const FEED_DIR = join(DATA, "..", "feed"); // primary-local (next to the data repo), append-only JSONL per day
+export const FEED_DIR = join(DATA, "..", "feed"); // machine-local (next to the data repo), append-only JSONL per day
 /** `status`: the client asked for dashboard frames (?v=2), as the web client always does. */
 type Sock = ServerWebSocket<{ status?: boolean }>;
 const sockets = new Set<Sock>();
@@ -142,7 +142,7 @@ let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
 
-let mirror: ((e: Event) => void) | null = null; // cloud bridge: copies primary events to the Cloudflare hub
+let mirror: ((e: Event) => void) | null = null; // this machine's outbox (cloud.ts): every event goes up to the owner's hub
 export const setMirror = (fn: (e: Event) => void) => { mirror = fn; };
 
 export function appendEvent(e: Omit<Event, "id" | "ts"> & Partial<Pick<Event, "id" | "ts">>, opts: { mirror?: boolean } = {}): Event {
@@ -228,38 +228,6 @@ export function storeMedia(path: string): string {
   const name = `${Date.now()}-${safeName(basename(path)) || "file"}`;
   writeFileSync(join(MEDIA, name), readFileSync(path));
   return `/media/${name}`;
-}
-
-/** Workers (not primary) upload media to the primary server. */
-export async function uploadMedia(path: string, cfg: Cfg): Promise<string | null> {
-  const url = cfg.server?.url;
-  if (!url) return null;
-  const fd = new FormData();
-  fd.append("file", Bun.file(path), basename(path));
-  try {
-    const r = await fetch(`${url.replace(/\/$/, "")}/api/media`, { method: "POST", body: fd, headers: { Authorization: `Bearer ${cfg.server?.token}` } });
-    if (!r.ok) { console.error(`uploadMedia ${url}: HTTP ${r.status}`); return null; }
-    return ((await r.json()) as any).url;
-  } catch (e) {
-    console.error(`uploadMedia ${url}: ${e}`);
-    return null;
-  }
-}
-
-/** Workers forward events to the primary so the chat timeline is complete. */
-export async function forwardEvent(e: Omit<Event, "id" | "ts">, cfg: Cfg) {
-  const url = cfg.server?.url;
-  if (!url) return false;
-  try {
-    const r = await fetch(`${url.replace(/\/$/, "")}/api/events`, {
-      method: "POST", body: JSON.stringify(e), headers: { Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" },
-    });
-    if (!r.ok) { console.error(`forwardEvent ${url}: HTTP ${r.status}`); return false; }
-    return true;
-  } catch (e) {
-    console.error(`forwardEvent ${url}: ${e}`);
-    return false;
-  }
 }
 
 /** The last journal lines, for each task's timeline. */
@@ -1063,7 +1031,11 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         try { for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done, at + done); } finally { closeSync(fd); }
         return json({ url: `/media/${part.id}` });
       }
-      if (url.pathname === "/api/events" && req.method === "POST") return json(appendEvent(await req.json() as Event));
+      if (url.pathname === "/api/events" && req.method === "POST") {
+        const e = await req.json() as Event;
+        // sent again by a machine that never saw the answer, as in the Worker
+        return json(e.id && feed("", 5000).some((x) => x.id === e.id) ? { duplicate: true } : appendEvent(e));
+      }
       if (url.pathname === "/api/messages" && req.method === "POST") {
         const { text = "", reply_to, attachments, thread: inThread, client_id, channel: inChannel, act: inAct } = (await req.json()) as { act?: unknown; text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
         const channel = typeof inChannel === "string" && inChannel ? channels().find((c) => c.slug === inChannel)?.slug : undefined;

@@ -41,11 +41,11 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
-import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
+import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, startOutbox } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
 import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
@@ -1907,7 +1907,7 @@ async function daemon(cfg: Cfg) {
     journal(host, `⚙️ owner changed settings: ${summary}`);
     await _commitPush(`[${host}] settings: ${summary.slice(0, 60)}`);
   }));
-  if (isPrimary(cfg, host)) startCloudBridge(cfg);
+  if (isPrimary(cfg, host)) startCloudBridge(cfg); else startOutbox(cfg);
   // a merge the owner has to look at again; what Zeno settles by itself shows on the PR only
   if (isPrimary(cfg, host)) startMergeQueue({ onNotice: (text) => { appendEvent({ from: "hub", kind: "notice", text }); } });
   // optional Slack watch (Settings → Slack): one Socket Mode connection, no AI until a message concerns the owner (backend/src/slack.ts)
@@ -2178,6 +2178,7 @@ async function main() {
   setApprovalGate((src) => needsApproval(loadConfig(), src));
   setIdTag(idTagFor(cfg, hostName(cfg))); // every id minted on a non-primary host carries its tag (T-M0001)
   const host = hostName(cfg);
+  if (cmd !== "start" && cmd !== "daemon") commandOutbox(cfg);
   switch (cmd) {
     case "init": {
       // a bare `--worker` (older install lines) means the default: join an existing zeno
@@ -2230,17 +2231,14 @@ async function main() {
       // an answer from here counts as the owner's and opens the merge gate, so a running agent may not give one
       if (process.env.ZENO_AGENT) { console.error('only the owner answers a card; if nobody needs to answer it any more: zeno withdraw D-0001 "<reason>"'); process.exitCode = 1; return; }
       // the apps mark a card answered from the owner's messages (src/state/hub.ts answeredIds): post the answer as a tap would
-      const echo = async () => {
-        const ev = { from: "owner", kind: "owner", text: `${id} ${ans.join(" ")}` } as const;
-        if (!(await forwardEvent(ev, cfg))) appendEvent(ev); // no hub URL: the primary's own feed is the timeline
-      };
+      const echo = () => { appendEvent({ from: "owner", kind: "owner", text: `${id} ${ans.join(" ")}` }); };
       await pull();
       if (id.startsWith("P-")) { if (!resolveProposals(id, ans.join(" "), `owner(cli@${host})`)) { console.error(`${id} is not open, or this is no pick: give its item numbers (1,3), all or none`); process.exit(1); } journal(host, `${id} owner approved via cli: ${ans.join(" ")}`); await commitPush(`[${host}] approve ${id}`); return void (await echo()); }
       if (!closeDecision(id, ans.join(" "), `owner(cli@${host})`)) {
         if (!overrideJudge(id, ans.join(" "), `cli@${host}`, host)) { console.error("no such open decision"); process.exit(1); }
       } else journal(host, `✔ ${id} owner answered via cli: ${ans.join(" ")}`);
       await commitPush(`[${host}] decide ${id}`);
-      return void (await echo());
+      return echo();
     }
     case "withdraw": { // an agent takes back a card nobody needs to answer any more; it can never answer one
       const [id = "", ...words] = rest;
@@ -2437,12 +2435,13 @@ async function leaveGate() {
 /** Run the command line this process was started with. */
 export async function run() {
   await leaveGate();
-  try { await main(); } catch (e) {
+  try { await main(); if (!(await closeOutbox())) process.exit(); } catch (e) {
     const cmd = Bun.argv[2] ?? "";
     console.error(e);
     if (["init", "install", "update", "tick", "learn"].includes(cmd) && !process.env.HUB_NO_MEDIC) {
       await medic(`\`hub ${Bun.argv.slice(2).join(" ")}\` failed:\n${(e as Error)?.stack ?? e}`, loadConfig(), { auto: true, kind: `cmd-${cmd}` });
     }
+    await closeOutbox();
     process.exit(1);
   }
 }

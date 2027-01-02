@@ -10,12 +10,12 @@ import { type Jwk, newVapidKeys } from "../cloud/src/push";
 import { isMediaPath } from "../cloud/src/uploads";
 import { askOf } from "../cloud/src/models";
 import { ipAllowed, normalizeAllowList, parseAllowList } from "../cloud/src/ipallow";
-import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, loadConfig, locked, HOME_DIR } from "./core";
+import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, isPrimary, loadConfig, locked, HOME_DIR } from "./core";
 import { updateChannel } from "./channels";
 import { briefFeedback } from "./briefing";
-import { type Answer, createOutbox, uploadMs } from "./outbox";
+import { type Answer, sharedOutbox, uploadMs } from "./outbox";
 import { fingerprint } from "./prompt-cache";
-import { writeHubToml } from "./sync";
+import { clockSkewMs, writeHubToml } from "./sync";
 import { build as telemetryBuild, telemetryUrl } from "./telemetry";
 import { ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
@@ -41,19 +41,50 @@ export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | n
   return r?.ok ? new Uint8Array(await r.arrayBuffer()) : null;
 }
 
-/** Primary: run the bridge loop. */
-export function startCloudBridge(cfg: Cfg) {
-  if (!base(cfg) || !cfg.server?.token) return;
-  const outbox = createOutbox({
-    file: join(HOME_DIR, "cloud-outbox.json"), hub: [base(cfg), fingerprint(cfg.server.token)], host: hostName(cfg), media: MEDIA, feed: FEED_DIR,
-    post: (e) => ask(cfg, "/api/events", { method: "POST", body: JSON.stringify(e) }),
+let outbox: ReturnType<typeof sharedOutbox> | undefined;
+/** From here on, what this process says goes up to `url` by this computer's outbox. `stays`: it is the daemon, which sends for the others too. */
+function openOutbox(cfg: Cfg, url: string, stays: boolean, stamp = (e: Event) => e) {
+  const to: Cfg = { cloud: { url }, server: { token: cfg.server.token } };
+  outbox?.close();
+  outbox = sharedOutbox({
+    // `drop` lies in the feed's folder, the one of these that an agent's sandbox may write to
+    file: join(HOME_DIR, "cloud-outbox.json"), lock: join(HOME_DIR, "cloud-outbox.lock"), drop: join(FEED_DIR, "outbox"), stays,
+    hub: [url, fingerprint(cfg.server.token)], host: hostName(cfg), media: MEDIA, feed: FEED_DIR,
+    post: (e) => ask(to, "/api/events", { method: "POST", body: JSON.stringify(stamp(e)) }),
     upload: (file) => {
       const f = Bun.file(file), body = new FormData();
       body.append("file", f, basename(file));
-      return ask(cfg, "/api/media", { method: "POST", body }, uploadMs(f.size));
+      return ask(to, "/api/media", { method: "POST", body }, uploadMs(f.size));
     },
   });
   setMirror(outbox.push);
+  return outbox;
+}
+/** A computer that is not the primary, or a command: nobody else tells the hub what it says. A message that goes up at once gets the
+ *  hub's time, as this clock may be hours off. */
+function openOwn(cfg: Cfg, stays: boolean) {
+  const url = isPrimary(cfg) ? base(cfg) : String(cfg.server?.url ?? "").replace(/\/$/, "");
+  return url && cfg.server?.token ? openOutbox(cfg, url, stays, (e) => {
+    const at = Date.parse(e.ts);
+    return Date.now() - at < 60_000 ? { ...e, ts: undefined as unknown as string } : { ...e, ts: new Date(at + clockSkewMs()).toISOString() };
+  }) : undefined;
+}
+/** The daemon of a computer that is not the primary: a look at the folder every few seconds, and a request only for a message. */
+export function startOutbox(cfg: Cfg) {
+  const box = openOwn(cfg, true);
+  if (!box) return;
+  mkdirSync(join(FEED_DIR, "outbox"), { recursive: true }); // before an agent's sandbox is set up, which takes only folders that are there
+  void box.flush();
+  setInterval(() => void box.flush(), 3_000);
+}
+/** A `zeno` command, and its end: what it said has gone up, or waits on disk for the daemon. */
+export const commandOutbox = (cfg: Cfg) => void openOwn(cfg, false);
+export const closeOutbox = async (): Promise<boolean> => (await outbox?.finish()) ?? true;
+
+/** Primary: run the bridge loop. */
+export function startCloudBridge(cfg: Cfg) {
+  if (!base(cfg) || !cfg.server?.token) return;
+  const outbox = openOutbox(cfg, base(cfg), true);
 
   // the inbox cursor and the ids already handled survive restarts: the Worker only drops a message once a later poll
   // acks it, so a daemon restarting mid-batch got the same owner messages again and made duplicate tasks (T-0641)
