@@ -340,6 +340,11 @@ describe("prCarryCmd", () => {
     expect(clearedBy(readFileSync(file(), "utf8"), HEAD, "whitehat")).toBe(false);
     expect(asked.map((a) => a.slice(0, 2))).toEqual([["api", "graphql"]]); // reads GitHub, posts nothing
   });
+  test("a ✅ for a commit the owner sent back stays where it is", async () => {
+    const owner = `\n## 2026-12-29 · owner override · head ${OLD.slice(0, 10)} · ❌ Request Changes\n- Not like this.\n`;
+    expect(await go(owner + ok)).toMatchObject({ ok: false, text: expect.stringContaining("the owner sent back"), written: "" });
+    expect((await go(owner.replace(OLD.slice(0, 10), "c".repeat(10)) + ok)).ok).toBe(true);
+  });
   test("a second merge keeps the lines once, and the way back to the review", async () => {
     await go(ok);
     const r = await go(readFileSync(file(), "utf8").replaceAll(HEAD, "b".repeat(40)));

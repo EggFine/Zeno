@@ -197,10 +197,14 @@ export function defaultMergeMethodOf(cfg: Cfg): PrMergeMethod {
 
 // ------------------------------------------------------------------ ledger & risk parsing
 
-/** Ledger file path for a PR: `reviews/<owner>__<repo>#<number>.md`. */
-export function ledgerPath(repo: string, number: number): string {
-  return P("reviews", `${repo.replace("/", "__")}#${number}.md`);
+/** Ledger file of a PR in the data folder: `reviews/<owner>__<repo>#<number>.md`, in lower case. One that an agent began by
+ *  hand with the capitals of the repo is used as it is, so that a PR never has two. */
+function ledgerName(repo: string, number: number): string {
+  const name = `${repo.replace("/", "__")}#${number}.md`.toLowerCase();
+  const byHand = existsSync(P("reviews", name)) ? undefined : list(P("reviews")).map((f) => basename(f)).find((f) => f.toLowerCase() === name);
+  return `reviews/${byHand ?? name}`;
 }
+export const ledgerPath = (repo: string, number: number): string => P(ledgerName(repo, number));
 
 function readLedgerFile(repo: string, number: number): string | null {
   const fp = ledgerPath(repo, number);
@@ -228,9 +232,21 @@ const PERF_REGRESSION_RE = /(?:important\s*\(perf|important:[^\n]*\+\d+(?:\.\d+)
 const PERF_HARMLESS_RE = /\bregression[\s-]+(?:pixel\s+)?(?:tests?|fixtures?|coverage)\b|\bnot\s+a\s+regression\b|\bzero[\s-]+regression\s+rule\b|\b(?:not|no(?:\s+(?:case|row|shape|file)s?)?)\s+slower\b|\bpeak\s+memory\s+(?:is\s+)?(?:equal|unchanged|the\s+same|level|at\s+or\s+below)\b|(?:无|没有|未见?)(?:任何|场景|性能|\s)*(?:变慢|回退)/gi;
 const PERF_CLEAN_RE = /\b0\s+of\s+\d+\s+files?\s+slower\b|\ball\s+shapes\s*[≤<=]\s*main\b|无性能回退|no\s+(?:perf(?:ormance)?\s+)?regression/i;
 
+/** The Request Changes that still stands. Only a ✅ for the commit at hand lifts it: not a 💡, a note that says "then ✅", or a
+ *  review of an older commit that ends late. Where the owner sent this very commit back, it takes the owner's. */
+function standingRejection(entries: (PrLedgerEntry & { raw: string })[]): PrLedgerEntry | undefined {
+  const verdicts = entries.filter((e) => e.verdict === "approve" || e.verdict === "changes_requested");
+  const owner = verdicts.findLast((e) => e.ownerOverride);
+  if (owner?.verdict === "changes_requested" && owner.matchesHead) return owner;
+  const at = verdicts.findLastIndex((e) => e.verdict === "changes_requested");
+  return verdicts.slice(at + 1).some((e) => e.matchesHead && /·\s*✅/.test(e.raw.split("\n")[0]!)) ? undefined : verdicts[at];
+}
+
 /** Parse `reviews/<owner>__<repo>#<n>.md` into the latest entry, all rounds, private report paths, and API/perf/security signals. */
 export function parseReviewLedger(content: string, currentHeadSha: string): {
   entry?: PrLedgerEntry;
+  /** The Request Changes that keeps agents from merging. */
+  sentBack?: PrLedgerEntry;
   rounds: PrLedgerEntry[];
   reportPaths: string[];
   risks: PrRiskFlags;
@@ -329,10 +345,11 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
     if (latest.matchesHead && !/NOT REVIEWED YET/i.test(latest.raw)) unreviewedHead = false;
   }
 
+  const sentBack = standingRejection(entries);
   const rounds = entries.map(({ raw: _, ...e }) => e).reverse().slice(0, 6);
   if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
-  return { entry, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
+  return { entry, sentBack, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
 }
 
 /** Text of the `## Public API` section of a PR description, up to the next heading of its level or above, "" without one. */
@@ -816,8 +833,8 @@ export function normalizePrNode(
   const author = String(node.author?.login ?? "unknown");
   const labels = (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? "")).filter(Boolean);
 
-  const relLedger = `reviews/${repo.replace("/", "__")}#${number}.md`;
   const ledgerRaw = (opts.readLedger ?? readLedgerFile)(repo, number);
+  const relLedger = ledgerRaw ? ledgerName(repo, number) : "";
   const parsedLedger = parseReviewLedger(ledgerRaw ?? "", headSha);
   // from the whole text: the section can stand below the part that is kept
   const risks = detectBodyRisks(String(node.body ?? ""), parsedLedger.risks, parsedLedger.latestText);
@@ -1412,13 +1429,14 @@ function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry
   };
 }
 
-/** The ledger's last verdict as the file is now. The only place a Request Changes shows on the owner's own PRs, where GitHub
- *  refuses a formal one. */
-export const ledgerVerdict = (repo: string, number: number): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", "").entry;
+/** `prLedgerRejection` of the ledger file as it is now. The only place such a review shows on the owner's own PRs, where
+ *  GitHub refuses a formal one. */
 function ledgerRejection(id: string): string {
   const [repo, number] = id.split("#");
-  return prLedgerRejection(ledgerVerdict(repo, Number(number)));
+  return prLedgerRejection(parseReviewLedger(readLedgerFile(repo, Number(number)) ?? "", "").entry);
 }
+/** The Request Changes in the ledger that keeps an agent from merging `head`. The owner's own merge goes by `ledgerRejection`. */
+export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
 
 type LiveReview = { author?: { login?: string } | null; state?: string; submittedAt?: string | null };
 /** Someone requested changes after `since` and has not approved since. */
@@ -2164,21 +2182,20 @@ ${preflightSection}
     body = `Owner requested priority follow-up on stale Request Changes PR ${prUrl} (${prId}, ${cached?.staleRcDays ?? STALE_RC_DAYS}+ days since last update).
 ${ledgerNote}
 ## Goal (per reviewer profile & pr-hygiene)
-1. Inspect the PR diff, discussion, and \`reviews/${repo.replace("/", "__")}#${number}.md\` against latest \`${baseRef}\`.
+1. Inspect the PR diff, discussion, and \`${ledgerName(repo, number)}\` against latest \`${baseRef}\`.
 2. Decide whether the PR is still feasible and needed:
    - **If obsolete, already superseded on \`${baseRef}\`, or unfeasible**: DO NOT close unilaterally — send a concise \`needs_decision\` recommending Close with a 1-sentence reason.
    - **If feasible**: check \`maintainerCanModify\` and read outside code per security policy first; push small, clean fixes/tests/conflict merges directly to the PR branch (no new/changed public API without owner sign-off), leave one signed English comment summarizing the changes, and move the PR to \`✅ Approve\`.
 3. If the owner adds what they want changed: ${TELL_AUTHOR}${note ? `\n\n## Owner note\n${note}` : ""}`;
   } else if (action === "fix_review") {
     const writer = findExistingPrTask(prId, "write_review", true);
-    const ledgerFile = `reviews/${repo.replace("/", "__")}#${number}.md`;
     title = L(`Make the requested changes on ${prId}${titleSuffix}`, `按意见修改 ${prId}${titleSuffix}`);
     body = `The owner set ${prUrl} (${prId}, head \`${headSha.slice(0, 12) || "latest"}\`) to Request Changes and wants it fixed.
 
 ## What the owner asked for
 ${note || "See the latest review."}
 
-1. Read the PR diff, its discussion and \`${ledgerFile}\` against the latest \`${baseRef}\`. Read outside code per the security policy before running it.
+1. Read the PR diff, its discussion and \`${ledgerName(repo, number)}\` against the latest \`${baseRef}\`. Read outside code per the security policy before running it.
 2. ${TELL_AUTHOR}${writer ? ` ${writer} is already writing to the author about what the owner asked for before: leave that to it.` : ""} Say that a fix is on its way if you can push one.
 3. Fix every point on the PR branch (merge \`origin/${baseRef}\`, never rebase or force-push; no new or changed public API without the owner's sign-off), verify locally with before/after evidence, push, and leave one short signed English comment on what changed.
 4. If the branch does not take pushes (\`maintainerCanModify\`), or a point needs a decision, say so and stop via \`needs_decision\`.
@@ -2190,7 +2207,7 @@ ${note || "See the latest review."}
 ## What the owner asked for
 ${note}
 
-1. Read the PR diff, its discussion and \`reviews/${repo.replace("/", "__")}#${number}.md\`.
+1. Read the PR diff, its discussion and \`${ledgerName(repo, number)}\`.
 2. ${TELL_AUTHOR}
 3. Leave the PR's code, review state and labels as they are; the author makes the changes. If the owner's words cannot be turned into a concrete request, ask via \`needs_decision\` instead of guessing.`;
   } else if (action === "review") {
@@ -2198,7 +2215,7 @@ ${note}
     body = `Owner requested a thorough review of ${prUrl} (${prId}, head \`${headSha.slice(0, 12) || "latest"}\`).
 Follow your reviewer profile and \`policies/review.md\`:
 - Check public API changes (API design standard) and zero performance regression first.
-- Verify build/tests in a fresh worktree and update \`reviews/${repo.replace("/", "__")}#${number}.md\` (write the internal ledger summary in ${L("English", "Simplified Chinese")}, the owner's language; keep public GitHub comments in English).
+- Verify build/tests in a fresh worktree and update \`${ledgerName(repo, number)}\` (write the internal ledger summary in ${L("English", "Simplified Chinese")}, the owner's language; keep public GitHub comments in English).
 - Submit a real GitHub verdict (\`--approve\` / \`--request-changes\`, or signed \`✅\`/\`❌\` comment on owner's own PR).${note ? `\n\n## Owner note\n${note}` : ""}`;
   } else if (action === "fix_ci") {
     const failedChecks = (cached?.ci.checks ?? []).filter((c) => c.status === "failed").map((c) => `- ${c.name}${c.url ? ` (${c.url})` : ""}`).join("\n");
