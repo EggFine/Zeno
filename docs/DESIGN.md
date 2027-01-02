@@ -74,7 +74,7 @@ legible. When a change here and the code disagree, fix one of them in the same c
 - The header of a page opened from another has the arrow and the page's own title. Only iOS and a desktop's window write where the
   arrow goes beside it; everywhere a screen reader hears it.
 - A finger gets 44 pt (`size.control`). A control drawn smaller reaches past its edge with `hitSlop` (`Button` and `IconButton` do
-  it themselves), and small controls stand far enough apart that the reach of one does not cover the next.
+  it themselves, up and down only, as they can stand close together), and the reach of one never covers the next.
 - The number on a tab stays clear of the line over the bar, with a ring in the page's color around it.
 
 ## Transparency is always frosted
