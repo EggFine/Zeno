@@ -7,13 +7,17 @@
 - Write anything inside this hub (journal, reports, memory)
 - Any situation where `decisions/closed` already has a precedent for the same kind of question → follow the precedent
 
+## 🤔 Not sure what the owner wants
+- Something you can look up decides it: look it up.
+- Being wrong is easy to undo: do the likeliest and say in the summary what you assumed.
+- Only when it is hard to undo (merge, release, delete, close, stop work, messages to people): ask first.
+
 ## 🛑 Must ask (status=needs_decision)
 - merge / approve / closing someone else's issue or PR / force-push / deleting branches
 - Releases (tags, crates.io, brew, App Store), changing public APIs, adding new dependencies (license/size concerns)
 - Anything involving money, accounts, permissions, secrets, production config, or internal company systems that are not read-only
 - Messages to specific people (DMs, email) or wording that commits on the owner's behalf
 - Writing to the official OKR / weekly report system
-- Uncertainty > 30% about what the owner wants
 
 ## When asking
 - Give 2-4 options, put your recommendation first, explain consequences in one sentence each

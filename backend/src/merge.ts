@@ -173,7 +173,7 @@ export function mergePrompt(cfg: Cfg): string {
     : "";
   if (!repos.length) return `# Merging PRs\n${directText}`;
   return `# Merging PRs
-\`gh pr merge\` is denied to you unless an owner decision approved it. In ${repos.join(", ")} the owner lets agents merge green PRs: run \`zeno pr merge <PR url>\` (add \`--method merge|rebase\` if the repo disallows squash). It merges only an open, non-draft PR without conflicts or requested changes whose CI checks all passed, pinned to the head it checked. If it refuses, do not work around it: wait for CI, have a PR that was sent back reviewed again once it is fixed, or ask the owner. Every other repo still needs the owner's decision.
+\`gh pr merge\` is denied to you unless an owner decision approved it. In ${repos.join(", ")} the owner lets agents merge green PRs: \`zeno pr merge <PR url>\`, with \`--method merge|rebase\` where the policy names it or the repo disallows squash. It takes only an open, non-draft PR without conflicts or requested changes whose checks all passed, at the head it checked. If it refuses, do not work around it: wait for CI, have a PR that was sent back reviewed again once it is fixed, or ask the owner. Every other repo needs the owner's decision.
 
 ${directText}`;
 }

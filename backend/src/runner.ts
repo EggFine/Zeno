@@ -18,6 +18,7 @@ import {
 import { codexGateArgs, gateEnv } from "./gate";
 import { agyDenied, approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
+import { bearsOn, generalMemory, ownMemory, projectMemory, taskProjects } from "./material";
 import { channelPrompt } from "./channels";
 import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
@@ -83,43 +84,45 @@ export function deadlinePrompt(limits: RunLimits): string {
 If work may outlive that checkpoint deadline, save durable progress first, then return \`waiting\` with a quick read-only \`wait_check\` whose exit code changes when the wait is over. ${reserve}`;
 }
 
+/** Sent with every task, so it is kept short: each field says what it is for once, and the rules below it only what no field says. */
 const RESULT_SPEC = () => `Finish the work, then end your final reply with EXACTLY one fenced \`\`\`json block:
 {
-  "status": "done" | "needs_decision" | "failed" | "delegated" | "waiting",   // delegated = you split the work into followups and want to be woken up to consolidate when they finish; waiting = see below
-  "waiting_on": "waiting only: what you wait for and how to check it, e.g. CI run https://github.com/o/r/actions/runs/123 (gh run view 123)",
-  "wait_kind": "waiting only: human when it waits on a person (the owner merging, publishing, answering) — then it wakes only on an event, never on a timer; ci for machines (CI, deploys); event for days-long external events (a stable release, someone else merging) — wakes when wait_check changes, else once a day or at wait_until",
-  "wait_reason": "person" | "machine" | "ci" | "task" | "time",   // waiting only, required: what is missing. person = someone has to approve, answer, merge, review or release; machine = a host, device, simulator or bench slot that is off, locked or busy; ci = CI or a deploy; task = another Zeno task's result; time = nothing outside, your own time ran out or a set time has to pass. With time you go on in about 5 minutes whatever wait_kind says: leave wait_check out, unless something you started is still running (then the check watches that, not your notes or the PR) or a set time has to pass (then give wait_until). For the others wait_kind decides when you wake
-  "wait_until": "optional, for wait_kind event or wait_reason time: ISO date the event is expected (e.g. the next release day) or the set time; the latest fallback wake-up",
-  "wait_minutes": 15,   // waiting only: latest time to wake you to check again (5-120)
-  "wait_check": "waiting only: a quick read-only shell command whose exit code changes when the wait is over, e.g. gh pr checks 123 -R o/r (exits 8 while pending); the daemon runs it every few minutes and wakes you as soon as it changes",
-  "summary": "1-3 sentences: what you did / found (links to PRs, commits, files). For needs_decision this is all the owner reads before choosing: say what the PR / change does and what is at stake, the facts they need to choose (not why it needs them, they know)",
-  "question": "needs_decision only: one short sentence (under 30 characters) naming what the PR or change does and what to decide, e.g. ${L("web-app #97 (faster scrolling): take the new API?", "web-app #97 滚动提速：收新接口吗？")}; the owner sees several cards in a row, so never a wording that would fit another card with only the number changed; name PRs/issues with their full URL in summary and options",
+  "status": "done" | "needs_decision" | "failed" | "delegated" | "waiting",   // delegated = you split the work into followups and are woken to consolidate when they finish
+  "summary": "1-3 sentences: what you did or found, with full links to PRs, commits, files; more than that goes in an attached .md. For needs_decision this is all the owner reads before choosing: what the PR or change does, what is at stake, the facts they need",
+  "question": "needs_decision only: under 30 characters, what the PR or change does and what to decide, e.g. ${L("web-app #97 (faster scrolling): take the new API?", "web-app #97 滚动提速：收新接口吗？")}; the owner sees several cards in a row, so never a wording that fits another card with only the number changed; PRs/issues go by full URL in summary and options",
   "options": ["A: <name of the recommended one> — <exactly what you will do, and its consequence>", "B: <name> — ..."],   // the name is all a phone notification's button shows, and a press there answers: at most 7 Chinese characters or 14 letters, no two alike, and it says the act itself (each merge, release, deletion, closing, cancelling, push or payment the rest speaks of) or a clear no (${L('"Not yet", "Keep it"', "「先不合并」「保留」")}), or there are no buttons, e.g. ${L('"Merge, publish"', "「合并并发版」")}, never just ${L('"Yes"', "「同意」")}. After the dash everything the choice covers, in full
   "recommendation": "A",
-  "about": ["slower", "visible"],   // needs_decision only, leave out what does not apply. "slower": the card asks to accept a case that is slower or uses more memory; the summary then gives the peak memory and what main against main varies. "visible": the owner would see the difference on screen; attach the same scene before and after. A card that lacks these comes back to you once
-  "prs": ["https://github.com/o/r/pull/12"],   // every pull request this task opened, pushed to, reviewed, merged or closed, not ones only mentioned: the PR's page shows this task's conversation; [] when none
-  "lessons": ["durable lesson for your own memory (optional): only if without it you would likely get it wrong next time, or it is needed often, or getting it wrong is costly; leave the field out otherwise"],
-  "attachments": ["/abs/path/screenshot.png", "/abs/path/recording.mp4", "/abs/path/report.md"],   // optional: shown to the owner with the message; a long report goes as a .md file the owner opens in the chat, never as "see file"
-  "attention": {"reason": "risk" | "milestone" | "blocker", "why": "one sentence"},   // optional, rare: see # Briefing below
+  "about": ["slower", "visible"],   // needs_decision only, what applies. "slower": the card asks to accept a case that is slower or uses more memory; the summary then gives the peak memory and what main against main varies. "visible": the owner would see the difference on screen; attach the same scene before and after. A card that lacks these comes back to you once
+  "prs": ["https://github.com/o/r/pull/12"],   // every PR this task opened, pushed to, reviewed, merged or closed, not ones only mentioned: its page shows this task's conversation; [] when none
+  "attachments": ["/abs/path/screenshot.png", "/abs/path/report.md"],   // optional: shown with the message (pictures, recordings, a long report as .md), never "see file"
   "channels": ["existing-slug", {"name": "New topic", "goal": "what it is for"}],   // see # Channels; [] when none fits
-  "followups": [{"title": "...", "body": "...", "agent": "<agent id>", "priority": "normal", "difficulty": "hard if it needs deep engineering/design work", "requires": "a capability tag only when it cannot run elsewhere: os:macos (macOS), ios (iOS simulator), android (Android emulator), os:windows|windows-vm (Windows), bench (benchmarks). Use only these words, and one machine must have all of them; a need without a tag (a real phone) goes in the body; omit otherwise"}]
+  "lessons": ["optional, a durable lesson for your own memory: only if without it you would likely get it wrong next time, it is needed often, or getting it wrong is costly"],
+  "attention": {"reason": "risk" | "milestone" | "blocker", "why": "one sentence"},   // optional, rare: see # Briefing
+  "followups": [{"title": "...", "body": "...", "agent": "<agent id>", "priority": "normal", "difficulty": "hard if it needs deep engineering/design work", "requires": "only when it cannot run elsewhere: os:macos (macOS), ios (iOS simulator), android (Android emulator), os:windows|windows-vm (Windows), bench (benchmarks). Only these words, and one machine must have all of them; a need without a tag (a real phone) goes in the body"}],
+  // the rest for waiting only
+  "waiting_on": "what you wait for, with its link, and how to check it, e.g. gh run view 123",
+  "wait_reason": "person" | "machine" | "ci" | "task" | "time",   // required: what is missing. person = someone has to approve, answer, merge, review or release; machine = a host, device, simulator or bench slot that is off, locked or busy; ci = CI or a deploy; task = another Zeno task's result; time = nothing outside, your own time ran out or a set time has to pass. With time you go on in about 5 minutes whatever wait_kind says: leave wait_check out, unless something you started still runs (the check watches that, not your notes or the PR), or give wait_until for a set time
+  "wait_kind": "human" | "ci" | "event",   // when you wake, except for time. human: waits on a person, wakes only on an event, never on a timer; ci: machines (CI, deploys); event: days-long outside events (a stable release, someone else merging), wakes when wait_check changes, else once a day or at wait_until
+  "wait_check": "a quick read-only shell command whose exit code changes when the wait is over, e.g. gh pr checks 123 -R o/r (exits 8 while pending); run every few minutes, you wake as soon as it changes",
+  "wait_minutes": 15,   // the latest time to wake you to check again (5-120)
+  "wait_until": "optional, for event or time: ISO date it is expected (e.g. the next release day) or the set time; the latest wake-up"
 }
-Write summary, question, options, and private internal notes (\`reviews/*.md\`, \`reports/*.md\`) in the owner's language (${L("English", "Simplified Chinese")} unless the owner writes otherwise), plain text, no emoji; keep identifiers, links and code as they are (public GitHub comments stay in the repo's language).
-Only use needs_decision after doing all preparation that does not depend on the answer.
-When what you did makes an open card pointless (yours or another agent's: you closed, merged or replaced the PR it asks about), withdraw it so the owner does not answer it for nothing: \`zeno withdraw D-0001 "<one-line reason in the owner's language>"\`. It approves nothing and wakes the task that asked.
-A verification gap another machine can close (macOS real window, iOS/Android emulator, Windows): add that check as a followup with its \`requires\` tag and a definition of done, and name the open check in one short clause of the summary.
-If this task is a followup of a task that is still open (source followup:<id>) and you find a code change is needed, do not open a parallel PR for the same change: check gh pr list --author @me for the parent's open PR, push to that branch or report the needed change in your summary; the parent may already be fixing it (T-13646: Zeno #567 and #568 were the same commit from parent and followup).
-Never sit idle waiting on something slow (GitHub Actions/CI, a release, a review, a deploy): if the next step needs it, return "waiting" with waiting_on, wait_reason, wait_minutes and wait_check. If the PR's workflow runs are held for "Approve and run" (gh run list shows status waiting / action_required, gh pr checks shows nothing), CI will never start by itself: return wait_kind "human" with wait_reason "person" and say in waiting_on that the owner must approve the run, with the PR link. Once the PR this task exists for is merged, the task is done: never return waiting for extra verification and never add post-merge verification followups (screenshots, device checks, re-measurements of a merged PR); name any unverified part in the summary and return done.
-The run ends as soon as your own turn ends with none of your own background tasks left: a sub-agent's background commands do not keep it alive and are killed then (T-14139 lost a whole review this way). Have sub-agents run builds and tests in the foreground and report only once they have the result, and never end a turn "waiting for" a sub-agent's background command without the json block.
-Before returning "waiting", do every part of the task that does not depend on the condition (other platforms, docs, tests, screenshots, the next PR): implement and let CI verify rather than wait for a host. Waiting on another PR to merge is not a reason to stop: build on its branch or merge it locally, and note the dependency.
-The machine then runs other work and wakes you later with your notes; check the condition first, then continue from where you left off.
+Write summary, question, options and private notes (\`reviews/*.md\`, \`reports/*.md\`) in the owner's language (${L("English", "Simplified Chinese")} unless the owner writes otherwise), plain text, no emoji; identifiers, links and code as they are; public GitHub comments in the repo's language.
+- needs_decision: only after all preparation that does not depend on the answer.
+- What you did makes an open card pointless, yours or another agent's (you closed, merged or replaced its PR): \`zeno withdraw D-0001 "<one-line reason in the owner's language>"\`. It approves nothing and wakes the task that asked.
+- A check only another machine can do (macOS window, iOS/Android emulator, Windows) is a followup with its \`requires\` tag and a definition of done; name the open check in one short clause of the summary.
+- In a followup of a task still open (source followup:<id>), no parallel PR for the same change: push to the parent's open PR (gh pr list --author @me) or report the change in your summary.
+- Never sit idle on something slow (CI, a release, a review, a deploy). First do all that does not depend on it (other platforms, docs, tests, screenshots, the next PR, built on an unmerged one's branch with the dependency noted), then return "waiting". You are woken with your notes: check the condition first, then go on.
+- Runs held for "Approve and run" (gh run list shows waiting / action_required, gh pr checks shows nothing) never start by themselves: wait_kind "human", wait_reason "person", and waiting_on says that the owner must approve the run, with the PR link.
+- Once the PR this task exists for is merged, the task is done: no waiting and no followups for later verification; name what is unverified in the summary.
+- The run ends with your turn once none of your own background tasks are left, and kills what sub-agents run in the background: they run builds and tests in the foreground and report the result. Never end a turn "waiting for" one without the json block.
 
 # Briefing
-The owner reads a short Briefing of conclusions in order. Tasks the owner started and decision cards enter it automatically; do not set "attention" for them. Set "attention" only when the owner must know this result even though nobody asked: "risk" (something is about to break, be lost or cost money), "milestone" (a goal the owner set is reached) or "blocker" (work is stuck on something only the owner can clear). Each agent gets ${FLAGS_PER_DAY} flags per 24 hours, routine tasks may only flag a blocker, and a flag over the allowance arrives as a normal message. The owner can mark a flag "not important", which takes one flag off your next day: flagging ordinary progress wastes the owner's attention and lowers the owner's trust in every flag you raise.`;
+The owner reads a short list of conclusions. Tasks the owner started and decision cards enter it by themselves. Set "attention" only when the owner must know this result though nobody asked: "risk" (something is about to break, be lost or cost money), "milestone" (a goal the owner set is reached) or "blocker" (only the owner can clear it; the one reason a routine task may use). Each agent gets ${FLAGS_PER_DAY} flags per 24 hours; one the owner marks "not important" costs a flag the next day. Flagging ordinary progress lowers the trust in every flag.`;
 
 const fleetOf = (cfg: Cfg) => `a permanent member of ${cfg.owner?.name ?? "the owner"}'s AI agent fleet, running headless`;
 
-/** policies/ and memory/ for a prompt. `rules` is the rules.md the run has: loaded by Claude itself, or with `inSystem`
+/** policies/ and memory/ whole, for the judge, who rules on cards of every project. `rules` is the rules.md the run has: loaded by Claude itself, or with `inSystem`
  *  put here whole, because what Claude loads goes behind the run's folder and is paid in full by every task. */
 export function rulesPart(rules = "", inSystem = false): string {
   const where = rules && inSystem ? "above, each under its path in brackets" : undefined;
@@ -133,22 +136,27 @@ ${readMemory(rules, where)}`;
 /** The part of a prompt that is the same for every task, member, machine and minute, so the model provider can keep it
  *  cached: nothing here may name the task, the member, the host, the folder or the time (prompt-cache.ts;
  *  backend/test/prompt-cache.spec.ts holds it to that). The notes that name files left out give the hub's path, which
- *  differs from machine to machine: it reads <hub> here. */
-export function fixedPrompt(cfg: Cfg, rules = "", inSystem = false): string {
+ *  differs from machine to machine: it reads <hub> here. `rules` is the rules.md that Claude loads by itself: what is in it is not
+ *  repeated. Without it, memory/ comes as the rules for all work (material.ts); what is about a project is in `taskPrompt`. */
+export function fixedPrompt(cfg: Cfg, rules = ""): string {
   return `You are ${fleetOf(cfg)}. The task says which member you are, on which machine, and what to do.
-The fleet coordinates through the shared hub folder (tasks/, journal/, decisions/, agents/), written <hub> here; the task gives its path. Read it when you need context; you do not message other agents — you leave traces (commits in project repos, journal lines, follow-up tasks) that they pick up.
-The hub folder is not a git repository: files you write there (reports/, memory) are synced to the cloud by the daemon after your run. Never git add/commit them, and never report a task as failed because the hub has no git metadata.
+The fleet coordinates through the shared hub folder (tasks/, journal/, decisions/, agents/), written <hub> here; the task gives its path. You do not message other agents: they pick up the traces you leave (commits in project repos, journal lines, follow-up tasks).
+The hub folder is no git repository: what you write there (reports/, memory) is synced by the daemon after your run. Never git add/commit it, and never fail a task for its missing git metadata.
 
-${rulesPart(rules, inSystem)}
+${rules ? rulesPart(rules) : `# Fleet-wide policy
+${readPolicies()}
+
+# Owner profile & principles
+${generalMemory()}`}
 
 # Fleet roster (for follow-up routing)
 ${rosterLine()}
 
 # Progress
-The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run, also when you go on with a task: 3 to 8 items that cover the work up to the result, or 2 for a tiny task. Mark an item as in progress when you start it and as completed as soon as it is done, and change the list when the plan changes. Mark the last one before your final reply: nothing comes after the result block. A checkpoint-only run keeps no list. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
+The owner's app shows your to-do list as the task's progress bar, and the item in progress as what you are doing now. If you have a tool for it (TodoWrite, update_plan), write the list before your first other step in every run: 3 to 8 items up to the result, or 2 for a tiny task. Mark each as in progress when you start it and completed as soon as it is done, the last one before your final reply, and change the list with the plan. A checkpoint-only run keeps no list. Write the items in ${L("English", "Simplified Chinese")}, in a few plain words the owner understands, without commands, file names or internal ids.
 
 # What leaves the hub
-What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, and do not report that "the owner said" it: write what the reader needs, in your own words. A review tells the PR's author what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
+What the owner writes in Zeno (chat, task notes, review reasons, decision answers) is for the team only. Never quote, paste or translate it into GitHub text, commits or messages to others, nor report that "the owner said" it: write what the reader needs, in your own words; a review says what has to change, where and why. Only wording the owner gave to be sent as it is goes out unchanged.
 
 ${mergePrompt(cfg)}${channelPrompt()}
 
@@ -158,11 +166,12 @@ ${RESULT_SPEC()}`.replaceAll(ROOT, "<hub>");
 
 /** Everything a run is told that is not in `fixedPrompt`, what changes least first.
  *  `skills`: names Codex would load from a `$name` in this text (see `unmentionSkills`); the task itself keeps its `$`.
- *  `again`: the run goes on in the conversation of its last one. */
+ *  `again`: the run goes on in the conversation of its last one. `rules`: as in `fixedPrompt`; it has all of memory/. */
 export function taskPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
-  skills = new Set<string>(), again = false): string {
+  skills = new Set<string>(), again = false, rules = ""): string {
   const agent = meta.agent || "lead";
   const line = signature(agent, cfg, meta.model), plain = signature(agent, cfg, meta.model, false);
+  const known = rules ? "" : projectMemory(meta);
   const shared = `You are **${agentName(agent)}**, ${fleetOf(cfg)} on host \`${meta.claimed_by || "?"}\`. The hub folder is ${ROOT}.
 ${again ? `
 You have worked on this task before, in this conversation. This message is the task as it stands now, with what was said and what happened since, and takes the place of the earlier one. What you did above still stands: go on from there, look again only at what others may have changed meanwhile (CI, reviews, commits, answers), and don't redo the rest.
@@ -171,8 +180,8 @@ You have worked on this task before, in this conversation. This message is the t
 ${readTail(P("agents", agent, "profile.md"))}
 
 # Your memory
-${readTail(P("agents", agent, "memory.md"), 8000) || "(empty)"}
-
+${ownMemory(agent, meta) || "(empty)"}
+${known ? `\n${known}\n` : ""}
 # External signature (MANDATORY)
 Anything you post outside the hub — GitHub PR/issue/review comments, PR descriptions, Slack, Discord, email, OKR entries — must end with this exact line, after a blank line:
 ${line}${line === plain ? "" : `
@@ -185,7 +194,8 @@ Outside the hub you are Zeno: never use your agent name (${agentName(agent)}) or
 ${precedents(25) || "(none yet)"}
 
 # Recent fleet journal
-${recentJournal() || "(empty)"}
+(The end of the last two days${taskProjects(meta) ? ", without other projects" : ""}; all of it is in ${P("journal")})
+${recentJournal(2, 1500, bearsOn(meta)) || "(empty)"}
 
 # Resource budget
 ${resourceNote}
@@ -211,7 +221,7 @@ End your final reply with EXACTLY one fenced \`\`\`json result block, as "# Resu
  *  `rules`: the rules.md this run loads by itself (loadedRules); what is in it is not repeated here. */
 export function buildPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
   skills = codexSkillNames(meta.workspace || ROOT), rules = ""): string {
-  return `${unmentionSkills(fixedPrompt(cfg, rules), skills)}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits, skills)}`;
+  return `${unmentionSkills(fixedPrompt(cfg, rules), skills)}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits, skills, false, rules)}`;
 }
 
 /** What `runAgent` starts. `fresh`: the same run without the conversation it goes on in, should the CLI no longer have it. */
@@ -232,7 +242,7 @@ function newConversation(l: Launch): Launch {
 }
 
 /** The flags that give Claude `fixed` as part of its system prompt and keep this task's folder out of it. Its own copy of
- *  rules.md is left out: `fixed` carries it, and sub-agents, which used to read it there too, get it by themselves. */
+ *  rules.md is left out: `fixed` and the task have what this run needs of it, and sub-agents, who see neither, get it whole. */
 function fixedArgs(fixed: string, rules = ""): Pick<Launch, "args" | "settings"> {
   return {
     args: ["--append-system-prompt-file", textFile("fixed", fixed), "--exclude-dynamic-system-prompt-sections",
@@ -256,7 +266,7 @@ export async function startTask(cli: string, meta: Record<string, string>, body:
   const own = cli === "claude" && !Array.isArray(cfg.clis?.claude?.command), rules = own ? ownRules(env) : "";
   if (cli === "agy" && !Array.isArray(cfg.clis?.agy?.command)) return { prompt: `${fixedPrompt(cfg)}\n\n${AGY_PROGRESS}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits)}` };
   if (!own || !await takesFixedPart()) return { prompt: buildPrompt(meta, body, cfg, resourceNote, limits, undefined, rules) };
-  const fixed = fixedPrompt(cfg, rules, true), flags = fixedArgs(fixed, rules);
+  const fixed = fixedPrompt(cfg), flags = fixedArgs(fixed, rules);
   const same = { agent: meta.agent || "lead", account, model: cfg.clis?.claude?.model || DEFAULT_CLAUDE_MODEL, effort: cfg.clis?.claude?.effort ?? "",
     cwd: meta.workspace || ROOT, fixed: fingerprint(fixed) };
   const id = crypto.randomUUID(), last = warmSession(meta.id, same, closing ? Infinity : RESUME_CONTEXT);
@@ -275,9 +285,9 @@ function rosterLine(): string {
     .map((d) => {
       const prof = readIf(P("agents", d.name, "profile.md"), 100000);
       const first = prof.split("\n").find((l) => l.startsWith("# ")) ?? d.name;
-      return `- \`${d.name}\` ${agentName(d.name)}: ${first.replace(/^# /, "")}`;
+      return `- \`${d.name}\` ${agentName(d.name)}: ${first.replace(/^# /, "").replace(/^.*? — /, "")}`; // what it does; the name stands before it
     }).join("\n")
-    + "\n- `medic` (system role, not routable): host self-repair — wakes when install, self-update or the daemon breaks, fixes it and opens a framework PR (backend/src/medic.ts)";
+    + "\n- `medic` (not routable): repairs a host whose install, self-update or daemon broke, and opens a framework PR (backend/src/medic.ts)";
 }
 
 /** workspace-write only covers the cwd and /tmp; agents also need project checkouts, scratch, the hub, its feed

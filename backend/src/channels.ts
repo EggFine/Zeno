@@ -61,6 +61,6 @@ export function channelPrompt(): string {
   const lines = act.map((c) => `- \`${c.slug}\` ${c.name}: ${c.goal}`).join("\n");
   return `# Channels (work topics the owner can drill into)
 ${lines || "(none yet)"}
-In the result JSON, set "channels" to the topics this task's work belongs to: existing slugs from the list, or {"name": "...", "goal": "one sentence: what this channel is for"} to open a new one when no goal fits. A channel is a topic like a team in a company (e.g. "NSH i18n", "Omamail", "GPUI Kit releases"), not one per repo. Zero to three; [] for fleet-internal chores. When a run covers several projects (PR review, CI sweeps), write the summary as one short line per project, each starting with the project name, so nothing is buried.`;
+"channels" in the result JSON names the topics this task's work belongs to: slugs from the list, or {"name": "...", "goal": "one sentence: what this channel is for"} to open one when no goal fits. A channel is a topic like a team in a company (e.g. "NSH i18n", "GPUI Kit releases"), not one per repo. Zero to three; [] for fleet-internal chores. A run that covers several projects has one short summary line for each, starting with its name.`;
 }
 
