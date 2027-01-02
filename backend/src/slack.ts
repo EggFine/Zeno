@@ -487,9 +487,9 @@ export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string): Promise<str
   // re-read the thread right before sending: if the owner answered meanwhile, Zeno stays quiet
   const c = client(cfg);
   const self = await c.self();
-  const known = !!readState().threads[k];
+  const known = readState().threads[k];
   const msgs = known ? await c.thread(r.channel, r.thread) : [];
-  const lines = known && r.channel.startsWith("D") ? await c.since(r.channel, r.thread) : [];
+  const lines = known && r.channel.startsWith("D") ? await c.since(r.channel, known.asked ?? r.thread) : []; // one page: from the last question on
   // checked and marked as sending in one step, before the post: two runs cannot both send, and an unwritable state fails
   // here instead of leaving an unrecorded post that a retry would send again
   let before!: SlackState;

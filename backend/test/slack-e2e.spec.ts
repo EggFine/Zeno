@@ -21,6 +21,7 @@ let n = 100;
 const images: { id: string; bytes: number; filename: string }[] = [];
 let uploads: "ok" | "missing_scope" | "http500" = "ok"; // what happens to an image upload
 let share: "ok" | "invalid_blocks" | "internal_error" | "cut" = "ok"; // and to sharing it
+let since = ""; // from where on a DM was last read
 let down = false; // posts to D8 fail without an answer from Slack
 
 const until = async (cond: () => boolean, ms = 10_000) => {
@@ -70,6 +71,7 @@ beforeAll(async () => {
       setTimeout(() => (history[p.channel_id!] ??= []).unshift({ ts, user: OWNER, text, files: JSON.parse(p.files!) }), 30); // shared a moment later
       return ok({ files: JSON.parse(p.files!) });
     }
+    if (method === "conversations.history") since = p.oldest ?? "";
     if (method === "conversations.history") return ok({ messages: history[p.channel!] ?? [] });
     if (method === "conversations.replies") return ok({ messages: threads[`${p.channel}:${p.ts}`] ?? [] });
     if (method === "chat.postMessage") {
@@ -166,6 +168,11 @@ test("a DM the owner answered with a new line, not in the message's thread, gets
   history.D4 = [{ ts: `${++n}.0`, user: OWNER, text: "Not yet", files: [] }, { ts: last, user: PEER, text: "And #33?", files: [] }];
   await expect(reply(last, { evidence: "#33", text: "#33 is open." })).rejects.toThrow("owner already replied");
   expect(posted).toHaveLength(before + 1);
+  // asked again in an old thread: read from there, as all that was written since the thread began may be more than a page
+  const more = push({ channel: "D4", channel_type: "im", thread_ts: at, user: PEER, text: "Sure?" });
+  await until(() => readState().threads[`D4:${at}`]?.asked === more);
+  await reply(at).catch(() => {});
+  expect(since).toBe(more);
 });
 
 test("a card that showed the exact reply sends it where the owner already answered, once (D-J0382)", async () => {
