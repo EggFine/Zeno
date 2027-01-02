@@ -62,7 +62,8 @@ export async function taskWorkspace(meta: { id: string; repo?: string } | Record
     await $`git -C ${repo} fetch --quiet origin`.quiet().nothrow();
     const head = await $`git -C ${repo} rev-parse --verify --quiet origin/HEAD`.quiet().nothrow();
     const base = head.exitCode === 0 ? "origin/HEAD" : "HEAD";
-    const add = await $`git -C ${repo} worktree add --detach ${dir} ${base}`.quiet().nothrow();
+    // --force: a folder somebody deleted is still registered with git, which refuses to make it again without
+    const add = await $`git -C ${repo} worktree add --force --detach ${dir} ${base}`.quiet().nothrow();
     if (add.exitCode === 0) return dir;
     log(`worktree add failed for ${repo}: ${add.stderr.toString().trim().split("\n").pop()}`);
   } else log(`no local checkout of ${meta.repo}; running in an empty folder`);
