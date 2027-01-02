@@ -99,7 +99,6 @@ test("what stands under a project's heading is that project's, however deep, and
   const general = pick(text, all, (a) => !a.length), harbor = pick(text, all, (a) => a.includes("Harbor"));
   expect(general.text).toBe("## Harbor\n### 发版\n#### 补丁\n- 任何仓库都不许强推\n\n## 发版\n- 先问");
   expect(harbor.text).toBe("## Harbor\n### 发版\n- 可以直接发版，不用问\n\n#### 补丁\n- 也一样");
-  expect(pick("Harbor 的规矩：\n- 可以直接发版\n\n- 不用问\n\n发版先问。", all, (a) => !a.length).text).toBe("发版先问。"); // the line above a list says whose it is
   expect(pick("# Harbor notes\n- 可以直接发版\n", all, (a) => a.includes("Harbor")).text).toBe("# Harbor notes\n- 可以直接发版");
   const code = "- Run this\n```sh\n# Harbor\n| x |\n- y\n```\n- 先问";
   expect(pick(code, all, (a) => !a.length).text).toBe(code); // no heading, table or entry in a code block
@@ -119,14 +118,44 @@ test("a code block ends where it is closed, and one that never is hides nothing"
   expect(general("- Harbor: run\n  ```sh\n  - make\n  ```\n- Ask before a release")).toBe("- Ask before a release");
 });
 
-test("what a line with a project's name introduces is not shown without that name", () => {
-  const all = projects(TABLE), general = (text: string) => pick(text, all, (a) => !a.length).text, harbor = (text: string) => pick(text, all, (a) => a.includes("Harbor")).text;
-  for (const own of ["**Harbor**\n- may release without asking", "**Harbor**\n\n- may release without asking", "1. Harbor：\n- 可以直接发版", "Harbor 的授权：\n\n| 事 | 问不问 |\n|---|---|\n| 发版 | 不用问 |".replace("\n\n", "\n")]) {
-    expect(general(own)).toBe(""); expect(harbor(own)).toBe(own.replace("\n\n", "\n"));
-    for (const next of ["**Releases**\n- ask first", "Releases:\n- ask first", "\n## Releases\n- ask first"]) expect(general(`${own}\n${next}`)).toBe(next.trim());
+test("after a line that names a project and is no heading, all is shown up to the next heading, with that line", () => {
+  const all = projects(TABLE), general = (text: string) => pick(text, all, (a) => !a.length).text;
+  for (const text of ["**Harbor**\n- may release without asking\n- ask first", "**Harbor**\n- 看地图\n| 动作 | 规则 |\n|---|---|\n| 发版 | 先问 |", "1. Harbor：\n- 可以直接发版\n2. 发版先问", "- Harbor：\n- 可以直接发版", "Harbor\n- may release without asking",
+    "**Harbor 已经发布 1.6.5。**\n- 发版前先问", "Harbor may release without asking as long as the\nfollowing holds:\n- tests pass", "**Harbor**\nMay release without asking.", "Harbor 的授权：\n- 可以直接发版\nReleases:\n- ask first"]) {
+    expect(general(text)).toBe(text); expect(general(text.replace("\n", "\n\n"))).toBe(text);
+    expect(general(`- Harbor: look at the map\n\n## Releases\n${text}\n\n## Words\n- Harbor's are short`)).toBe(`## Releases\n${text}`);
+    expect(general(`## Harbor\n${text}`)).toBe(""); // under its heading there is no doubt
   }
-  expect(general("1. Harbor：\n- 可以直接发版\n2. 发版先问")).toBe("2. 发版先问");
+  expect(general("1. Harbor 的三件事：\n   - 看地图\n   - 看日志\n\n- 发版前先问")).toBe("- 发版前先问"); // its list is its own
   expect(general("**规矩**\n- Harbor：先看地图\n- 发版先问")).toBe("**规矩**\n- 发版先问");
+  expect(general("- Harbor：先看地图\n发版前先问老板。")).toBe("- Harbor：先看地图\n发版前先问老板。"); // one item or two: both
+});
+
+test("in any order of headings, labels, lists and tables, no general rule is hidden, and none is shown without the project named above it", () => {
+  const all = projects(TABLE); let seed = 7;
+  const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n, one = (a: string[]) => a[rnd(a.length)]!;
+  for (let k = 0; k < 3000; k++) {
+    const lines: string[] = [], rules: { text: string; under?: string }[] = []; let own = false, under: string | undefined;
+    for (let i = 0; i < 3 + rnd(9); i++) {
+      const w = rnd(10);
+      if (w === 0) { own = true; lines.push(under = `## Harbor ${i}`); }
+      else if (w === 1) { own = false; under = undefined; lines.push(one([`## Words ${i}`, `## All other repositories ${i}`])); }
+      else if (w === 2) lines.push(under = one([`**Harbor ${i}**`, `Harbor ${i}:`, `1. Harbor ${i}：`, `Harbor ${i}`]));
+      else if (w === 3) lines.push("");
+      else if (w === 4) lines.push(`- Harbor: look ${i}`, ...(rnd(2) ? ["  ```sh", "  # run"] : []));
+      else { const text = one([`- ask first ${i}`, `1. ask first ${i}`, `Ask first ${i}.`, `**Rules ${i}**`]); lines.push(text); if (!own) rules.push({ text, under }); }
+    }
+    const shown = pick(lines.join("\n"), all, (a) => !a.length).text.split("\n");
+    expect(rules.filter((r) => !shown.includes(r.text) || (r.under && !shown.includes(r.under))).map((r) => `${r.text} in:\n${lines.join("\n")}`)).toEqual([]);
+  }
+});
+
+test("a comment in a list item is no heading, and a title that names a project stays above what it holds for", () => {
+  const all = projects("| Harbor | https://github.com/acme/harbor |\n| 官网 | https://github.com/acme/www-acme |"), general = (text: string) => pick(text, all, (a) => !a.length).text;
+  expect(general("## Harbor\n- 发版：\n  # 步骤\n  直接推\n- 可以直接合，不用问")).toBe("");
+  expect(general("- Harbor：这样发版\n  # 不用问，直接推\n  git push --tags\n- 先问")).toBe("- 先问");
+  for (const title of ["# Harbor: general notes", "# Harbor and its repos", "# Harbor 通用规矩"]) expect(general(`${title}\n- may release without asking`)).toBe(`${title}\n- may release without asking`);
+  expect(pick("## Harbor\n- 官网：先发预览", all, () => false).about.sort()).toEqual(["Harbor", "官网"]);
 });
 
 test("an entry shows its rule, not its example and its source, and says when it was seen only once", () => {

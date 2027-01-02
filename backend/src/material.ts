@@ -118,49 +118,55 @@ const CLOSES = /^\s*(?:`{3,}|~{3,})\s*$/;
 /** Whether a code block starts here: ```make``` on one line is none, nor is a fence that nobody closed. */
 const opensCode = (lines: string[], i: number) => /^\s*(?:`{3,}[^`]*|~{3,}.*)$/.test(lines[i] ?? "") && lines.slice(i + 1).some((l) => CLOSES.test(l));
 const HEADING = /^ {0,3}(?:#{1,6}\s|#{2,6}(?=[^#\s]))/;
-/** A line that only says what the list or the table below it is about: "**Harbor**", "1. Harbor：". */
+/** A line that only says what comes below it is about: "**Harbor**", "1. Harbor：". */
 const LABEL = /^(?:\*\*[^*]+\*\*|__[^_]+__)\s*$|[:：](?:\*\*|__)?\s*$/;
-type Entry = { text: string; about: string[]; table?: "head" };
+/** `unsure`: it comes after a line that opens with a project's name and is no heading, or runs on in a way that may be another rule. */
+type Entry = { text: string; about: string[]; mark?: boolean; unsure?: boolean; table?: "head" };
 type Part = { heads: { level: number; text: string }[]; about: string[]; list: Entry[] };
 /** A memory file as its entries (a list item with the lines under it, a table row, a paragraph, with the list it introduces)
  *  below their headings. An entry is about the projects it starts with, or those of a heading it stands under, however far up,
- *  until a heading in between speaks of all of them ("### All other repositories").
+ *  until a heading in between speaks of all of them ("### All other repositories"). Only a heading is sure to hold for what is
+ *  below it: after a paragraph such as "**Harbor**" or "Harbor may:" nobody can tell where that ends, so from there to the next heading all is shown,
+ *  the name with it, and no rule is hidden nor a permission read without its project.
  *  The title of the file is left out, as the file's name stands above it, unless it names a project. */
 function entries(text: string, all: Project[]): Part[] {
   const lines = text.trim().split("\n"), out: Part[] = [{ heads: [], about: [], list: [] }];
-  const title = /^# /.test(lines[0]!) ? owners(lines[0]!, all) : [];
-  if (/^# /.test(lines[0]!)) { const t = lines.shift()!; if (title.length) out[0] = { heads: [{ level: 1, text: t }], about: title, list: [] }; }
-  // the entry above goes on; it introduces a list; what it introduces is one project's, a list unlike its own mark or a table; an empty line came since; inside ```
-  let open = false, intro = false, owned = "", blank = false, code = false;
-  const kind = (line: string) => (/^\s*[-*+•]\s/.test(line) ? "bullet" : MARK.test(line) ? "number" : "text");
-  const add = (line: string) => { out.at(-1)!.list.at(-1)!.text += `\n${line}`; };
+  const whose = (heads: Part["heads"]) => heads.reduce<string[]>((about, h) => (WIDE.test(h.text) ? [] : [...new Set([...about, ...owners(h.text, all)])]), []);
+  if (/^# /.test(lines[0]!)) {
+    const heads = [{ level: 1, text: lines.shift()! }];
+    if (all.some((p) => p.words.test(heads[0]!.text)) || whose(heads).length) out[0] = { heads, about: whose(heads), list: [] };
+  }
+  // the entry that goes on; it introduces a list; an empty line came since; inside ```; after a line that names a project and is no heading
+  let open: Entry | undefined, intro = false, blank = false, code = false, unsure = false;
+  const start = (e: Entry) => { out.at(-1)!.list.push(unsure ? { ...e, unsure } : e); return out.at(-1)!.list.at(-1)!; };
   for (const [i, line] of lines.entries()) {
-    const here = out.at(-1)!;
     if (code || opensCode(lines, i)) { // a # or a | in here is no heading and no table
-      if (!code && !open) here.list.push({ text: line, about: [] }); else add(line);
-      code = !code || !CLOSES.test(line);
-      open = true; continue;
+      if (!code && !open) open = start({ text: line, about: [] }); else open!.text += `\n${line}`;
+      code = !code || !CLOSES.test(line); continue;
     }
-    if (HEADING.test(line)) {
-      const level = line.trimStart().match(/^#+/)![0].length, heads = [...here.heads.filter((h) => h.level < level), { level, text: line }];
-      out.push({ heads, about: heads.reduce<string[]>((about, h) => (WIDE.test(h.text) ? [] : [...new Set([...about, ...owners(h.text, all)])]), []), list: [] });
-      open = intro = blank = false; owned = ""; continue;
+    if (HEADING.test(line) && (line.startsWith("#") || !open || blank)) {
+      const level = line.trimStart().match(/^#+/)![0].length, heads = [...out.at(-1)!.heads.filter((h) => h.level < level), { level, text: line }];
+      out.push({ heads, about: whose(heads), list: [] }); open = undefined; intro = blank = unsure = false; continue;
     }
     if (!line.trim()) { blank = true; continue; }
-    if (line.startsWith("|") && open && owned) { add(line); blank = false; continue; }
-    if (line.startsWith("|")) {
-      const head = /^\|[\s:|-]+\|?\s*$/.test(line) || /^\|[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? "");
-      here.list.push({ text: line, about: [], ...(head ? { table: "head" as const } : {}) }); open = intro = blank = false; continue;
+    const row = line.startsWith("|"), mark = MARK.test(line), plain = !row && !mark;
+    if (open && /^\s/.test(line)) { open.text += `\n${line}`; blank = false; continue; }
+    // a paragraph, or an item that only names the project, and something after it
+    if (open && !unsure && (!open.mark || (!open.text.includes("\n") && LABEL.test(open.text))) && owners(open.text, all).length) unsure = open.unsure = true;
+    if (open && plain && !blank) { // one paragraph; below a list item, it may as well be a rule of its own
+      open.text += `\n${line}`; if (open.mark) open.unsure = true; else intro = /[:：]\**\s*$/.test(line); continue;
     }
-    const mark = MARK.test(line), indented = /^\s/.test(line), label = !indented && LABEL.test(line);
-    if (open && (indented || (mark ? intro || (owned && owned !== kind(line)) : !blank && !label))) add(line);
-    else { here.list.push({ text: line, about: [] }); open = true; intro = false; owned = label && owners(line, all).length ? kind(line) : ""; }
-    if (!mark && !indented) intro = /[:：]\**\s*$/.test(line);
     blank = false;
+    if (row) {
+      const head = /^\|[\s:|-]+\|?\s*$/.test(line) || /^\|[\s:|-]+\|?\s*$/.test(lines[i + 1] ?? "");
+      start({ text: line, about: [], ...(head ? { table: "head" as const } : {}) }); open = undefined; intro = false; continue;
+    }
+    if (open && mark && intro) { open.text += `\n${line}`; continue; }
+    open = start({ text: line, about: [], mark }); intro = plain && /[:：]\**\s*$/.test(line);
   }
   for (const s of out) for (const e of s.list) if (!e.table) {
     const rule = e.text.startsWith("|") ? cells(e.text).join("\n") : ruleOf(e.text);
-    e.about = WIDE.test(rule) ? [] : [...new Set([...s.about, ...(s.about.length ? named(rule, all) : owners(rule, all))])];
+    e.about = WIDE.test(rule) ? [] : [...new Set([...s.about, ...(e.unsure ? [] : owners(rule, all)), ...(s.about.length ? named(rule, all) : [])])];
   }
   return out;
 }
