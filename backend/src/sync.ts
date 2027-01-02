@@ -277,6 +277,22 @@ export function scan(st: State): Change[] {
   return [...gone, ...changes];
 }
 
+/** Files that every team has and nobody removes (files.ts ownerWrite refuses it for the lead). */
+const ALWAYS = ["config.toml", "agents/lead/profile.md"];
+/** The data folder was deleted, or its disk is not there, and this process may have written a few files into a new one since. By the
+ *  record next to it all that is missing would go up as deleted, for the whole team: forget the record, and everything is fetched
+ *  again. Somebody's own deletions, however many, leave the files above alone. */
+function folderGone(st: State): boolean {
+  const synced = Object.keys(st.files).filter((p) => !ignored(p)), gone = (p: string) => !existsSync(join(D(), p));
+  const always = ALWAYS.filter((p) => st.files[p]);
+  if (!synced.length || !always.some(gone)) return false;
+  if (!(always.length === ALWAYS.length && always.every(gone)) && synced.filter(gone).length * 2 < synced.length) return false;
+  console.error(`sync: the files in ${D()} are gone; fetching everything again, nothing is deleted for the team`);
+  st.rev = 0; st.files = {}; delete st.sent; delete st.gone;
+  saveState(st);
+  return true;
+}
+
 // ------------------------------------------------------------------ cross-process lock (CLI commands vs. the daemon)
 /** A lock is stale when it is over two minutes old, or when it was created before this machine booted: no process
  *  running now can hold it (left behind by a crash, a power cut or a reboot). */
@@ -438,6 +454,7 @@ async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<
     if (mine.size) saveState(st);
   };
   let files = 0, bytes = 0;
+  folderGone(st);
   for (let page = 0; page < 10_000; page++) {
     const r = await t(`/api/files/changes?since=${st.rev}`);
     if (!r || r.status !== 200) { if (r) console.error(`sync: pull failed ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`); joinTasks(); return { ok: false, lost, seen }; }
@@ -563,6 +580,7 @@ export async function commitPush(msg: string, opts: { force?: boolean; takenBack
   if (!t) return true;
   return withLock(async () => {
     const st = loadState();
+    if (folderGone(st) && !(await _pull(st, t)).ok) return false;
     for (let attempt = 0; attempt < 4; attempt++) {
       const changes = scan(st);
       if (!changes.length) { saveState(st); return true; }

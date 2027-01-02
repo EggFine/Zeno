@@ -1957,6 +1957,8 @@ async function daemon(cfg: Cfg) {
   if (!lastUpdateCheck()) noteUpdateCheck();
   let lastUpdate = 0, failures = 0;
   for (;;) {
+    // the data folder is gone: without its settings every machine would take itself for the primary (sync.ts folderGone)
+    if (!existsSync(P("config.toml"))) await pull({ force: true }).catch((e) => console.error(`sync: ${e}`));
     const c = loadConfig();
     // restore the sleep block if its helper was killed; report only a change, never every tick
     const was = awake;
