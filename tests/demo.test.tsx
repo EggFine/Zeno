@@ -1,5 +1,7 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, open as openApp, test } from "nsh/test";
 import { createDemoHub, isDemo } from "../src/state/demo";
+
+const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; }; // the first paint can come after open returns
 
 describe("demo server", () => {
   test("demo addresses are recognised, real ones are not", () => {
@@ -146,7 +148,9 @@ describe("demo in the app", () => {
   test("a phone turned on its side and back keeps the PR page that was open", async () => {
     const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@zeno.example", "hub.notifyAsked": "1" };
     const app = await open("../App.tsx", { network: {}, storage, width: 430, height: 932, platform: "ios" });
+    await app.waitFor("id:today-prs");
     await app.press("id:today-prs");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:page-pr");
     await app.type("id:pr-composer-input", "Check the side panel too");

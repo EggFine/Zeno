@@ -187,7 +187,7 @@ test("a primary from before this offers no edits it would drop", async () => {
 /** Opens a memory file for editing, and presses Save on `text` without an answer until `release`. */
 async function savingRule(text: string) {
   const log = newLog(), app = await settings(log, "rules");
-  await app.press("id:settings-rules"); await app.press("id:rule-memory/principles.md"); await app.press("id:rule-edit");
+  await app.press("id:rule-memory/principles.md"); await app.press("id:rule-edit");
   let release!: () => void;
   log.hold = new Promise((done) => (release = done));
   await app.clear("id:rule-text"); await app.type("id:rule-text", text);

@@ -26,9 +26,9 @@ test("the app says the same thing with the same word", () => {
 });
 
 test("in English a computer is a computer, and who works is a member", () => {
-  // L("…", …), L(`…`, …), and a long text on a line of its own; not inside ${…}, and not what a pull request in the demo says
+  // L("…", …), L(`…`, …), and a long text on a line of its own; not inside ${…}, and not what a pull request in the demo or a license says
   const old = /\b(?:[Mm]achines?|an agent|[Aa]gents? (?:is|are|on|has|have)|[Ee]very agent)\b/;
-  const back = files.filter((f) => !f.endsWith("demo.ts") && !f.startsWith("src/ui/")).flatMap((file) => readFileSync(join(root, file), "utf8").split("\n").flatMap((line, i) => {
+  const back = files.filter((f) => !f.endsWith("demo.ts") && !f.endsWith("licenses.ts") && !f.startsWith("src/ui/")).flatMap((file) => readFileSync(join(root, file), "utf8").split("\n").flatMap((line, i) => {
     if (searched.test(line) || /^\s*(?:\/\/|\/?\*)/.test(line)) return [];
     const texts = [...line.matchAll(/\bL\(\s*("(?:[^"\\\n]|\\.)*"|`(?:[^`\\]|\\.)*`)/g)].map((m) => m[1]!);
     const alone = /^\s*(?:hint=\{L\()?("(?:[^"\\]|\\.)*"),\s*$/.exec(line);

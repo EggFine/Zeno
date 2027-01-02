@@ -1,9 +1,11 @@
 import { createDemoHub } from "./src/state/demo";
 import type { PrSnapshot } from "./src/state/prs";
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, open as openApp, test } from "nsh/test";
 import { openChat } from "./tests/open-chat";
 import { URL as ParsedURL } from "url";
 import { SIGNATURE_ICON } from "./src/state/signature";
+
+const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; }; // the first paint can come after open returns
 
 const URL = "http://hub.test:8787";
 // most tests start with the Channels section open; the fold tests clear "hub.channelsOpen"

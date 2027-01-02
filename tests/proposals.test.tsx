@@ -1,6 +1,8 @@
 // A proposals card takes item numbers, all or none. Words go to the assistant, and the card stays until the team's list has it no more.
-import { expect, open, test } from "nsh/test";
+import { expect, open as openApp, test } from "nsh/test";
 import { answeredIds, type HubEvent } from "../src/state/hub";
+
+const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; }; // the first paint can come after open returns
 
 const said = (text: string, ref?: string) => ({ id: text, ts: "2027-01-01T10:00:00Z", from: "owner", kind: "owner", text, ...(ref ? { ref } : {}) }) as HubEvent;
 

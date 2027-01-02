@@ -296,7 +296,7 @@ export function WaitedFor(props: { since: string }) {
   const s = () => Math.floor((now() - Date.parse(props.since)) / 1000);
   return (
     <If when={s() >= 10}>
-      <Text testID="waited" style={{ fontSize: 13, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+      <Text testID="waited" style={{ fontSize: textSize.note, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
         {s() < 60 ? L(`Still working on it, ${s()} s`, `还在处理，已等 ${s()} 秒`) : L(`Still working on it, ${Math.floor(s() / 60)} min ${s() % 60} s`, `还在处理，已等 ${Math.floor(s() / 60)} 分 ${s() % 60} 秒`)}
       </Text>
     </If>
@@ -305,7 +305,7 @@ export function WaitedFor(props: { since: string }) {
 
 /** In the place of the dots when no answer came so far: why, where the hub said it (`why`), else only that. */
 export function Unanswered(props: { why?: string }) {
-  return <Text testID="unanswered" style={{ paddingVertical: 6, fontSize: 15, lineHeight: 23, color: colors.muted }}>{props.why ?? L("No answer after 5 minutes. It may still be in the queue.", "过了 5 分钟还没有回复，可能还在排队。")}</Text>;
+  return <Text testID="unanswered" style={{ paddingVertical: 6, fontSize: textSize.body, lineHeight: 23, color: colors.muted }}>{props.why ?? L("No answer after 5 minutes. It may still be in the queue.", "过了 5 分钟还没有回复，可能还在排队。")}</Text>;
 }
 
 /** Sends the same words once more: nothing came of them. */
