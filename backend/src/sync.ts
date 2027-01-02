@@ -323,11 +323,15 @@ export function unionLines(local: string, remote: string): string {
   return out.join("\n") + "\n";
 }
 
-/** `resent`: part of our tail may be in the remote version already, so an append-only file is merged line by line. */
-export function mergeAppend(rel: string, base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, resent = false): Uint8Array | null {
+/** `sent`: hashes of what we sent of it without an answer. The remote version may go on from one of those, and our tail starts there. */
+export function mergeAppend(rel: string, base: Uint8Array | null, local: Uint8Array, remote: Uint8Array, sent: (string | null)[] = []): Uint8Array | null {
   const l = text(local), r = text(remote);
   if (l == null || r == null) return null;
-  const fast = resent && appendOnly(rel) ? null : mergeTail(rel, base, l, r);
+  for (let i = sent.length ? l.length : 0; i > 0; i = i > 1 ? l.lastIndexOf("\n", i - 2) + 1 : 0) { // from the whole file down, a line at a time
+    const ours = new TextEncoder().encode(l.slice(0, i));
+    if (r.startsWith(l.slice(0, i)) && sent.includes(hash(ours))) { base = ours; break; }
+  }
+  const fast = mergeTail(rel, base, l, r);
   if (fast != null) return new TextEncoder().encode(fast);
   return appendOnly(rel) ? new TextEncoder().encode(unionLines(l, r)) : null;
 }
@@ -380,7 +384,7 @@ function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
   let outcome: "ok" | "merged" | "lost" = "ok";
   let write: Uint8Array | null = remote;
   if (modified && lh !== f.hash) {
-    const merged = local && remote ? mergeAppend(f.path, getBase(f.path), local, remote, !!sent) : null;
+    const merged = local && remote ? mergeAppend(f.path, getBase(f.path), local, remote, sent) : null;
     if (merged) { write = merged; outcome = "merged"; } else if (local || remote) outcome = "lost";
     if (outcome === "lost") console.error(`sync: ${f.path} changed remotely and locally — keeping the remote version`);
   }
@@ -519,6 +523,7 @@ export async function commitPush(msg: string, opts: { force?: boolean; takenBack
       if (!changes.length) { saveState(st); return true; }
       const send = pushable(changes, opts.force);
       if (!send.length) { saveState(st); return true; } // the rest waits locally, see pushable
+      for (const p of opts.takenBack ?? []) delete st.sent?.[p]; // nor is the claim itself taken for what was sent of it before
       const before = structuredClone(st.sent);
       recordSent(st, send.filter((c) => !opts.takenBack?.includes(c.path)));
       saveState(st); // before it goes out: this process may not live to see the answer
