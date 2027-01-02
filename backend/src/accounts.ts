@@ -725,9 +725,13 @@ async function inUse(cfg: Cfg, cli: string): Promise<boolean> {
   const { assistantOrder } = await import("./assistant"); // which imports this
   const chat = cliOrder(cfg.assistant?.clis).length ? assistantOrder(cfg) : assistantOrder(cfg).slice(0, 1);
   const own = cliOrder(cfg.clis?.preference).length ? [] : [cfg.judge?.cli, cfg.router?.cli];
-  return [...clisInUse(cfg), ...chat, ...watchClis(cfg.slack?.cli), ...watchClis(cfg.discord?.cli), ...own].includes(cli)
-    || list(P("tasks", "inbox")).some((f) => { try { return allowedClis(readDoc(f).meta, cfg).includes(cli); } catch { return false; } });
+  if ([...clisInUse(cfg), ...chat, ...watchClis(cfg.slack?.cli), ...watchClis(cfg.discord?.cli), ...own].includes(cli)) return true;
+  // asked on every tick for as long as the CLI is signed out: the files of the tasks are read every ten minutes only
+  if (Math.abs(Date.now() - (lookedForTasks.get(cli) ?? 0)) < 10 * 60_000) return false;
+  lookedForTasks.set(cli, Date.now());
+  return list(P("tasks", "inbox")).some((f) => { try { return allowedClis(readDoc(f).meta, cfg).includes(cli); } catch { return false; } });
 }
+const lookedForTasks = new Map<string, number>();
 
 async function alertIfAllExhausted(cfg: Cfg) {
   const installed = clisInUse(cfg).filter((c) => Bun.which(c));
