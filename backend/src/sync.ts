@@ -71,6 +71,9 @@ export function noteServerDate(date: string | null | undefined, sentAt: number, 
   skewMs = Math.abs(d) < 60_000 ? 0 : d;
 }
 
+/** The name this machine signs its commits with; the Worker says with every row who stored it. */
+const me = () => process.env.HUB_HOST || machineName();
+
 function httpTransport(url: string, token: string): Transport {
   const base = url.replace(/\/$/, "");
   return async (path, init = {}) => {
@@ -78,7 +81,7 @@ function httpTransport(url: string, token: string): Transport {
       const sentAt = Date.now();
       const r = await fetch(base + path, {
         method: init.method ?? "GET", body: init.body === undefined ? undefined : JSON.stringify(init.body),
-        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeno-Host": process.env.HUB_HOST || machineName() }, signal: AbortSignal.timeout(60_000),
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-Zeno-Host": me() }, signal: AbortSignal.timeout(60_000),
       });
       noteServerDate(r.headers.get("date"), sentAt, Date.now());
       return { status: r.status, json: await r.json().catch(() => ({})) };
@@ -151,9 +154,10 @@ const lastPeriodic = new Map<string, number>(), lastPeriodicTry = new Map<string
 
 // ------------------------------------------------------------------ state
 type Entry = { v: number; h: string; m: number; s: number };
-/** Our own commits come back with the next pull, and what we have written since must not take them for another machine's:
- *  `sent` is what went out without an answer (content hashes, null: deleted), which the Worker may have stored all the same;
- *  `gone` is the version at which a commit of ours deleted a path, kept until a pull has passed it. */
+/** Our own commits come back with the next pull, and must not be taken for another machine's change to what we have written
+ *  since: `sent` is what went out and got no answer (content hashes, null: deleted), which the Worker may have stored all the
+ *  same; `gone` is the version at which a commit of ours deleted a path. Both end with the next complete pull. An older release
+ *  keeps them in the file without using them, so neither is enough alone: see applyRemote. */
 type State = { rev: number; files: Record<string, Entry>; sent?: Record<string, (string | null)[]>; gone?: Record<string, number> };
 function loadState(): State {
   try { return JSON.parse(readFileSync(STATE(), "utf8")); } catch { return { rev: 0, files: {} }; }
@@ -337,7 +341,8 @@ function mergeTail(rel: string, base: Uint8Array | null, l: string, r: string): 
   return r + (r.endsWith("\n") || !r ? "" : "\n") + tail;
 }
 
-type Remote = { path: string; version: number; hash: string | null; deleted: boolean; content: string | null };
+/** `by`: who stored this version (a machine's name, or "owner"); missing from a Worker that is not updated yet. */
+type Remote = { path: string; version: number; hash: string | null; deleted: boolean; content: string | null; by?: string | null };
 
 /** Apply one remote row. Returns "lost" when a local edit was overwritten. */
 function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
@@ -345,9 +350,9 @@ function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
   const abs = join(D(), f.path);
   const e = st.files[f.path];
   if (e && e.v >= f.version) return "ok"; // our own commit echoing back (local may have moved on since)
-  if (f.deleted && (st.gone?.[f.path] ?? 0) >= f.version) return "ok"; // so does our own deletion, and the path may be in use again
-  const sent = st.sent?.[f.path];
-  if (sent) delete st.sent![f.path]; // from here on the Worker's version is known
+  if (f.deleted && st.gone?.[f.path] === f.version) return "ok"; // so does our own deletion, and the path may be in use again
+  const sent = f.by === undefined ? undefined : st.sent?.[f.path]; // not known whose it is: the remote version wins
+  if (st.sent) delete st.sent[f.path]; // from here on the Worker's version is known
   const local = readLocal(f.path);
   const lh = local ? hash(local) : null;
   const remote = f.deleted || f.content == null ? null : unb64(f.content);
@@ -359,7 +364,9 @@ function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
     if (local && !isDamaged(f.path, local)) { st.files[f.path] = { v: f.version, h: f.hash ?? hash(remote!), m: -1, s: -1 }; return "ok"; }
   }
   const rh = remote ? f.hash : null;
-  if (sent?.includes(rh) && lh !== rh) { // a commit of ours that got no answer: what is here now came after it, and goes up next
+  // A commit of ours that got no answer: what is here now came after it, and goes up next. The same content or deletion from
+  // another machine or from the app is their change, and a file that a crash has zero-filled is no edit.
+  if (f.by === me() && sent?.includes(rh) && lh !== rh && !(local && isDamaged(f.path, local))) {
     setBase(f.path, remote);
     if (remote) st.files[f.path] = { v: f.version, h: f.hash ?? hash(remote), m: -1, s: -1 }; else delete st.files[f.path];
     return "ok";
@@ -399,7 +406,7 @@ async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<
     }
     if (!r.json.more) break;
   }
-  if (st.gone) { delete st.gone; saveState(st); } // every deletion of ours from before this pull has come by
+  if (st.sent || st.gone) { delete st.sent; delete st.gone; saveState(st); } // whatever was stored of ours has come by
   return { ok: true, lost, seen };
 }
 
@@ -464,7 +471,7 @@ function recordCommitted(st: State, changes: Change[], files: { path: string; ve
   }
 }
 
-/** A commit without an answer (the connection dropped, the laptop went to sleep): stored or not, nobody can tell yet. */
+/** Until its answer is here (the connection may drop, the process may be killed) nobody can tell whether a commit is stored. */
 function recordSent(st: State, changes: Change[]) {
   for (const c of changes) {
     const was = ((st.sent ??= {})[c.path] ?? []), h = c._hash ?? null;
@@ -494,8 +501,10 @@ function pushable(changes: Change[], force?: boolean): Change[] {
 const wire = (c: Change[]) => c.map(({ _bytes, _hash, ...w }) => w);
 
 /** Commit all local changes. true = pushed (or nothing to do / local mode / only changes that wait, see pushable:
- *  journals and heartbeats go up once per LAZY_PUSH_MS); false = lost a race or offline. force: push those too. */
-export async function commitPush(msg: string, opts: { force?: boolean } = {}): Promise<boolean> {
+ *  journals and heartbeats go up once per LAZY_PUSH_MS); false = lost a race or offline. force: push those too.
+ *  takenBack: paths the caller puts back with revertLocal when this returns false. What is there then is older than the
+ *  commit, not newer: should the Worker have stored it all the same, it arrives like any other machine's. */
+export async function commitPush(msg: string, opts: { force?: boolean; takenBack?: string[] } = {}): Promise<boolean> {
   const t = await getTransport();
   if (!t) return true;
   return withLock(async () => {
@@ -505,20 +514,24 @@ export async function commitPush(msg: string, opts: { force?: boolean } = {}): P
       if (!changes.length) { saveState(st); return true; }
       const send = pushable(changes, opts.force);
       if (!send.length) { saveState(st); return true; } // the rest waits locally, see pushable
+      const before = structuredClone(st.sent);
+      recordSent(st, send.filter((c) => !opts.takenBack?.includes(c.path)));
+      saveState(st); // before it goes out: this process may not live to see the answer
       const r = await t("/api/files/commit", { method: "POST", body: { msg, changes: wire(send) } });
-      if (!r || r.status >= 500) recordSent(st, send);
-      if (!r) { saveState(st); return false; } // offline: changes stay pending locally
+      if (!r) return false; // offline: changes stay pending locally
+      const cut = r.status === 200 && !Array.isArray(r.json?.files); // the connection dropped within the answer
+      if (r.status < 500 && !cut) st.sent = before;
       const pushed = (ok: boolean) => {
         const at = syncTiming.now();
         lastPush.set(HOME(), at);
         if (send.some((c) => periodic(c.path))) { lastPeriodicTry.set(HOME(), at); if (ok) lastPeriodic.set(HOME(), at); }
       };
       if (r.status === 429) { pushed(false); saveState(st); return false; } // over the Worker's budget: later
-      if (r.status === 200) { recordCommitted(st, send, r.json.files); pushed(true); saveState(st); return true; }
-      if (r.status !== 409) { console.error(`sync: commit rejected ${r.status}: ${JSON.stringify(r.json).slice(0, 300)}`); saveState(st); return false; }
+      if (r.status === 200 && !cut) { recordCommitted(st, send, r.json.files); pushed(true); saveState(st); return true; }
+      if (r.status !== 409) { console.error(`sync: commit ${cut ? "answer cut off" : "rejected"} ${r.status}: ${JSON.stringify(r.json).slice(0, 300)}`); saveState(st); return false; }
       const conflicts: string[] = r.json.conflicts ?? [];
       const { ok, lost, seen } = await _pull(st, t);
-      if (!ok) return false;
+      if (!ok) { saveState(st); return false; }
       // a real race leaves the winner's row after our rev, so the pull brings it; none at all → the Worker was replaced
       if (conflicts.length && !conflicts.some((p) => seen.has(p))) { if (!(await rebase(st, t))) return false; continue; }
       if (conflicts.some((p) => lost.has(p))) return false; // someone else won (e.g. claimed the task)
@@ -528,20 +541,19 @@ export async function commitPush(msg: string, opts: { force?: boolean } = {}): P
 }
 
 /** Restore paths (relative to DATA) to their last-synced content (delete if they did not exist). */
-function restoreBase(paths: string[]) {
+export function revertLocal(paths: string[]) {
   for (const rel of paths) {
     const b = getBase(rel);
     if (b) writeAtomic(join(D(), rel), b); else rmSync(join(D(), rel), { force: true });
   }
 }
-/** Take back a change that did not go through. Should the Worker have stored it all the same (the answer got lost), it
- *  arrives like any other machine's: what is restored here is older, not newer. */
-export async function revertLocal(paths: string[]) {
-  restoreBase(paths);
+/** These files are about to be replaced by an older copy: the Worker's version is the newer one, also when it is our own. */
+export async function forgetSent(paths: string[]) {
+  const known = (st: State) => paths.filter((p) => st.sent?.[p]);
+  if (!known(loadState()).length) return; // almost always, and then there is no lock to wait for
   await withLock(async () => {
     const st = loadState();
-    if (!st.sent || !paths.some((p) => st.sent![p])) return;
-    for (const p of paths) delete st.sent[p];
+    for (const p of known(st)) delete st.sent![p];
     saveState(st);
   });
 }
@@ -554,9 +566,11 @@ export async function resetToUpstream(): Promise<boolean> {
     const st = loadState();
     // scan() leaves out zero-filled files (they are not edits to push), but a reset must discard them too
     const damaged = walk().filter((rel) => { const d = readLocal(rel); return !!d && isDamaged(rel, d); });
-    restoreBase([...scan(st).map((c) => c.path), ...damaged]);
+    const edited = scan(st).map((c) => c.path);
     delete st.sent; delete st.gone; // nothing of ours is newer now
     for (const e of Object.values(st.files)) e.m = -1;
+    saveState(st); // first: the pull may fail
+    revertLocal([...edited, ...damaged]);
     return (await _pull(st, t)).ok;
   });
 }

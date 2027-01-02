@@ -1,7 +1,7 @@
 // Shared fleet files (replaces the private git data repo). Lives in the Hub Durable Object's SQLite.
 // Each host keeps ~/.agent-hub/data as a local working mirror and syncs it through this API (backend/src/sync.ts).
 //
-//   GET  /api/files/changes?since=<rev>[&limit=]  → {rev, more, files:[{path, version, hash, deleted, content(base64)|null, rev}]}
+//   GET  /api/files/changes?since=<rev>[&limit=]  → {rev, more, files:[{path, version, hash, deleted, content(base64)|null, rev, by}]}
 //   POST /api/files/commit {msg, changes:[{path, base_version, content(base64)} | {path, base_version, deleted:true}]}
 //        → 200 {rev, files:[{path, version, hash, deleted}]} | 409 {conflicts:[path]} (nothing applied) | 400/413 {error}
 //        Compare-and-swap per path: base_version must equal the current version (0 = must not exist / be deleted).
@@ -205,11 +205,11 @@ export async function handleFiles(sql: FilesSql, req: Request, url: URL, actor: 
     let size = 0, last = since, more = false;
     // one row at a time so a page never loads more than its byte budget
     for (;;) {
-      const r = sql.exec("SELECT path, content, hash, version, deleted, rev FROM files WHERE rev > ? ORDER BY rev LIMIT 1", last).toArray()[0];
+      const r = sql.exec("SELECT path, content, hash, version, deleted, rev, by FROM files WHERE rev > ? ORDER BY rev LIMIT 1", last).toArray()[0];
       if (!r) break;
       const c = r.deleted ? null : bytes(r.content);
       if (files.length && (files.length >= limit || size + (c?.length ?? 0) > PAGE_BYTES)) { more = true; break; }
-      files.push({ path: r.path, version: Number(r.version), hash: r.hash, deleted: !!r.deleted, content: c ? b64enc(c) : null, rev: Number(r.rev) });
+      files.push({ path: r.path, version: Number(r.version), hash: r.hash, deleted: !!r.deleted, content: c ? b64enc(c) : null, rev: Number(r.rev), by: r.by });
       size += c?.length ?? 0;
       last = Number(r.rev);
     }

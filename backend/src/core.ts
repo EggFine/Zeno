@@ -8,7 +8,7 @@ import { machineName } from "./machine";
 import { simulatorFault, simulatorFaultSince } from "./simulator";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
-import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
+import { damagedMemory, isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
 import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
@@ -161,7 +161,7 @@ export function collectNotes() {
 
 /** Commit every local change via the Worker's compare-and-swap; false if we lost a race (or are offline). */
 export const commitPush = (msg: string, opts?: { force?: boolean }) => locked(() => _commitPush(msg, opts));
-export const _commitPush = (msg: string, opts?: { force?: boolean }): Promise<boolean> => {
+export const _commitPush = (msg: string, opts?: Parameters<typeof sync.commitPush>[1]): Promise<boolean> => {
   collectNotes(); // a conflict pulls inside the commit
   return sync.commitPush(msg, opts);
 };
@@ -760,14 +760,15 @@ async function _claim(path: string, host: string): Promise<string | null> {
   const dest = P("tasks", "active", `${meta.id}.md`);
   writeDoc(dest, { ...meta, parked: undefined, parked_noted: undefined, unservable_since: undefined, claimed_by: host, started: now(), host_caps: hostCaps(loadConfig()).join(",") }, body);
   unlinkSync(path);
-  if (await _commitPush(`[${host}] claim ${meta.id}: ${meta.title}`)) {
+  const claimed = [dest, path].map((p) => relative(DATA, p).replaceAll("\\", "/"));
+  if (await _commitPush(`[${host}] claim ${meta.id}: ${meta.title}`, { takenBack: claimed })) {
     // The winner may have claimed the task and already moved it on (waiting, done). The commit then conflicts only on the
     // queued copy we both deleted, the pull drops our claim, and the retry has nothing left to send: true without a claim.
     // The task is the winner's: starting it crashed the worker, and putting it back would run it twice.
     return existsSync(dest) && readDoc(dest).meta.claimed_by === host ? dest : null;
   }
   // undo only our claim (other pending local results stay queued); after a lost race the pull already applied the winner
-  await sync.revertLocal([relative(DATA, dest), relative(DATA, path)]);
+  sync.revertLocal(claimed); // nothing to wait for from here on: a task never pushed is in no folder until the last line
   // A claim of ours restored from the sync base is a stale copy: its delete never reached the Worker, so the base still
   // holds it. Keeping it makes the reaper fire on every tick and rewrite the requeued copy from it, resetting the
   // attempt and stall counters. A lost race restores the winner's claim instead, which names another host (one daemon
@@ -791,11 +792,14 @@ export function journal(host: string, line: string) {
  *  restore is journaled; any other damaged file sync skipped is journaled once; one snapshot of the memory files per day goes to
  *  <home>/memory-snapshots (outside the data folder, never synced). `full` checks every memory file (daemon start); otherwise only
  *  the files sync reported since the last call. Never throws: this must not take the daemon down. Call it inside `locked`. */
-export function guardMemory(host: string, opts: { full?: boolean } = {}) {
+export async function guardMemory(host: string, opts: { full?: boolean } = {}) {
   try {
     const alerts = sync.takeDamageAlerts();
     const only = opts.full ? undefined : [...new Set(alerts.map((a) => a.path))];
-    const { restored, unrecovered } = recoverMemory(DATA, sync.syncBaseDir(), sync.snapshotDir(), only);
+    const damaged = damagedMemory(DATA, only);
+    // the cloud may hold a newer version, sent from here just before the crash
+    if (damaged.length) await sync.forgetSent(damaged).catch((e) => console.error("memory guard:", e));
+    const { restored, unrecovered } = recoverMemory(DATA, sync.syncBaseDir(), sync.snapshotDir(), damaged);
     for (const r of restored) journal(host, L(`🩹 ${r.path} was zero-filled by a crash; restored ${r.bytes} bytes from ${r.from} (edits after that copy are lost)`, `🩹 ${r.path} 被崩溃写成全零；已从 ${r.from} 恢复 ${r.bytes} 字节（该副本之后的改动已丢失）`));
     for (const u of unrecovered) journal(host, L(`⚠️ ${u.path} is damaged (${u.nul} of ${u.bytes} bytes are NUL) and no good copy exists; it is not synced`, `⚠️ ${u.path} 已损坏（${u.bytes} 字节里有 ${u.nul} 个 NUL）且没有可用的好副本；不会同步它`));
     const handled = new Set([...restored.map((r) => r.path), ...unrecovered.map((u) => u.path)]);

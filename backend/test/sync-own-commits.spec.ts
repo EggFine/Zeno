@@ -1,12 +1,13 @@
 // A machine's own commits come back to it with its next pull. What it has written since then stays, also when the answer to
-// the commit never arrived (the connection dropped, the laptop went to sleep), and another machine's change still wins.
+// the commit never arrived (the connection dropped, the laptop went to sleep), and another machine's change still wins,
+// also when it happens to be the same as something this machine once sent.
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as sync from "../src/sync";
 
-const W = mkdtempSync(join(tmpdir(), "own-commits-")), timing = { ...sync.syncTiming };
+const W = mkdtempSync(join(tmpdir(), "own-commits-")), timing = { ...sync.syncTiming }, host = process.env.HUB_HOST;
 let n = 0, real: sync.Transport, homes: Record<"a" | "b", string>;
 beforeEach(async () => { // a Worker and two machines of its own for every test
   const dir = join(W, String(++n));
@@ -16,18 +17,19 @@ beforeEach(async () => { // a Worker and two machines of its own for every test
   Object.assign(sync.syncTiming, { pullMinMs: 0, lazyPushMs: 0 });
   as("a");
 });
-afterAll(() => { sync.setTransport(null); Object.assign(sync.syncTiming, timing); try { rmSync(W, { recursive: true, force: true }); } catch {} }); // Windows keeps the open worker.sqlite locked
+afterAll(() => { sync.setTransport(null); Object.assign(sync.syncTiming, timing); if (host === undefined) delete process.env.HUB_HOST; else process.env.HUB_HOST = host; try { rmSync(W, { recursive: true, force: true }); } catch {} }); // Windows keeps the open worker.sqlite locked
 
 let home = "";
-const as = (h: "a" | "b") => { home = homes[h]; sync.setSyncData(home); sync.setTransport(real); };
+/** Work on this machine from here on; its name goes out with every commit. */
+const as = (h: "a" | "b") => { process.env.HUB_HOST = h; home = homes[h]; sync.setSyncData(home); sync.setTransport(real); };
 const put = (rel: string, s: string) => { const f = join(home, rel); mkdirSync(join(f, ".."), { recursive: true }); writeFileSync(f, s); };
 const get = (rel: string) => readFileSync(join(home, rel), "utf8");
 const has = (rel: string) => existsSync(join(home, rel));
 const remove = (rel: string) => unlinkSync(join(home, rel));
 /** The Worker stores the commit, and its answer never arrives. */
-const unanswered = async (msg: string) => {
+const unanswered = async (msg: string, opts?: Parameters<typeof sync.commitPush>[1]) => {
   sync.setTransport(async (p, i) => { const r = await real(p, i); return p === "/api/files/commit" ? null : r; });
-  expect(await sync.commitPush(msg)).toBe(false);
+  expect(await sync.commitPush(msg, opts)).toBe(false);
   sync.setTransport(real);
 };
 /** Nothing gets through. */
@@ -99,9 +101,89 @@ test("another machine's change after an unanswered commit wins, as it does over 
 
 test("a claim that got no answer is undone here, and its own copy still arrives", async () => {
   put("tasks/inbox/T-0001.md", "work\n"); await sync.commitPush("new task"); await sync.pull();
-  remove("tasks/inbox/T-0001.md"); put("tasks/active/T-0001.md", "work, claimed by a\n"); await unanswered("claim");
-  await sync.revertLocal(["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"]); // what core.claim does on false
+  remove("tasks/inbox/T-0001.md"); put("tasks/active/T-0001.md", "work, claimed by a\n");
+  const takenBack = ["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"];
+  await unanswered("claim", { takenBack }); sync.revertLocal(takenBack); // what core.claim does on false
   expect(has("tasks/inbox/T-0001.md")).toBe(true);
   await sync.pull(); // the claim was stored: the queued copy goes, as another machine may not start it
   expect([has("tasks/inbox/T-0001.md"), has("tasks/active/T-0001.md")]).toEqual([false, true]);
+});
+
+test("the same change made later by another machine is theirs, and nothing is remembered past a complete pull", async () => {
+  put("config.toml", "a = 1\n"); await sync.commitPush("first"); await sync.pull();
+  put("config.toml", "a = 2\n"); await offline("on"); put("config.toml", "a = 1\n"); // tried while offline, and taken back
+  expect(sync._test.loadState().sent).toBeDefined();
+  expect(await sync.pull()).toBe(true);
+  expect(sync._test.loadState().sent).toBeUndefined();
+  as("b"); await sync.pull(); put("config.toml", "a = 2\n"); expect(await sync.commitPush("on")).toBe(true);
+  as("a"); await sync.pull(); await sync.commitPush("tick");
+  as("b"); await sync.pull();
+  expect(get("config.toml")).toBe("a = 2\n");
+});
+
+test("a task that another machine claims while this one is offline does not go back to the queue", async () => {
+  put("tasks/inbox/T-0001.md", "work\n"); await sync.commitPush("new task"); await sync.pull();
+  remove("tasks/inbox/T-0001.md"); put("tasks/waiting/T-0001.md", "work\n"); await offline("parked");
+  remove("tasks/waiting/T-0001.md"); put("tasks/inbox/T-0001.md", "work, woken\n"); await offline("woken");
+  as("b"); await sync.pull(); remove("tasks/inbox/T-0001.md"); put("tasks/active/T-0001.md", "work, claimed by b\n"); expect(await sync.commitPush("claim")).toBe(true);
+  as("a"); await sync.pull(); await sync.commitPush("tick");
+  for (const h of ["a", "b"] as const) { as(h); await sync.pull(); expect([has("tasks/inbox/T-0001.md"), has("tasks/active/T-0001.md")]).toEqual([false, true]); }
+});
+
+test("the same change made in the app while this machine is offline wins over what was written here since", async () => {
+  put("policies/house.md", "one\n"); await sync.commitPush("first"); await sync.pull();
+  put("policies/house.md", "two\n"); await offline("two"); put("policies/house.md", "three\n");
+  as("b"); await sync.pull(); process.env.HUB_HOST = "owner"; put("policies/house.md", "two\n"); expect(await sync.commitPush("owner edited")).toBe(true);
+  as("a"); await sync.pull(); await sync.commitPush("tick");
+  expect(get("policies/house.md")).toBe("two\n");
+});
+
+test("with a Worker that does not say who stored a version, the remote version wins as it always did", async () => {
+  const older: sync.Transport = async (p, i) => { const r = await real(p, i); for (const f of r?.json.files ?? []) delete f.by; return r; };
+  put("config.toml", "a = 1\n"); put("tasks/inbox/T-0001.md", "work\n"); await sync.commitPush("first"); await sync.pull();
+  put("config.toml", "a = 2\n"); remove("tasks/inbox/T-0001.md"); await unanswered("second");
+  put("config.toml", "a = 3\n"); put("tasks/inbox/T-0001.md", "work, again\n");
+  sync.setTransport(older); expect(await sync.pull()).toBe(true);
+  expect([get("config.toml"), has("tasks/inbox/T-0001.md")]).toEqual(["a = 2\n", false]);
+});
+
+for (const [how, answer] of [
+  ["the answer is cut off on its way", async () => ({ status: 200, json: {} })], // what httpTransport makes of half a body
+  ["the process is killed while it waits", async () => { throw new Error("killed"); }],
+] as [string, () => Promise<sync.Reply>][]) test(`an edit made since stays when ${how}`, async () => {
+  put("config.toml", "a = 1\n"); await sync.commitPush("first");
+  put("config.toml", "a = 2\n");
+  sync.setTransport(async (p, i) => { const r = await real(p, i); return p === "/api/files/commit" ? answer() : r; });
+  expect(await sync.commitPush("second").catch((e) => { if (e.message !== "killed") throw e; return false; })).toBe(false);
+  sync.setTransport(real);
+  put("config.toml", "a = 3\n"); await sync.pull(); expect(await sync.commitPush("third")).toBe(true);
+  as("b"); await sync.pull();
+  expect(get("config.toml")).toBe("a = 3\n");
+});
+
+test("a state file that an older release has used in between takes nothing from another machine", async () => {
+  put("config.toml", "a = 1\n"); put("notes.md", "x\n"); await sync.commitPush("first"); await sync.pull();
+  put("config.toml", "a = 2\n"); remove("notes.md"); await offline("second"); const state = join(home, "..", "sync.json"), { sent } = JSON.parse(readFileSync(state, "utf8"));
+  put("config.toml", "a = 1\n"); put("notes.md", "x\n"); await sync.pull();
+  // the older release keeps what it does not know and never clears it
+  writeFileSync(state, JSON.stringify({ ...JSON.parse(readFileSync(state, "utf8")), sent, gone: { "notes.md": 1 } }));
+  as("b"); await sync.pull(); put("config.toml", "a = 2\n"); remove("notes.md"); expect(await sync.commitPush("theirs")).toBe(true);
+  as("a"); await sync.pull(); await sync.commitPush("tick");
+  expect([get("config.toml"), has("notes.md")]).toEqual(["a = 2\n", false]);
+});
+
+test("a file zero-filled by a crash after an unanswered commit comes back from the Worker", async () => {
+  put("config.toml", "a = 1\n"); await sync.commitPush("first"); await sync.pull();
+  put("config.toml", "a = 2\n"); await unanswered("second");
+  writeFileSync(join(home, "config.toml"), new Uint8Array(4096));
+  await sync.pull();
+  expect(get("config.toml")).toBe("a = 2\n");
+});
+
+test("a reset without a connection does not send the older files up later", async () => {
+  put("config.toml", "a = 1\n"); await sync.commitPush("first"); await sync.pull();
+  put("config.toml", "a = 2\n"); await unanswered("second");
+  sync.setTransport(async () => null); expect(await sync.resetToUpstream()).toBe(false); sync.setTransport(real);
+  await sync.pull(); await sync.commitPush("tick");
+  expect(get("config.toml")).toBe("a = 2\n");
 });
