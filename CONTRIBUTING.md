@@ -53,6 +53,8 @@ Push a tag `vX.Y.Z`. [release.yml](.github/workflows/release.yml) packages Linux
 
 The release also carries `latest.json` and versioned archives (`Zeno-<version>-<os>-<arch>`): installed desktop apps update from them through `nsh/updater`, and the Android app gets a link to the APK. Keep the unversioned assets too, the installers use them.
 
+`installer/` makes `zeno-windows-x86_64-setup.exe`, the installer for Windows, from the Windows package: `setup.iss` is its script, `theme.json` and the icons its look, and `nsh-setup.ps1` names the version of [NSH Setup](https://github.com/huacnlee/nsh-setup) that compiles it, with its checksum. It needs no administrator, and installs where `install-client.ps1` does, so either one updates the other. `test.ps1` installs, updates and removes Zeno with it on Windows, before every release. [installer.yml](.github/workflows/installer.yml) does the same with the package of a published release, without building the apps: pull requests that change the installer run it.
+
 The workflow resolves `NSH_REF: nightly` to a commit and caches the CLI and runtimes by that commit. It uses prebuilt nightly assets where supported. Android signing uses the secrets `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEY_ALIAS` and `ANDROID_KEYSTORE_PASSWORD`. Keep that key: Android refuses an update signed with another one. The iOS package is unsigned.
 
 Do not run tests against a production Worker or a live `DATA` directory.

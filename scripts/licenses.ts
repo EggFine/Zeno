@@ -19,6 +19,7 @@ export const PARTS: Part[] = [
   { name: "nsh-icon", by: "© the nsh-icon authors", license: "Apache-2.0", url: "https://github.com/native-shell/nsh-icon", file: "src/ui/LICENSE-APACHE", use: "draws the icons", app: true },
   { name: "Lucide", by: "© 2026 Lucide Icons and Contributors, © 2013-present Cole Bemis (Feather)", license: "ISC, MIT", url: "https://lucide.dev", file: "licenses/lucide.txt", use: "the icons", app: true },
   { name: "NsMetry", by: "© 2026 Nitin Hayaran", license: "MIT", url: "https://github.com/huacnlee/nsmetry", file: "licenses/nsmetry.txt", use: "the optional usage counter, off by default", app: true },
+  { name: "NSH Setup", by: "© 2026 Jason Lee; parts © 1997-2026 Jordan Russell, © 2000-2026 Martijn Laan (Inno Setup), © 2000-2014 Carlo Kok and RemObjects Software", license: "MIT, Inno Setup License", url: "https://github.com/huacnlee/nsh-setup", file: "licenses/nsh-setup.txt", use: "the Windows installer and uninstaller, made using RemObjects Pascal Script (https://github.com/remobjects/pascalscript)", app: true },
   { name: "Inter", by: "© The Inter Project Authors", license: "OFL-1.1", url: "https://github.com/rsms/inter", file: "assets/fonts/Inter-LICENSE.txt", use: "font files in `assets/fonts`", app: false },
   { name: "Fraunces", by: "© The Fraunces Project Authors", license: "OFL-1.1", url: "https://github.com/undercasetype/Fraunces", file: "assets/fonts/Fraunces-OFL.txt", use: "font files in `assets/fonts`", app: false },
 ];
