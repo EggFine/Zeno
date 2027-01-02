@@ -82,7 +82,7 @@ Three old server paths stay as stubs, because installed copies use them (`backen
 | `App.tsx`, `src/` | the NSH client; machines download the web package from the latest release (`backend/src/webclient.ts`), and `scripts/build-web.sh` builds it locally |
 | `backend/templates/` | default config, agents, policies and memory seeded into a new install |
 
-Machine-local files live in `HOME_DIR` (`$ZENO_HOME`, else `~/.zeno`, falling back to an existing `~/.agent-hub`): `zeno.toml` (Worker URL + machine token), `sync.json`, `sync-base/` (last synced content of each file), `memory-snapshots/<day>/` (one copy of the memory files per day, newest 14 kept, never synced), `data/` (the mirror), accounts, logs.
+Machine-local files live in `HOME_DIR` (`$ZENO_HOME`, else `~/.zeno`, falling back to an existing `~/.agent-hub`): `zeno.toml` (Worker URL + machine token), `sync.json`, `sync-base/` (last synced content of each file), `memory-snapshots/<day>/` (one copy of the memory files per day, newest 14 kept, never synced), `data/` (the mirror), `sync-replaced/` (files of an older or foreign copy of `data/` that the last synced ones took the place of, e.g. after a backup was put back), accounts, logs.
 
 ## What a run sends
 

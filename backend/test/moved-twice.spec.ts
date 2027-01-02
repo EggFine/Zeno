@@ -106,6 +106,39 @@ test("a move whose answer got lost, and what was done since, is one task too", a
   for (const h of ["a", "b"] as const) { as(h); await sync.pull(); expect(where()).toEqual(["inbox"]); expect(read("inbox").body).toContain("> only the small ones"); }
 });
 
+test("a pull that stops between two pages loses no words, and no second copy goes up before the rest is here", async () => {
+  as("a"); write("inbox", { id: "T-0001", title: "Water the plants" }, "Every Friday."); await sync.commitPush("new");
+  as("b"); await sync.pull(); move({ to: "inbox", add: words });
+  as("a"); move(claim); await sync.commitPush("claim");
+  const onePage = (pages: number): sync.Transport => async (p, i) => (p.includes("/changes") && pages-- <= 0 ? null : real(p.includes("/changes") ? `${p}&limit=1` : p, i));
+  as("b"); sync.setTransport(onePage(1));
+  expect(await sync.pull()).toBe(false);
+  expect(read("inbox").body).toContain("> only the small ones"); // where the task went is on the next page
+  expect(await sync.commitPush("tick")).toBe(false);
+  sync.setTransport(onePage(9)); expect(await sync.commitPush("tick")).toBe(true);
+  for (const h of ["a", "b"] as const) { as(h); await sync.pull(); expect(where()).toEqual(["active"]); expect(read("active").body).toContain("> only the small ones"); }
+});
+
+/** The Worker stores the commit, and its answer never arrives. */
+const unanswered = async (msg: string, opts?: Parameters<typeof sync.commitPush>[1]) => { sync.setTransport(async (p, i) => { const r = await real(p, i); return p === "/api/files/commit" ? null : r; }); expect(await sync.commitPush(msg, opts)).toBe(false); sync.setTransport(real); };
+/** A start of the task here that cannot be sent, and is undone (core.ts claim). */
+const startOffline = async () => { const was = readFileSync(at("inbox")); move(claim); sync.setTransport(async () => null); await sync.commitPush("claim", { takenBack: ["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"] }); sync.setTransport(real); rmSync(at("active")); writeFileSync(at("inbox"), was); };
+
+test("a cancel whose answer got lost, and the owner's words since: the task is there, once", async () => {
+  as("a"); write("inbox", { id: "T-0001", title: "Water the plants" }, "Every Friday."); await sync.commitPush("new"); await sync.pull();
+  move({ to: "rejected", meta: { cancelled: "2027-01-01T09:00:01Z" } }); await unanswered("cancel");
+  move({ to: "inbox", meta: { cancelled: undefined }, add: words }); await startOffline();
+  await sync.pull(); await sync.commitPush("tick");
+  for (const h of ["a", "b"] as const) { as(h); await sync.pull(); expect(where()).toEqual(["inbox"]); expect(read("inbox").body).toContain("> only the small ones"); }
+});
+
+test("words whose answer got lost are in the task once, also after a start that could not be sent", async () => {
+  as("a"); write("inbox", { id: "T-0001", title: "Water the plants" }, "Every Friday."); await sync.commitPush("new"); await sync.pull();
+  move({ to: "inbox", add: words }); await unanswered("words"); await startOffline();
+  move({ to: "inbox", add: "## Owner follow-up 2027-01-01T09:07:00Z\n> and the herbs" }); await sync.pull(); await sync.commitPush("tick");
+  expect([read("inbox").body.split("> only the small ones").length, read("inbox").body.split("> and the herbs").length]).toEqual([2, 2]);
+});
+
 test("a Worker restored from an older copy does not bring a task back to the folder it has left", async () => {
   as("a"); write("inbox", { id: "T-0001", title: "Water the plants" }, "Every Friday."); await sync.commitPush("new");
   const older = await sync.fakeTransport(join(W, String(n), "older.sqlite"), "test"), body = Buffer.from(readFileSync(at("inbox"))).toString("base64");

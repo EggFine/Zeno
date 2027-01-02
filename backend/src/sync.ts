@@ -10,7 +10,7 @@ import "./test-isolation";
 // sync-base/ (content of each path as last synced; used to revert and to merge appends), sync.lock (cross-process).
 // Modes: remote (zeno.toml has [cloud] url + [server] token) · HUB_SYNC=local (no remote; commits are no-ops) ·
 //        HUB_SYNC_FAKE=<sqlite file> (offline tests: the real Worker module over bun:sqlite, in-process).
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { hostname, uptime } from "node:os";
 import { machineName } from "./machine";
@@ -155,11 +155,12 @@ const lastPeriodic = new Map<string, number>(), lastPeriodicTry = new Map<string
 
 // ------------------------------------------------------------------ state
 type Entry = { v: number; h: string; m: number; s: number };
-/** Our own commits come back with the next pull, and must not be taken for another machine's change to what we have written
+/** `at` is the newest rev this folder holds, and the folder says it too (REV). `part`: a pull got some of its pages only.
+ *  Our own commits come back with the next pull, and must not be taken for another machine's change to what we have written
  *  since: `sent` is what went out and got no answer (content hashes, null: deleted), which the Worker may have stored all the
  *  same; `gone` is the version at which a commit of ours deleted a path. Both end with the next complete pull. An older release
  *  keeps them in the file without using them, so neither is enough alone: see applyRemote. */
-type State = { rev: number; files: Record<string, Entry>; sent?: Record<string, (string | null)[]>; gone?: Record<string, number> };
+type State = { rev: number; files: Record<string, Entry>; at?: number; part?: true; sent?: Record<string, (string | null)[]>; gone?: Record<string, number> };
 function loadState(): State {
   try { return JSON.parse(readFileSync(STATE(), "utf8")); } catch { return { rev: 0, files: {} }; }
 }
@@ -273,22 +274,52 @@ export function scan(st: State): Change[] {
   }
   // deletions first: the Worker assigns revs in this order, so x/y is gone everywhere before x is written as a file
   const gone: Change[] = [];
-  for (const [rel, e] of Object.entries(st.files)) if (!seen.has(rel) && !ignored(rel)) gone.push({ path: rel, base_version: e.v, deleted: true });
+  for (const [rel, e] of Object.entries(st.files)) if (!seen.has(rel) && !ignored(rel) && !ALWAYS.includes(rel)) gone.push({ path: rel, base_version: e.v, deleted: true });
   return [...gone, ...changes];
 }
 
+// ------------------------------------------------------------------ a data folder that is not the one the record is about
 /** Files that every team has and nobody removes (files.ts ownerWrite refuses it for the lead). */
 const ALWAYS = ["config.toml", "agents/lead/profile.md"];
-/** The data folder was deleted, or its disk is not there, and this process may have written a few files into a new one since. By the
- *  record next to it all that is missing would go up as deleted, for the whole team: forget the record, and everything is fetched
- *  again. Somebody's own deletions, however many, leave the files above alone. */
-function folderGone(st: State): boolean {
-  const synced = Object.keys(st.files).filter((p) => !ignored(p)), gone = (p: string) => !existsSync(join(D(), p));
-  const always = ALWAYS.filter((p) => st.files[p]);
-  if (!synced.length || !always.some(gone)) return false;
-  if (!(always.length === ALWAYS.length && always.every(gone)) && synced.filter(gone).length * 2 < synced.length) return false;
-  console.error(`sync: the files in ${D()} are gone; fetching everything again, nothing is deleted for the team`);
-  st.rev = 0; st.files = {}; delete st.sent; delete st.gone;
+/** In the data folder, never synced (older releases leave the name alone too): up to which rev the folder was brought. It is written
+ *  before sync.json, so a smaller number means an older copy of the folder, and none a new one. */
+const REV = () => join(D(), ".sync-tmp-rev");
+const folderRev = () => { try { return Number(readFileSync(REV(), "utf8")); } catch { return undefined; } };
+function reached(st: State, rev: number) {
+  st.at = Math.max(st.at ?? 0, rev);
+  if (folderRev() !== st.at) writeAtomic(REV(), new TextEncoder().encode(`${st.at}`));
+}
+/** The data folder was deleted, whole or in part, its disk is not there or came back, or a backup was put in its place. By the record
+ *  next to it, what is missing would go up as deleted for the whole team, and what is older as new. The folder gets back what was
+ *  synced last (sync-base); a file there that is replaced is kept in sync-replaced/. Somebody's own deletions, however many, leave
+ *  the files above alone. False: nothing can be written there, so there is nothing to ask the Worker for. */
+function folderReady(st: State): boolean {
+  const synced = Object.keys(st.files), there = (p: string) => existsSync(join(D(), p));
+  if (!synced.length) return true;
+  const rev = folderRev(), lost = ALWAYS.some((p) => st.files[p] && !there(p));
+  const another = st.at === undefined ? lost : !(rev! >= st.at); // a record of an older release does not say
+  if (!another && !lost) return true;
+  const copy = another && (rev !== undefined || !lost); // not one that was made anew here
+  try { writeAtomic(`${REV()}-try`, new Uint8Array()); rmSync(`${REV()}-try`); } catch (e) { console.error(`sync: ${D()} cannot be written, not syncing: ${e}`); return false; }
+  const aside = join(HOME(), "sync-replaced", new Date().toISOString().replace(/[:.]/g, "-"));
+  let back = 0, kept = 0;
+  const replace = (rel: string, local: Uint8Array | null, by: Uint8Array | null) => {
+    if (local && !periodic(rel)) { writeAtomic(join(aside, rel), local); kept++; }
+    if (by) writeAtomic(join(D(), rel), by); else rmFile(join(D(), rel));
+    if (++back % 100 === 0) try { utimesSync(LOCK(), new Date(), new Date()); } catch {} // thousands of files take a while
+  };
+  const local = walk(), moved = new Set(local.filter((p) => !st.files[p]).map((p) => TASK.exec(p)?.[1])); // tasks that were moved here and not sent yet
+  if (copy) for (const rel of local) if (!st.files[rel] && statSync(join(D(), rel)).size <= MAX_FILE) replace(rel, readLocal(rel), null); // maybe long gone in the cloud
+  for (const rel of synced.sort((a, b) => Number(ALWAYS.includes(a)) - Number(ALWAYS.includes(b)))) { // those last: what tells that this is not done yet
+    const base = getBase(rel), now = readLocal(rel), id = TASK.exec(rel)?.[1];
+    if (now && (!another || hash(now) === st.files[rel]!.h)) continue;
+    if (!now && !copy && id && moved.has(id)) continue;
+    if (!base) { delete st.files[rel]; st.rev = 0; } // no copy here: the next pull looks through everything again
+    if (now && rel.startsWith("journal/")) { if (base) writeAtomic(join(D(), rel), new TextEncoder().encode(unionLines(text(now) ?? "", text(base) ?? ""))); continue; }
+    replace(rel, now, base);
+  }
+  console.error(`sync: ${D()} was ${copy ? "replaced by another copy" : "deleted, at least in part"}; ${back} files are back as they were synced last${kept ? `, ${kept} that were different are in ${aside}` : ""}`);
+  if (st.at !== undefined) writeAtomic(REV(), new TextEncoder().encode(`${st.at}`));
   saveState(st);
   return true;
 }
@@ -419,29 +450,37 @@ function applyRemote(st: State, f: Remote): "ok" | "own" | "merged" | "lost" {
 const TASK = new RegExp(`^tasks/(?:${TASK_DIRS.join("|")})/(T-[^/]+)\\.md$`);
 const taskPath = (dir: string, id: string) => `tasks/${dir}/${id}.md`;
 type Mine = { base?: Copy; ours: Copy };
+/** Where this machine has a task as the Worker does not. */
+const unsent = (st: State, id: string): Copy[] => TASK_DIRS.flatMap((dir) => {
+  const p = taskPath(dir, id), local = readLocal(p);
+  return local && hash(local) !== st.files[p]?.h && !isDamaged(p, local) ? [{ dir, text: text(local) ?? "" }] : [];
+});
 /** What this machine has made of a task and not sent yet, and the version it started from. Undefined when there is nothing, or when the
  *  task lies in more than one place already (being moved by another process at this moment, or doubled by an older release). */
 function mineOf(st: State, id: string): Mine | undefined {
-  const base: Copy[] = [], ours: Copy[] = [];
-  for (const dir of TASK_DIRS) {
-    const p = taskPath(dir, id), e = st.files[p], local = readLocal(p);
-    if (e) base.push({ dir, text: text(getBase(p)) ?? "" });
-    if (local && hash(local) !== e?.h && !isDamaged(p, local)) ours.push({ dir, text: text(local) ?? "" });
-  }
+  const base = TASK_DIRS.filter((dir) => st.files[taskPath(dir, id)]).map((dir) => ({ dir, text: text(getBase(taskPath(dir, id))) ?? "" }));
+  const ours = unsent(st, id);
   return ours.length === 1 && base.length <= 1 ? { base: base[0], ours: ours[0]! } : undefined;
 }
-/** After a pull: where another machine changed the same task, leave one file of the two. It goes up with the next commit, which names
- *  the version it replaces, so a third machine cannot come in between. True when something of ours is in it. */
-function joinTask(st: State, id: string, { base, ours }: Mine): boolean {
-  const live = TASK_DIRS.filter((dir) => st.files[taskPath(dir, id)]);
-  if (live.length !== 1) return false; // gone there: ours is the only one
-  const at = taskPath(live[0]!, id), theirs = { dir: live[0]!, text: text(readLocal(at)) ?? "" };
+/** Where another machine changed the same task, leave one file of the two. It goes up with the next commit, which names the version it
+ *  replaces, so a third machine cannot come in between. "both" when something of ours is in it; undefined when it is not known (yet)
+ *  where the task went, and ours stays in its place. */
+function joinTask(st: State, id: string, { base, ours }: Mine, more: boolean): "theirs" | "both" | undefined {
+  const live = TASK_DIRS.filter((dir) => st.files[taskPath(dir, id)]), own = taskPath(ours.dir, id);
+  if (!live.length && more && !readLocal(own)) writeAtomic(join(D(), own), new TextEncoder().encode(ours.text));
+  if (live.length !== 1) return undefined;
+  const at = taskPath(live[0]!, id), there = text(readLocal(at));
+  if (there == null) { // it was our own move, and has gone on from there
+    if (!readLocal(own)) writeAtomic(join(D(), own), new TextEncoder().encode(ours.text));
+    return "both";
+  }
+  const theirs = { dir: live[0]!, text: there };
   const one = joinCopies(base, ours, theirs);
-  if (!one) return false;
+  if (!one) return undefined;
   const to = taskPath(one.dir, id);
   if (one !== theirs) { writeAtomic(join(D(), to), new TextEncoder().encode(one.text)); st.files[at]!.m = -1; }
-  for (const p of [at, taskPath(ours.dir, id)]) if (p !== to) rmFile(join(D(), p));
-  return one !== theirs;
+  for (const p of [at, own]) if (p !== to) rmFile(join(D(), p));
+  return one === theirs ? "theirs" : "both";
 }
 
 /** Progress after each page of a pull: files and (decoded) bytes received so far. */
@@ -449,16 +488,12 @@ export type PullProgress = (files: number, bytes: number) => void;
 
 async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<{ ok: boolean; lost: Set<string>; seen: Set<string> }> {
   const lost = new Set<string>(), seen = new Set<string>(), mine = new Map<string, Mine | undefined>();
-  const joinTasks = () => {
-    for (const [id, m] of mine) if (m && joinTask(st, id, m)) for (const dir of TASK_DIRS) lost.delete(taskPath(dir, id)); // not lost: to be sent
-    if (mine.size) saveState(st);
-  };
   let files = 0, bytes = 0;
-  folderGone(st);
+  if (!folderReady(st)) return { ok: false, lost, seen };
   for (let page = 0; page < 10_000; page++) {
     const r = await t(`/api/files/changes?since=${st.rev}`);
-    if (!r || r.status !== 200) { if (r) console.error(`sync: pull failed ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`); joinTasks(); return { ok: false, lost, seen }; }
-    if (!Array.isArray(r.json?.files) || typeof r.json.rev !== "number") { console.error(`sync: pull got a malformed reply ${JSON.stringify(r.json).slice(0, 200)}`); joinTasks(); return { ok: false, lost, seen }; }
+    if (!r || r.status !== 200) { if (r) console.error(`sync: pull failed ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`); return { ok: false, lost, seen }; }
+    if (!Array.isArray(r.json?.files) || typeof r.json.rev !== "number") { console.error(`sync: pull got a malformed reply ${JSON.stringify(r.json).slice(0, 200)}`); return { ok: false, lost, seen }; }
     for (const f of r.json.files as Remote[]) {
       seen.add(f.path);
       const id = TASK.exec(f.path)?.[1], before = id && !mine.has(id) ? mineOf(st, id) : undefined;
@@ -466,7 +501,14 @@ async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<
       if (r === "lost") lost.add(f.path);
       if (id && r !== "own" && !mine.has(id)) mine.set(id, before);
     }
+    for (const [id, m] of mine) { // with every page, as the next one may not come
+      const one = m && joinTask(st, id, m, !!r.json.more);
+      if (one === "both") for (const dir of TASK_DIRS) lost.delete(taskPath(dir, id)); // not lost: to be sent
+      if (one) mine.delete(id);
+    }
     st.rev = r.json.rev;
+    if (r.json.more) st.part = true; else delete st.part;
+    reached(st, st.rev);
     saveState(st);
     if (progress) {
       files += r.json.files.length;
@@ -475,7 +517,6 @@ async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<
     }
     if (!r.json.more) break;
   }
-  joinTasks();
   if (st.sent || st.gone) { delete st.sent; delete st.gone; saveState(st); } // whatever was stored of ours has come by
   return { ok: true, lost, seen };
 }
@@ -521,7 +562,8 @@ async function rebase(st: State, t: Transport): Promise<boolean> {
     next.rev = r.json.rev;
     if (!r.json.more) break;
   }
-  st.rev = next.rev; st.files = next.files; delete st.sent; delete st.gone;
+  st.rev = next.rev; st.files = next.files; delete st.sent; delete st.gone; delete st.at;
+  reached(st, st.rev);
   saveState(st);
   return true;
 }
@@ -573,20 +615,21 @@ const wire = (c: Change[]) => c.map(({ _bytes, _hash, ...w }) => w);
 
 /** Commit all local changes. true = pushed (or nothing to do / local mode / only changes that wait, see pushable:
  *  journals and heartbeats go up once per LAZY_PUSH_MS); false = lost a race or offline. force: push those too.
- *  takenBack: paths the caller puts back with revertLocal when this returns false. What is there then is older than the
+ *  takenBack: paths the caller puts back as they were when this returns false. What is there then is older than the
  *  commit, not newer: should the Worker have stored it all the same, it arrives like any other machine's. */
 export async function commitPush(msg: string, opts: { force?: boolean; takenBack?: string[] } = {}): Promise<boolean> {
   const t = await getTransport();
   if (!t) return true;
   return withLock(async () => {
     const st = loadState();
-    if (folderGone(st) && !(await _pull(st, t)).ok) return false;
+    if (!folderReady(st)) return false;
+    if (st.part && !(await _pull(st, t)).ok) return false; // a task may be gone from one folder here, and its new place not known yet
     for (let attempt = 0; attempt < 4; attempt++) {
       const changes = scan(st);
       if (!changes.length) { saveState(st); return true; }
       const send = pushable(changes, opts.force);
       if (!send.length) { saveState(st); return true; } // the rest waits locally, see pushable
-      for (const p of opts.takenBack ?? []) delete st.sent?.[p]; // nor is the claim itself taken for what was sent of it before
+      for (const p of opts.takenBack ?? []) if (st.sent?.[p]) st.sent[p] = st.sent[p]!.filter((h) => h !== null); // nor is the claim itself taken for an earlier move
       const before = structuredClone(st.sent);
       recordSent(st, send.filter((c) => !opts.takenBack?.includes(c.path)));
       saveState(st); // before it goes out: this process may not live to see the answer
@@ -600,7 +643,7 @@ export async function commitPush(msg: string, opts: { force?: boolean; takenBack
         if (send.some((c) => periodic(c.path))) { lastPeriodicTry.set(HOME(), at); if (ok) lastPeriodic.set(HOME(), at); }
       };
       if (r.status === 429) { pushed(false); saveState(st); return false; } // over the Worker's budget: later
-      if (r.status === 200 && !cut) { recordCommitted(st, send, r.json.files); pushed(true); saveState(st); return true; }
+      if (r.status === 200 && !cut) { recordCommitted(st, send, r.json.files); reached(st, Number(r.json.rev) || 0); pushed(true); saveState(st); return true; }
       if (r.status !== 409) { console.error(`sync: commit ${cut ? "answer cut off" : "rejected"} ${r.status}: ${JSON.stringify(r.json).slice(0, 300)}`); saveState(st); return false; }
       const conflicts: string[] = r.json.conflicts ?? [];
       const { ok, lost, seen } = await _pull(st, t);
