@@ -28,6 +28,13 @@ export type WriteOp =
   | { tool: "edit_memory"; file: string; match: string; text: string }
   | { tool: "answer_decision"; id: string; answer: string };
 
+/** A pull request as a list shows it. */
+export type PrRow = { repo: string; number: number; title: string; state?: string; draft?: boolean; branch?: string; review?: string; author?: string; /** Somebody else opened it, in a repository of the owner's. */ others?: boolean; updated?: string };
+/** The owner's open pull requests as GitHub had them at `at` (ms); `failed`: it could not be read at all. */
+export type OpenPrs = { at: number; rows: PrRow[]; total: number; failed?: boolean };
+export type GithubList = { kind: "pr" | "issue" | "branch"; repo?: string; state?: "open" | "closed" | "merged" | "all"; limit?: number };
+export type GithubListed = { at: string; kind: string; repo?: string; state?: string; total: number; rows: (PrRow | string)[] };
+
 export interface ToolStore {
   /** One data-repo file (path relative to the data root), or null. */
   read(path: string): FileRow | null;
@@ -47,6 +54,12 @@ export interface ToolStore {
   words?: string;
   /** Live state of a GitHub PR or issue (only where `gh` runs: the daemon). */
   github?(repo: string, number: number): Promise<Record<string, unknown>>;
+  /** Pull requests, issues or branches as one list (the daemon only). */
+  githubList?(q: GithubList): Promise<GithubListed>;
+  /** What the chat brain knows of GitHub before it looks anything up. */
+  openPrs?: OpenPrs;
+  /** A picture the owner sent in the last day, by its file name (the chat brain only). */
+  picture?(name: string): { type: string; data: string } | null;
 }
 
 export const TASK_STATES = ["inbox", "active", "waiting", "blocked", "failed", "done"] as const;
@@ -238,6 +251,15 @@ export function taskInfo(st: ToolStore, id: string) {
   return null;
 }
 
+/** Where a task stands, from its file: what its last run reported, what the owner last added, and its pull requests. The title is
+ *  from the day it was made and says none of that. */
+export function taskBrief(text: string, most = 260): { now: string; added: string; prs: string[] } {
+  const { meta, body } = parseDoc(text), runs = runTexts(body), one = (s: string) => s.replace(/\s*\n\s*/g, " ").trim();
+  const words = [...body.matchAll(/(?:^|\n)## Owner follow-up [^\n]*((?:\n>[^\n]*)+)/g)].at(-1)?.[1]?.replace(/^> ?/gm, "") ?? "";
+  const [, status = "", said = ""] = runs.at(-1)?.match(/\n\*\*(\w+)\*\* — ([\s\S]*)/) ?? [];
+  return { now: said ? `${status}: ${one(said).slice(0, most)}` : "", added: one(words).slice(0, 160), prs: taskPrs(meta, ...runs) };
+}
+
 /** A long text without its middle: what it is about stands at the start, the newest (a task's last result, a new rule) at the end. */
 export const clip = (s: string, max: number) => (s.length <= max ? s : `${s.slice(0, Math.floor(max * 0.3))}\n…(${s.length - max} characters left out)…\n${s.slice(-Math.ceil(max * 0.7))}`);
 export function getTask(st: ToolStore, id: string) {
@@ -386,6 +408,13 @@ export const TOOLS: Tool[] = [
   { name: "github_status", title: "GitHub PR/issue state", annotations: RO, only: "brain",
     inputSchema: obj({ ref: str("A PR or issue: URL, owner/repo#123, or #123 with repo"), repo: str("owner/repo when ref is only a number") }, ["ref"]),
     description: "Live state of a GitHub PR or issue (state, merged, review decision, checks, last commits/comments). Use it for any status question about a PR or issue." },
+  { name: "github_list", title: "List PRs, issues or branches", annotations: RO, only: "brain",
+    inputSchema: obj({ kind: str("What to list", { enum: ["pr", "issue", "branch"] }), repo: str("owner/repo; leave it out for everything the owner opened, in every repository (branch needs one)"),
+      state: str("open (default), closed, merged or all", { enum: ["open", "closed", "merged", "all"] }), limit: int("Max rows (default and max 100)", { minimum: 1, maximum: 100 }) }, ["kind"]),
+    description: "Live from GitHub in one call: the pull requests, issues or branches of a repository, or without repo all that the owner opened anywhere. A pull request's row has its review, checks and conflicts already; github_status adds the last comments, for the one or two that need them." },
+  { name: "see_picture", title: "Look at a picture again", annotations: RO, only: "brain",
+    inputSchema: obj({ name: str("The file name as the conversation shows it") }, ["name"]),
+    description: "Look at a picture the owner sent earlier, in the last day. This message's own pictures you see already." },
   // ---- write
   { name: "send_message", title: "Message the fleet", annotations: RW, write: true, only: "mcp",
     inputSchema: obj({ text: str("The message, as the owner would type it in chat"), reply_to: str("Optional: task id (T-…) or event id this replies to") }, ["text"]),
@@ -540,6 +569,15 @@ export function parseGithubRef(ref: string, repo = ""): { repo: string; number: 
   return n && /^[\w.-]+\/[\w.-]+$/.test(repo) ? { repo, number: Number(n[1]) } : null;
 }
 
+/** "atlas" as one of the owner's projects is called → its owner/name on GitHub (memory/projects.md); null when nothing is known by it. */
+export function fullRepo(st: ToolStore, repo: string): string | undefined | null {
+  if (!repo) return undefined;
+  const given = repo.replace(/^https:\/\/github\.com\//, "").replace(/(\.git)?\/?$/, "");
+  if (/^[\w.-]+\/[\w.-]+$/.test(given)) return given;
+  const known = [...(st.read("memory/projects.md")?.text ?? "").matchAll(/github\.com\/([\w.-]+\/[\w.-]+)/g)].map((m) => m[1]!);
+  return known.find((r) => r.split("/")[1]!.toLowerCase() === given.toLowerCase()) ?? null;
+}
+
 /** Runs one tool (everything but the transport-bound wait_for_events). `base`: the hub's public URL, for links. */
 export async function runTool(st: ToolStore, name: string, a: any, base = ""): Promise<ToolResult> {
   a ??= {};
@@ -557,6 +595,17 @@ export async function runTool(st: ToolStore, name: string, a: any, base = ""): P
       if (!r) return bad("ref must be a PR/issue URL, owner/repo#N, or #N with repo");
       if (!st.github) return bad("GitHub is not reachable here");
       try { return ok(await st.github(r.repo, r.number)); } catch (e) { return bad(`github_status failed: ${e instanceof Error ? e.message : e}`); }
+    }
+    case "github_list": {
+      const kind = s(a.kind) as GithubList["kind"], state = (s(a.state) || "open") as NonNullable<GithubList["state"]>, repo = fullRepo(st, s(a.repo));
+      if (!["pr", "issue", "branch"].includes(kind) || !["open", "closed", "merged", "all"].includes(state)) return bad("kind must be pr, issue or branch; state open, closed, merged or all");
+      if (repo === null || (kind === "branch" && !repo)) return bad("repo must be owner/name");
+      if (!st.githubList) return bad("GitHub is not reachable here");
+      try { return ok(await st.githubList({ kind, state, ...(repo ? { repo } : {}), ...(Number(a.limit) > 0 ? { limit: Number(a.limit) } : {}) })); } catch (e) { return bad(`github_list failed: ${e instanceof Error ? e.message : e}`); }
+    }
+    case "see_picture": {
+      const picture = st.picture?.(s(a.name));
+      return picture ? ok({ name: s(a.name), picture }) : bad(`no picture ${s(a.name)} from the last day`);
     }
     case "list_tasks": return ok({ tasks: listTasks(st, s(a.state) || "open", s(a.query), Number(a.limit) || 50, Number(a.offset) || 0) });
     case "get_task": {
