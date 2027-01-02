@@ -3,6 +3,7 @@
 // gallery's), its shared UI layer (nsh-gallery-ui: palette, icons, tooltips, scroll bars), its
 // pages at the left, the conversation at the right; sized up for reading a chat all day (16 pt text, 40 pt controls).
 import { composerBeam } from "./src/ui/composer-beam";
+import { endsComposing } from "./src/ui/composing";
 import { L, lang, LANG_KEY, LANGS, plainFields } from "./src/state/i18n";
 import { followLang } from "./src/state/interface-locale";
 
@@ -3160,6 +3161,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length ? () => void deliver(e.text, [], false, true) : undefined; };
   const proposal = computed(() => openProposal(conversation(), props.id)?.id);
   let taskComposer: InputRef | undefined;
+  const typedText = endsComposing(text, () => taskComposer);
   /** The box holds an agreed step: sent, it is done rather than discussed. */
   const acting = signal(false);
   let wantsCaret = false;
@@ -3385,7 +3387,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
             onSelectionChange={({ start, end }) => (taskCaret = { start, end })}
             multiline
             value={text()}
-            onChange={({ value }) => text.set(value)}
+            onChange={({ value }) => { typedText(value); text.set(value); }}
             pasteBehavior="report"
             onPaste={(e) => files.paste(e, text(), taskCaret, (v, at) => {
               text.set(v);
@@ -4527,7 +4529,11 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
   };
   return (
     <Each of={props.hosts} key={(h) => h.host}>
-      {(h, i) => (
+      {(h, i) => {
+        const shown = () => draft()[h().host] ?? tagsText(h().tags);
+        let input: InputRef | undefined;
+        const typed = endsComposing(shown, () => input);
+        return (
         <SettingsItem testID={`tags-row-${h().host}`} first={i() === 0} style={{ gap: 8 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexWrap: "wrap" }}>
             <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, marginRight: 4 }}>{h().host}</Text>
@@ -4535,12 +4541,13 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
           </View>
           <View style={{ flexDirection: touch ? "column" : "row", gap: 8 }}>
             <Input
+              ref={(r) => (input = r)}
               autoComplete="off"
               autoCorrect={false}
               testID={`tags-${h().host}`}
               accessibilityLabel={L(`Tags of ${h().host}`, `${h().host} 的标签`)}
-              value={draft()[h().host] ?? tagsText(h().tags)}
-              onChange={({ value }) => setDraft(draft, h().host, value, tagsText(h().tags))}
+              value={shown()}
+              onChange={({ value }) => { typed(value); setDraft(draft, h().host, value, tagsText(h().tags)); }}
               submitBehavior="submit"
               onSubmit={() => void commit(h())}
               placeholder={L("e.g. android, bench, windows-vm", "例如：android, bench, windows-vm")}
@@ -4555,7 +4562,8 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
             </If>
           </View>
         </SettingsItem>
-      )}
+        );
+      }}
     </Each>
   );
 }
@@ -4742,7 +4750,7 @@ function ModelField(props: { settings: Settings; who: string; cli: string }) {
   const ok = () => /^$|^[A-Za-z0-9][\w.:/@-]{0,99}$/.test((draft() ?? "").trim());
   const submit = async () => {
     const v = props.settings.view();
-    if (v && draft() !== undefined && ok() && (await props.settings.save(patches.runWith(v, props.who, props.cli, { model: draft()!.trim() })))) draft.set(undefined);
+    if (v && ok()) await saveDraft(draft, (model) => props.settings.save(patches.runWith(v, props.who, props.cli, { model: model.trim() })));
   };
   const name = () => cliName(props.cli), id = () => `model-${props.cli}-${props.who}`;
   return (
@@ -4760,11 +4768,13 @@ function ModelField(props: { settings: Settings; who: string; cli: string }) {
 
 /** A field of several lines in a form. */
 function LongField(props: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; testID: string; height: number; autoFocus?: boolean }) {
+  let input: InputRef | undefined;
+  const typed = endsComposing(() => props.value, () => input);
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={props.label} />
       <View style={{ ...fieldLook(), paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" }}>
-        <Input autoComplete="off" autoFocus={props.autoFocus} testID={props.testID} multiline value={props.value} onChange={({ value }) => props.onChange(value)} placeholder={props.placeholder} class="placeholder:text-faint"
+        <Input ref={(r) => (input = r)} autoComplete="off" autoFocus={props.autoFocus} testID={props.testID} multiline value={props.value} onChange={({ value }) => { typed(value); props.onChange(value); }} placeholder={props.placeholder} class="placeholder:text-faint"
           style={{ width: "100%", height: props.height, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontSize: controlFont, lineHeight: 21, color: colors.text }} />
       </View>
     </View>
@@ -5056,7 +5066,7 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; h
       <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
       <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
       <If when={draft() !== undefined && draft() !== value()}>
-        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void st.save(patch(lines(draft()!))).then((done) => done && draft.set(undefined))} />
+        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void saveDraft(draft, (text) => st.save(patch(lines(text))))} />
       </If>
     </View>
   );
@@ -8961,6 +8971,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const proposalSelection = new Map<string, Signal<Set<string>>>();
   let scroller: ListRef | undefined;
   let composer: InputRef | undefined;
+  const typedDraft = endsComposing(draft, () => composer);
 
   let count = 0;
   const toEnd = (animated = false) => setTimeout(() => scroller?.scrollToEnd({ animated }), 40);
@@ -10028,6 +10039,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                   onSubmit={submit}
                   value={draft()}
                   onChange={({ value }) => {
+                    typedDraft(value);
                     draft.set(value);
                     if (untracked(speech) !== "off" && value !== dictated) stopDictation(true);
                   }}
@@ -10585,10 +10597,13 @@ function Field(props: {
   maxLength?: number;
   big?: boolean;
 }) {
+  let input: InputRef | undefined;
+  const typed = endsComposing(() => props.value, () => input);
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={props.label} />
       <Input
+        ref={(r) => (input = r)}
         testID={props.testID}
         value={props.value}
         masked={props.masked}
@@ -10602,7 +10617,7 @@ function Field(props: {
         class="placeholder:text-faint"
         submitBehavior="submit"
         onSubmit={() => props.onSubmit?.()}
-        onChange={({ value }) => props.onChange(value)}
+        onChange={({ value }) => { typed(value); props.onChange(value); }}
         hoverStyle={fieldHover()}
         focusStyle={fieldFocus()}
         style={{

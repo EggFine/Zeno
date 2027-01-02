@@ -6,7 +6,7 @@ const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };
 const PROFILE = "# Lead — default owner of any task\n\nDo it well.\n";
 const PRESET = { id: "reviewer", name: "Reviewer", about: "Reviews pull requests", text: "# PR Reviewer — Reviews pull requests\n\n- Read the diff.\n" };
-type Log = { writes: any[]; puts: any[]; pairs: any[] };
+type Log = { writes: any[]; puts: any[]; pairs: any[]; hold?: Promise<void> };
 const newLog = (): Log => ({ writes: [], puts: [], pairs: [] });
 
 function server(log: Log, o: { conflict?: string; older?: boolean; events?: unknown[] } = {}) {
@@ -23,7 +23,7 @@ function server(log: Log, o: { conflict?: string; older?: boolean; events?: unkn
     [`GET ${URL}/api/feed`]: { body: { events: o.events ?? [] } }, [`GET ${URL}/api/feed?*`]: { body: { events: o.events ?? [] } },
     [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [], hosts: [] } },
     [`GET ${URL}/api/settings`]: () => ({ body: view() }),
-    [`PUT ${URL}/api/settings`]: (r: any) => { const p = body(r); log.puts.push(p); current = deep(current, p); return { body: view() }; },
+    [`PUT ${URL}/api/settings`]: async (r: any) => { const p = body(r); log.puts.push(p); await log.hold; current = deep(current, p); return { body: view() }; },
     [`GET ${URL}/api/files/read?*`]: (r: any) => { const p = decodeURIComponent(r.url.split("path=")[1]); return files[p] === undefined ? { status: 404, body: { error: "not found" } } : { body: { path: p, content: files[p] } }; },
     [`GET ${URL}/api/files/list?*`]: (r: any) => { const pre = decodeURIComponent(r.url.split("prefix=")[1]); return { body: { files: Object.keys(files).filter((f) => f.startsWith(pre)).map((path) => ({ path, updated: "2026-12-01T00:00:00Z" })) } }; },
     [`POST ${URL}/api/files/write`]: (r: any) => {
@@ -148,6 +148,19 @@ test("how the team works: language, small decisions, idle suggestions, limits, f
   await app.waitUntil(() => log.puts.length === 7);
   expect(log.puts).toEqual([{ owner: { language: "zh" } }, { judge: { enabled: false } }, { idle: { enabled: true } }, { idle: { after_minutes: 60 } }, { clis: { timeout_minutes: 180 } },
     { resources: { work_dirs: ["~/work", "~/code"] } }, { gates: { extra: ["kubectl delete", "terraform apply"] } }]);
+  app.dispose();
+});
+
+test("what is typed in the folders while they are being saved is kept", async () => {
+  const log = newLog(), app = await settings(log, "parallel");
+  let release!: () => void;
+  log.hold = new Promise((done) => (release = done));
+  await app.type("id:work-dirs", "\n~/code"); await app.press("id:work-dirs-save");
+  await app.waitUntil(() => log.puts.length === 1);
+  await app.type("id:work-dirs", "\n~/more");
+  release();
+  await app.waitFor("id:settings-toast-ok");
+  expect(app.value("id:work-dirs")).toBe("~/work\n~/code\n~/more");
   app.dispose();
 });
 
