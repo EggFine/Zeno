@@ -11,6 +11,13 @@ export function codexTodos(event: any): { todos: { content: unknown; status: str
   return { todos: items.map((t, i) => ({ content: t?.text, status: t?.completed ? "completed" : i === at ? "in_progress" : "pending" })) };
 }
 
+/** Whether the agent began a step: anything but words, thoughts, notices and its plan. A command counts when it starts, as
+ *  the end of one left running may come after the report; some other steps are only named once they are done. */
+export function codexStep(event: any): boolean {
+  const type = event?.item?.type;
+  return typeof type === "string" && !/^(agent_message|reasoning|todo_list|error)$/.test(type) && (event.type === "item.started" || type !== "command_execution");
+}
+
 /** A turn that died before any assistant message. Codex prints this on stdout
  *  (`error`, then the same text again as `turn.failed`); stderr may only have
  *  an unrelated models-refresh timeout. Dropping it left classify with nothing

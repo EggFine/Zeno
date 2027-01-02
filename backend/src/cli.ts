@@ -21,7 +21,7 @@ import { type Brief, briefFor } from "./briefing";
 import { startScopes } from "./scope";
 import { describeLeftovers, reapLeftovers, taskClosed, taskMarkEnv } from "./leftovers";
 import { reapTaskTmp, taskTmpEnv } from "./tasktmp";
-import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, hasResult, type Launch, parseResult, quickAsk, runAgent, type RunLimits, runLimits, startModel, startTask } from "./runner";
+import { KILLED, RUN_LIMIT, STALLED, type Result, stopped, stopRun, type TaskStop, ask, type Launch, parseResult, quickAsk, runAgent, type RunLimits, runLimits, startModel, startTask } from "./runner";
 import { maybeCompactMemory, writeRules } from "./rules";
 import { answersFollowUp, backoffMinutes, CHECKED_FALLBACK_MIN, CHECKPOINT_NOTE, isNoChangeRoutine, MAX_WAKES, moveTarget, sameWaitAgain, tooManyWakes, VERIFY_CAP, waitMeta, waitReason } from "./waits";
 import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
@@ -380,7 +380,7 @@ async function processTask(path: string, cfg: Cfg, host: string) {
     }
     res = parseResult(out);
     // an agent that reported had its model to the end: a 401 or a rate limit in its words is some other service's
-    const failure = res.status === "failed" && !hasResult(out) ? classifyFor(acct, out) : null;
+    const failure = res.status === "failed" && !launch.reported ? classifyFor(acct, out) : null;
     if (!failure) break;
     await reportFailure(acct, failure, out, cfg); // puts this account on cooldown / needs-login
     const next: typeof first | null = hop < 4 ? failoverAccount(cfg, acct, wanted, installed, crossOk) : null;

@@ -8,7 +8,7 @@ import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { AGY_ANSWER_ONLY, AGY_PROGRESS, AGY_STREAM, agyEffortInstead, agyError, agyInitModel, agyMessages, agyModelArgs, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage } from "./agy-output";
-import { codexMessage, codexTodos, codexTurnError } from "./codex-output";
+import { codexMessage, codexStep, codexTodos, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
@@ -218,6 +218,8 @@ export type Launch = {
   prompt: string; args?: string[]; settings?: Record<string, unknown>; fresh?: Launch;
   /** The conversation to remember for the task's next run, and the numbers of this one once it ended. */
   session?: Omit<Session, "context" | "at" | "keepMs">; usage?: Usage;
+  /** The run ended on the agent's own report: no step and no error came after it, so it is neither an example nor interim. */
+  reported?: boolean;
 };
 
 /** The same start under another conversation id: Claude refuses one that it has used. */
@@ -528,8 +530,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   let spent = false; // stopped here because the account hit its limit while a background command kept Claude open
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
-  // Claude's result is its last message alone: a result block is kept here while only ticks of the to-do list follow it
-  let reported = "";
+  // what the agent said since its last step (ticks of the to-do list are none) or error: a result block in it is its report
+  let said = "";
+  /** A turn is over. Without a report in it an earlier turn's still stands: "that notification changes nothing". */
+  const turnEnds = (text: string) => {
+    resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+    if (resultIn(text) || !resultIn(said)) said = resultText;
+  };
   const usage = launch.usage = newUsage();
   const touch = () => {
     act.at = Date.now();
@@ -565,11 +572,12 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     }
     if (codexJson) {
       const text = codexMessage(e);
-      if (text !== undefined) assistantText += text + "\n\n";
+      if (text !== undefined) { assistantText += text + "\n\n"; said += text + "\n\n"; }
       act.plan = planOf(codexTodos(e)) ?? act.plan;
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);
+      if (failure || codexStep(e)) said = "";
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -577,6 +585,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       act.model = agyInitModel(e) ?? act.model;
       const step = agyToolStep(e);
       if (step) {
+        if (!inFlight.has(step.id) && !agyPlan(step)) said = "";
         if (step.state === "ACTIVE") {
           if (!inFlight.has(step.id)) act.steps++;
           inFlight.set(step.id, step.isSubagent ? "Agent" : step.name);
@@ -588,10 +597,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         act.plan = agyPlan(step) ?? act.plan;
         return line;
       }
-      assistantText += agyTextDelta(e) ?? "";
+      const delta = agyTextDelta(e) ?? "";
+      assistantText += delta;
+      said += delta;
       const text = agyResult(e);
-      if (text) resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      if (text) turnEnds(text);
       const failure = agyError(e); // kept apart from the text for the same reasons as Codex's
+      if (failure) said = "";
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -603,21 +615,19 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         if (c.type === "tool_use") {
           inFlight.set(c.id, c.name); act.step = toolStep(c.name, c.input); act.steps++;
           if (c.name === "TodoWrite" && !e.parent_tool_use_id) act.plan = planOf(c.input) ?? act.plan;
-          else reported = "";
+          else if (!e.parent_tool_use_id) said = "";
         }
         else if (c.type === "text" && !e.parent_tool_use_id) {
           assistantText += c.text;
-          if (c.text.includes("```json") && resultIn(c.text)) reported = c.text;
+          said += c.text + "\n\n";
         }
       }
     } else if (e.type === "user") {
       for (const c of e.message?.content ?? []) if (c.type === "tool_result") inFlight.delete(c.tool_use_id);
     } else if (e.type === "result") {
-      if (e.is_error) reported = "";
-      // a background task finishing starts another turn with its own result, so keep every turn's text: the real report
-      // may be followed by "that notification changes nothing"
-      const text = typeof e.result === "string" ? e.result : "";
-      resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      // a background task finishing starts another turn with its own result, so every turn's text is kept
+      turnEnds(typeof e.result === "string" ? e.result : "");
+      if (e.is_error) said = "";
       // do not sit out the background command: the caller moves the task to the next account
       if (background > 0 && accountSpent(e)) { spent = true; stop(); }
     }
@@ -704,8 +714,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
     else dropSession(tid);
   }
-  // without the block the last message leaves out, finished work counts as failed and runs again
-  const response = resultText !== undefined && reported && !resultIn(resultText) ? reported : resultText ?? assistantText;
+  // a custom command names no steps: its report is what its output ends on
+  if (!json && /\}\s*(```\s*)?$/.test(raw)) said = raw;
+  const report = !!resultIn(said);
+  launch.reported = report && (!code || timedOut || stalled > 0); // one that broke off by itself may say why on stderr only
+  // Claude's result is its last message alone, which leaves out a report that only a tick of the list followed: finished
+  // work would count as failed and run again
+  const response = report ? said : resultText ?? assistantText;
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
@@ -727,6 +742,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     const first = readFileSync(logFile, "utf8");
     const again = await runAgent(cli, launch.fresh, cwd, cfg, logFile, gateOverride, extraEnv, retryEmpty);
     launch.usage = launch.fresh.usage;
+    launch.reported = launch.fresh.reported;
     writeFileSync(logFile, `${first}\n\n[started afresh: the earlier conversation could not be opened]\n${readFileSync(logFile, "utf8")}`);
     return again;
   }
@@ -740,7 +756,9 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
   if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
-    const again = await runAgent(cli, launch.fresh ? launch : newConversation(launch), cwd, cfg, logFile, gateOverride, extraEnv, false);
+    const retry = launch.fresh ? launch : newConversation(launch);
+    const again = await runAgent(cli, retry, cwd, cfg, logFile, gateOverride, extraEnv, false);
+    launch.reported = retry.reported;
     const why = unreachable ? "an unreachable API" : "an empty response";
     writeFileSync(logFile, `${first}\n\n[retried after ${why}]\n${readFileSync(logFile, "utf8")}`); // keep both attempts
     return again;
@@ -762,9 +780,6 @@ function resultIn(out: string): Result | undefined {
   const bare = out.match(/\{[\s\S]*\}/);
   return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
 }
-
-/** Whether the agent itself reported, as against a run that ended without a word from it. */
-export const hasResult = (out: string): boolean => !!resultIn(out);
 
 export const parseResult = (out: string): Result =>
   resultIn(out) ?? { status: "failed", summary: `agent returned no result block. tail: ${out.slice(-300)}` };
