@@ -94,10 +94,11 @@ async function handIn(c: GuestCfg): Promise<boolean> {
   return !again;
 }
 
-/** How long work that could not be handed in whole stays here: the folders of its tasks (`work-…`) and the long patches. */
+/** How long work that could not be handed in whole stays here: the folders of its tasks (`zeno-work-…`) and the long
+ *  patches. ZENO_GUEST_HOME may be a folder with other things in it, so nothing else is taken for one of them. */
 const KEEP_DAYS = 30;
 async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
-  for (const f of readdirSync(HOME()).filter((f) => /^work-|\.patch$/.test(f)).map((f) => join(HOME(), f)))
+  for (const f of readdirSync(HOME()).filter((f) => /^zeno-work-\w{6}$|^T-[\w-]+\.patch$/.test(f)).map((f) => join(HOME(), f)))
     try { if (Date.now() - statSync(f).mtimeMs > KEEP_DAYS * 86_400_000) rmSync(f, { recursive: true, force: true }); } catch { /* next time */ }
   if (existsSync(RESULT()) && !(await handIn(c))) return false; // no new work before the last is off our hands
   const r = await call(c, "/api/guest/next"); // also the heartbeat: the Worker refreshes last_seen on every guest request
@@ -105,7 +106,7 @@ async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
   const t = r?.ok ? ((await r.json()) as any).task : null;
   if (!t) return false;
   console.log(`▶ ${t.id} ${t.title}`);
-  const dir = mkdtempSync(join(HOME(), "work-"));
+  const dir = mkdtempSync(join(HOME(), "zeno-work-"));
   let ok = false, text = "", patch = "", failed = "";
   try {
     let cwd = dir, base = "";

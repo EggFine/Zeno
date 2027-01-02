@@ -42,7 +42,7 @@ async function round() {
 const task = (id: string, name = "r") => ({ id, title: "Write a test", body: "", repo: `https://127.0.0.1:1/o/${name}` });
 /** The folder the answer names, and all there are. */
 const kept = (p: any) => p.text.match(/The whole folder is still at (\S+) on this machine for 30 days/)?.[1] ?? "none";
-const folders = () => readdirSync(home).filter((f) => f.startsWith("work-")).map((f) => join(home, f));
+const folders = () => readdirSync(home).filter((f) => f.startsWith("zeno-work-")).map((f) => join(home, f));
 const unix = test.skipIf(process.platform === "win32"); // the stand-ins are shell scripts
 
 unix("all the agent changed comes back as a patch that applies: new files, pictures, and what it staged", async () => {
@@ -143,9 +143,12 @@ unix("a patch of the usual size comes whole; what does not fit in a result is na
 
   // it stays for some weeks, not for good
   const last = Date.now() / 1000 - 31 * 86_400;
-  writeFileSync(join(home, "T-5.patch"), ""); utimesSync(join(home, "T-5.patch"), last, last);
+  for (const name of ["T-5.patch", "driver.patch"]) { writeFileSync(join(home, name), ""); utimesSync(join(home, name), last, last); }
+  for (const name of ["zeno-work-aB3dE6", "work-projects"]) { mkdirSync(join(home, name)); utimesSync(join(home, name), last, last); }
   await round();
-  expect(readdirSync(home).filter((f) => f.endsWith(".patch"))).toEqual(["T-7.patch"]);
+  expect(readdirSync(home).filter((f) => /patch$|^work-/.test(f)).sort()).toEqual(["T-7.patch", "driver.patch", "work-projects"]); // the last two are somebody else's
+  expect(existsSync(join(home, "zeno-work-aB3dE6"))).toBe(false);
+  rmSync(join(home, "work-projects"), { recursive: true }); rmSync(join(home, "driver.patch"));
 });
 
 test("a result never grows over what the Worker takes, whatever is in it", () => {
