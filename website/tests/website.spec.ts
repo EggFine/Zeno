@@ -19,7 +19,7 @@ test('English and Chinese routes keep correct links, language and metadata', asy
   for (const file of ['icon.png', 'og.png', 'signature.png', 'signature-dark.png']) expect((await page.request.get(`/${file}`)).ok()).toBe(true);
   await expect(page.getByRole('link', { name: 'Download the IPA for iPhone' })).toHaveAttribute('href', `${latest}/zeno-ios-unsigned.ipa`);
   await expect(page.getByRole('link', { name: 'Download the APK for Android' })).toHaveAttribute('href', `${latest}/zeno-android.apk`);
-  await expect(page.locator('#desktop-download')).toHaveAttribute('href', /zeno-(macos-arm64\.zip|windows-x86_64\.zip|linux-x86_64\.tar\.gz)$/);
+  await expect(page.locator('#desktop-download')).toHaveAttribute('href', /zeno-(macos-arm64\.zip|windows-x86_64-setup\.exe|linux-x86_64\.tar\.gz)$/);
   await expect(page.locator('.get-app-note a')).toHaveCount(2); // the two systems the button does not name
   await expect(page.getByRole('link', { name: 'Native Shell' })).toHaveAttribute('href', 'https://nsh.dev');
   // Zeno is on no app store, and the page loads nothing from anyone else.
