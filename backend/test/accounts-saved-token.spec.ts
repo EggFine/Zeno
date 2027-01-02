@@ -11,14 +11,16 @@ import { _resetSecretCache } from "../src/secrets";
 
 const DIR = join(HOME_DIR, "accounts"), STATE = join(DIR, "state.json"), DAY = 86_400_000;
 const spies: { mockRestore(): void }[] = [];
+/** What the owner was told of a limit, and the words for a login that has to be somebody else's. */
+const said: string[] = [], OTHER = /another account than|不同的账号/;
 let a: Account, cfg: any, prints = "", links = 0, clock = 0;
 const token = (): string | null => accountEnv(a).CLAUDE_CODE_OAUTH_TOKEN ?? null;
 const limit = () => reportFailure(a, "quota", "You've hit your weekly limit, try again in 90h", cfg);
 const refused = () => reportFailure(a, "auth", "API Error: 401 OAuth token has expired", cfg);
-/** Claude Code writes its login, each time a minute later: the same account's when it renews it. */
+/** Claude Code writes its login, each time a minute later: the same account's when it renews it, nobody's for "". */
 const write = (who: string) => {
   const f = join(a.dir, ".credentials.json"), at = (clock += 60_000) / 1000;
-  writeFileSync(join(a.dir, ".claude.json"), JSON.stringify({ oauthAccount: { accountUuid: who, emailAddress: `${who}@example.com`, organizationUuid: "org" } }));
+  writeFileSync(join(a.dir, ".claude.json"), JSON.stringify(who ? { oauthAccount: { accountUuid: who, emailAddress: `${who}@example.com`, organizationUuid: "org" } } : {}));
   writeFileSync(f, "{}"); utimesSync(f, at, at);
 };
 const viaLink = async (t: string) => { prints = `Your token: ${t}\n`; await startLogin(a, cfg); await Bun.sleep(20); prints = ""; };
@@ -29,8 +31,8 @@ beforeEach(async () => {
   writeFileSync(STATE, JSON.stringify({ seq: 0, accounts: {} }));
   a = { cli: "claude", name: "mine", dir: mkdtempSync(join(DIR, "mine-")), auth: "oauth" };
   cfg = { clis: { preference: ["claude"] }, accounts: [a] };
-  links = 0; clock = Date.now() - DAY;
-  spies.push(spyOn(Bun, "which").mockImplementation((c: string) => `/fake/${c}`), spyOn(notifications, "notify").mockResolvedValue([]),
+  links = said.length = 0; clock = Date.now() - DAY;
+  spies.push(spyOn(Bun, "which").mockImplementation((c: string) => `/fake/${c}`), spyOn(notifications, "notify").mockImplementation((async (t: string) => { if (/out of quota|额度用完了/.test(t)) said.push(t); return []; }) as any),
     spyOn(Bun, "spawn").mockImplementation((() => {
       links++;
       return { stdout: new Response(prints).body, stderr: new Response("").body, exited: Bun.sleep(5).then(() => (prints ? 0 : 1)) };
@@ -103,8 +105,43 @@ test("the token is kept: it is used again once the machine's login is refused or
   expect([usable(a), links]).toEqual([false, 2]); // now somebody has to
   write("ann");
   expect<unknown>([usable(a), token()]).toEqual([true, null]);
-  rmSync(join(a.dir, ".credentials.json")); // claude /logout
+  write(""); // claude /logout: the file may stay, for the logins of MCP servers
   expect(token()).toBe("sk-ant-oat01-first");
+});
+
+test("signing in again with an account whose login was refused counts, whoever was signed in before", async () => {
+  await viaLink("sk-ant-oat01-first");
+  await limit();
+  write("ann");
+  expect(usable(a)).toBe(true);
+  await refused(); // back to the token, which is still used up
+  await limit();
+  expect<unknown>([usable(a), token()]).toEqual([false, "sk-ant-oat01-first"]);
+  expect(said.at(-1)).not.toMatch(OTHER);
+  write("ann");
+  expect<unknown>([usable(a), token()]).toEqual([true, null]);
+});
+
+test("with somebody signed in beside the token, the notice asks for another account than that one", async () => {
+  await viaLink("sk-ant-oat01-first");
+  await limit();
+  write("ann"); // signed in meanwhile: runs use it, and any other account may follow
+  expect(usable(a)).toBe(true);
+  await limit();
+  expect(said.map((t) => [t.includes("claude /login"), OTHER.test(t)])).toEqual([[true, false], [true, false]]);
+  await viaLink("sk-ant-oat01-second");
+  await limit();
+  expect(said.at(-1)).toMatch(OTHER);
+});
+
+test("a refused token does not give way where nobody is signed in", async () => {
+  write("ann");
+  await viaLink("sk-ant-oat01-first");
+  await refused();
+  write("");
+  expect<unknown>([usable(a), token()]).toEqual([false, "sk-ant-oat01-first"]);
+  write("ann");
+  expect<unknown>([usable(a), token()]).toEqual([true, null]);
 });
 
 test("two runs refused at once on the machine's login do not use up the token nobody has tried", async () => {

@@ -21,7 +21,8 @@ export type Account = { cli: string; name: string; dir: string; default?: boolea
 type AState = { cooldown_until?: string; needs_login?: boolean; last_error?: string; login_id?: string; token?: string; cred?: number; told?: string; login_fails?: number; login_tried?: number; key?: string;
   /** Claude: the machine's own login goes before `token`, as the owner signed in here after it. The token waits for when that
    *  login is refused or gone. */ own?: boolean;
-  /** Who was signed in to Claude Code here when the account was parked (machineLogin). */ who?: string;
+  /** Who was signed in to Claude Code here when the account was parked (machineLogin); "" for nobody, or a login that is refused. */ who?: string;
+  /** `cred` of a login on this machine that was refused: until its file is written again it counts as nobody's. */ dead?: number;
   /** When the cooldown was last set, on the server's clock: compared with the owner's switch-on time (AccountPref.on_at). */ limited_at?: string };
 type State = { accounts: Record<string, AState>; seq: number; alerted?: Record<string, string>; modes?: Record<string, AuthMode> };
 
@@ -100,12 +101,6 @@ export function allAccounts(cfg: Cfg, cli: string): Account[] {
 }
 
 let keychain = { at: 0, found: false };
-/** Whether the macOS Keychain holds Claude Code's login. Asked once a minute: this is read many times a tick, and each look starts a process. */
-function inKeychain(): boolean {
-  if (process.platform !== "darwin") return false;
-  if (Date.now() - keychain.at > 60_000) keychain = { at: Date.now(), found: keychainStamp("Claude Code-credentials") > 0 };
-  return keychain.found;
-}
 /** Whether Claude Code has a login of its own on this machine, or its environment signs it in. */
 export function claudeSignedIn(a: Account, env: Record<string, string | undefined> = process.env, home = homedir()): boolean {
   if (claudeOAuthToken(a) || usesGateway(a)) return true;
@@ -116,7 +111,10 @@ export function claudeSignedIn(a: Account, env: Record<string, string | undefine
   if (json(env.CLAUDE_CONFIG_DIR ? join(dir, ".claude.json") : join(home, ".claude.json")).oauthAccount) return true;
   const settings = json(join(dir, "settings.json"));
   if (settings.apiKeyHelper || settings.env?.CLAUDE_CODE_USE_BEDROCK || settings.env?.CLAUDE_CODE_USE_VERTEX || settings.env?.CLAUDE_CODE_USE_FOUNDRY) return true;
-  return inKeychain();
+  if (process.platform !== "darwin") return false;
+  // this list is read many times a tick, and each look into the Keychain starts a process
+  if (Date.now() - keychain.at > 60_000) keychain = { at: Date.now(), found: keychainStamp("Claude Code-credentials") > 0 };
+  return keychain.found;
 }
 
 /** The owner's per-account settings (settings.json `claude_accounts`, keyed by account name: "default" is the
@@ -206,8 +204,7 @@ export function claudeOAuthToken(a: Account, shared: Record<string, string> = ca
   return shared.CLAUDE_CODE_OAUTH_TOKEN || savedToken(a, load().accounts[key(a)] ?? {});
 }
 /** The token from Zeno's sign-in link, where runs use it. */
-const savedToken = (a: Account, st: AState): string | undefined =>
-  (st.own && (existsSync(join(a.default ? join(homedir(), ".claude") : a.dir, ".credentials.json")) || (a.default && inKeychain())) ? undefined : st.token);
+const savedToken = (a: Account, st: AState): string | undefined => (st.own && machineLogin(a) !== "" ? undefined : st.token);
 
 /** Who is signed in to Claude Code itself, as a fingerprint: "" for nobody, undefined when its file cannot be read. */
 function machineLogin(a: Account): string | undefined {
@@ -350,7 +347,7 @@ export function usable(a: Account): boolean {
     // token that is only out of quota gives way to another account than the one signed in here when it ran out (or to the
     // first one), and a token that was refused to any.
     const who = machineLogin(a);
-    const own = s.needs_login || (!!who && s.who !== undefined && who !== s.who);
+    const own = !!who && (s.needs_login || (s.who !== undefined && who !== s.who));
     if (own || s.who === undefined) { // parked by a version that did not note who: the token is tried again, as it was then
       all.accounts[key(a)] = { ...next, own: own || undefined };
       save(all);
@@ -616,7 +613,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
   st.last_error = output.slice(-300);
   st.cred = credStamp(a, kind === "auth");
   st.key = sharedKeyId(a);
-  if (a.cli === "claude") st.who = machineLogin(a);
+  if (a.cli === "claude") st.who = st.dead === st.cred ? "" : machineLogin(a);
   const turnedDown = kind === "auth" && agyRefused(a, output);
   const gateway = kind === "auth" && !turnedDown && usesGateway(a);
   // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings, AI accounts helps.
@@ -636,7 +633,10 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
           : L("No other configured account is available on this machine.", "本机配置的其他账号当前均不可用。"),
         // Antigravity does not show that its account changed, and a token shared in the settings outranks a login here: both are
         // used again at the time above. Beside an account of its own in the settings, a login here is one more.
-        ...(a.cli === "agy" || (st.key && !a.shared && a.auth !== "api") ? [] : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
+        ...(a.cli === "agy" || (st.key && !a.shared && a.auth !== "api") ? []
+          // signing in again as the one who is signed in here looks like Claude Code renewing its login (usable)
+          : a.cli === "claude" && !st.key && st.who && savedToken(a, st) ? [L(`To recover now: run ${loginHint(a.cli)} on this machine and sign in with another account than the one signed in there now; then it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)}，换成一个和现在登录的不同的账号，登录后会自动接着用，不用等。`)]
+          : [L(`To recover now: run ${loginHint(a.cli)} on this machine to switch account; it is picked up automatically.`, `想马上恢复：在这台机器上运行 ${loginHint(a.cli)} 换个账号，登录后会自动接着用，不用等。`)])].join("\n"),
         cfg, { kind: "notice" });
     }
   } else if (turnedDown) {
@@ -682,6 +682,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
   } else if (st.token && !savedToken(a, st)) {
     // the login that took the place of Zeno's own token does not work any more: that token may
     st.own = undefined;
+    st.dead = st.cred;
     journal(host, `🔑 ${key(a)}: the login on this machine was refused, back to the token of the last sign-in link`);
   } else {
     if (!st.needs_login) {
