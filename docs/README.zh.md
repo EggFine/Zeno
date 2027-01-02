@@ -24,6 +24,13 @@
 
 **[安装](#安装)** &emsp; [官网](https://zeno.eggfine.com) &emsp; [文档](https://zeno.eggfine.com/zh-CN/docs/) &emsp; [功能](#功能) &emsp; [客户端](#客户端) &emsp; [常见问题](#常见问题) &emsp; [反馈](https://github.com/EggFine/Zeno/issues/new) &emsp; [捐赠](https://zeno.eggfine.com/zh-CN/donate/)
 
+<br>
+
+<a href="https://devnav.dev/tools/zeno/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://devnav.dev/badge/featured-on-devnav-dark.svg">
+  <img src="https://devnav.dev/badge/featured-on-devnav.svg" alt="已收录于 DevNav，一个人工审核的开发者工具目录" width="195" height="48">
+</picture></a>
+
 </div>
 
 <br>
@@ -101,6 +108,13 @@
 | **设&#8288;置** | 通知、成员、例行任务、工作方式、常用指令、MCP、AI 账号、Slack、Discord、GitHub、存储、版本、规则与记忆、设备 |
 
 </details>
+
+## 使用场景
+
+- **几台电脑，一支团队**：Mac、Windows 电脑、Linux 电脑都装上 Zeno，就能一起干活。每台只往外连你自己的 Cloudflare 地址，所以一台在家、一台在公司、一台在机房也行，不用组到同一个局域网，也不用公网 IP 和开端口。任务、规则和记忆几台共用，代码照常走 Git。要用 Mac 的任务会派给 Mac，它没开机，这件事就等它，别的照做
+- **放在服务器上，一直开着**：把一台 Linux 服务器装成主机，Zeno 就在后台常驻，不用接屏幕，也不用有人登录。跑得久的任务、排在半夜的例行任务，都不用让笔记本开着。服务器上没有浏览器，就运行 `bunx wrangler login --device`，在别的设备上确认 Cloudflare 登录
+- **异地办公**：在外面用浏览器或应用打开你的 Zeno 地址，看到的任务和会话跟在桌前一样。活在你留着开机的那台电脑上做，用的是它的工具和仓库，手边有台轻薄本或平板就够了
+- **只带了手机**：发一句话或一张截图就能派活，随时看做到哪了，回答等你决定的事，合并 PR。AI 账号登录失效了，也能在手机上重新登录
 
 ## 安装
 

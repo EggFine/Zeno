@@ -24,6 +24,13 @@ Zeno takes your to-do list to zero: agents on your own computers do the work, an
 
 **[Install](#install)** &emsp; [Website](https://zeno.eggfine.com) &emsp; [Docs](https://zeno.eggfine.com/docs/) &emsp; [Features](#features) &emsp; [Apps](#apps) &emsp; [FAQ](#faq) &emsp; [Feedback](https://github.com/EggFine/Zeno/issues/new) &emsp; [Donate](https://zeno.eggfine.com/donate/)
 
+<br>
+
+<a href="https://devnav.dev/tools/zeno/"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="https://devnav.dev/badge/featured-on-devnav-dark.svg">
+  <img src="https://devnav.dev/badge/featured-on-devnav.svg" alt="Featured on DevNav, a directory of developer tools reviewed by a person" width="195" height="48">
+</picture></a>
+
 </div>
 
 <br>
@@ -101,6 +108,13 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 | **Settings** | Notifications, members, routines, how the team works, commands, MCP, AI accounts, Slack, Discord, GitHub, storage, versions, rules and memory, devices |
 
 </details>
+
+## Ways to use it
+
+- **Several computers, one team**: install Zeno on your Mac, your Windows PC and your Linux box. Each only connects out to your own Cloudflare address, so one can be at home, one at the office and one in a data center, with no shared network, public IP or open port. They share tasks, rules and memory; code goes through Git as usual. A task that needs a Mac goes to the Mac. If that is off, the task waits for it and the others go on
+- **On a server, day and night**: make a Linux server the primary. Zeno runs there in the background, without a screen or anyone logged in, so long tasks and nightly routines do not need your laptop. If the server has no browser, `bunx wrangler login --device` lets you confirm the Cloudflare login on another device
+- **Working away from the office**: open your Zeno's address in a browser, or use the app, and find the same tasks and conversation as at your desk. The work runs on the computer you left on, with its tools and repositories, so a light laptop or a tablet will do
+- **Only a phone with you**: hand over work with a sentence or a screenshot, see how far it got, answer what waits for you and merge pull requests. If an AI account is signed out, sign it in again from there
 
 ## Install
 
