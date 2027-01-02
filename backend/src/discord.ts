@@ -296,7 +296,7 @@ export async function threadCmd(cfg: Cfg, channel: string, fetcher: typeof fetch
 }
 
 /** `replied` while the post is on its way, and for good when no answer came back: "sending:<ms>:<card>". */
-const SENDING = "sending", SENDING_STALE_MS = 120_000;
+const SENDING = "sending", SENDING_STALE_MS = 120_000, SETTLE_PAGES = 5;
 /** Takes a reply back that is not in the channel: the message, its card and the day's slot are free again. */
 function takeBack(message: string) {
   const u = readState(), [, at, card] = u.seen[message]?.replied?.match(/^sending:(\d+):(.*)$/) ?? [];
@@ -308,15 +308,20 @@ function takeBack(message: string) {
   writeState(u);
 }
 /** A reply Discord did not confirm may stand in the channel all the same. Before the next try the channel is read: there, it
- *  counts as sent; not there, the message is open again. */
+ *  counts as sent; not there, the message is open again. With too much to read through it stays closed. */
 async function settle(token: string, message: string, fetcher: typeof fetch) {
   const s = readState(), m = s.seen[message], at = Number(m?.replied?.split(":")[1] ?? 0);
   if (!m?.replied?.startsWith(SENDING) || Date.now() - at < SENDING_STALE_MS) return;
   // Discord's ids count milliseconds since 2015; ten minutes earlier, as this clock may be off
-  const from = BigInt(Math.max(0, at - 600_000 - 1420070400000)) << 22n, after = from > BigInt(message) ? from : message;
-  const found = (await discordApi(token, "GET", `/channels/${m.channel}/messages?after=${after}&limit=100`, undefined, fetcher) as any[])
-    .find((x) => x.author?.id === s.self && x.message_reference?.message_id === message);
-  if (!found) return takeBack(message);
+  const from = BigInt(Math.max(0, at - 600_000 - 1420070400000)) << 22n;
+  let after = from > BigInt(message) ? from : BigInt(message), found: any;
+  for (let page = 1; !found; page++) { // each page: the next 100 after that one, in any order
+    const msgs = await discordApi(token, "GET", `/channels/${m.channel}/messages?after=${after}&limit=100`, undefined, fetcher) as any[];
+    found = msgs.find((x) => x.author?.id === s.self && x.message_reference?.message_id === message);
+    if (!found && msgs.length < 100) return takeBack(message);
+    if (!found && page === SETTLE_PAGES) return;
+    for (const x of msgs) if (BigInt(x.id) > after) after = BigInt(x.id);
+  }
   const u = readState();
   u.seen[message] = { ...u.seen[message]!, replied: String(found.id) };
   writeState(u);

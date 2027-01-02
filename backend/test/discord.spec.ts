@@ -234,11 +234,17 @@ test("a ping of a role made or renamed after Zeno connected reaches it", async (
 });
 
 test("a reply Discord did not confirm is not posted twice, and is sent after all when it never arrived", async () => {
-  const live = { discord: { ...cfg.discord, daily_limit: 5 } }, text = "Run the build script: https://nsh.dev/docs/build", evidence = "https://nsh.dev/docs/build";
+  const live = { discord: { ...cfg.discord, daily_limit: 50 } }, text = "Run the build script: https://nsh.dev/docs/build", evidence = "https://nsh.dev/docs/build";
   let channel: any[] = [], how: "late" | "lost" | "refused" | "ok" = "ok"; // what happens to a post
+  let last = 0n;
+  const later = () => String(last = last + 1n > now() ? last + 1n : now()), now = () => BigInt(Date.now() - 1420070400000) << 22n;
+  const others = (n: number) => { for (let i = 0; i < n; i++) channel.push({ id: later(), author: { id: "u8" }, content: "hi" }); };
   const fake = (async (u: string, init: any) => {
-    if (init.method === "GET") { expect(u).toContain("/messages?after="); return Response.json(channel); }
-    const b = JSON.parse(init.body), m = { id: String(7000 + channel.length), author: { id: BOT }, content: b.content, message_reference: b.message_reference };
+    if (init.method === "GET") { // as Discord: the next ones after that id, the newest of them first
+      const q = new URL(u).searchParams, after = BigInt(q.get("after")!);
+      return Response.json(channel.filter((m) => BigInt(m.id) > after).slice(0, Number(q.get("limit"))).reverse());
+    }
+    const b = JSON.parse(init.body), m = { id: later(), author: { id: BOT }, content: b.content, message_reference: b.message_reference };
     if (how === "refused") return Response.json({ message: "You are being rate limited." }, { status: 429 });
     if (how !== "lost") channel.push(m);
     if (how !== "ok") throw new DOMException("The operation timed out.", "TimeoutError");
@@ -254,7 +260,7 @@ test("a reply Discord did not confirm is not posted twice, and is sent after all
   how = "ok";
   await expect(reply("8001")).rejects.toThrow("may be on its way");
   wait("8001");
-  await expect(reply("8001")).rejects.toThrow("already answered this message (7000)");
+  await expect(reply("8001")).rejects.toThrow(`already answered this message (${channel[0].id})`);
   expect(channel).toHaveLength(1);
 
   ask("8002"); how = "lost"; // it never got there; the owner's card for it is free again too
@@ -271,6 +277,25 @@ test("a reply Discord did not confirm is not posted twice, and is sent after all
   await reply("8003");
   expect(channel).toHaveLength(1);
   expect(sent()).toBe(before + 2);
+
+  ask("8004"); how = "late"; // it is there, behind more than one page of what others wrote
+  others(250);
+  await expect(reply("8004")).rejects.toThrow("timed out");
+  others(50); how = "ok"; wait("8004");
+  await expect(reply("8004")).rejects.toThrow("already answered this message");
+
+  ask("8005"); how = "lost"; // it is not there, after all of them were read
+  await expect(reply("8005")).rejects.toThrow("timed out");
+  others(200); how = "ok"; wait("8005");
+  await reply("8005");
+  expect(channel).toHaveLength(201);
+
+  ask("8006"); how = "late"; // too many to read: rather no reply than two
+  others(600);
+  await expect(reply("8006")).rejects.toThrow("timed out");
+  how = "ok"; wait("8006");
+  await expect(reply("8006")).rejects.toThrow("may be on its way");
+  expect(channel).toHaveLength(601);
 });
 
 test("the Discord task stays with the machine that keeps its messages, also after that machine was renamed", () => {
