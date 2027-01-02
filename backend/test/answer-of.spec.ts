@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { answerOf, isPick } from "../../src/state/answers";
+import { answerOf, isPick, picksOf } from "../../src/state/answers";
 
 const ev = (text: string, ref?: string) => ({ id: text, ts: "2026-11-06T05:56:00Z", kind: "owner", from: "owner", text, ref }) as any;
 
@@ -10,7 +10,15 @@ test("answerOf reads the owner's latest answer to a card", () => {
   expect(answerOf([ev("D-0115 A")], "D-0116")).toBeNull();
 });
 
-test("a pick from a proposals card is numbers, all or none; anything else is words", () => {
-  for (const pick of ["2", "1, 3", "1，3", " 2 ", "all", "None"]) expect([pick, isPick(pick)]).toEqual([pick, true]);
-  for (const words of ["what is 2 about?", "1 no 2 yes", "just the docs one", "allow the first", ""]) expect([words, isPick(words)]).toEqual([words, false]);
+test("a pick from a proposals card is the numbers of its items, all or none; anything else is words", () => {
+  for (const pick of ["2", "1, 3", "1，3", " 2 ", "all", "None", "all.", "1,7"]) expect([pick, isPick(pick, 3)]).toEqual([pick, true]);
+  for (const words of ["what is 2 about?", "1 no 2 yes", "just the docs one", "allow the first", "", ",", ",1", "all but 2", "all right, but what does 2 remove?", "All?", "None of these are clear, what is 2 about?",
+    "none yet", "all 里的 2 是什么？", "do 1 but what about 2?", "1,3: skip the rest", "7", "0", "12"]) expect([words, isPick(words, 3)]).toEqual([words, false]);
+  expect([isPick("7"), isPick("2026")]).toEqual([true, false]); // how many items there are is not known
+});
+
+test("picksOf reads the lines a pick takes, with or without the owner's words after a colon", () => {
+  const picks = (answer: string) => { const p = picksOf(answer, 3); return p && [...p]; };
+  expect([picks("all"), picks("none"), picks("3,1"), picks("1,3: skip the rest"), picks("All: the small ones first"), picks("none：下周再说")]).toEqual([[1, 2, 3], [], [3, 1], [1, 3], [1, 2, 3], []]);
+  expect([picks("2, 12"), picks("12"), picks("12: that one"), picks("all except 2"), picks("none of them, or 2?")]).toEqual([[2], undefined, undefined, undefined, undefined]);
 });

@@ -1,6 +1,7 @@
 // Graduated autonomy. Start conservative ("onboarding"): self-generated work needs owner approval,
 // the judge only shadows. Graduation is proposed by the architect from metrics, decided by the owner.
 import { existsSync, unlinkSync } from "node:fs";
+import { picksOf } from "../../src/state/answers";
 import { type Cfg, L, P, fileId, journal, list, nextId, now, readDoc, writeDoc } from "./core";
 import { isShipped } from "./builtin-routines";
 import { notify } from "./notify";
@@ -295,15 +296,9 @@ function closeBatch(path: string, answer: string) {
   unlinkSync(path);
 }
 
-/** One-based selections in a batch reply. An empty set represents an explicit "none". */
-export function proposalPicks(answer: string, items: string[]) {
-  const a = answer.trim().toLowerCase();
-  // words without a pick are not "none": keep the card open rather than reject every item.
-  // numbers count only when nothing but a colon follows them: "1、不做 2、做" or "1 no 2 yes" are words, not a pick of 1
-  if (!/^(all|none)\b|^\d[\d,\s，]*($|[:：])/.test(a)) return undefined;
-  return new Set<number>(a.startsWith("all") ? items.map((_, i) => i + 1)
-    : a.startsWith("none") ? [] : (a.match(/^[\d,\s，]+/)?.[0] ?? "").split(/[,，\s]+/).filter(Boolean).map(Number));
-}
+/** One-based selections in a batch reply. An empty set represents an explicit "none". Words without a pick ("1 no 2 yes", "all but 2") and
+ *  numbers of no item are not "none" (undefined): the card stays open rather than reject every item. */
+export const proposalPicks = (answer: string, items: string[]) => picksOf(answer, items.length);
 
 /** Where a task id sits now, for a pick whose file left tasks/proposed before the answer arrived: the queue
  *  state, plus its approval tag when it has one ("rejected, superseded:T-0009"), so the card points at what
@@ -327,7 +322,7 @@ export function resolveProposals(id: string, answer: string, by: string): boolea
   const ids = (meta.items ?? "").split(",");
   const picked = proposalPicks(answer, ids);
   if (!picked) return false;
-  const note = answer.replace(/^([\d,\s，]+|all|none)\s*[:：]?/i, "").trim(); // "1,3: 2 waits" picks 1 and 3, the rest is the note
+  const note = answer.replace(/^\s*([\d,\s，]+|(all|none)[\s.。!！]*)[:：]?/i, "").trim(); // "1,3: 2 waits" picks 1 and 3, the rest is the note
   const vanished: string[] = [];
   ids.forEach((tid, i) => {
     if (!tid) return;

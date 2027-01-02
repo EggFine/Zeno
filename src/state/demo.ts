@@ -2,6 +2,7 @@
 // in-memory hub instead of a Worker: a small simulated team with a fleet, tasks, cards, channels and files. Nothing leaves
 // the device, so it serves App Store review, screenshots and UI work without anyone's real server.
 // `scripts/demo-server.ts` serves the same hub over HTTP and WebSocket for local development of the real network path.
+import { picksOf } from "./answers";
 import { L } from "./i18n";
 import { searchStep } from "./chat-search";
 import { withMemberFile } from "./roles";
@@ -746,10 +747,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
   function answer(id: string, choice: string, ref: string | undefined) {
     const card = cards.find((c) => c.id === id);
     if (!card || !card.open) return say({ from: "hub", kind: "system", text: L(`${id} was already answered.`, `${id} 已经处理过了。`) });
+    const picked = card.kind === "proposals" ? picksOf(choice, 2) : undefined;
+    if (card.kind === "proposals" && !picked) return later(900, () => say({ from: "hub", kind: "notice", ref, text: L("Both are small and can be stopped at any time. Reply with the numbers to approve, all or none.", "这两项都不大，随时可以停。要批准哪几项，回复编号、all 或 none。") }));
     card.open = false;
     pushStatus();
-    if (card.kind === "proposals") {
-      const n = choice.toLowerCase() === "all" ? 2 : choice.toLowerCase() === "none" ? 0 : choice.split(/[\s,，]+/).filter((x) => /^\d+$/.test(x)).length;
+    if (picked) {
+      const n = picked.size;
       return later(900, () => say({ from: "hub", kind: "notice", ref, text: n ? L(`Approved ${n} routine${n > 1 ? "s" : ""}. They start on their next schedule.`, `已批准 ${n} 个例行任务，到点就会开始。`) : L("Noted, none of them.", "好的，都不要。") }));
     }
     later(900, () => say({ from: "hub", kind: "notice", ref: card.task ?? ref, text: L(`Got ${id}: ${choice}.`, `收到 ${id}：${choice}。`) }));

@@ -13,6 +13,10 @@ test("words settle a proposals card only once the hub has it no more; a pick doe
   expect(ids(said("P-0002: just the docs one"), [])).toEqual(["P-0002"]);
   expect([...answeredIds([said("What is number 2 about?", "P-0002")], undefined)]).toEqual(["P-0002"]); // the hub's list is not here yet
   for (const pick of ["P-0002 1,2", "P-0002: all", "P-0002 none"]) expect(ids(said(pick))).toEqual(["P-0002"]);
+  for (const words of ["All right, but what does 2 remove?", "None of these are clear, what is 2 about?", "all but 2", ",1"]) expect([words, ids(said(words, "P-0002"))]).toEqual([words, []]);
+  const card = { id: "c", ts: "2027-01-01T09:00:00Z", from: "hub", kind: "proposals", ref: "P-0002", text: "To approve", options: ["all", "none", "1", "2"] } as HubEvent;
+  expect(["7", "2,7", "2"].map((n) => [...answeredIds([card, said(n, "P-0002")], open)])).toEqual([[], ["P-0002"], ["P-0002"]]); // a number that is not on the card
+  expect(ids({ ...said("all", "P-0002"), attachments: ["/media/plan.pdf"] })).toEqual([]); // read together with the file
   expect(ids(said("Keep the old name", "D-0007"))).toEqual(["D-0007"]); // a decision takes words
 });
 
@@ -30,6 +34,7 @@ test("a question about a proposals card leaves it to be answered", async () => {
       return { body: mine };
     },
   } });
+  await app.waitFor("id:other-P-0002");
   await app.press("id:other-P-0002"); // "I have another idea"
   await app.waitFor("id:reply-chip");
   await app.type("id:composer", "What is number 2 about?");

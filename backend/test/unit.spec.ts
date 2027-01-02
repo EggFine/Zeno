@@ -628,6 +628,20 @@ test("an answer in words to a proposals card goes to the brain; numbers, all and
   ackInbound(2);
 });
 
+test("a question that begins with all or none, or a number that is not on the card, is no pick", async () => {
+  const { handleOwnerMessage, setOwnerTask, pendingInbound, ackInbound } = await import("../src/server");
+  const { writeDoc } = await import("../src/core");
+  const calls: string[] = [], card = P("decisions", "open", "P-0011.md");
+  setOwnerTask(async (text) => { calls.push(text); });
+  writeDoc(card, { id: "P-0011", kind: "proposals", items: "T-0001,T-0002" }, "1. a\n2. b");
+  const words = ["All right, but what does 2 remove?", "None of these are clear, what is 2 about?", "all but 2", "7", ","];
+  for (const text of words) await handleOwnerMessage(text, "P-0011");
+  expect(calls).toEqual(words.map((text) => `P-0011 ${text}`));
+  await handleOwnerMessage("2, 7", "P-0011");
+  expect(pendingInbound()).toEqual([{ id: "P-0011", answer: "2, 7", source: "chat" }]);
+  ackInbound(1); rmSync(card);
+});
+
 test("a result block survives a later turn from a background task notification", async () => {
   const lines = [
     { type: "result", result: "still compiling" },

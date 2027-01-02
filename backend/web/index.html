@@ -236,8 +236,9 @@ function render(e) {
   if (day !== lastDay) { lastDay = day; log.insertAdjacentHTML("beforeend", `<div class="day">${day === new Date().toLocaleDateString() ? "今天" : day}</div>`); }
   const time = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   if (e.kind === "owner") {
-    if (e.ref) answered.add(e.ref);
-    const m = e.text.match(/^\s*([DLP]-[A-Z]?\d{4})\b/); if (m) { answered.add(m[1]); markAnswered(m[1]); }
+    const m = e.text.match(/^\s*([DLP]-[A-Z]?\d{4})\b[\s:：,，-]*([\s\S]*)$/), id = m ? m[1] : e.ref;
+    // words to a proposals card may be a question about it: only its numbers, all or none settle it
+    if (id && (!id.startsWith("P-") || /^(all|none|\d[\d\s,，]*)$/i.test((m ? m[2] : e.text).trim()))) { answered.add(id); if (m) markAnswered(id); }
     log.insertAdjacentHTML("beforeend", `<div class="msg mine"><div class="bubble">${e.ref ? `<span class="ref">↳ ${esc(e.ref)}</span>` : ""}${fmt(e.text)}</div></div>`);
     return;
   }
