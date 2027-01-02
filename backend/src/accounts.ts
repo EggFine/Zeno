@@ -19,6 +19,9 @@ const STATE = join(HOME, "state.json");
 export type Account = { cli: string; name: string; dir: string; default?: boolean; auth?: "oauth" | "api";
   /** A named account from Settings, AI accounts: the <NAME> of its CLAUDE_ACCOUNT_<NAME>_* keys. */ shared?: string };
 type AState = { cooldown_until?: string; needs_login?: boolean; last_error?: string; login_id?: string; token?: string; cred?: number; told?: string; login_fails?: number; login_tried?: number; key?: string;
+  /** Claude: the machine's own login goes before `token`, as the owner signed in here after it. The token waits for when that
+   *  login is refused or gone. */ own?: boolean;
+  /** Who was signed in to Claude Code here when the account was parked (machineLogin). */ who?: string;
   /** When the cooldown was last set, on the server's clock: compared with the owner's switch-on time (AccountPref.on_at). */ limited_at?: string };
 type State = { accounts: Record<string, AState>; seq: number; alerted?: Record<string, string>; modes?: Record<string, AuthMode> };
 
@@ -97,6 +100,12 @@ export function allAccounts(cfg: Cfg, cli: string): Account[] {
 }
 
 let keychain = { at: 0, found: false };
+/** Whether the macOS Keychain holds Claude Code's login. Asked once a minute: this is read many times a tick, and each look starts a process. */
+function inKeychain(): boolean {
+  if (process.platform !== "darwin") return false;
+  if (Date.now() - keychain.at > 60_000) keychain = { at: Date.now(), found: keychainStamp("Claude Code-credentials") > 0 };
+  return keychain.found;
+}
 /** Whether Claude Code has a login of its own on this machine, or its environment signs it in. */
 export function claudeSignedIn(a: Account, env: Record<string, string | undefined> = process.env, home = homedir()): boolean {
   if (claudeOAuthToken(a) || usesGateway(a)) return true;
@@ -107,10 +116,7 @@ export function claudeSignedIn(a: Account, env: Record<string, string | undefine
   if (json(env.CLAUDE_CONFIG_DIR ? join(dir, ".claude.json") : join(home, ".claude.json")).oauthAccount) return true;
   const settings = json(join(dir, "settings.json"));
   if (settings.apiKeyHelper || settings.env?.CLAUDE_CODE_USE_BEDROCK || settings.env?.CLAUDE_CODE_USE_VERTEX || settings.env?.CLAUDE_CODE_USE_FOUNDRY) return true;
-  if (process.platform !== "darwin") return false;
-  // this list is read many times a tick, and each look into the Keychain starts a process
-  if (Date.now() - keychain.at > 60_000) keychain = { at: Date.now(), found: keychainStamp("Claude Code-credentials") > 0 };
-  return keychain.found;
+  return inKeychain();
 }
 
 /** The owner's per-account settings (settings.json `claude_accounts`, keyed by account name: "default" is the
@@ -195,9 +201,22 @@ export function claudeApiEnv(dir = join(homedir(), ".claude"), shared: Record<st
 }
 
 /** The subscription login: a `claude setup-token` token shared in Settings, AI accounts (one login, every machine),
- *  else the one this machine's assisted login saved. */
+ *  else the one this machine's assisted login saved, unless the owner signed in on the machine after it. */
 export function claudeOAuthToken(a: Account, shared: Record<string, string> = cachedSecrets()): string | undefined {
-  return shared.CLAUDE_CODE_OAUTH_TOKEN || load().accounts[key(a)]?.token;
+  return shared.CLAUDE_CODE_OAUTH_TOKEN || savedToken(a, load().accounts[key(a)] ?? {});
+}
+/** The token from Zeno's sign-in link, where runs use it. */
+const savedToken = (a: Account, st: AState): string | undefined =>
+  (st.own && (existsSync(join(a.default ? join(homedir(), ".claude") : a.dir, ".credentials.json")) || (a.default && inKeychain())) ? undefined : st.token);
+
+/** Who is signed in to Claude Code itself, as a fingerprint: "" for nobody, undefined when its file cannot be read. */
+function machineLogin(a: Account): string | undefined {
+  const f = join(a.default ? homedir() : a.dir, ".claude.json");
+  if (!existsSync(f)) return "";
+  try {
+    const o = JSON.parse(readFileSync(f, "utf8"))?.oauthAccount, who = o?.accountUuid ?? o?.emailAddress;
+    return who ? Bun.hash(`${who} ${o.organizationUuid ?? ""}`).toString(36) : "";
+  } catch { return undefined; }
 }
 
 /** Override user-level API auth without rewriting settings or putting secrets in argv. */
@@ -323,9 +342,18 @@ export function usable(a: Account): boolean {
   }
   if ((s.needs_login || s.cooldown_until) && s.cred !== undefined && credStamp(a) > s.cred && !renewing(a, s.cred)) {
     // the owner logged in again (maybe another account): try it right away instead of waiting out the old limit
-    all.accounts[key(a)] = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined };
-    save(all);
-    return true;
+    const next = { ...s, needs_login: false, cooldown_until: undefined, cred: undefined, told: undefined };
+    if (a.cli !== "claude" || !savedToken(a, s)) { all.accounts[key(a)] = next; save(all); return true; }
+    // Runs use the token of Zeno's link, which outranks that login. Claude Code also writes its login anew to renew it, so a
+    // token that is only out of quota gives way to another account than the one signed in here when it ran out (or to the
+    // first one), and a token that was refused to any.
+    const who = machineLogin(a);
+    const own = s.needs_login || (!!who && s.who !== undefined && who !== s.who);
+    if (own || s.who === undefined) { // parked by a version that did not note who: the token is tried again, as it was then
+      all.accounts[key(a)] = { ...next, own: own || undefined };
+      save(all);
+      return true;
+    }
   }
   if (s.needs_login) return false;
   return !s.cooldown_until || Date.parse(s.cooldown_until) < Date.now();
@@ -524,6 +552,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
   st.last_error = output.slice(-300);
   st.cred = credStamp(a, kind === "auth");
   st.key = sharedKeyId(a);
+  if (a.cli === "claude") st.who = machineLogin(a);
   const turnedDown = kind === "auth" && agyRefused(a, output);
   const gateway = kind === "auth" && !turnedDown && usesGateway(a);
   // A shared setup-token outranks anything a login on this machine saves: only replacing it in Settings, AI accounts helps.
@@ -588,6 +617,10 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       void notify(L(`Claude (${host}) was refused with the subscription token shared in Settings, AI accounts. Tasks go to the other accounts for now. Replace the token in Settings, AI accounts (claude setup-token); every machine picks it up at once.`,
         `Claude（${host}）用设置 的 AI 账号里共享的订阅令牌被拒绝，任务暂时交给其他账号。请在设置 的 AI 账号换一个令牌（用 claude setup-token 生成），各机器会立刻改用新令牌。`), cfg, { kind: "notice" });
     }
+  } else if (st.token && !savedToken(a, st)) {
+    // the login that took the place of Zeno's own token does not work any more: that token may
+    st.own = undefined;
+    journal(host, `🔑 ${key(a)}: the login on this machine was refused, back to the token of the last sign-in link`);
   } else {
     if (!st.needs_login) {
       st.login_tried = undefined;
@@ -600,7 +633,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
     st.needs_login = true;
   }
   save(s);
-  if (kind === "auth" && !turnedDown && !gateway && !sharedToken && loginRetryDue(st)) await startLogin(a, cfg);
+  if (st.needs_login && kind === "auth" && !turnedDown && !gateway && !sharedToken && loginRetryDue(st)) await startLogin(a, cfg);
   await alertIfAllExhausted(cfg);
 }
 
@@ -710,7 +743,7 @@ export async function startLogin(a: Account, cfg: Cfg) {
       journal(host, `🔑 ${id} login link sent for ${k}`);
     }
     const token = buf.match(/\b(sk-ant-oat[\w-]+)/)?.[1];
-    if (token) { const st = load(); st.accounts[k] = { ...st.accounts[k], token }; save(st); }
+    if (token) { const st = load(); st.accounts[k] = { ...st.accounts[k], token, own: undefined }; save(st); }
   };
   const pump = async (stream: ReadableStream<Uint8Array>) => {
     const dec = new TextDecoder();
@@ -850,7 +883,10 @@ export type AccountInfo = { cli: string; name: string; label?: string; priority?
   state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string; quota?: QuotaWindow[] };
 
 /** Whose sign-in an account runs with, to tell whether a reading of its quota is still about the same one. */
-const loginOf = (a: Account) => `${sharedKeyId(a)} ${accountIdentity(a) ?? ""}`;
+const loginOf = (a: Account) => {
+  const token = a.cli === "claude" && a.auth !== "api" ? claudeOAuthToken(a) : undefined;
+  return `${sharedKeyId(a) || (token ? Bun.hash(token).toString(36) : "")} ${accountIdentity(a) ?? ""}`;
+};
 
 let asking = false;
 /** The account whose CLI is being asked, and when its login was written before that. The CLI may renew the login to answer: that
