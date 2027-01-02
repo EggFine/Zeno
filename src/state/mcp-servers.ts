@@ -48,6 +48,9 @@ export function mcpServers(list: unknown): McpServer[] {
   });
 }
 
+/** Whether two entries are the same server, set up the same way; one may be switched off. */
+export const sameMcp = (a: McpServer, b: McpServer): boolean => { const [x, y] = [a, b].map((s) => JSON.stringify(mcpServers([{ ...s, enabled: true }]))); return x === y; };
+
 /** What is wrong with one entry, or null. Codes, so the app and the server word them each in their own way. */
 export function mcpProblem(s: McpServer, others: McpServer[] = []): null | { code: "name" | "duplicate" | "command" | "url" | "secret"; field?: string } {
   if (!MCP_NAME.test(s.name)) return { code: "name" };
