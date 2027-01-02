@@ -1,9 +1,9 @@
 // hub init / install / update — out-of-the-box setup and self-update.
 import { $ } from "bun";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, uptime } from "node:os";
 import { join, win32 } from "node:path";
-import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost } from "./core";
+import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost, runningRev } from "./core";
 import { alive, leaseHeld, registerAgent, unregisterAgent } from "./bench";
 import { pairOf } from "../../src/state/pair";
 import { machineName } from "./machine";
@@ -279,6 +279,62 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   return { ok: true, note: notes.join("; "), from };
 }
 
+const TESTING = () => join(HOME_DIR, "update-testing"); // machine-local: "<from> <to> <pid>", from before a release is put in place until its tests are over
+/** The release that is in place without having passed its tests; `busy`: another process is testing it right now. */
+function untested(): { from: string; to: string; busy: boolean } | null {
+  try {
+    const [from, to, pid] = readFileSync(TESTING(), "utf8").trim().split(" "), at = statSync(TESTING()).mtimeMs, t = Date.now();
+    // after a reboot, or hours later, that number may belong to any process. This one only asks while it tests nothing itself
+    const busy = Number(pid) !== process.pid && alive(Number(pid)) && at > t - uptime() * 1000 - 5000 && t - at < 4 * SUITE_DEADLINE_MS;
+    return from && to ? { from, to, busy } : null;
+  } catch { return null; }
+}
+function noteUntested(from: string, to: string) {
+  try {
+    mkdirSync(HOME_DIR, { recursive: true });
+    const fd = openSync(TESTING(), "w");
+    try { writeFileSync(fd, `${from} ${to} ${process.pid}`); fsyncSync(fd); } finally { closeSync(fd); } // it has to outlive a power cut
+  } catch {}
+}
+
+/** A release is in place, and the process that tested it is gone: a crash, a power cut, Ctrl+C in the terminal. Back to the
+ *  version before it, so nothing untested stays in use. The release counts as one whose tests timed out: a machine that goes
+ *  down under the very tests must not start them again at once. Returns true when this changed the code. */
+export async function takeBackUntested(): Promise<boolean> {
+  const u = untested();
+  if (!u || u.busy) return false;
+  const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
+  const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
+  if (!head) return false;
+  const say = async (line: string) => { try { const { loadConfig, hostName, journal } = await import("./core"); journal(hostName(loadConfig()), line); } catch {} };
+  if (head === u.to || head === u.from) { // else somebody has moved it since
+    // on the old version still: it went down amid the switch, maybe before local edits were saved
+    const back = head === u.to ? await g("reset", "--hard", "-q", u.from).then((r) => ({ ok: r.exitCode === 0, error: r.stderr.toString().trim().slice(-300) }))
+      : await forceToUpstream(CODE, null, u.from, join(HOME_DIR, "update-discarded"));
+    if (!back.ok) { // the next look tries again
+      const line = `⏸ an interrupted self-update to ${u.to.slice(0, 7)} could not be taken back: ${back.error}`;
+      if (updateBlocked(line)) await say(line);
+      return false;
+    }
+    if (head === u.to) await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
+    if (!updateRejected(u.to)) try { writeFileSync(REJECTED(), `${u.to} ${Date.now()} timeout`); } catch {}
+    await say(`↩️ self-update to ${u.to.slice(0, 7)} was interrupted before its tests were over: back on ${u.from.slice(0, 7)}`);
+  }
+  rmSync(TESTING(), { force: true });
+  return head === u.to;
+}
+
+/** Newer code is in place than this process runs: `zeno update` in a terminal or the installer put it there, and nothing
+ *  restarted Zeno since. Not a release that is untested or was refused here, nor the commits of somebody who works on Zeno
+ *  in this checkout. */
+export async function codeWaits(): Promise<boolean> {
+  const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
+  const head = (await g("rev-parse", "HEAD")).stdout.toString().trim(), running = runningRev().rev;
+  if (!head || !running || head === running || untested()) return false;
+  try { if (readFileSync(REJECTED(), "utf8").startsWith(head)) return false; } catch {}
+  return (await g("merge-base", "--is-ancestor", "HEAD", "@{u}")).exitCode === 0;
+}
+
 /** Why the last selfUpdate returned false: "" when the code was already the newest. */
 export let lastUpdateError: "" | "unreachable" | "refused" = "";
 /** Move framework code to origin's new commits if they pass tests, overriding local changes. Returns true if updated. */
@@ -289,6 +345,11 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
   if (!existsSync(join(CODE, ".git"))) return false;
   lastUpdateError = "";
+  // `zeno update` in a terminal and the daemon share one checkout
+  if (untested()?.busy) console.log("another update is being tested on this machine; waiting for it");
+  while (untested()?.busy) await Bun.sleep(1000);
+  await takeBackUntested();
+  if (untested()) { lastUpdateError = "refused"; return false; } // git could not
   // a full fetch also fails on a stale branch name that is in the way of a new one, with main fetched all the same
   if ((await g("fetch", "-q", "origin")).exitCode !== 0 && (await g("fetch", "-q", "origin", "main")).exitCode !== 0) lastUpdateError = "unreachable";
   // The install must track main. A task that branched inside it (e.g. an evolve PR) leaves it following that
@@ -302,8 +363,10 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   if (!opts.force && updateRejected(up)) return false; // already failed its tests here; wait for the next release
   // Updating always wins over local changes (owner, 2026-12-02): a hand edit or a medic fix left in the install
   // froze a host for days ("self-update blocked — local edits"). Save them first, then follow origin.
+  noteUntested((onOtherBranch && (await g("rev-parse", "--verify", "-q", "refs/heads/main")).stdout.toString().trim()) || head, up);
   const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, join(HOME_DIR, "update-discarded"));
   if (!forced.ok) { // never test, report and restart on code that was not actually switched
+    rmSync(TESTING(), { force: true });
     lastUpdateError ||= "refused";
     if (updateBlocked(`git could not move to ${up.slice(0, 7)}: ${forced.error}`)) {
       try {
@@ -334,8 +397,9 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   try { unregisterAgent("self-update", suite); } catch {}
   if (deps.exitCode !== 0 || test.exitCode !== 0) {
     lastUpdateError ||= "refused";
-    await g("reset", "--hard", "-q", head); // roll back a bad release
+    const back = await g("reset", "--hard", "-q", head); // roll back a bad release
     await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
+    if (back.exitCode === 0) rmSync(TESTING(), { force: true }); // else takeBackUntested tries again
     // A suite that outlived its deadline counts as a timeout: it is retried later rather than refused for good
     // and so does one a measurement paused: its wall-clock tests can fail without a fault in the release
     const { kind, timedOut } = (test.timedOut || test.paused) && deps.exitCode === 0
@@ -358,6 +422,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
       cfg, { auto: true, kind: "update" });
     return false;
   }
+  for (const f of [TESTING(), REJECTED()]) rmSync(f, { force: true }); // tested, whatever became of it before
   seedTemplates(); // new template agents/policies appear; existing ones untouched
   { // designated deployment host keeps its own Cloudflare hub in step with the code (Worker or app changed)
     const { loadConfig } = await import("./core");
