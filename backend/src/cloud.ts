@@ -13,7 +13,7 @@ import { ipAllowed, normalizeAllowList, parseAllowList } from "../cloud/src/ipal
 import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, isPrimary, loadConfig, locked, HOME_DIR } from "./core";
 import { updateChannel } from "./channels";
 import { briefFeedback } from "./briefing";
-import { type Answer, sharedOutbox, uploadMs } from "./outbox";
+import { type Answer, OUTBOX_DIR, sharedOutbox, uploadMs } from "./outbox";
 import { fingerprint } from "./prompt-cache";
 import { clockSkewMs, writeHubToml } from "./sync";
 import { build as telemetryBuild, telemetryUrl } from "./telemetry";
@@ -48,8 +48,8 @@ function openOutbox(cfg: Cfg, url: string, stays: boolean, stamp = (e: Event) =>
   const to: Cfg = { cloud: { url }, server: { token: cfg.server.token } };
   outbox?.close();
   outbox = sharedOutbox({
-    // `drop` lies in the feed's folder, the one of these that an agent's sandbox may write to
-    file: join(HOME_DIR, "cloud-outbox.json"), lock: join(HOME_DIR, "cloud-outbox.lock"), drop: join(FEED_DIR, "outbox"), stays,
+    // an agent's sandbox may write to `drop` only (runner.ts codexWritableDirs)
+    file: join(HOME_DIR, "cloud-outbox.json"), lock: join(HOME_DIR, "cloud-outbox.lock"), drop: OUTBOX_DIR, stays,
     hub: [url, fingerprint(cfg.server.token)], host: hostName(cfg), media: MEDIA, feed: FEED_DIR,
     post: (e) => ask(to, "/api/events", { method: "POST", body: JSON.stringify(stamp(e)) }),
     upload: (file) => {
@@ -73,7 +73,6 @@ function openOwn(cfg: Cfg, stays: boolean) {
 /** The daemon of a computer that is not the primary, and again when the hub has moved: a look at the folder every few seconds, and a request only for a message. */
 export function startOutbox(cfg: Cfg) {
   if (!openOwn(cfg, true)) return;
-  mkdirSync(join(FEED_DIR, "outbox"), { recursive: true }); // before an agent's sandbox is set up, which takes only folders that are there
   void outbox?.flush();
   outboxLoop ??= setInterval(() => void outbox?.flush(), 3_000);
 }

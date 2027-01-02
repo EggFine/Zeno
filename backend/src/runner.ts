@@ -281,13 +281,13 @@ function rosterLine(): string {
 }
 
 /** workspace-write only covers the cwd and /tmp; agents also need project checkouts, scratch, the hub, its feed
- *  (where `zeno notify` appends) and cargo's caches.
+ *  (where `zeno notify` appends) and outbox (from where it goes up to the app), and cargo's caches.
  *  `workDirs` is the owner's `[resources].work_dirs`: wherever they keep their repos, not only the default `~/work`. */
 export function codexWritableDirs(home = homedir(), workDirs: string[] = [], root = ROOT): string[] {
   const configured = workDirs.map((d) => d.replace(/^~/, home));
   // created here: a machine that never listened has neither, and a sandboxed run cannot create them itself
-  for (const d of [slackDir(), discordDir()]) try { mkdirSync(d, { recursive: true }); } catch {}
-  const dirs = [join(home, "work"), join(home, ".zeno", "work"), join(home, ".agent-hub", "work"), root, join(root, "..", "feed"), join(home, ".cargo"),
+  for (const d of [slackDir(), discordDir(), join(root, "..", "outbox")]) try { mkdirSync(d, { recursive: true }); } catch {}
+  const dirs = [join(home, "work"), join(home, ".zeno", "work"), join(home, ".agent-hub", "work"), root, join(root, "..", "feed"), join(root, "..", "outbox"), join(home, ".cargo"),
     slackDir(), discordDir(), // `zeno slack|discord reply` records what it sent there
     ...configured];
   const real = dirs.filter((d) => existsSync(d)).map((d) => realpathSync(d));

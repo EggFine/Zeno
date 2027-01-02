@@ -26,13 +26,14 @@ test("without work_dirs the writable dirs are unchanged", () => {
   expect(codexWritableDirs(home)).toContain(join(home, "work"));
 });
 
-test("codex can write the hub's feed, where `zeno notify` appends", () => {
+test("codex can write the hub's feed, where `zeno notify` appends, and the outbox its message waits in", () => {
   const home = tmp("zeno-home-");
   const root = join(home, "data");
   mkdirSync(root);
   mkdirSync(join(home, "feed")); // server.ts keeps it next to the data dir, not inside it
   const dirs = codexWritableDirs(home, [], root);
   expect(dirs).toContain(join(home, "feed"));
+  expect(dirs).toContain(join(home, "outbox")); // made here: a sandboxed run cannot make it
   expect(dirs).toContain(root);
 });
 

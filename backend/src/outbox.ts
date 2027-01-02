@@ -12,9 +12,13 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { MAX_MEDIA } from "../cloud/src/uploads";
-import { L } from "./core";
+import { DATA, L } from "./core";
 import type { Event } from "./server";
 
+/** What the processes of this computer leave for the one that sends. Beside the feed's folder, not in it: 1.0.1 reads all it finds in
+ *  there as a day of the feed, and could not answer the owner any more once a command of a newer version had run (an update that
+ *  still waits for running tasks, or was taken back). */
+export const OUTBOX_DIR = join(DATA, "..", "outbox");
 /** What the Worker said. `status` 0: no answer. */
 export type Answer = { ok: boolean; status: number; data?: any };
 type Attached = { path: string; /** The Worker's copy. */ url?: string; /** Failed uploads. */ tries?: number };
@@ -35,7 +39,8 @@ export const uploadMs = (size: number) => 60_000 + size / 125;
 const refusal = (status: number) => status === 500 || (status >= 400 && status < 500 && ![401, 408, 429].includes(status));
 
 export function createOutbox(o: {
-  file: string;
+  /** Left out: what waits is only in this process. */
+  file?: string;
   /** What this hub is known by (its address, its key). The messages belong to it: another hub gets none of them, the same one at a new address does. */
   hub: string[];
   host: string;
@@ -51,7 +56,7 @@ export function createOutbox(o: {
   const local = (f: Attached) => join(o.media, basename(f.path));
 
   const load = (): Item[] => {
-    if (!existsSync(o.file)) return [];
+    if (!o.file || !existsSync(o.file)) return [];
     try {
       const saved = JSON.parse(readFileSync(o.file, "utf8"));
       return saved.hub.some((h: string) => o.hub.includes(h)) ? saved.items.filter((i: Item) => i.event) : [];
@@ -64,6 +69,7 @@ export function createOutbox(o: {
   let items = load();
   /** False when it could not be written: the disk is full, or this process may not write there. */
   const save = (): boolean => {
+    if (!o.file) return false;
     try {
       if (!items.length) { rmSync(o.file, { force: true }); return true; }
       mkdirSync(dirname(o.file), { recursive: true });
@@ -175,8 +181,8 @@ export function createOutbox(o: {
  *  ends, and nobody else writes to it. Whoever holds `lock` takes these files over in order and sends them: the daemon as long as it
  *  runs (`stays`), else the command itself, which takes along what others left. The lock is SQLite's, as the system drops it with
  *  the process, however that ends. Nothing is asked of the Worker while nothing waits. */
-export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: string; lock: string; stays: boolean }) {
-  let box: ReturnType<typeof createOutbox> | undefined, held: Database | undefined, n = 0, said = false, closed = false;
+export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { file: string; drop: string; lock: string; stays: boolean }) {
+  let box: ReturnType<typeof createOutbox> | undefined, alone: typeof box, held: Database | undefined, n = 0, said = false, closed = false;
   const taken = new Set<string>(); // one that could not be removed, or is the only copy on disk, is not taken again by this process
   const dropped = () => { try { return readdirSync(o.drop).filter((f) => /^\d{13}-.*\.json$/.test(f) && !taken.has(f)).sort(); } catch { return []; } };
   const leave = (event: Event): boolean => {
@@ -238,7 +244,8 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
       const to = o.stays ? sender() : undefined;
       if (to) { takeOver(to); to.push(event); } // after what others said before it
       else if (leave(event)) void flush();
-      else sender()?.push(event); // the disk is full: try it at once at least
+      // The disk is full, or the sandbox around this command is from before this folder was: try it at once at least
+      else (sender() ?? (alone ??= createOutbox({ ...o, file: undefined }))).push(event);
     },
     flush,
     wake() { box?.wake(); },
@@ -247,7 +254,7 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
     async finish(ms = 5_000): Promise<boolean> {
       if (!said) { box?.stop(); return !running; }
       let t: ReturnType<typeof setTimeout> | undefined;
-      const done = await Promise.race([flush().then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => { box?.stop(); r(false); }, ms); })]);
+      const done = await Promise.race([Promise.all([flush(), alone?.flush()]).then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => { box?.stop(); alone?.stop(); r(false); }, ms); })]);
       clearTimeout(t);
       return done;
     },

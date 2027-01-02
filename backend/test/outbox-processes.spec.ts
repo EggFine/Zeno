@@ -7,8 +7,8 @@ import { join } from "node:path";
 import { startOutbox } from "../src/cloud";
 import { HOME_DIR } from "../src/core";
 import { notify } from "../src/notify";
-import { type Answer, KEEP, sharedOutbox } from "../src/outbox";
-import { type Event, FEED_DIR, setMirror } from "../src/server";
+import { type Answer, KEEP, OUTBOX_DIR, sharedOutbox } from "../src/outbox";
+import { type Event, setMirror } from "../src/server";
 
 const until = async (ok: () => boolean) => { for (const end = Date.now() + 30_000; !ok(); await Bun.sleep(20)) if (Date.now() > end) throw new Error("timed out"); };
 const quiet = () => { const log = spyOn(console, "error").mockImplementation(() => {}); onTestFinished(() => log.mockRestore()); };
@@ -58,7 +58,9 @@ for (const primary of ["studio", "laptop"]) test(`a command's message waits on d
   await c.zeno("notify", "three");
   expect(h.texts()).toEqual(["one", "two", "three"]);
   expect(new Set(h.got.map((e) => e.from))).toEqual(new Set(["hub@laptop"]));
-  expect([existsSync(join(c.home, "cloud-outbox.json")), readdirSync(join(c.home, "feed", "outbox"))]).toEqual([false, []]);
+  expect([existsSync(join(c.home, "cloud-outbox.json")), readdirSync(join(c.home, "outbox"))]).toEqual([false, []]);
+  // 1.0.1 reads every name in the feed's folder as a day; one it cannot read, and its daemon answers nothing the owner writes
+  expect(readdirSync(join(c.home, "feed")).filter((f) => !/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f))).toEqual([]);
   h.state.asked = 0;
   await c.zeno("help");
   expect(h.state.asked).toBe(0); // nothing waits, nothing is asked
@@ -97,7 +99,8 @@ test(DAEMON, async () => {
   expect(await notify("which one?", cfg, { kind: "decision", ref: "D-0001", options: ["A: left", "B: right"], attachments: [shot] })).toContain("hub");
   rmSync(shot); // a run's folder goes with the run
   await until(() => h.state.asked > 0);
-  writeFileSync(join(FEED_DIR, "outbox", `${Date.now() + 1}-000000-1.json`), JSON.stringify({ hub: [h.url], event: { id: "left", ts: new Date().toISOString(), from: "hub@laptop", kind: "notice", text: "from a command" } }));
+  mkdirSync(OUTBOX_DIR, { recursive: true });
+  writeFileSync(join(OUTBOX_DIR, `${Date.now() + 1}-000000-1.json`), JSON.stringify({ hub: [h.url], event: { id: "left", ts: new Date().toISOString(), from: "hub@laptop", kind: "notice", text: "from a command" } }));
   h.state.up = true;
   const wait = spyOn(performance, "now").mockImplementation(() => 1e12); // the pause after the failure is over
   onTestFinished(() => wait.mockRestore());
@@ -153,6 +156,17 @@ test("one that was replaced does not take the sending back when its loop goes on
   expect([got, p.left()]).toEqual([["one"], 1]);
   await now.flush();
   expect([got, p.left()]).toEqual([["one", "two"], 0]);
+});
+
+test("a command that may not write where messages wait, as in a sandbox set up by 1.0.1, sends its own at once", async () => {
+  quiet();
+  const got: string[] = [];
+  const p = pair((e) => { got.push(e.text); return { ok: true, status: 200, data: {} }; });
+  const daemon = p.open(true); daemon.push(p.event("one")); await daemon.flush(); // it is the one that sends
+  rmSync(join(p.home, "drop"), { recursive: true, force: true }); writeFileSync(join(p.home, "drop"), ""); // no folder can be made there
+  const command = p.open(false);
+  command.push(p.event("two"));
+  expect([await command.finish(), got]).toEqual([true, ["one", "two"]]);
 });
 
 test("a command does not wait for ever, and what it could not send is there for the next one", async () => {
