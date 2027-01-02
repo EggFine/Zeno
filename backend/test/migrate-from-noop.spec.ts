@@ -116,7 +116,9 @@ test("it stops before touching anything while Noop runs or when Zeno already has
 test("Zeno's checkout from an installer that ran first is kept, and Noop's goes", () => {
   const { home, zeno } = machine();
   put(join(zeno, "app", "bin", "zeno"), "new code");
+  for (const d of [zeno, join(home, ".noop"), join(home, ".noop-guest"), join(home, ".zeno-guest")]) put(join(d, ".DS_Store"), "the Finder was here");
   expect(run(home, true).code).toBe(0);
+  expect([existsSync(join(zeno, ".DS_Store")), existsSync(join(home, ".noop-guest"))]).toEqual([false, false]);
   expect([read(zeno, "app", "bin", "zeno"), existsSync(join(zeno, "app", "bin", "noop")), existsSync(join(zeno, "noop-app"))]).toEqual(["new code", false, false]);
   expect([existsSync(join(zeno, "data", "config.toml")), existsSync(join(home, ".noop"))]).toEqual([true, false]);
 });
@@ -344,6 +346,22 @@ test("a move that stands half way with a folder on both sides says so, and goes 
   rmSync(join(zeno, "work"), { recursive: true });
   expect(run(home, true).code).toBe(0);
   expect([existsSync(old), existsSync(join(zeno, "work", "shared-tools"))]).toEqual([false, true]);
+});
+
+test("a zeno.toml made while the move stood half way is not written over", () => {
+  const moved = (from: string, to: string) => Bun.spawnSync([process.execPath, "-e", "require('fs').renameSync(process.argv[1], process.argv[2])", from, to]);
+  for (const already of [false, true]) { // Noop's own settings: still there, or moved
+    const { home, old, zeno } = machine(), toml = `[server]\ntoken = "new"\n`;
+    put(join(zeno, "moving-to-zeno"), "x"); put(join(zeno, "zeno.toml"), toml);
+    if (already) moved(join(old, "noop.toml"), join(zeno, "noop.toml"));
+    const r = run(home, true);
+    expect(r).toMatchObject({ code: 1, calls: [] });
+    expect(r.text).toContain("zeno.toml");
+    expect(read(zeno, "zeno.toml")).toBe(toml);
+    rmSync(join(zeno, "zeno.toml"));
+    expect(run(home, true).code).toBe(0);
+    expect(read(zeno, "zeno.toml")).toContain("secret");
+  }
 });
 
 test.skipIf(win)("a Noop folder that is itself a link joins what Zeno's installer made", () => {

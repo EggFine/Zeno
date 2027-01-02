@@ -27,8 +27,8 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 const MARK = "moving-to-zeno";
 /** What the sync compares with the cloud, and Git's packed objects. */
 const KEEP = new Set(["sync-base", "sync.json", MARK]);
-/** Of no use under Zeno: notes of Noop's installer. */
-const DROP = ["install.log", "noop-task.xml"];
+/** Of no use under Zeno: notes of Noop's installer, and the Finder's. */
+const DROP = ["install.log", "noop-task.xml", ".DS_Store"];
 /** Folders of Noop's own that can be too big for its disk: a link in their place is looked into. Other links lead to anybody's files. */
 const LINKED = ["data", "work", "accounts"];
 /** Settings of other programs that may name the folder. Nobody's own projects are searched or changed. */
@@ -219,10 +219,10 @@ export function migrate({ home, env, apply, services, log, host = machineName() 
   if (!homes.length) { log("No Noop data on this machine: nothing to do."); return 0; }
 
   for (const h of homes) { // also what both folders have, as two cannot become one: all of it now, not at the second try or half way
-    const both = (n: string) => n !== "app" && n !== MARK && !DROP.includes(n) && exists(join(h.from, n));
-    const has = ls(h.to).map((e) => e.name).filter((n) => both(n) || (!h.begun && (h.holds ? h.holds.includes(n) : true)));
+    const both = (n: string) => (n !== "app" && n !== MARK && exists(join(h.from, n))) || (n === "zeno.toml" && [h.from, h.to].some((d) => exists(join(d, "noop.toml")))); // which becomes zeno.toml
+    const has = ls(h.to).map((e) => e.name).filter((n) => !DROP.includes(n) && (both(n) || (!h.begun && (h.holds ? h.holds.includes(n) : true))));
     if (!has.length) continue;
-    log(h.begun ? `✗ The move of ${h.from} to ${h.to} stands half way, and both have ${has.join(", ")}. Move the one you do not need away, then run this again; nothing was changed now.`
+    log(h.begun ? `✗ The move of ${h.from} to ${h.to} stands half way, and both have ${has.join(", ")}${has.includes("zeno.toml") ? " (Noop's is noop.toml)" : ""}. Move the one you do not need away, then run this again; nothing was changed now.`
       : `✗ ${h.to} already holds Zeno's own ${h.what} (${has.join(", ")}). Move it away first; nothing was changed.`);
     return 1;
   }
