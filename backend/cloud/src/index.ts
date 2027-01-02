@@ -714,10 +714,10 @@ export class Hub extends DurableObject<Env> {
     const run = (async () => {
       const s = await this.mcpOAuthRead(name), used = s?.tokens;
       if (!used) return null;
-      const { tokens, changed } = await freshTokens(fetch, s);
+      const { tokens, changed, refused } = await freshTokens(fetch, s);
       if (!changed) return tokens?.access_token ?? null;
       // only the tokens that were used are replaced: who signed in again or out meanwhile wins
-      const kept = await this.mcpOAuthChange(name, (now) => now?.tokens?.access_token === used.access_token && now.tokens.refresh_token === used.refresh_token ? { ...now, tokens: tokens ?? undefined } : null);
+      const kept = await this.mcpOAuthChange(name, (now) => now?.tokens?.access_token === used.access_token && now.tokens.refresh_token === used.refresh_token ? { ...now, tokens: tokens ?? undefined, refused } : null);
       return kept?.tokens?.access_token ?? null;
     })().finally(() => all.delete(name));
     all.set(name, run);
@@ -743,11 +743,13 @@ export class Hub extends DurableObject<Env> {
     const found = await discover(fetch, server.url);
     if (!found) return json({ error: L("This server does not support signing in with OAuth", "这个服务不支持 OAuth 登录") }, 422);
     const prev = await this.mcpOAuthRead(name);
-    // reuse the registered client while the server's endpoints are unchanged
-    const client = prev && prev.meta.token_endpoint === found.meta.token_endpoint ? prev.client : await register(fetch, found.meta, redirect);
+    // reuse the registered client while the server's endpoints are unchanged; after a refusal only when there is no new one
+    const known = prev?.meta.token_endpoint === found.meta.token_endpoint ? prev.client : null;
+    const client = known && !prev?.refused ? known : ((await register(fetch, found.meta, redirect)) ?? known);
     if (!client) return json({ error: L("This server does not allow registering Zeno as a client", "这个服务不允许 Zeno 自动注册为客户端") }, 422);
     const s: OAuthState = { meta: found.meta, resource: found.resource, client };
-    await this.mcpOAuthChange(name, (now) => ({ ...s, ...(now?.tokens ? { tokens: now.tokens } : {}) })); // those of now: they can have been renewed since
+    // the tokens of now: they can have been renewed since, or refused together with this client
+    await this.mcpOAuthChange(name, (now) => ({ ...s, ...(now?.tokens ? { tokens: now.tokens } : {}), ...(now?.refused && now.client.client_id === client.client_id ? { refused: true as const } : {}) }));
     if (!(await signedIn())) return json({ error: "unauthorized" }, 401);
     const state = randomToken(), verifier = randomToken(48);
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE created < ?", Date.now() - PENDING_TTL_MS);
@@ -768,7 +770,7 @@ export class Hub extends DurableObject<Env> {
     const tokens = await tokenRequest(fetch, s, { grant_type: "authorization_code", code, redirect_uri: `${url.origin}/api/mcp-oauth/callback`, code_verifier: row.verifier as string });
     if (!tokens) return fail(L("The server did not issue a token.", "服务没有签发令牌。"));
     if (this.revokes !== revokes) return fail(L("This sign-in link expired. Start again from Zeno.", "登录链接已失效，请回到 Zeno 重新开始。"));
-    await this.mcpOAuthWrite(name, { ...s, tokens });
+    await this.mcpOAuthWrite(name, { ...s, tokens, refused: undefined });
     this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every computer uses it from its next task.`, `已登录 MCP 服务 ${name}，各电脑下一个任务起即可使用。`) });
     return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every computer can use it now. You can close this page.", "所有电脑都可以使用了，可以关闭这个页面。"));
   }

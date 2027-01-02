@@ -117,6 +117,56 @@ test("starting to sign in again does not bring back a token that was renewed mea
   expect(auth.asked()).toBe(1);
 });
 
+/** A service with sign-in: it knows the clients in `known` and adds one per registration, when it takes them. */
+function signInService(hub: any, known: Set<string>, registers = true) {
+  Object.assign(hub, { revokes: 0, append() {}, mcpHttpServer: () => ({ url: "https://mcp.example.com/mcp" }) });
+  hub.sql.exec("CREATE TABLE mcp_oauth_pending (state TEXT, name TEXT, verifier TEXT, created INTEGER)");
+  const meta = { authorization_endpoint: "https://auth.example.com/authorize", token_endpoint: "https://auth.example.com/token", registration_endpoint: "https://auth.example.com/register" };
+  let n = 0;
+  const calls = { registered: 0, during: undefined as undefined | (() => Promise<unknown>) };
+  globalThis.fetch = (async (input: any, init?: any) => {
+    const url = String(input), b = new URLSearchParams(String(init?.body));
+    if (url.endsWith("/register")) { if (!registers) return new Response("", { status: 403 }); calls.registered++; const client_id = `new-${++n}`; known.add(client_id); return Response.json({ client_id }, { status: 201 }); }
+    if (url.endsWith("/token")) return known.has(b.get("client_id")!) && b.get("code") ? Response.json({ access_token: "access-9", refresh_token: "renew-9", expires_in: 3600 }) : refused("invalid_client");
+    if (!url.includes("oauth-authorization-server")) return new Response("", { status: 404 });
+    await calls.during?.();
+    return Response.json(meta);
+  }) as typeof fetch;
+  const start = async () => new URL((await (await hub.mcpOAuthStart("docs", "https://hub.test", async () => true)).json() as any).url).searchParams;
+  const back = (q: URLSearchParams) => hub.mcpOAuthCallback(new URL(`https://hub.test/api/mcp-oauth/callback?code=c&state=${q.get("state")}`));
+  return { calls, start, back };
+}
+
+test("a service that forgot Zeno's registration can be signed in to again", async () => {
+  const { hub, keys, shown } = await hubWith(ENDED), known = new Set<string>(), s = signInService(hub, known);
+  expect([await keys(), await shown()]).toEqual([undefined, false]);
+  const q = await s.start();
+  expect(known.has(q.get("client_id")!)).toBe(true); // not the one it refused
+  expect((await s.back(q)).status).toBe(200);
+  expect([await keys(), await shown()]).toEqual(["access-9", true]);
+  expect((await s.start()).get("client_id")).toBe(q.get("client_id")); // the new one is used again
+  expect(s.calls.registered).toBe(1);
+});
+
+test("a refusal that comes while a sign-in is being started is not forgotten", async () => {
+  const { hub, keys } = await hubWith(ENDED), known = new Set<string>(), s = signInService(hub, known);
+  const read = hub.mcpOAuthRead, seen = { n: 0 };
+  // the renewal is refused right after the start has read the registration
+  s.calls.during = async () => { s.calls.during = undefined; hub.mcpOAuthRead = async (name: string) => { const was = await read.call(hub, name); if (!seen.n++) await keys(); return was; }; };
+  await s.start();
+  expect(known.has((await s.start()).get("client_id")!)).toBe(true);
+});
+
+test("a service that takes no new registration is tried with the old one", async () => {
+  const { hub, keys, shown } = await hubWith(ENDED);
+  service(() => refused()); // the sign-in ended, its registration did not
+  await keys();
+  const s = signInService(hub, new Set(["c"]), false), q = await s.start();
+  expect(q.get("client_id")).toBe("c");
+  await s.back(q);
+  expect(await shown()).toBe(true);
+});
+
 test("a machine that starts several tasks at once asks for the keys once", async () => {
   _resetSecretCache();
   let asked = 0;
