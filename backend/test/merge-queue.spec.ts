@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { filterPrs, prCounts } from "../../src/state/prs";
 import { P, list, readDoc, writeDoc } from "../src/core";
-import { classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, resetMergeQueueForTest } from "../src/merge-queue";
+import { classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, putMergeEntry, resetMergeQueueForTest } from "../src/merge-queue";
 import { dispatchPrAction, getPrSnapshot, onPrsChanged, ownerMergePr, ownerOverridePr, refreshPrSnapshot, resetPrCacheForTest, runBounded, runMergeQueue, setPrRunners } from "../src/prs";
 
 const work = mkdtempSync(join(tmpdir(), "zeno-mq-")); // a checkout of the repo, for its place only: git is faked below
@@ -475,6 +475,92 @@ describe("a merge the owner asked for", () => {
     expect(merged).toEqual(["b/fine", "a/stuck"]);
   });
 
+  describe("where GitHub wants a branch up to date first", () => {
+    const BEHIND = "X Pull request #1 is not mergeable: the head branch is not up to date with the base branch.\nTo use administrator privileges to immediately merge the pull request, add the `--admin` flag.";
+    const sha = (n: number, main: number) => `${n}${main}`.padEnd(40, "a");
+    let main: number, prs: Map<number, { has: number; green: boolean }>, updates: string[], refuse: string;
+    beforeEach(() => {
+      main = 1; prs = new Map([1, 2, 3].map((n) => [n, { has: 0, green: true }])); updates = []; refuse = ""; pushed = "base-only";
+      const head = (n: number) => sha(n, prs.get(n)!.has);
+      setPrRunners({ git: async (_, args) => ({ code: 0, err: "", out: args[0] === "rev-list" ? `${"9".repeat(40)} ${"1".repeat(40)} ${"2".repeat(40)}\n` : args[0] === "rev-parse" || args[0] === "merge-tree" ? "3".repeat(40) : "" }), gh: async (args) => {
+        const fail = (err: string) => ({ code: 1, out: "", err }), n = Number(args[1] === "view" || args[1] === "merge" ? args[2] : args[3].match(/pulls\/(\d+)/)?.[1]), pr = prs.get(n)!;
+        if (args[1] === "view") return { code: 0, out: JSON.stringify({ title: `Fix it`, ...live, headRefOid: head(n) }), err: "" };
+        if (args[1] === "merge") {
+          expect(args).toContain(head(n));
+          if (!pr.green) return fail("X Pull request is not mergeable: the base branch policy prohibits the merge.");
+          if (pr.has < main) return fail(BEHIND);
+          merges.push(args); main++;
+          return { code: 0, out: "", err: "" };
+        }
+        if (!args[3].endsWith("/update-branch") || refuse) return fail(refuse || "?");
+        expect(args.at(-1)).toBe(`expected_head_sha=${head(n)}`);
+        updates.push(`#${n}`);
+        Object.assign(pr, { has: main, green: false }); // its checks start again
+        return { code: 0, out: "{}", err: "" };
+      } });
+    });
+    const head = (n: number) => input(n, { headSha: sha(n, 0) });
+    const turn = () => runMergeQueue(cfg, {}, LATER());
+
+    test("the base branch is merged in, and the PR goes in once its checks are done", async () => {
+      expect(await ownerMergePr(cfg, head(1))).toMatchObject({ ok: true, waiting: true });
+      expect(mergeEntry(`${REPO}#1`)).toMatchObject({ state: "waiting", updates: 1 });
+      await turn();
+      expect([updates, merges.length]).toEqual([["#1"], 0]);
+      prs.get(1)!.green = true;
+      await turn();
+      expect([updates, merges.length, mergeEntries()]).toEqual([["#1"], 1, []]);
+    });
+
+    test("several go in one after another, each brought up to date once", async () => {
+      for (const n of [1, 2, 3]) await ownerMergePr(cfg, head(n));
+      expect(updates).toEqual(["#1"]);
+      for (let i = 0; i < 12; i++) { await turn(); for (const pr of prs.values()) pr.green = true; }
+      expect(mergeEntries()).toEqual([]);
+      expect(updates).toEqual(["#1", "#2", "#3"]);
+    });
+
+    test("one whose checks do not end keeps the others waiting for a while only", async () => {
+      for (const n of [1, 2]) await ownerMergePr(cfg, head(n));
+      await turn();
+      expect(updates).toEqual(["#1"]);
+      putMergeEntry({ ...mergeEntry(`${REPO}#1`)!, updatedAt: Date.now() - 3_600_000 });
+      await turn();
+      expect(updates).toEqual(["#1", "#2"]);
+    });
+
+    test("in a repository where somebody is always faster it stops after a few times and says so", async () => {
+      const notices: string[] = [];
+      await ownerMergePr(cfg, head(1));
+      for (let i = 0; i < 20; i++) { main++; prs.get(1)!.green = true; await runMergeQueue(cfg, { onNotice: (t) => notices.push(t) }, LATER()); }
+      expect([updates.length, merges.length, notices.length]).toEqual([5, 0, 1]);
+      expect(mergeEntry(`${REPO}#1`)?.state).toBe("held");
+    });
+
+    test("a branch that takes no update is held; changes requested meanwhile stop it", async () => {
+      refuse = "gh: Resource not accessible (HTTP 403)";
+      await ownerMergePr(cfg, head(1));
+      for (let i = 0; i < 3; i++) await turn();
+      expect(mergeEntry(`${REPO}#1`)).toMatchObject({ state: "held", note: expect.stringContaining("HTTP 403") });
+      refuse = "";
+      await ownerMergePr(cfg, head(2));
+      prs.get(2)!.green = true;
+      live.reviews = [{ state: "CHANGES_REQUESTED", submittedAt: "2099-01-01T00:00:00Z", author: { login: "bob" } }];
+      await turn();
+      expect(mergeEntry(`${REPO}#2`)?.state).toBe("held");
+      expect(merges).toEqual([]);
+    });
+
+    test("what somebody else pushed with it is not merged", async () => {
+      await ownerMergePr(cfg, head(1));
+      prs.get(1)!.green = true;
+      pushed = "new-work";
+      setPrRunners({ git: fakeGit, gh: async (args) => { if (args[1] === "merge") merges.push(args); return { code: 0, out: JSON.stringify({ title: "Fix it", ...live, headRefOid: NEXT }), err: "" }; } });
+      await turn();
+      expect([mergeEntry(`${REPO}#1`)?.state, merges.length]).toEqual(["held", 0]);
+    });
+  });
+
   test("a PR that GitHub only put in its own merge queue is merged when GitHub merged it, and not put there again", async () => {
     const at = { state: "OPEN", isInMergeQueue: true, autoMergeRequest: null }, changed: string[] = [];
     let refuse = false;
@@ -592,6 +678,8 @@ test("refusals from GitHub", () => {
   expect(classifyRefusal("GraphQL: Base branch was modified. Review and try the merge again. (mergePullRequest)")).toBe("temporary");
   expect(classifyRefusal("X Pull request a/b#1 is not mergeable: the merge commit cannot be cleanly created.")).toBe("temporary");
   expect(classifyRefusal("X Pull request a/b#1 is not mergeable: the base branch policy prohibits the merge.")).toBe("blocked");
+  expect(classifyRefusal("X Pull request a/b#1 is not mergeable: the head branch is not up to date with the base branch.")).toBe("behind");
+  expect(classifyRefusal("gh: merge conflict between base and head (HTTP 422)")).toBe("temporary"); // the next look says so, and an agent takes it
   expect(classifyRefusal("GraphQL: Squash merges are not allowed on this repository. (mergePullRequest)")).toBe("unknown");
 });
 

@@ -35,6 +35,9 @@ export type MergeEntry = {
   handover?: string;
   /** Why the agent's task ended without a commit to merge: the request stops here, also after a restart. */
   ended?: string;
+  /** Times the base branch was merged in because GitHub wants that first, and when the last one was (epoch ms). */
+  updates?: number;
+  updatedAt?: number;
   /** It is in GitHub's own merge queue, or GitHub merges it by itself once the checks pass: looked at, not pressed again. */
   queued?: boolean;
   /** Times git could not say what changed since `headSha`. */
@@ -82,11 +85,12 @@ export const mergeRequestView = (e: MergeEntry): PrMergeRequest =>
 const RETRY_S = [3, 10, 30, 60, 120, 300, 600];
 export const retryDelayMs = (tries: number): number => RETRY_S[Math.min(tries, RETRY_S.length - 1)] * 1000;
 
-export type Refusal = "blocked" | "temporary" | "unknown";
+export type Refusal = "behind" | "blocked" | "temporary" | "unknown";
 /** Why GitHub (or the way to it) refused. "not mergeable" is temporary: the next look at the PR says whether it conflicts. */
 export function classifyRefusal(error: string): Refusal {
+  if (/not up to date with the base branch/i.test(error)) return "behind"; // only merging the base branch in helps
   if (/base branch policy|required status check|review is required|protected branch|branch protection|repository rule/i.test(error)) return "blocked";
-  if (/base branch was modified|try the merge again|not mergeable|merge already in progress|rate limit|timed? ?out|timeout|HTTP 5\d\d|bad gateway|service unavailable|connection|network|\bEOF\b|TLS|no such host|could not resolve host|error connecting/i.test(error)) return "temporary";
+  if (/base branch was modified|try the merge again|not mergeable|merge conflict between|expected head sha|merge already in progress|rate limit|timed? ?out|timeout|HTTP 5\d\d|bad gateway|service unavailable|connection|network|\bEOF\b|TLS|no such host|could not resolve host|error connecting/i.test(error)) return "temporary";
   return "unknown";
 }
 

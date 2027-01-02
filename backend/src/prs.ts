@@ -1664,6 +1664,9 @@ function hold(entry: MergeEntry, note: string, hooks: { onNotice?: (text: string
 }
 
 const MAX_CONFLICT_ROUNDS = 4;
+/** How often a branch is brought up to date for one press, and how long its PR goes first after that. */
+const MAX_UPDATES = 5, UPDATE_TURN_MS = 30 * 60_000;
+const justUpdated = (e: MergeEntry) => Date.now() - (e.updatedAt ?? 0) < UPDATE_TURN_MS;
 const OPEN_TASK_STATES = ["active", "inbox", "waiting", "blocked"];
 
 /** The agent task working for a merge request, and the commit it hands over for merging. "missing": between two folders
@@ -1714,7 +1717,7 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
 
   const refused = (error: string): MergeResult => {
     const why = classifyRefusal(error);
-    if (why === "blocked") return later(entry, "waiting", L("Waiting for the checks or reviews GitHub requires", "等待 GitHub 要求的检查或评审"), Math.max(60_000, retryDelayMs(entry.tries)), { errors: 0 });
+    if (why === "blocked") return later(entry, "waiting", L("Waiting for the checks or reviews GitHub requires", "等待 GitHub 要求的检查或评审"), justUpdated(entry) ? 60_000 : Math.max(60_000, retryDelayMs(entry.tries)), { errors: 0 }); // soon: the base branch may move on again
     if (why === "temporary") return later(entry, "merging", L("GitHub is busy, trying again shortly", "GitHub 暂时没有接受，稍后自动重试"), undefined, { errors: 0 });
     if (entry.errors >= 2) return hold(entry, L(`GitHub refused the merge: ${error.slice(0, 300)}`, `GitHub 拒绝合并：${error.slice(0, 300)}`), hooks);
     return later(entry, "merging", L("Merge failed, trying again shortly", "合并出错，稍后自动重试"), undefined, { errors: entry.errors + 1 });
@@ -1824,7 +1827,20 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.deleteBranch) args.push("--delete-branch");
   if (mergeEntry(id) !== entry) return superseded(id);
   const done = await ghExec(args);
-  if (done.code !== 0) return refused((done.err || done.out || "gh pr merge failed").trim());
+  if (done.code !== 0) {
+    const error = (done.err || done.out || "gh pr merge failed").trim();
+    if (classifyRefusal(error) !== "behind") return refused(error);
+    // Every merge puts the other PRs behind again. One at a time is brought up to date, so that the checks of each run about once.
+    const first = mergeEntries().find((e) => e.id !== id && e.repo === repo && e.baseRef === baseRef && e.state !== "held" && justUpdated(e));
+    if (first) return later(entry, "waiting", L(`Behind ${baseRef}, goes in after #${first.number}`, `落后于 ${baseRef}，等 #${first.number} 先合并`), 120_000, { errors: 0 });
+    if ((entry.updates ?? 0) >= MAX_UPDATES) {
+      return hold(entry, L(`${baseRef} moved on each time before the PR's checks were done: it was brought up to date ${MAX_UPDATES} times. Merge again to go on trying.`, `${baseRef} 更新太快：已经并入了 ${MAX_UPDATES} 次，每次检查还没跑完就又落后了。要继续就再点一次合并。`), hooks);
+    }
+    // the commit that was looked at, or none: what this makes of it is compared with what the owner approved, like any other push
+    const up = await ghExec(["api", "-X", "PUT", `repos/${repo}/pulls/${number}/update-branch`, "-f", `expected_head_sha=${live.headRefOid}`]);
+    if (up.code !== 0) return refused(`The branch could not be brought up to date with ${baseRef}: ${(up.err || up.out).trim()}`);
+    return later(entry, "waiting", L(`Brought up to date with ${baseRef}, waiting for the checks`, `已并入最新的 ${baseRef}，等待检查完成`), 30_000, { errors: 0, tries: 0, updates: (entry.updates ?? 0) + 1, updatedAt: Date.now() });
+  }
   if (onlyQueued(done)) {
     if (!mergeEntry(id)) await leaveGithubQueue(entry); // canceled meanwhile
     return inLine();
