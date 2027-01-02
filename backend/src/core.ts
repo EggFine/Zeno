@@ -519,6 +519,9 @@ export function chooseCli(meta: Record<string, string>, cfg: Cfg): string | null
 /** A coordinator can keep scheduling and judging without claiming any work. */
 export const workerDisabled = (cfg: Cfg): boolean =>
   (cfg.host?.max_parallel ?? 1) <= 0;
+/** Where a task goes that needs files only this machine has: here. One that only coordinates starts nothing, so there any
+ *  other may take it, or the one it was given (`now`). */
+export const hostForOwnFiles = (cfg: Cfg, host: string, now = "any"): string => !workerDisabled(cfg) ? host : now === host ? "any" : now;
 
 export type HostBeat = { host: string; caps: string[]; seen: string; busy: number; version: string; stats?: any;
   /** Tags this machine should have but leaves out of `caps` for now, each with the reason. */ paused?: Record<string, string>;

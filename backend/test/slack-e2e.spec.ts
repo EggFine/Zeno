@@ -263,6 +263,14 @@ test("the Slack task runs only on the machine that has the record of its threads
   rmSync(batchTask());
   more("the first question");
   expect([mayTake("laptop"), mayTake("test-host")]).toEqual([false, true]);
+  // a primary that only coordinates starts nothing: it goes to another machine, or stays where it was put
+  Object.assign(cfg, { host: { max_parallel: 0 } });
+  const host = () => readDoc(batchTask()).meta.host;
+  more("one more"); expect(host()).toBe("any");
+  writeDoc(batchTask(), { ...readDoc(batchTask()).meta, host: "laptop" }, "");
+  more("and one more"); expect(host()).toBe("laptop");
+  rmSync(batchTask());
+  more("a new first question"); expect(host()).toBe("any");
 });
 
 test("zeno slack send opens a DM with a listed contact and posts once, signed; anyone else is refused", async () => {

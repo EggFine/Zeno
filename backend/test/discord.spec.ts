@@ -3,7 +3,7 @@
 // protocol (Hello, Identify, READY, GUILD_CREATE, MESSAGE_CREATE, heartbeats). Covers spool → standing task →
 // digest → a gated reply.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { P, readDoc, writeDoc } from "../src/core";
 import { BUILTIN_ROUTINES } from "../src/builtin-routines";
 import {
@@ -284,4 +284,14 @@ test("the Discord task stays with the machine that keeps its messages, also afte
     more(`9002${folder.length}`);
     expect(readDoc(batchTask()).meta.host).toBe("test-host");
   }
+  // one that only coordinates starts nothing: another machine takes it, and where somebody put it, it stays
+  const settings = P("settings.json"), was = readFileSync(settings, "utf8");
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(was), host: { max_parallel: 0 } }));
+  try {
+    more("9100"); expect(readDoc(batchTask()).meta.host).toBe("any");
+    writeDoc(batchTask(), { ...readDoc(batchTask()).meta, host: "laptop" }, "");
+    more("9101"); expect(readDoc(batchTask()).meta.host).toBe("laptop");
+    rmSync(batchTask());
+    more("9102"); expect(readDoc(batchTask()).meta.host).toBe("any");
+  } finally { writeFileSync(settings, was); }
 });

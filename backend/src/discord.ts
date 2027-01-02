@@ -17,7 +17,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Cfg, HOME_DIR, L, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
+import { type Cfg, HOME_DIR, hostForOwnFiles, L, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
 import { cleanSignature } from "../../src/state/signature";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 import { answeredCard, type Answered, cardRefusal, COMMIT_RE } from "./slack";
@@ -197,23 +197,23 @@ If \`zeno discord reply\` refuses, do not work around it. Return done with one l
 /** Hands spooled messages to the one standing Discord task (like the Slack watch's `flush`): appended while it waits,
  *  held while it runs, reopened under the same id when it finished. */
 export function flush(host: string): string | null {
-  const s = readState();
+  const s = readState(), cfg = loadConfig();
   const dir = taskDir(s.task);
   if (dir === "active") return null;
   const lines = spoolLines();
   const events = lines.slice(s.acked).filter((e) => !e.bot);
   if (!events.length) { if (s.acked !== lines.length) { s.acked = lines.length; writeState(s); } return null; }
   let id: string;
-  if (!dir) id = newTask(title(events.length), batchBody(events), { agent: "lead", source: DISCORD_SOURCE, priority: "normal", host }) // the spool is local to this (primary) machine;
+  if (!dir) id = newTask(title(events.length), batchBody(events), { agent: "lead", source: DISCORD_SOURCE, priority: "normal", host: hostForOwnFiles(cfg, host) }) // the spool is local to this (primary) machine;
   else {
     id = s.task!;
     const f = P("tasks", dir, `${id}.md`);
     const { meta, body } = readDoc(f);
     if (dir === "inbox" || dir === "proposed" || dir === "blocked") {
       const n = Number(meta.title?.match(/(\d+) 条/)?.[1] ?? 0) + events.length;
-      writeDoc(f, { ...meta, host, title: title(n), cli: "auto" }, `${body}\n\n## More Discord messages ${now()}\n${rows(events).join("\n")}\n`);
+      writeDoc(f, { ...meta, host: hostForOwnFiles(cfg, host, meta.host), title: title(n), cli: "auto" }, `${body}\n\n## More Discord messages ${now()}\n${rows(events).join("\n")}\n`);
     } else {
-      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, host, title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
+      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, host: hostForOwnFiles(cfg, host, meta.host), title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
         `${batchBody(events)}\n\nThis is the standing Discord task: its earlier runs handled earlier messages. Handle only the messages above.\n`);
       unlinkSync(f);
     }
