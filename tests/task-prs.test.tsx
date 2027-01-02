@@ -138,6 +138,23 @@ for (const [name, to, linkedTasks] of [["in its task's conversation", "messages"
     expect([typeof ids[0], ids[1] === ids[0], ids[2] === ids[0]]).toEqual(["string", true, false]);
   });
 
+test("words that could not be sent to one task go to the other one when that is picked, as a new message", async () => {
+  const posts: any[] = [];
+  const app = await start({ pr: { linkedTasks: [...pr.linkedTasks, { id: "T-0009", title: "Second look", state: "done", agent: "lead" }] }, network: { [`POST ${URL}/api/messages`]: (r: any) => {
+    const m = JSON.parse(r.body);
+    posts.push(m);
+    return posts.length === 1 ? { status: 500, body: {} } : { body: { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } };
+  } } });
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 1 && app.value("id:pr-composer-input") === "Is it safe?");
+  await go(app, "id:pr-chat-task-T-0009", "id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 2);
+  expect([posts.map((m) => m.reply_to), posts[1].client_id === posts[0].client_id]).toEqual([["T-0005", "T-0009"], false]);
+});
+
 test("a message about a pull request that could not be sent after its page was left is told of", async () => {
   const { app, fail } = await failingMessage("messages", pr.linkedTasks);
   await go(app, "id:page-tasks-open");

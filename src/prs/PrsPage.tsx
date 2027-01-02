@@ -751,7 +751,8 @@ export function PrsPage(props: {
     const text = untracked(composerText).trim();
     if (!text || untracked(composerSending)) return;
     const act = untracked(acting);
-    const as = b.drafts.leaving(pr.id, text, act);
+    let as = b.drafts.leaving(pr.id, text, act);
+    if (as.way && as.way !== untracked(focusedTaskId)) as = { id: `local:${crypto.randomUUID()}` }; // another task is picked since: new words there
     setDraft(pr.id, "");
     await sendWords(pr, text, act, as);
   }
