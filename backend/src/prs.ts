@@ -461,7 +461,7 @@ export function buildPrGraphqlQueries(repos: string[], includePersonal = true): 
     }
     chunk.forEach((r, i) => {
       const [owner, name] = r.split("/");
-      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
+      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { nameWithOwner pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
     });
     if (parts.length > 1) queries.push(`query { ${parts.join("\n")} }`);
   });
@@ -1016,6 +1016,9 @@ let testModeNoDisk = false;
 let inflightRefresh: { job: Promise<PrSnapshot>; repos: string[]; force: boolean } | null = null;
 /** When each repository was last asked about, answered or not: one that cannot be read must not take every turn. */
 const lastAsked = new Map<string, number>();
+/** Followed repositories that GitHub answers for under another name, or not at all: their PRs do not show, and this says why. */
+const lost = new Map<string, string>();
+const lostNotes = (repos: string[]) => repos.flatMap((r) => lost.get(r) ?? []);
 const inflightDetails = new Map<string, Promise<PrItem | null>>();
 const prListeners = new Set<(snap: PrSnapshot) => void>();
 
@@ -1095,8 +1098,10 @@ export function syncPrReposWithConfig(cfg = loadConfig()): PrSnapshot {
   for (const [k, v] of Object.entries(snapshot.repoUpdatedAt ?? {})) {
     if (allowed.has(k)) nextRepoUpdatedAt[k] = v;
   }
+  const { error: _, ...kept } = snapshot, notes = lostNotes(repos); // it may be about a repository that is followed no more
   snapshot = {
-    ...snapshot,
+    ...kept,
+    ...(notes.length ? { error: notes.join("; ") } : {}),
     repos,
     items: snapshot.items.filter((x) => allowed.has(x.repo)),
     repoUpdatedAt: nextRepoUpdatedAt,
@@ -1118,6 +1123,7 @@ export function resetPrCacheForTest(o: { conflictWaits?: number[] } = {}) {
   rateLimitedUntilMs = 0;
   inflightRefresh = null;
   lastAsked.clear();
+  lost.clear();
   inflightDetails.clear();
 }
 
@@ -1360,7 +1366,13 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       const rl = trackRateLimit(data.rateLimit);
       if (rl) lastRateLimit = rl;
       answers.push(data);
-      for (const r of chunk) read.add(r);
+      for (const [n, r] of chunk.entries()) {
+        read.add(r);
+        const repository = data[`r${n}`], name = String(repository?.nameWithOwner ?? r);
+        if (repository === null) lost.set(r, L(`GitHub shows no ${r}: it was deleted, or this account cannot see it`, `GitHub 上找不到 ${r}：可能已删除，或这个账号看不到它`));
+        else if (name.toLowerCase() !== r) lost.set(r, L(`${r} is now called ${name}. Change it in Settings, GitHub`, `${r} 已改名为 ${name}，请在 设置 的 GitHub 里改一下`));
+        else lost.delete(r);
+      }
       if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
     }
 
@@ -1429,6 +1441,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
     for (const r of queryRepos.length ? read : errors.length ? [] : allRepos) nextRepoUpdatedAt[r] = syncedAt;
     lastRefreshMs = Date.now();
+    errors.push(...lostNotes(repos));
     snapshot = {
       items,
       repos: allRepos,

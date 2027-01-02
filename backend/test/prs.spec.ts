@@ -1094,6 +1094,19 @@ describe("several repositories", () => {
     expect(shown()).toEqual(["acme/a", "acme/c", "acme/d"]);
   });
 
+  test("one that was renamed or is gone says so, also after the others had their turn, until it is changed in Settings", async () => {
+    setPrRunners({ gh: async (args) => {
+      const name = args.at(-1)!.match(/name: "(\w)"/)![1];
+      const r0 = name === "b" ? null : { nameWithOwner: name === "a" ? "Acme/Tables" : `Acme/${name.toUpperCase()}`, pullRequests: { nodes: [node(name === "a" ? "Acme/Tables" : `acme/${name}`)] } };
+      return { code: 0, err: "", out: JSON.stringify({ data: { r0 } }) };
+    } });
+    for (let i = 0; i < repos.length; i++) await refreshPrSnapshot(cfg);
+    expect(shown()).toEqual(["acme/c", "acme/d", "acme/e"]);
+    expect(getPrSnapshot().error).toContain("Acme/Tables");
+    expect(getPrSnapshot().error).toContain("acme/b");
+    expect(syncPrReposWithConfig({ github: { repos: ["acme/tables", ...repos.slice(2)] } }).error).toBeUndefined();
+  });
+
   test("a read that fails for some takes nothing away", async () => {
     await refreshPrSnapshot(cfg, { force: true });
     expect(shown()).toEqual(repos);
