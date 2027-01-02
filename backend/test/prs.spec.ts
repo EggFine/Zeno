@@ -696,6 +696,7 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const repo = "longbridge/nsh", id = `${repo}#44`, cfg = { github: { repos: [repo] } };
     const listed = "1111111aaaa", pushed = "2222222bbbb";
     const review = (login: string, state = "APPROVED", oid = listed, submittedAt = "2026-12-28T04:00:00Z") => ({ state, submittedAt, body: `said by ${login}`, author: { login }, commit: { oid } });
+    let detailNow: Record<string, unknown> = {}; // what changed on GitHub since `open`
     /** The list, then the PR as it is opened, and as `gh pr view` shows it. */
     const open = async (o: { list?: unknown; detail?: Record<string, unknown>; said?: unknown[] } = {}) => {
       const index = {
@@ -707,12 +708,13 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
       const detail = { state: "OPEN", body: "", headRefOid: listed, reviewDecision: null, latestOpinionatedReviews: index.latestOpinionatedReviews, reviews: { nodes: said.map((x: any) => ({ ...x, authorCanPushToRepository: /maintainer/i.test(x.author.login) })) }, ...o.detail };
       const answer = (data: unknown) => ({ code: 0, out: JSON.stringify(data), err: "" });
       const queries: string[] = [];
+      detailNow = {};
       setPrRunners({
         gh: async (args) => {
           const query = args.find((a) => a.startsWith("query="));
           if (query) queries.push(query);
           return query?.includes("pullRequests(") ? answer({ data: { rateLimit: { remaining: 4990 }, r0: { pullRequests: { nodes: [index] } } } })
-            : query ? answer({ data: { rateLimit: { remaining: 4990 }, d0: { pullRequest: detail } } })
+            : query ? answer({ data: { rateLimit: { remaining: 4990 }, d0: { pullRequest: { ...detail, ...detailNow } } } })
               : answer({ title: index.title, state: "OPEN", reviews: said, comments: [] });
         },
       });
@@ -767,6 +769,13 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
       expect((await open()).pr.reviewStale).toBe(false);
       // with the head it has now: "they are merged too" is what Merge then does
       expect((await open({ detail: { headRefOid: pushed } })).pr).toMatchObject({ reviewStatus: "approved", reviewStale: true, headSha: pushed });
+      expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: undefined } })).pr).toMatchObject({ reviewStale: true, headSha: pushed }); // it did not say
+      // the checks that passed were the old head's
+      const commits = (statusCheckRollup: unknown) => ({ nodes: [{ commit: { committedDate: "2026-12-28T00:00:00Z", statusCheckRollup } }] });
+      const green = commits({ contexts: { nodes: [{ __typename: "CheckRun", name: "ci", status: "COMPLETED", conclusion: "SUCCESS" }] } });
+      expect((await open({ detail: { commits: green } })).pr.ci).toMatchObject({ state: "passed", total: 1 });
+      detailNow = { headRefOid: pushed, commits: commits(null) };
+      expect((await hydratePrDetail(cfg, repo, 44))!.ci).toMatchObject({ state: "none", total: 0 });
       // GitHub takes the approval back at a push, where the repository wants that, and names nobody then
       expect((await open({ detail: { headRefOid: pushed, latestOpinionatedReviews: { nodes: [] } } })).pr.reviewStale).toBe(true);
       expect((await hydratePrDetail(cfg, repo, 44))!).toMatchObject({ reviewStatus: "approved", reviewStale: true }); // opened once more

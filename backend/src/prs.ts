@@ -1141,7 +1141,9 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   const fullBody = String(detailNode.body ?? item.body ?? "");
   const body = fullBody.slice(0, 16000);
   const commitNode = detailNode.commits?.nodes?.[0]?.commit;
-  const ci = commitNode?.statusCheckRollup ? normalizeCi(commitNode.statusCheckRollup) : item.ci;
+  // the head as it is now, which the owner sees here and merges: the PR may have a newer one than the list knew
+  const headSha = String(detailNode.headRefOid ?? "") || item.headSha, pushed = headSha !== item.headSha;
+  const ci = commitNode?.statusCheckRollup || pushed ? normalizeCi(commitNode?.statusCheckRollup) : item.ci; // a new head has none of the old one's checks
   const unresolvedThreads = detailNode.reviewThreads?.nodes
     ? (detailNode.reviewThreads.nodes as any[]).filter((t) => t && t.isResolved === false).length
     : item.unresolvedThreads;
@@ -1150,18 +1152,16 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   const discussions = collectDiscussions(detailNode, counted);
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
   const ledgerRaw = readLedgerFile(item.repo, item.number) ?? "";
-  // the head as it is now, which the owner sees here and merges: the PR may have a newer one than the list knew
-  const headSha = String(detailNode.headRefOid ?? "") || item.headSha;
   const ledger = parseReviewLedger(ledgerRaw, headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
   // The verdict stays the list's until the next sync, but a push since it shows now: also where GitHub dismissed the review for it.
-  let reviewStale = item.reviewStale;
+  let reviewStale = item.reviewStale || (pushed && item.reviewStatus !== "pending"); // what is known when GitHub did not name the reviews
   if (Array.isArray(detailNode.latestOpinionatedReviews?.nodes)) {
     const live = resolveReviewStatus({
       author: item.author, reviewDecision: detailNode.reviewDecision, opinionatedReviews: detailNode.latestOpinionatedReviews.nodes,
       ledger: ledger.entry, unreviewedHead: ledger.unreviewedHead, headSha,
     });
-    reviewStale = live.stale || ((headSha !== item.headSha || !!item.reviewStale) && item.reviewStatus !== "pending" && live.status !== item.reviewStatus);
+    reviewStale = live.stale || ((pushed || !!item.reviewStale) && item.reviewStatus !== "pending" && live.status !== item.reviewStatus);
   }
   const headCommittedAt = commitNode?.committedDate && detailNode.headRefOid ? String(commitNode.committedDate) : undefined;
   const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
