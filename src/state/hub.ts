@@ -1,5 +1,6 @@
 // zeno: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
 import type { Stall } from "./queue";
+import type { QuotaWindow } from "./quota";
 import { L, plainFields } from "./i18n";
 import { isWaiting } from "./badge";
 
@@ -61,7 +62,9 @@ export type HostInfo = {
   clis?: string[];
   accounts?: { cli: string; name: string; label?: string; state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string;
     /** How it signs in, as whom (email or API host, never a secret), the owner's pinned mode, and whether the next run uses it. */
-    auth?: "oauth" | "api"; identity?: string; mode?: "auto" | "oauth" | "api"; active?: boolean }[];
+    auth?: "oauth" | "api"; identity?: string; mode?: "auto" | "oauth" | "api"; active?: boolean;
+    /** How much of its subscription is used, as its CLI last said (quota.ts). */
+    quota?: QuotaWindow[] }[];
   running?: { id: string; title: string; agent: string; started?: string; activity?: Activity }[];
   recent?: { id: string; title: string; state?: string; finished?: string }[];
   /** The code the machine runs: its git commit, and that commit on GitHub. */

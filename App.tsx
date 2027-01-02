@@ -67,6 +67,7 @@ import { createSettingsToast, SettingsToast } from "./src/settings/settings-toas
 import { agentDisplayName } from "./src/state/avatars";
 import { ANSWER_MS, awaitingAnswer, awaitingReply, openProposal, unanswered } from "./src/state/discuss";
 import { queueReason, type QueueReason, setupMissing } from "./src/state/queue";
+import { mergeQuota, quotaName, quotaNow, type QuotaWindow } from "./src/state/quota";
 import { searchWords } from "./src/state/chat-search";
 import { describeMember, formatProfile, memberSlug, parseProfile, type Profile, ROLES } from "./src/state/roles";
 import { cleanSignature, type SignedBy, signatureLine, signatureTemplate } from "./src/state/signature";
@@ -3471,6 +3472,29 @@ function Meter(props: { pct: number; tone?: "up" | "warn" | "danger" }) {
   );
 }
 
+const usedTone = (pct: number): "up" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 70 ? "warn" : "up");
+
+/** How much of a subscription is used and when it starts over, a line and a bar for each of its limits. */
+function QuotaLines(props: { windows: QuotaWindow[]; testID: string }) {
+  return (
+    <View testID={props.testID} style={{ gap: 8, paddingVertical: 4 }}>
+      <Each of={props.windows} key={(w) => `${w.mins} ${w.model ?? ""}`}>
+        {(w) => (
+          <View style={{ gap: 5 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "baseline", columnGap: 8, rowGap: 2 }}>
+              <Text style={{ flexGrow: 1, fontSize: textSize.small, color: colors.muted }}>{quotaName(w(), lang() === "zh")}</Text>
+              <Text style={{ fontSize: textSize.small, color: w().used >= 90 ? colors.danger : colors.muted, fontVariant: ["tabular-nums"] }}>
+                {L(`${w().used}% used`, `已用 ${w().used}%`) + (w().resets ? L(`, resets ${dateTimeOf(w().resets!)}`, `，${dateTimeOf(w().resets!)} 重置`) : "")}
+              </Text>
+            </View>
+            <Meter pct={w().used} tone={usedTone(w().used)} />
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
 const ACCOUNT_STATE = (): Record<string, [string, "neutral" | "warn" | "danger"]> => ({ ok: [L("Available", "可用"), "neutral"], cooldown: [L("Cooling down", "冷却中"), "warn"], login: [L("Sign-in needed", "需要登录"), "danger"], off: [L("Paused", "已暂停"), "neutral"] });
 /** An account's name as Settings → AI accounts shows it: the owner's label, else the built-in name. */
 const accountTitle = (a: { cli: string; name: string; label?: string }) => a.label || (a.name !== "default" && a.name !== "api" ? a.name
@@ -3508,7 +3532,6 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
   const load = () => loadOf(h()!);
   const memUsed = () => 100 - (h()!.stats?.memFreePct ?? 100);
   const diskUsed = () => 100 - (h()!.stats?.diskFreePct ?? 100);
-  const toneOf = (pct: number): "up" | "warn" | "danger" => (pct >= 90 ? "danger" : pct >= 70 ? "warn" : "up");
   /** A task on this machine: the look it has on every page, in a row of the card. */
   const row = (id: string, title: string, first: () => boolean, body: JSX.Element) => (
     <SettingsItem first={first()} label={title} testID={`machine-task-${id}`} onPress={() => props.onTask(id)} style={{ flexDirection: "row", alignItems: "center", minHeight: size.row, cursor: "pointer" }}>{body}</SettingsItem>
@@ -3533,9 +3556,9 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
           </View>
           <SettingsGroup title={L("Resources", "资源")} testID="machine-resources">
             <View style={{ flexDirection: "row" }}>
-              {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores && props.wide ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), toneOf(load()), "machine-load")}
-              {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), toneOf(memUsed()), "machine-memory")}
-              {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), toneOf(diskUsed()), "machine-disk")}
+              {stat(L("Load", "负载"), `${load()}%${h()!.stats?.cores && props.wide ? L(`, ${h()!.stats!.cores} cores`, `，${h()!.stats!.cores} 核`) : ""}`, load(), usedTone(load()), "machine-load")}
+              {stat(L("Memory", "内存"), h()!.stats?.memFreePct != null ? L(`${memUsed()}% used`, `已用 ${memUsed()}%`) : L("Unknown", "未知"), memUsed(), usedTone(memUsed()), "machine-memory")}
+              {stat(L("Disk", "磁盘"), L(`${h()!.stats?.diskFreeGB ?? "?"} GB free`, `剩余 ${h()!.stats?.diskFreeGB ?? "?"} GB`), diskUsed(), usedTone(diskUsed()), "machine-disk")}
             </View>
           </SettingsGroup>
           <If when={h()!.clis?.length || h()!.accounts?.length}>
@@ -3565,6 +3588,7 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                       </View>
                       <Each of={list()}>
                         {(a) => (
+                          <View>
                           <View testID={`auth-row-${c()}-${a().name}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, minHeight: named(a()) ? 42 : 28 }}>
                             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
                               <If when={named(a())}>
@@ -3580,6 +3604,8 @@ function MachineDetail(props: { hub: Hub; host: string; wide: boolean; onTask: (
                             <If when={a().active || pinned(a())} else={<If when={list().length > 1 && a().state !== "off"}>
                               <Button size="sm" variant="secondary" label={L("Use", "使用")} disabled={pending() === c()} onPress={() => void switchAuth(c(), pinOf(a()))} testID={`auth-use-${c()}-${a().name}`} />
                             </If>}><View testID={`auth-badge-${c()}-${a().name}`}><Badge label={pinned(a()) ? L("Pinned", "已固定") : L("In use", "使用中")} variant="info" /></View></If>
+                          </View>
+                          <If when={quotaNow(a().quota).length}><QuotaLines windows={quotaNow(a().quota)} testID={`quota-${c()}-${a().name}`} /></If>
                           </View>
                         )}
                       </Each>
@@ -6221,8 +6247,8 @@ const CLAUDE_KEYS = [
   { name: "ANTHROPIC_BASE_URL", label: () => "Base URL", hint: () => L("Optional, for a gateway or proxy", "可选，用于网关或代理") },
 ];
 const ACCOUNTS_HINT = () => L(
-  "The AI accounts the team works with. The one with the highest priority goes first; when its quota runs out, the next takes over.\n\nAn account is used again as soon as its quota resets. Turn off “Use this account” in its editor to pause it on every computer. Claude accounts are entered once here and shared by every computer (get a subscription token with claude setup-token); Codex and Antigravity use each computer's own sign-in (codex login, agy login). A task that does not ask for one uses Claude accounts before Codex; Antigravity is only used where you chose it.",
-  "团队干活用的 AI 账号。优先级数字大的先用，额度用完就换下一个。\n\n额度恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可以暂停它，所有电脑都不再用。Claude 账号在这里填一次，所有电脑共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各电脑自己的登录（codex login、agy login）。任务没有指定时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。",
+  "The AI accounts the team works with. The one with the highest priority goes first; when its quota runs out, the next takes over.\n\nAn account is used again as soon as its quota resets. Turn off “Use this account” in its editor to pause it on every computer. Claude accounts are entered once here and shared by every computer (get a subscription token with claude setup-token); Codex and Antigravity use each computer's own sign-in (codex login, agy login). A task that does not ask for one uses Claude accounts before Codex; Antigravity is only used where you chose it.\n\nHow much of a subscription is used comes from the AI's own command-line tool, read about every 15 minutes. One that does not tell shows no numbers.",
+  "团队干活用的 AI 账号。优先级数字大的先用，额度用完就换下一个。\n\n额度恢复后立即切回。在账号的编辑框里关闭「使用这个账号」可以暂停它，所有电脑都不再用。Claude 账号在这里填一次，所有电脑共用（订阅令牌用 claude setup-token 获取）；Codex 和 Antigravity 使用各电脑自己的登录（codex login、agy login）。任务没有指定时，先用 Claude 账号，再用 Codex；Antigravity 只在你选了它的地方使用。\n\n额度用了多少由各 AI 的命令行工具提供，约 15 分钟读一次，读不到就不显示。",
 );
 
 /** One row of the Accounts list. `pref` is its key in settings.json (claude_accounts): "default" / "api" for the
@@ -6267,6 +6293,9 @@ function AccountRows(props: { settings: Settings }) {
       named.set(x[1], r);
     }
     rows.push(...[...named.values()].sort((a, b) => a.pref.localeCompare(b.pref)));
+    // without a shared token the computers use their own Claude sign-in; one nobody signed in to is no news beside other accounts
+    if (st.secrets() && !has("CLAUDE_CODE_OAUTH_TOKEN") && st.hostAccounts().some((a) => a.cli === "claude" && a.name === "default" && a.auth === "oauth" && (a.state !== "login" || !rows.length)))
+      rows.unshift({ pref: "default", cli: "claude", kind: "login", fallback: "claude", keys: [] });
     rows.push({ pref: "codex.default", cli: "codex", kind: "login", fallback: "codex", keys: [] });
     // a primary that does not know Antigravity has no use for its row
     if (st.view()?.options.models?.efforts.agy || st.hostAccounts().some((a) => a.cli === "agy")) rows.push({ pref: "agy.default", cli: "agy", kind: "login", fallback: "antigravity", keys: [] });
@@ -6293,14 +6322,24 @@ function AccountRows(props: { settings: Settings }) {
   const peekOf = (r: AccountRow) => { const k = keyOf(r), v = k ? peek()[k] : undefined; return v ? maskSecret(v) : ""; };
   const kindText = (r: AccountRow) => r.cli === "codex" ? L("Codex, each computer's own login", "Codex，各电脑自己的登录")
     : r.cli === "agy" ? L("Antigravity, each computer's own sign-in", "Antigravity，各电脑自己的登录")
+    : r.kind === "login" ? L("Claude, each computer's own login", "Claude，各电脑自己的登录")
     : r.kind === "oauth" ? L("Claude subscription token", "Claude 订阅令牌") : apiKindText(r);
   /** "Claude, API Key, Host" for an API account with its own host. */
   const apiKindText = (r: AccountRow) => ["Claude", "API Key", ...(r.host ? ["Host"] : [])].join(L(", ", "，"));
 
+  const reportsOf = (r: AccountRow) => st.hostAccounts().filter((a) => a.cli === r.cli && (a.cli === "claude" ? a.name : `${a.cli}.${a.name}`) === r.pref);
+  /** What is used of an account's quota. Computers signed in to different accounts of their own are told apart by name. */
+  const quotasOf = (r: AccountRow): { who: string; windows: QuotaWindow[] }[] => {
+    if (!on(r)) return [];
+    const by = new Map<string, ReturnType<typeof reportsOf>>();
+    for (const a of reportsOf(r)) { const k = r.kind === "login" ? a.identity ?? a.host : ""; by.set(k, [...(by.get(k) ?? []), a]); }
+    return [...by.values()].map((xs) => ({ who: by.size > 1 ? xs.map((a) => a.host).join(L(", ", "、")) : "", windows: mergeQuota(xs.map((a) => a.quota)) })).filter((q) => q.windows.length);
+  };
+
   /** What the machines report about an account: in use where, cooling down until when, or needing a sign-in. */
   const statusOf = (r: AccountRow): { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] => {
     if (!on(r)) return [{ label: L("Paused", "已暂停"), variant: "neutral", testID: "paused" }];
-    const xs = st.hostAccounts().filter((a) => a.cli === r.cli && (a.cli === "claude" ? a.name : `${a.cli}.${a.name}`) === r.pref);
+    const xs = reportsOf(r);
     const where = (hs: string[]) => (hs.length === 1 ? hs[0] : L(`${hs.length} computers`, `${hs.length} 台`));
     const hostsOf = (f: (a: (typeof xs)[number]) => boolean) => [...new Set(xs.filter(f).map((a) => a.host))];
     const out: { label: string; variant: "neutral" | "info" | "warn" | "danger"; testID: string }[] = [];
@@ -6457,6 +6496,14 @@ function AccountRows(props: { settings: Settings }) {
                   </Each>
                 </View>
               </If>
+              <Each of={quotasOf(r())} key={(q) => q.who}>
+                {(q) => (
+                  <View style={{ marginTop: 4 }}>
+                    <If when={q().who}><Text style={{ fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{q().who}</Text></If>
+                    <QuotaLines windows={q().windows} testID={`account-quota-${r().pref}`} />
+                  </View>
+                )}
+              </Each>
             </View>
             <Icon name="chevron" size={14} tint={colors.faint} />
           </SettingsItem>
@@ -6521,6 +6568,9 @@ function AccountRows(props: { settings: Settings }) {
                   hint={L("For a gateway or proxy", "用于网关或代理")} />
               </If>
             </View>
+          </If>
+          <If when={cur()?.cli === "claude" && cur()?.kind === "login"}>
+            <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Claude signs in on each computer with claude /login. To share one sign-in, add an account with a token.", "Claude 在各电脑上用 claude /login 登录。想让所有电脑共用一个登录，可以添加账号并填写令牌。")}</Text>
           </If>
           <If when={cur()?.cli === "codex"}>
             <Text style={{ fontSize: textSize.note, color: colors.faint }}>{L("Codex signs in on each computer with codex login; nothing to paste here.", "Codex 在各电脑上用 codex login 登录，这里不需要填写令牌。")}</Text>
