@@ -503,7 +503,7 @@ export function PrsPage(props: {
   };
 
   // Dialog states
-  const merge = createPrMerge(b, (text) => feedback.set(text ? { tone: "danger", text } : null));
+  const merge = createPrMerge(b, (text) => feedback.set(text ? { tone: "danger", text } : null), true);
   const mergeMethod = merge.method;
   const editTitleOpen = signal(false);
   const editTitleDraft = signal("");
@@ -744,7 +744,7 @@ export function PrsPage(props: {
     busyOp.set(action);
     feedback.set(null);
     try {
-      const r = await sendPrAction(b, pr, action, note);
+      const r = await sendPrAction(b, pr, action, note, true);
       if (r.taskId) activeChatTaskId.set(r.taskId);
       feedback.set({ tone: r.ok ? "info" : "danger", text: r.text });
       if (r.ok) b.onToast?.(r.text);

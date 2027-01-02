@@ -353,6 +353,11 @@ export function prCounts(items: PrItem[]) {
   return { total: items.length, ready, testing, approved, rc, conflicts, changes, pending, attention, merging };
 }
 
+/** Clean display copy: strip markdown inline backticks so the UI stays refined and editorial. */
+export function cleanTitle(raw: string): string {
+  return raw.replace(/`([^`]+)`/g, "$1").trim();
+}
+
 /** Clean short excerpt from a GitHub PR markdown body (2–3 readable lines, skipping HTML comments & boilerplate headers). */
 export function prExcerpt(body: string, maxChars = 220): string {
   const cleaned = withoutIcon(body)

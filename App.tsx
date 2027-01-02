@@ -483,7 +483,7 @@ function createHub(cfg: Config) {
           delete remaining[id];
           changed = true;
           prOpSettled.set({ prId: id, kind: entry.kind, ok: false, message: op.message || L("Operation failed.", "操作失败。"), at: nowMs });
-        } else if (op?.state === "done" || (entry.kind === "merge" && gone)) {
+        } else if (op?.state === "done") { // not when the PR is gone alone: it may have been closed
           delete remaining[id];
           changed = true;
           prOpSettled.set({
@@ -505,7 +505,7 @@ function createHub(cfg: Config) {
             prId: id,
             kind: entry.kind,
             ok: false,
-            message: entry.kind === "merge"
+            message: entry.kind === "merge" && gone ? L(`${id} is not open any more: merged or closed. See it on GitHub.`, `${id} 已不在未合并的 PR 里：可能已合并，也可能被关闭了，请到 GitHub 上看。`) : entry.kind === "merge"
               ? L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请看主机是否在线，或刷新确认。`)
               : L(`Review update timed out for ${id}. Check host status or refresh.`, `${id} 更改评审超时，请看主机是否在线，或刷新确认。`),
             at: nowMs,

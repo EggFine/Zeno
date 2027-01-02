@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, type PrLedgerEntry, sortPrs } from "../../src/state/prs";
+import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, type PrItem, type PrLedgerEntry, sortPrs } from "../../src/state/prs";
 import { githubItem } from "../src/brain";
 import { list, newTask, P, readDoc, writeDoc } from "../src/core";
 import {
@@ -16,6 +16,7 @@ import {
   ledgerPath,
   normalizePrNode,
   OPINION,
+  ownerEditPrTitle,
   ownerMergePr,
   ownerOverridePr,
   parseProjectRepos,
@@ -915,5 +916,226 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const afterPrune = syncPrReposWithConfig({ github: { repos: ["longbridge/nsh"] } });
     expect(afterPrune.repos).toEqual(["longbridge/nsh"]);
     expect(afterPrune.items.some((x) => x.repo === "longbridge/gpui-kit")).toBe(false);
+  });
+});
+
+describe("what the list keeps and what it reads again", () => {
+  const repo = "acme/tables", id = `${repo}#7`, cfg = { owner: { github: "owner" }, github: { repos: [repo] } } as any;
+  const head = "a".repeat(40), next = "b".repeat(40);
+  /** When the app asks for a PR's details. */
+  const appAsks = (pr: PrItem) => !pr.detailFetchedAt || pr.detailFetchedAt < pr.updatedAt;
+  const shown = () => getPrSnapshot().items.find((x) => x.id === id)!;
+  const read = () => refreshPrSnapshot(cfg, { force: true, repo });
+  /** A read in the background: not sooner than 15 seconds after the last. */
+  const turn = async () => { delete getPrSnapshot().repoUpdatedAt; await refreshPrSnapshot(cfg, { repo }); };
+  const check = (status: string, conclusion: string | null = null) => ({ state: conclusion ?? "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "test", status, conclusion }] } });
+  const gate = () => { let open = () => {}; const wait = new Promise<void>((r) => { open = r; }); return { wait, open: () => open() }; };
+  let conflicts = "", asked = 0, unknownFor = 0; // the question about conflicts, and how often GitHub does not know yet
+  let node: any, ci: any, wait: { list?: Promise<void>; details?: Promise<void> };
+
+  beforeEach(() => {
+    node = { number: 7, url: `https://github.com/${repo}/pull/7`, state: "OPEN", title: "Faster rows", body: "Why", createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z", baseRefName: "main", headRefName: "rows",
+      headRefOid: head, reviewDecision: "APPROVED", author: { login: "alice" }, repository: { nameWithOwner: "Acme/Tables" }, latestOpinionatedReviews: { nodes: [{ state: "APPROVED", submittedAt: "2026-12-30T00:00:00Z", author: { login: "bob" }, commit: { oid: head } }] } };
+    ci = check("IN_PROGRESS"); wait = {};
+    rmSync(ledgerPath(repo, 7), { force: true });
+    setPrRunners({ gh: async (args) => {
+      const q = args.find((a) => a.startsWith("query=")) ?? "";
+      // what GitHub knows as it is asked; the answer may take a while
+      if (q.includes("pullRequest(number:")) {
+        const out = JSON.stringify({ data: { d0: { pullRequest: { state: node.state, body: "Why", headRefOid: node.headRefOid, comments: { nodes: [{ body: "Looks good", createdAt: "2026-12-30T00:00:00Z", author: { login: "bob" } }] },
+          commits: { nodes: [{ commit: { committedDate: "2026-12-29T00:00:00Z", statusCheckRollup: ci } }] } } } } });
+        await wait.details;
+        return { code: 0, out, err: "" };
+      }
+      if (q.includes("number mergeable")) { asked++; return { code: 0, err: "", out: JSON.stringify({ data: { r0: { pullRequests: { nodes: [{ number: 7, mergeable: asked > unknownFor ? conflicts : "UNKNOWN", headRefOid: node.headRefOid }] } } } }) }; }
+      if (q) { const out = JSON.stringify({ data: { r0: { pullRequests: { nodes: node.state === "OPEN" ? [node] : [] } } } }); await wait.list; return { code: 0, out, err: "" }; }
+      if (args[1] === "view") return { code: 0, err: "", out: JSON.stringify({ state: node.state, isDraft: false, mergeable: "MERGEABLE", headRefOid: node.headRefOid, title: node.title, baseRefName: "main", reviews: [], author: { login: "alice" } }) };
+      if (args[1] === "merge") node.state = "MERGED";
+      return { code: 0, out: "{}", err: "" };
+    } });
+  });
+  afterEach(() => rmSync(ledgerPath(repo, 7), { force: true }));
+
+  test("tests that end after the PR was opened are read again", async () => {
+    await read();
+    await hydratePrDetail(cfg, repo, 7); // the owner opens the PR while its tests run
+    expect([shown().ci.state, appAsks(shown())]).toEqual(["pending", false]);
+    ci = check("COMPLETED", "FAILURE");
+    await turn(); // the next one in the background
+    expect([shown().ci.state, appAsks(shown())]).toEqual(["pending", true]);
+    await hydratePrDetail(cfg, repo, 7);
+    await turn();
+    expect([shown().ci.state, appAsks(shown())]).toEqual(["failed", false]); // over: not asked at every turn
+    ci = check("COMPLETED", "SUCCESS"); // run once more on GitHub
+    await read(); // Refresh
+    expect(appAsks(shown())).toBe(true);
+  });
+
+  test("conflicts are those of the commit at hand, and asked for again until GitHub knows", async () => {
+    resetPrCacheForTest({ conflictWaits: [1, 1] });
+    const settled = async (is: string) => { for (const end = Date.now() + 10_000; shown().mergeable !== is && Date.now() < end; ) await Bun.sleep(2); return shown().mergeable; };
+    conflicts = "CONFLICTING"; asked = unknownFor = 0;
+    await read();
+    expect(await settled("CONFLICTING")).toBe("CONFLICTING");
+    await read(); // the same commit: known already
+    expect(shown().mergeable).toBe("CONFLICTING");
+    // resolved and pushed
+    node = { ...node, headRefOid: next, updatedAt: "2026-12-31T00:00:00Z" };
+    conflicts = "MERGEABLE"; asked = 0; unknownFor = 2;
+    await read();
+    expect(filterPrs([shown()], { filter: "conflicts" })).toEqual([]);
+    expect(shown().mergeable).toBe("UNKNOWN");
+    expect(await settled("MERGEABLE")).toBe("MERGEABLE");
+    expect(asked).toBe(3);
+    // opened after one more push, before the list knows of it
+    node = { ...node, headRefOid: head };
+    conflicts = "CONFLICTING"; asked = unknownFor = 0;
+    expect((await hydratePrDetail(cfg, repo, 7))!.mergeable).toBe("UNKNOWN");
+    expect(await settled("CONFLICTING")).toBe("CONFLICTING");
+  });
+
+  test("the details of a PR opened while the list is read stay, and so does a new title", async () => {
+    await read();
+    const g = gate(); wait.list = g.wait;
+    const list = read();
+    await hydratePrDetail(cfg, repo, 7);
+    await ownerEditPrTitle(cfg, { repo, number: 7, title: "Much faster rows" });
+    g.open(); await list;
+    expect(shown()).toMatchObject({ title: "Much faster rows", ci: { state: "pending" }, discussions: [{ author: "bob" }] });
+  });
+
+  test("details asked for before a newer list do not bring the older commit back", async () => {
+    await read();
+    const g = gate(); wait.details = g.wait;
+    const details = hydratePrDetail(cfg, repo, 7);
+    node = { ...node, headRefOid: next, updatedAt: "2026-12-31T00:00:00Z", reviewDecision: "CHANGES_REQUESTED" };
+    ci = check("COMPLETED", "FAILURE");
+    await read();
+    g.open();
+    expect(await details).toMatchObject({ headSha: next, reviewStatus: "changes_requested", ci: { state: "failed" } }); // asked once more
+    expect(shown()).toMatchObject({ headSha: next, reviewStatus: "changes_requested" });
+  });
+
+  test("a commit that the details of an opened PR brought stays when an older list comes in", async () => {
+    await read();
+    const g = gate(); wait.list = g.wait;
+    const list = read();
+    await Bun.sleep(5);
+    node = { ...node, headRefOid: next, updatedAt: "2026-12-31T00:00:00Z" };
+    await hydratePrDetail(cfg, repo, 7);
+    g.open(); await list;
+    expect(shown()).toMatchObject({ headSha: next, reviewStale: true });
+  });
+
+  test("a comment made while the details were on their way is asked for", async () => {
+    ci = check("COMPLETED", "SUCCESS");
+    await read();
+    const g = gate(); wait.details = g.wait;
+    const details = hydratePrDetail(cfg, repo, 7);
+    await Bun.sleep(1_100); // times are whole seconds
+    node = { ...node, updatedAt: new Date().toISOString().replace(/\.\d+/, "") };
+    await read(); // names the comment's time
+    g.open(); await details;
+    expect(appAsks(shown())).toBe(true);
+  });
+
+  test("Request Changes pressed while the details load stays", async () => {
+    await read();
+    const g = gate(); wait.details = g.wait;
+    const details = hydratePrDetail(cfg, repo, 7);
+    expect(await ownerOverridePr(cfg, { repo, number: 7, status: "changes_requested" })).toMatchObject({ ok: true });
+    g.open(); await details;
+    expect(shown()).toMatchObject({ reviewStatus: "changes_requested", discussions: [{ author: "bob" }] });
+  });
+
+  test("a PR merged while the list is read does not come back", async () => {
+    await read();
+    const g = gate(); wait.list = g.wait;
+    const list = read();
+    await Bun.sleep(5);
+    expect(await ownerMergePr(cfg, { repo, number: 7, headSha: head })).toMatchObject({ ok: true });
+    expect(shown()).toBeUndefined();
+    g.open(); await list;
+    expect(shown()).toBeUndefined();
+  });
+});
+
+describe("several repositories", () => {
+  const repos = ["acme/a", "acme/b", "acme/c", "acme/d", "acme/e"], cfg = { github: { repos } } as any;
+  const node = (repo: string) => ({ number: 1, state: "OPEN", title: "Fix", createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z", headRefOid: "a".repeat(40), author: { login: "alice" }, repository: { nameWithOwner: repo } });
+  let asked: string[][], broken: string[], wait: Promise<void> | undefined;
+  beforeEach(() => {
+    asked = []; broken = []; wait = undefined;
+    setPrRunners({ gh: async (args) => {
+      const names = [...args.at(-1)!.matchAll(/repository\(owner: "acme", name: "(\w)"\)/g)].map((m) => `acme/${m[1]}`);
+      asked.push(names);
+      await wait;
+      return names.some((n) => broken.includes(n)) ? { code: 1, out: "", err: "HTTP 502" }
+        : { code: 0, err: "", out: JSON.stringify({ data: Object.fromEntries(names.map((n, i) => [`r${i}`, { pullRequests: { nodes: [node(n)] } }])) }) };
+    } });
+  });
+  const shown = () => getPrSnapshot().items.map((x) => x.repo).sort();
+
+  test("one that GitHub cannot read does not keep the others from their turn", async () => {
+    broken = ["acme/a"];
+    for (let i = 0; i < repos.length; i++) await refreshPrSnapshot(cfg);
+    expect(asked.flat().sort()).toEqual(repos);
+    expect(shown()).toEqual(repos.slice(1));
+  });
+
+  test("Refresh of one is not lost while another is read in the background, and presses in a row are one read", async () => {
+    let open = () => {};
+    wait = new Promise<void>((r) => { open = r; });
+    const background = refreshPrSnapshot(cfg), presses = [1, 2, 3].map(() => refreshPrSnapshot(cfg, { force: true, repo: "acme/c" }));
+    const opened = refreshPrSnapshot(cfg, { repo: "acme/d" }), again = refreshPrSnapshot(cfg); // another repository chosen; one more turn in the background
+    open();
+    await Promise.all([background, ...presses, opened, again]);
+    expect(asked).toEqual([["acme/a"], ["acme/c"], ["acme/d"]]);
+    expect(shown()).toEqual(["acme/a", "acme/c", "acme/d"]);
+  });
+
+  test("one that was renamed or is gone says so, also after the others had their turn, until it is changed in Settings", async () => {
+    setPrRunners({ gh: async (args) => {
+      const name = args.at(-1)!.match(/name: "(\w)"/)![1];
+      const r0 = name === "b" ? null : { nameWithOwner: name === "a" ? "Acme/Tables" : `Acme/${name.toUpperCase()}`, pullRequests: { nodes: [node(name === "a" ? "Acme/Tables" : `acme/${name}`)] } };
+      const errors = r0 ? undefined : [{ type: "NOT_FOUND", path: ["r0"], message: "Could not resolve to a Repository" }];
+      return { code: errors ? 1 : 0, err: errors ? "gh: Could not resolve to a Repository" : "", out: JSON.stringify({ data: { r0 }, errors }) }; // as `gh` does
+    } });
+    for (let i = 0; i < repos.length; i++) await refreshPrSnapshot(cfg);
+    expect(shown()).toEqual(["acme/c", "acme/d", "acme/e"]);
+    expect(getPrSnapshot().error).toContain("Acme/Tables");
+    expect(getPrSnapshot().error).toContain("acme/b");
+    expect(syncPrReposWithConfig({ github: { repos: ["acme/tables", ...repos.slice(2)] } }).error).toBeUndefined();
+  });
+
+  test("one that GitHub has no answer for this time is not called gone, and keeps its pull requests", async () => {
+    await refreshPrSnapshot(cfg, { force: true });
+    const read = { ...getPrSnapshot().repoUpdatedAt };
+    await Bun.sleep(1100); // times are in whole seconds
+    const answer = (b: unknown, errors?: object[]) => setPrRunners({ gh: async (args) => {
+      const names = [...args.at(-1)!.matchAll(/repository\(owner: "acme", name: "(\w)"\)/g)].map((m) => `acme/${m[1]}`);
+      return { code: errors ? 1 : 0, err: errors ? "gh: failed" : "", out: JSON.stringify({ data: Object.fromEntries(names.map((n, i) => [`r${i}`, n === "acme/b" ? b : { pullRequests: { nodes: [node(n)] } }])), errors }) };
+    } });
+    for (const [b, errors] of [[null, [{ type: "SERVICE_UNAVAILABLE", path: ["r1"], message: "Try later" }]], [null, undefined], [{ nameWithOwner: "acme/b", pullRequests: null }, [{ path: ["r1", "pullRequests"], message: "Try later" }]]] as const) {
+      answer(b, errors as object[] | undefined);
+      const snap = await refreshPrSnapshot(cfg, { force: true });
+      expect(shown()).toEqual(repos);
+      expect(snap.error).toContain("acme/b");
+      expect(snap.error).not.toContain("可能已删除");
+      expect(snap.repoUpdatedAt!["acme/b"]).toBe(read["acme/b"]!);
+      expect(snap.repoUpdatedAt!["acme/a"]).not.toBe(read["acme/a"]!);
+    }
+    answer(null, [{ type: "FORBIDDEN", path: ["r1"], message: "Not for this account" }]);
+    expect((await refreshPrSnapshot(cfg, { force: true })).error).toContain("可能已删除");
+    expect(shown()).toEqual(["acme/a", "acme/c", "acme/d", "acme/e"]);
+  });
+
+  test("a read that fails for some takes nothing away", async () => {
+    await refreshPrSnapshot(cfg, { force: true });
+    expect(shown()).toEqual(repos);
+    broken = ["acme/b"];
+    const snap = await refreshPrSnapshot(cfg, { force: true });
+    expect(shown()).toEqual(repos);
+    expect(snap.error).toContain("502");
   });
 });
