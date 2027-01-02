@@ -108,6 +108,7 @@ test.skipIf(process.platform === "win32")("an update that is stopped while it te
   daemon.kill("SIGKILL"); // a power cut
   await daemon.exited;
   daemon = m.start(); // on the untested release
+  expect(await new Response(daemon.stdout as ReadableStream).text()).toContain("run: zeno start --foreground"); // for who started it in a terminal
   expect(await daemon.exited).toBe(0);
   expect(m.head()).toBe(m.works);
   expect(m.state()).toMatchObject({ state: "failed", detail: expect.stringContaining("interrupted") });
@@ -132,6 +133,7 @@ test.skipIf(process.platform === "win32")("Zeno ends up on a release that was pu
   const m = install("by-hand"), second = m.release("expect(2).toBe(2)");
   let daemon = m.start();
   await until(() => m.runs() === m.works);
+  writeFileSync(join(m.data, "logs/last-restart"), new Date().toISOString()); // the hour between two restarts is for those nobody asked for
   expect(await m.update()).toEqual({ said: expect.stringContaining("updated"), ok: true });
   expect(m.head()).toBe(second);
   expect(await daemon.exited).toBe(0); // as `zeno restart`; the service starts it again

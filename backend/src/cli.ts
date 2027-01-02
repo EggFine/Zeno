@@ -923,6 +923,8 @@ export function updateDue(o: { running: number; last: number; everyMs: number; b
 }
 const noteUpdateCheck = () => { try { mkdirSync(P("logs"), { recursive: true }); writeFileSync(LAST_UPDATE_CHECK(), now()); } catch {} };
 const lastUpdateCheck = (): number => { try { return Date.parse(readFileSync(LAST_UPDATE_CHECK(), "utf8").trim()) || 0; } catch { return 0; } };
+/** Said where a daemon ends itself to run other code: nobody restarts one that was started in a terminal. */
+const startAgain = () => L("The background service starts again by itself. If you started Zeno in this terminal, run: zeno start --foreground", "后台服务会自己重新启动；如果是在这个终端里手动启动的，请再运行一次：zeno start --foreground");
 async function drainAndExit(why: string, host: string) {
   if (draining) return;
   draining = true;
@@ -942,6 +944,7 @@ async function drainAndExit(why: string, host: string) {
       await _commitPush(`[${host}] ${why}`, { force: true });
     });
   } catch {}
+  if (why !== "stop") console.log(startAgain());
   // cover the gap until the service manager has started the next daemon and it holds its own block
   bridgeRestart();
   process.exit(0);
@@ -1957,7 +1960,10 @@ async function daemon(cfg: Cfg) {
   if (cut?.state === "updating" || cut?.state === "deploying") // by the daemon before this one, which went down amid it
     setUpdateState({ at: cut.at, state: "failed", detail: L("It was interrupted halfway. Update again to retry", "更新到一半被打断了，再更新一次就好"), from: cut.from });
   // Started on a release whose tests were cut short: before anything else here runs on it, back to the one before
-  if (await takeBackUntested() && codeOnDisk() !== runningRev().rev) { console.log("an update was interrupted before its tests were over; starting again on the version before it"); process.exit(0); }
+  if (await takeBackUntested() && codeOnDisk() !== runningRev().rev) {
+    console.log(`${L("An update was interrupted before its tests were over, so Zeno goes back to the version before it.", "更新还没测完就被打断，Zeno 退回之前的版本。")} ${startAgain()}`);
+    process.exit(0);
+  }
   console.log(`hub daemon on ${host} caps=${hostCaps(cfg).join(",")} tick=${every / 1000}s parallel≤${cfg.host?.max_parallel ?? "cores/3"}`);
   onSettingsSaved((summary) => locked(async () => {
     await _pull();
@@ -2268,7 +2274,7 @@ async function main() {
     }
     case "update": { // asked by a person: retry even a release this host rejected
       if (await selfUpdate({ force: true })) {
-        writeFileSync(RESTART_FLAG(), new Date().toISOString()); // as `zeno restart`: the running Zeno is still the old one
+        writeFileSync(RESTART_FLAG(), `${new Date().toISOString()} force`); // as `zeno restart --force`: the running Zeno is still the old one, and somebody asked
         return void console.log(L("updated; a running Zeno restarts on it once its running tasks finish", "已更新；正在运行的 Zeno 等手头的任务做完就会重启到新版本"));
       }
       if (lastUpdateError) process.exitCode = 1;
