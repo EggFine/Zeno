@@ -121,6 +121,16 @@ describe("mergeRefusals", () => {
     expect(why(fixed, owner, agent("✅", fixed))).toEqual([]);
     expect(why(fixed, owner, agent("✅", fixed), agent("❌", fixed))).toEqual(byReview);
   });
+  test("neither a late review of an older commit nor a note that mentions an approval lifts a Request Changes", () => {
+    const why = (head: string, ...rounds: string[]) => mergeRefusals(cfg, "EggFine/Zeno", { ...green, headRefOid: head }, parseReviewLedger(rounds.map((r) => `## 2026-12-31 · ${r}\n- text\n`).join(""), head).sentBack);
+    const first = "1".repeat(40), second = "2".repeat(40), third = "3".repeat(40);
+    const agent = (mark: string, head: string) => `T-0013 (reviewer) · head ${head} · ${mark} comment (own PR)`;
+    expect(why(second, agent("❌", second), agent("✅", first))).not.toEqual([]);
+    expect(why(third, `owner override · head ${second.slice(0, 10)} · ❌ Request Changes`, agent("✅", first))).not.toEqual([]);
+    for (const note of ["waits for the security review, then ✅", "not approved yet, CI is red", "cannot approve: still leaks"])
+      expect(why(third, agent("❌", second), `T-0014 · head ${third} · ${note}`)).not.toEqual([]);
+    expect(why(third, agent("❌", second), agent("✅", third))).toEqual([]);
+  });
 });
 
 test.skipIf(process.platform === "win32")("zeno pr merge reads the ledger before it merges", async () => {

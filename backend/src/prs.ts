@@ -232,15 +232,14 @@ const PERF_REGRESSION_RE = /(?:important\s*\(perf|important:[^\n]*\+\d+(?:\.\d+)
 const PERF_HARMLESS_RE = /\bregression[\s-]+(?:pixel\s+)?(?:tests?|fixtures?|coverage)\b|\bnot\s+a\s+regression\b|\bzero[\s-]+regression\s+rule\b|\b(?:not|no(?:\s+(?:case|row|shape|file)s?)?)\s+slower\b|\bpeak\s+memory\s+(?:is\s+)?(?:equal|unchanged|the\s+same|level|at\s+or\s+below)\b|(?:无|没有|未见?)(?:任何|场景|性能|\s)*(?:变慢|回退)/gi;
 const PERF_CLEAN_RE = /\b0\s+of\s+\d+\s+files?\s+slower\b|\ball\s+shapes\s*[≤<=]\s*main\b|无性能回退|no\s+(?:perf(?:ormance)?\s+)?regression/i;
 
-/** The Request Changes that still stands; 💡 and notes do not lift one. Where the owner sent a commit back, an agent's ✅ for
- *  that same commit does not count: it takes the owner's, or one for another commit. */
-function standingRejection(entries: PrLedgerEntry[]): PrLedgerEntry | undefined {
+/** The Request Changes that still stands. Only a ✅ for the commit at hand lifts it: not a 💡, a note that says "then ✅", or a
+ *  review of an older commit that ends late. Where the owner sent this very commit back, it takes the owner's. */
+function standingRejection(entries: (PrLedgerEntry & { raw: string })[]): PrLedgerEntry | undefined {
   const verdicts = entries.filter((e) => e.verdict === "approve" || e.verdict === "changes_requested");
   const owner = verdicts.findLast((e) => e.ownerOverride);
-  const refused = owner?.verdict === "changes_requested" ? owner : undefined;
-  if (refused?.matchesHead) return refused;
-  const last = verdicts.findLast((e) => !(refused && e.verdict === "approve" && (!e.headSha || shaMatches(refused.headSha, e.headSha))));
-  return last?.verdict === "changes_requested" ? last : undefined;
+  if (owner?.verdict === "changes_requested" && owner.matchesHead) return owner;
+  const at = verdicts.findLastIndex((e) => e.verdict === "changes_requested");
+  return verdicts.slice(at + 1).some((e) => e.matchesHead && /·\s*✅/.test(e.raw.split("\n")[0]!)) ? undefined : verdicts[at];
 }
 
 /** Parse `reviews/<owner>__<repo>#<n>.md` into the latest entry, all rounds, private report paths, and API/perf/security signals. */

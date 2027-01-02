@@ -398,11 +398,12 @@ export async function prCarryCmd(cfg: Cfg, ref: string, o: { repo?: string; dryR
 
   // the newest entry itself has to be the ✅: a note after it may say that something is still open
   const read = parseReviewLedger(ledger, pr.headRefOid), last = read.rounds[0];
+  if (last?.matchesHead && read.sentBack?.ownerOverride) return no("the owner sent this commit back");
   if (last?.matchesHead) return last.verdict === "approve" && !read.unreviewedHead ? { ok: true, text: `${label}: the ✅ is for this head already` } : no("the last entry for this head is no ✅");
   // "waits for whitehat, then ✅" is no ✅: the mark has to open a part of the title
   const title = ledger.split(/^##\s+/m).at(-1)!.split("\n")[0];
   if (last?.verdict !== "approve" || !last.headSha || read.unreviewedHead || !/·\s*✅/.test(title)) return no("its last ledger entry is no ✅ with a head");
-  if (read.sentBack) return no("its ✅ is for a commit the owner sent back");
+  if (parseReviewLedger(ledger, last.headSha).sentBack) return no("its ✅ is for a commit the owner sent back");
   if (read.rounds.some((e) => e.date > last.date)) return no("its ledger is not in the order of time");
   if (pr.reviewDecision === "CHANGES_REQUESTED" || pr.labels.nodes.some((l) => l.name === "Request Changes")) return no("changes were requested on GitHub");
   if (pr.baseRefName !== main) return no(`it goes into ${pr.baseRefName}, not ${main}`);
