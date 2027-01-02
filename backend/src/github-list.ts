@@ -72,3 +72,37 @@ const lineOf = (n: any, kind: string): string => {
   const notes = [r.state, r.draft && "draft", r.review, ...open, ...(n.labels?.nodes ?? []).map((l: any) => l.name), n.comments?.totalCount && `${n.comments.totalCount} comments`].filter(Boolean);
   return `#${r.number} ${r.title.slice(0, 90)} [${notes.join(", ")}] ${kind === "pr" ? `${r.branch}, ` : ""}by ${r.author ?? "?"}, updated ${String(r.updated ?? "").slice(5, 16)}`;
 };
+
+/** What a merge, a release or a clean-up of branches in `repo` would touch, as it stands right now, in lines: every open pull request,
+ *  the branches without one (with what they have that the default branch has not), and the last release. In a repository the
+ *  owner cannot push to only their own pull requests count. A GitHub that takes longer than `patience` is given up on: the owner's
+ *  messages wait for each other. The branches are the slow half, and never take the pull requests down with them. */
+export async function standing(repo: string, ask: Graphql = ghGraphql, patience = 6000): Promise<string> {
+  const [owner, name] = repo.split("/").map((s) => JSON.stringify(s));
+  const read = (fields: string) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([ask(`query { repository(owner: ${owner}, name: ${name}) { ${fields} } }`).then((a) => a?.repository),
+      new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error("GitHub took too long")), patience); })]).finally(() => clearTimeout(timer));
+  };
+  const [r, refs] = await Promise.all([read(`nameWithOwner viewerPermission releases(first: 5, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { tagName isPrerelease isDraft publishedAt } } pullRequests(states: OPEN, first: 100, orderBy: { field: CREATED_AT, direction: ASC }) { totalCount nodes { ${PR} viewerDidAuthor } }`),
+    read(`defaultBranchRef { name } refs(refPrefix: "refs/heads/", first: 100) { totalCount nodes { name target { oid ... on Commit { committedDate messageHeadline } } compare(headRef: "HEAD") { behindBy } open: associatedPullRequests(first: 1, states: OPEN) { totalCount } merged: associatedPullRequests(first: 5, states: MERGED, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number headRefOid baseRefName } } } }`).catch(() => undefined)]);
+  if (!r) throw new Error(`${repo} not found or GitHub not reachable`);
+  const own = /^(ADMIN|MAINTAIN|WRITE)$/.test(r.viewerPermission ?? ""), all = nodes(r.pullRequests), prs = own ? all : all.filter((n) => n.viewerDidAuthor);
+  const list = prs.map((n) => { const p = row(n); return `#${p.number} ${p.title.slice(0, 60)}${[p.draft && "draft", p.review, !n.viewerDidAuthor && `by ${p.author ?? "somebody else"}, not the owner`].filter(Boolean).map((x) => ` (${x})`).join("")}`; });
+  const out = [`${r.nameWithOwner ?? repo}, ${prs.length} open pull requests${own ? "" : " of the owner's"}${r.pullRequests?.totalCount > all.length ? ` among the first ${all.length} of ${r.pullRequests.totalCount}` : ""}: ${list.join("; ") || "none"}`];
+  // one that could not be read is never told as "none": a merge of everything would pass those branches by
+  if (own && !refs?.refs) out.push("branches: GitHub did not give them just now, so there may be some without a pull request; list them before you count on this");
+  else if (own) {
+    const into = refs.defaultBranchRef?.name ?? "the default branch", loose = refs.refs.nodes.filter((b: any) => b.name !== refs.defaultBranchRef?.name && !b.open?.totalCount);
+    // squashed or rebased, its commits are not in there by their names: then the pull request it was merged with says it (into the
+    // default branch: one that went into another feature branch is not in there yet)
+    const by = (b: any) => b.merged?.nodes?.find((p: any) => p.baseRefName === refs.defaultBranchRef?.name), merged = (b: any) => b.compare?.behindBy === 0 || (!!by(b) && by(b).headRefOid === b.target?.oid);
+    out.push(`branches without an open pull request that have commits ${into} has not: ${loose.filter((b: any) => !merged(b)).map((b: any) => `${b.name} (${b.compare?.behindBy ?? "?"} commits, last "${String(b.target?.messageHeadline ?? "").slice(0, 60)}"${by(b) ? `; #${by(b).number} from it was merged, this is newer` : ""})`).join("; ") || "none"}`);
+    const done = loose.filter(merged);
+    if (done.length) out.push(`branches already merged into ${into}: ${done.map((b: any) => b.name).join(", ")}`);
+    if (refs.refs.totalCount > 100) out.push(`(${refs.refs.totalCount - 100} more branches)`);
+  }
+  const last = (r.releases?.nodes ?? []).find((x: any) => !x.isDraft);
+  out.push(last ? `last release: ${last.tagName}${last.isPrerelease ? " (pre-release)" : ""}, ${String(last.publishedAt).slice(0, 10)}` : "no release on GitHub yet");
+  return out.join("\n");
+}

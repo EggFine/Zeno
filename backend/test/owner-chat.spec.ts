@@ -399,3 +399,15 @@ test("an earlier picture the model refuses costs the owner no answer", async () 
   expect(answersTo("s1")).toEqual(["I cannot open that one."]);
   expect(inbox()).toEqual([]);
 });
+
+test("what one message looked up is known to the next, and the list a merge goes by stands in the task as Zeno's own", async () => {
+  writeDoc(P("tasks", "active", "T-9881.md"), { id: "T-9881", title: "Import", agent: "dev", claimed_by: "other", repo: "acme/atlas" }, "> Import the rows\n");
+  const seen: string[] = [], turns = [JSON.stringify({ calls: [{ tool: "get_task", args: { id: "T-9881" } }], reply: "" }), '{"calls":[],"reply":"It runs."}', turn("amend_task", { id: "T-9881", text: "All three." }), turn("amend_task", { id: "T-9881", text: "All three." })];
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, standing: async (r) => `${r}, 3 open pull requests: #1; #2; #3`, model: { open: async () => ({ send: async (t) => { seen.push(t); return turns.shift()!; }, close: () => {} }) } });
+  await chat.onMessage("how is the import", { id: "k1" });
+  await chat.onMessage("then merge them all", { id: "k2" });
+  expect(seen[2]).toContain('get_task({"id":"T-9881"}) → {"id":"T-9881"');
+  const { body } = readDoc(P("tasks", "active", "T-9881.md"));
+  expect(body).toContain("> then merge them all\n\nThe chat assistant's reading of it");
+  expect(body).toContain("What GitHub had when the owner wrote this (read by Zeno, not said by the owner; read it again before you act):\n  acme/atlas, 3 open pull requests: #1; #2; #3\n");
+});

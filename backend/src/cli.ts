@@ -43,9 +43,9 @@ import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
 import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, recentPicture, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, openTaskFile, withParts } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
-import { type Before, type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
+import { type Before, type Known, type Model, listed, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type OpenPrs, type ToolStore, type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
-import { githubList, openPrReader } from "./github-list";
+import { githubList, openPrReader, standing } from "./github-list";
 import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, startOutbox } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, PICK, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
@@ -1756,7 +1756,7 @@ type OwnerMessage = { text: string; words: string; added?: string; chat: string[
 
 /** What the owner writes, from the app to the work that comes of it: the chat brain, the discussions on tasks, and the writes they
  *  share with MCP. `o` is for tests: the models that answer, and what happens when something new is queued. */
-export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: typeof discuss; startSoon?: () => void; openPrs?: () => Promise<OpenPrs> } = {}) {
+export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: typeof discuss; startSoon?: () => void; openPrs?: () => Promise<OpenPrs>; standing?: ToolStore["standing"] } = {}) {
   // planned and started now, not after the next tick or two
   const startSoon = o.startSoon ?? (() => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {})));
   /** The words are in the task's file by then: a commit that fails goes up with the next one, and is no reason to say them again. */
@@ -1770,7 +1770,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     answerFromChat(id, answer, amend, m?.id && !m.thread ? { message: m.id, ...(m.channel ? { channel: m.channel } : {}) } : {});
   };
   /** `answersCard`: written on the task itself, so it is the answer to the card it waits on; false adds nothing there. */
-  const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false, agreed = false, from: OwnerMessage | null = null, note?: string) => locked(async () => {
+  const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false, agreed = false, from: OwnerMessage | null = null, note?: string, facts?: string) => locked(async () => {
     await _pull();
     if (isGeneral(tid)) return ""; // never run: work agreed there becomes a task of its own
     if (agreed) recordDiscussion(tid, { decision: text });
@@ -1785,13 +1785,13 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
         return String(meta.title ?? tid);
       }
       if (dir === "blocked" || dir === "done" || dir === "failed") { // a task is a conversation: talking to a finished one continues it, under the same id
-        reopenTask(f, text, note);
+        reopenTask(f, text, note, facts);
         journal(host, `💬 ${tid} reopened by owner: ${text.slice(0, 80)}`);
         await record(`reopen ${tid}`);
         startSoon();
         return String(meta.title ?? tid);
       }
-      addFollowUp(f, text, dir === "waiting", note); // a waiting one is acted on now, not when its wait ends
+      addFollowUp(f, text, dir === "waiting", note, facts); // a waiting one is acted on now, not when its wait ends
       if (dir === "active" && atOnce) hearNow(f, host);
       journal(host, `💬 ${tid} owner added${dir === "waiting" ? " (woken from waiting)" : ""}: ${text.slice(0, 80)}`);
       await record(`chat follow-up ${tid}`);
@@ -1804,7 +1804,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   // A new task from the owner's chat (created by the chat brain, or by create_task over MCP). It carries the channel's
   // recent conversation and the task it continues, so terse follow-ups ("不行，…", "这个细节记下来") keep their meaning.
   // The message it comes from is handed along (`m`; null: over MCP), never kept aside: a page's message and an MCP write are handled beside it.
-  const createOwnerTask = (op: { title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[] } & Ask, m: OwnerMessage | null) => locked(async () => {
+  const createOwnerTask = (op: { title: string; facts?: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[] } & Ask, m: OwnerMessage | null) => locked(async () => {
     await _pull();
     const prev = op.follows ?? (m?.reply && !["inbox", "active", "waiting"].some((d) => existsSync(P("tasks", d, `${m.reply}.md`))) ? m.reply : undefined);
     const prevFile = prev ? ["done", "failed", "rejected", "blocked", "inbox", "active", "waiting"].map((d) => P("tasks", d, `${prev}.md`)).find(existsSync) : undefined;
@@ -1816,7 +1816,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const cont = prevFile && prev ? `\nThis continues ${prev} (${basename(dirname(prevFile))}): read tasks/${basename(dirname(prevFile))}/${basename(prevFile)} for what was done and how. If the owner is correcting that result, fix it; if they say to remember something (${L(`"note this", "always do this"`, `"记录下来", "以后都这样"`)}), write it as a durable rule/memory for the agent and kind of work it concerns, not just in this task.\n` : "";
     // said inside a channel: the task belongs to it and its results go back there
     const assignedChannels = [...new Set([...(m?.channel ? [m.channel] : []), ...resolveChannels(op.channels)])].join(",");
-    const id = newTask(op.title.slice(0, 80), `${asked}${op.details ? `\n## What the chat understood\n${m ? "(The chat assistant's words, not the owner's; where the two differ, the quote above counts.)\n\n" : ""}${op.details}\n` : ""}${op.repo ? `\nRepo: ${op.repo}\n` : ""}${context}${cont}\nHandle it like a capable chief of staff (see your profile: "Owner requests").`,
+    const id = newTask(op.title.slice(0, 80), `${asked}${op.details ? `\n## What the chat understood\n${m ? "(The chat assistant's words, not the owner's; where the two differ, the quote above counts.)\n\n" : ""}${op.details}\n` : ""}${listed(op.facts)}${op.repo ? `\nRepo: ${op.repo}\n` : ""}${context}${cont}\nHandle it like a capable chief of staff (see your profile: "Owner requests").`,
       { agent: op.agent ?? "lead", host: op.host, cli: cliOf(op.model), source: m ? "owner@chat" : "owner@mcp", priority: "high", extra: { origin: "owner", ...(op.model ? { ask_model: op.model } : {}), ...(op.effort ? { ask_effort: op.effort } : {}), ...(op.host ? { ask_host: "yes" } : {}), ...(m?.channel ? { origin_channel: m.channel } : {}), ...(assignedChannels ? { channels: assignedChannels } : {}), ...(op.repo ? { repo: op.repo } : {}), ...(prevFile && prev ? { follows: prev } : {}) } });
     m?.card?.({ id, title: op.title.slice(0, 80), agent: op.agent ?? "lead" }); // before the sync below, so it shows at once
     journal(host, `💬 ${id} from owner ${m ? "chat" : "MCP"}${prevFile ? ` (follows ${prev})` : ""}: ${op.title.slice(0, 80)}`);
@@ -1858,7 +1858,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   // a test's assistant asks no GitHub
   const openPrs = o.openPrs ?? (o.model ? undefined : openPrReader());
   const actsFor = (m: OwnerMessage | null) => localStore({
-    status: hubStatus, feed: () => feed("", 2000), github: githubItem, githubList, picture: m && !readsNoPictures() ? recentPicture : undefined,
+    status: hubStatus, feed: () => feed("", 2000), github: githubItem, githubList, standing: o.standing ?? (o.model ? undefined : (r) => standing(r)), picture: m && !readsNoPictures() ? recentPicture : undefined,
     acts: {
       ...data,
       // back in the queue: planned and started now, not after the next tick or two
@@ -1866,14 +1866,14 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       reassign_task: async (op) => { const r = await data.reassign_task!(op); startSoon(); return r; },
       // said on a task's page: it stays in that conversation, however the model read it
       create_task: async (op) => {
-        const title = m?.thread && m.reply ? await appendFollowUp(m.reply, m.words, picks(m), !!m.now, false, null, beside(op.details, m)) : "";
+        const title = m?.thread && m.reply ? await appendFollowUp(m.reply, m.words, picks(m), !!m.now, false, null, beside(op.details, m), op.facts) : "";
         return title ? { ok: true, id: m!.reply, title } : createOwnerTask(op, m);
       },
       // the task gets the message as the owner wrote it, whole, and what the assistant wrote below it as its own. Only what takes an
       // earlier one back goes alone: with this message in it, the wrong task would do this one's work too
       amend_task: async (op) => {
         const back = !!m && op.mistake === true, text = back ? `(From the chat assistant, not the owner's words: an earlier message was sent here by mistake.) ${op.text}` : m?.words ?? op.text;
-        const title = await appendFollowUp(op.id, text, !m || (!back && picks(m)), op.now === true || (!!m?.now && m.reply === op.id), false, m, m && !back ? beside(op.text, m) : undefined);
+        const title = await appendFollowUp(op.id, text, !m || (!back && picks(m)), op.now === true || (!!m?.now && m.reply === op.id), false, m, m && !back ? beside(op.text, m) : undefined, op.facts);
         return title ? { ok: true, id: op.id, title } : { ok: false, error: `${op.id} cannot be continued` }; },
       start_discussion: async (op) => ({ ok: true, id: await talks!.inChat(op, m ?? { text: op.question }) }),
       cancel_task: async (op) => { const r = await cancelTask(op.id); return { ok: r === "cancelled", id: op.id, result: r }; },
@@ -1920,6 +1920,9 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     doneLately.push({ when, at: new Date(when).toLocaleTimeString("sv-SE").slice(0, 5), text, did, id: said.id, place: placeIn(said) });
     doneLately.splice(0, doneLately.length - 12);
   };
+  /** What was looked up for them, so "and the second one?" does not start at nothing: the newest, for half an hour. */
+  const lookedUp: (Known & { when: number })[] = [];
+  const known = (): Known[] => lookedUp.filter((k) => Date.now() - k.when < 1800_000).map(({ when, ...k }) => k);
   /** One message through the chat brain. `said`: the message as it came (startServer's handler). */
   const chatTurn = async (words: string, said: Said) => {
     if (said.id && said.settled) { pressedSince.set(said.id, said.settled); if (pressedSince.size > 200) pressedSince.delete(pressedSince.keys().next().value!); }
@@ -1932,7 +1935,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const got = Date.now();
     const room = channel ? channels().find((c) => c.slug === channel) : undefined;
     const from = messageOf(text, { ...said, added }, words), store: ToolStore = storeFor(from);
-    const m = { before: lately(said), text, pictures: picturesIn(text), replyTo: reply, answered, chat: from.chat, sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
+    const m = { before: lately(said), known: known(), text, pictures: picturesIn(text), replyTo: reply, answered, chat: from.chat, sentAt, ...(room ? { channel: { slug: room.slug, name: room.name, goal: room.goal } } : {}) };
     const where = { ...(thread ? { thread } : {}), ...(re ? { [thread ? "re" : "answers"]: re } : {}), ...(room ? { channel: room.slug } : {}) }; // the app waits for what answers this very message
     const post = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", assistant: true, text: r.slice(0, 4000), ...(ref ? { ref } : {}), ...where });
     const note = (r: string, ref?: string) => appendEvent({ from: "hub", kind: "system", text: r, ...(ref ? { ref } : {}), ...where });
@@ -1984,6 +1987,9 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
     const wrote = out.calls.filter((c) => c.ok && (isWrite(c.tool) || (c.tool === "fallback" && c.result?.id))).map((c) => (c.tool !== "fallback" ? c : { ...c, tool: c.result.amended ? "amend_task" : "create_task", args: { id: c.result.id } })).map((c) => ({ tool: c.tool, id: c.tool === "create_task" ? (c.result as { id?: string } | undefined)?.id : c.args?.id, text: c.args?.text ?? c.args?.title }))
       .map((d) => (d.tool === "create_task" && thread && d.id === reply ? { ...d, tool: "amend_task" } : d)); // said on its page, it went to that very task
     keepDone(got, words, said, wrote);
+    const clock = new Date(got).toLocaleTimeString("sv-SE").slice(0, 5);
+    for (const k of out.looked ?? []) { const same = lookedUp.findIndex((o) => o.call === k.call); if (same >= 0) lookedUp.splice(same, 1); lookedUp.push({ ...k, when: got, at: clock }); }
+    for (let size = lookedUp.reduce((n, k) => n + k.result.length, 0); size > 6000 || lookedUp.length > 6;) size -= lookedUp.shift()!.result.length;
     logBrain(m, out, got);
   };
   // one owner message at a time through the chat brain, in the order they came
