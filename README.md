@@ -63,7 +63,7 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 - **Learns how you decide**: it asks a lot at first. Later it answers by itself what your past decisions already answer, unless you switch that off
 - **Nothing hidden**: members, rules and memory are text you can read and change in the app
 - **Routines**: a daily report, a dependency check, new issues sorted. All off until you turn them on
-- **More than one computer**: each helps while it is on, and nobody waits for one that is off
+- **More than one computer**: each helps while it is on. Only a task that needs that very computer waits for one that is off
 
 **From review to merge**
 
@@ -113,10 +113,10 @@ He also had Achilles chase a tortoise and never catch it. Here you are the torto
 
 ## Ways to use it
 
-- **Several computers, one team**: install Zeno on your Mac, your Windows PC and your Linux box. Each only connects out to your own Cloudflare address, so one can be at home, one at the office and one in a data center, with no shared network, public IP or open port. They share tasks, rules and memory; code goes through Git as usual. A task that needs a Mac goes to the Mac. If that is off, the task waits for it and the others go on
+- **Several computers, one team**: install Zeno on your Mac, your Windows PC and your Linux box. They meet at your own Cloudflare address, so one can be at home, one at the office and one in a data center, with no shared network, public IP or open port. Tasks, rules and memory are shared; code goes through Git as usual. A task that needs a Mac goes to the Mac. If that is off, the task waits for it and the others go on
 - **On a server, day and night**: make a Linux server the primary. Zeno runs there in the background, without a screen or anyone logged in, so long tasks and nightly routines do not need your laptop. If the server has no browser, `bunx wrangler login --device` lets you confirm the Cloudflare login on another device
 - **Working away from the office**: open your Zeno's address in a browser, or use the app, and find the same tasks and conversation as at your desk. The work runs on the computer you left on, with its tools and repositories, so a light laptop or a tablet will do
-- **Only a phone with you**: hand over work with a sentence or a screenshot, see how far it got, answer what waits for you and merge pull requests. If an AI account is signed out, sign it in again from there
+- **Only a phone with you**: hand over work with a sentence or a screenshot, see how far it got, answer what waits for you and merge pull requests
 
 ## Install
 
@@ -222,7 +222,7 @@ It tells people that an AI did this, whose it is, and which model. The name is f
 
 <br>
 
-The primary does: it starts routines and answers the chat. Zeno starts when you log in and keeps a Mac from falling asleep by itself; on Windows the installer turns off sleep while plugged in. Closing the lid, sleep or logging out pauses it until you are back. The other computers may come and go.
+The primary does: it starts routines and answers the chat. Zeno starts when you log in and keeps a Mac from falling asleep by itself; on Windows the installer turns off sleep while plugged in. Closing the lid, sleep or logging out pauses it until you are back; on Linux it goes on after you log out. The other computers may come and go.
 
 On macOS, install from a terminal in your logged-in desktop session.
 
