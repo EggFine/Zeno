@@ -238,10 +238,12 @@ export function taskInfo(st: ToolStore, id: string) {
   return null;
 }
 
+/** A long text without its middle: what it is about stands at the start, the newest (a task's last result, a new rule) at the end. */
+export const clip = (s: string, max: number) => (s.length <= max ? s : `${s.slice(0, Math.floor(max * 0.3))}\n…(${s.length - max} characters left out)…\n${s.slice(-Math.ceil(max * 0.7))}`);
 export function getTask(st: ToolStore, id: string) {
   for (const s of TASK_STATES) {
     const f = st.read(`tasks/${s}/${id}.md`);
-    if (f) { const { meta, body } = parseDoc(f.text); return { ...taskRow(`tasks/${s}/${id}.md`, f.text, f.updated), meta, body: body.slice(0, 20_000) }; }
+    if (f) { const { meta, body } = parseDoc(f.text); return { ...taskRow(`tasks/${s}/${id}.md`, f.text, f.updated), meta, body: clip(body, 20_000) }; }
   }
   return null;
 }
@@ -307,7 +309,7 @@ export function readMemory(st: ToolStore, file?: string, query?: string) {
     const f = st.read(file);
     if (!f) return null;
     const q = (query ?? "").toLowerCase();
-    return { file, updated: f.updated, text: q ? f.text.split("\n").filter((l) => l.toLowerCase().includes(q)).join("\n").slice(0, 20_000) : f.text.slice(0, 20_000) };
+    return { file, updated: f.updated, text: clip(q ? f.text.split("\n").filter((l) => l.toLowerCase().includes(q)).join("\n") : f.text, 20_000) };
   }
   const files = [...st.list("memory/"), ...st.list("agents/").filter((f) => f.path.endsWith("/memory.md"))].filter((f) => MEMORY_FILE.test(f.path));
   const q = (query ?? "").toLowerCase();

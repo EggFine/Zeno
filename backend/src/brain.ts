@@ -17,7 +17,7 @@ import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal
 import { cliOf } from "../cloud/src/models";
 import { OPINION, isOpinion } from "./prs";
 import { stopRun } from "./runner";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, undoes, writeOp } from "../cloud/src/tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, clip, runTool, toolsFor, undoes, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
 
@@ -523,6 +523,28 @@ export function parseTurn(out: string): { calls: { tool: string; args: any }[]; 
   return null;
 }
 
+/** A read's result as the model gets it, in about `max` characters. A task, a file and the feed have their newest at the end, so
+ *  a long text loses its middle and the events the oldest; any other list is newest first and loses its end. */
+function shown(data: any, max = 6000): string {
+  const all = JSON.stringify(data);
+  if (all.length <= max) return all;
+  const key = ["body", "text"].find((k) => typeof data[k] === "string"), d = { ...data };
+  if (Array.isArray(data.events)) {
+    d.events = [];
+    for (let room = key ? max / 3 : max - 100, i = data.events.length - 1; i >= 0; i--) {
+      const e = { ...data.events[i], text: clip(String(data.events[i].text ?? ""), 600) };
+      if ((room -= JSON.stringify(e).length + 1) < 0) { d.older_events_left_out = i + 1; break; }
+      d.events.unshift(e);
+    }
+  }
+  if (key) { // line breaks and quotes take two characters in JSON
+    const room = Math.max(max / 3, max - 100 - JSON.stringify({ ...d, [key]: "" }).length), text: string = data[key];
+    d[key] = clip(text, Math.floor((room * text.length) / JSON.stringify(text).length));
+  }
+  const out = JSON.stringify(d);
+  return out.length <= max * 1.1 ? out : `${out.slice(0, max)}…(${out.length - max} characters left out)`;
+}
+
 /** One owner message → reply + tool calls. `post` puts the reply in the channel (as soon as it is final, before the
  * writes run, so the owner sees it within seconds even when a write syncs the data repo; about a new task, once it exists). */
 export async function think(m: BrainIn, st: ToolStore, model: Model, post: (reply: string, ref?: string) => void): Promise<BrainOut> {
@@ -550,7 +572,7 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
         for (const c of reads) {
           const r = await runTool(st, c.tool, c.args);
           res.calls.push({ ...c, ok: r.ok, ...(r.ok ? { result: r.data } : { error: r.error }) });
-          results.push(`${c.tool}(${JSON.stringify(c.args)}) → ${r.ok ? JSON.stringify(r.data).slice(0, 6000) : `ERROR ${r.error}`}`);
+          results.push(`${c.tool}(${JSON.stringify(c.args)}) → ${r.ok ? shown(r.data) : `ERROR ${r.error}`}`);
         }
         for (const c of unknown) results.push(`${c.tool}: ERROR no such tool`);
         for (const x of invalid) { res.calls.push({ ...x.c, ok: false, error: x.op as string }); results.push(`${x.c.tool}(${JSON.stringify(x.c.args)}) → ERROR ${x.op}`); }
