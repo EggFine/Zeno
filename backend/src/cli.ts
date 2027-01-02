@@ -646,6 +646,8 @@ export function handleReplies(cfg: Cfg, host: string): Promise<void> {
 let replying: Promise<void> = Promise.resolve();
 /** Messages whose words went through the chat a second time: a third would only end here again. */
 const handedOn = new Set<string>();
+/** Answers to a proposals card that are no pick, and were told so: Slack and Discord hand the last messages over at every look. */
+const unclear = new Set<string>();
 
 async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof pendingInbound>) {
   const open = openDecisionIds();
@@ -672,7 +674,7 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
       if (resolveProposals(r.id, r.answer, `owner(${r.source})`)) {
         journal(host, `${r.id} owner approved: ${r.answer}`);
         await say(L(`${r.id} queued as you chose`, `${r.id} 已按你的选择排队`));
-      } else if (open.has(r.id)) await say(L(`${r.id} is still open: reply with item numbers (\`${r.id} 1,3\`), all or none`, `${r.id} 还没定：请回复编号（\`${r.id} 1,3\`）、all 或 none`));
+      } else if (open.has(r.id) && !unclear.has(`${r.id} ${r.answer}`) && unclear.add(`${r.id} ${r.answer}`)) await say(L(`${r.id} is still open: reply with item numbers (\`${r.id} 1,3\`), all or none`, `${r.id} 还没定：请回复编号（\`${r.id} 1,3\`）、all 或 none`));
       return told;
     }
     if (r.id.startsWith("L-")) {
@@ -2223,7 +2225,7 @@ async function main() {
         if (!(await forwardEvent(ev, cfg))) appendEvent(ev); // no hub URL: the primary's own feed is the timeline
       };
       await pull();
-      if (id.startsWith("P-")) { if (!resolveProposals(id, ans.join(" "), `owner(cli@${host})`)) process.exit(1); journal(host, `${id} owner approved via cli: ${ans.join(" ")}`); await commitPush(`[${host}] approve ${id}`); return void (await echo()); }
+      if (id.startsWith("P-")) { if (!resolveProposals(id, ans.join(" "), `owner(cli@${host})`)) { console.error(`${id} is not open, or this is no pick: give its item numbers (1,3), all or none`); process.exit(1); } journal(host, `${id} owner approved via cli: ${ans.join(" ")}`); await commitPush(`[${host}] approve ${id}`); return void (await echo()); }
       if (!closeDecision(id, ans.join(" "), `owner(cli@${host})`)) {
         if (!overrideJudge(id, ans.join(" "), `cli@${host}`, host)) { console.error("no such open decision"); process.exit(1); }
       } else journal(host, `✔ ${id} owner answered via cli: ${ans.join(" ")}`);

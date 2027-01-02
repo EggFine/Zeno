@@ -238,7 +238,7 @@ function render(e) {
   if (e.kind === "owner") {
     const m = e.text.match(/^\s*([DLP]-[A-Z]?\d{4})\b[\s:：,，-]*([\s\S]*)$/), id = m ? m[1] : e.ref;
     // words to a proposals card may be a question about it: only its numbers, all or none settle it
-    if (id && (!id.startsWith("P-") || /^(all|none|\d[\d\s,，]*)$/i.test((m ? m[2] : e.text).trim()))) { answered.add(id); if (m) markAnswered(id); }
+    if (id && (!id.startsWith("P-") || /^(all|none|全部|都不要|\d[\d\s,，]*)$/i.test((m ? m[2] : e.text).trim()))) { answered.add(id); if (m) markAnswered(id); }
     log.insertAdjacentHTML("beforeend", `<div class="msg mine"><div class="bubble">${e.ref ? `<span class="ref">↳ ${esc(e.ref)}</span>` : ""}${fmt(e.text)}</div></div>`);
     return;
   }
@@ -296,6 +296,9 @@ async function load() {
 const ago = (iso) => { const s = (Date.now() - Date.parse(iso)) / 1000; return s < 90 ? "刚刚" : s < 3600 ? Math.round(s / 60) + " 分钟" : Math.round(s / 3600) + " 小时"; };
 async function status() {
   let s; try { s = await (await fetch("/api/status", { headers: H })).json(); } catch { return; }
+  // a pick the chat assistant made of the owner's words is in no message: the card is done once it is not open any more
+  const open = new Set(s.decisions.map((d) => d.id));
+  document.querySelectorAll('.card[data-ref^="P-"]:not(.done)').forEach((c) => { if (!open.has(c.dataset.ref)) c.classList.add("done"); });
   const waits = s.decisions.filter((d) => d.held || d.kind === "proposals");
   $("nWait").innerHTML = waits.length ? `<span class="badge">${waits.length}</span>` : "";
   $("waitList").innerHTML = waits.map((d) => `<button class="row" data-ref="${esc(d.id)}"><span class="dot wait"></span><span class="t">${esc(d.question || d.id)}</span><span class="s">${esc(d.id)}</span></button>`).join("") || `<div class="empty">没有待办，团队在自己推进</div>`;

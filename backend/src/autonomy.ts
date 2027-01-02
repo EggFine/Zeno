@@ -1,7 +1,7 @@
 // Graduated autonomy. Start conservative ("onboarding"): self-generated work needs owner approval,
 // the judge only shadows. Graduation is proposed by the architect from metrics, decided by the owner.
 import { existsSync, unlinkSync } from "node:fs";
-import { picksOf } from "../../src/state/answers";
+import { PICK, picksOf } from "../../src/state/answers";
 import { type Cfg, L, P, fileId, journal, list, nextId, now, readDoc, writeDoc } from "./core";
 import { isShipped } from "./builtin-routines";
 import { notify } from "./notify";
@@ -322,7 +322,7 @@ export function resolveProposals(id: string, answer: string, by: string): boolea
   const ids = (meta.items ?? "").split(",");
   const picked = proposalPicks(answer, ids);
   if (!picked) return false;
-  const note = answer.replace(/^\s*([\d,\s，]+|(all|none)[\s.。!！]*)[:：]?/i, "").trim(); // "1,3: 2 waits" picks 1 and 3, the rest is the note
+  const note = answer.replace(PICK, "").trim(); // "1,3: 2 waits" picks 1 and 3, the rest is the note
   const vanished: string[] = [];
   ids.forEach((tid, i) => {
     if (!tid) return;

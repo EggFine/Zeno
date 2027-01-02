@@ -20,5 +20,9 @@ test("a pick from a proposals card is the numbers of its items, all or none; any
 test("picksOf reads the lines a pick takes, with or without the owner's words after a colon", () => {
   const picks = (answer: string) => { const p = picksOf(answer, 3); return p && [...p]; };
   expect([picks("all"), picks("none"), picks("3,1"), picks("1,3: skip the rest"), picks("All: the small ones first"), picks("none：下周再说")]).toEqual([[1, 2, 3], [], [3, 1], [1, 3], [1, 2, 3], []]);
+  for (const all of ["all of them", "all, thanks", "All of the above, please.", "全部", "都要。"]) expect([all, picks(all)]).toEqual([all, [1, 2, 3]]);
+  for (const none of ["none of these", "none for now", "None, thank you!", "都不要", "不要：下周再说"]) expect([none, picks(none)]).toEqual([none, []]);
+  for (const some of ["1、3", "1和3", "1,3.", " 1 3。"]) expect([some, picks(some)]).toEqual([some, [1, 3]]);
+  for (const words of ["不要第 2 个", "全部里的 2 是什么？", "都要问一下吗", "1. 3 is fine too", "all of them but 2"]) expect([words, picks(words)]).toEqual([words, undefined]);
   expect([picks("2, 12"), picks("12"), picks("12: that one"), picks("all except 2"), picks("none of them, or 2?")]).toEqual([[2], undefined, undefined, undefined, undefined]);
 });
