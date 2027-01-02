@@ -3126,7 +3126,9 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   /** Its pull requests: what it reported, and the open ones that name it (by their branch, before its first result). */
   const prIds = computed(() => [...new Set([...(older()?.prs ?? []), ...(t()?.prs ?? []),
     ...props.hub.prs().items.filter((p) => p.linkedTasks?.some((x) => x.id === props.id)).map((p) => p.id.toLowerCase())])]);
-  const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: older()?.runs ?? t()?.runs }, talk()));
+  /** Its runs: as read when the page opened, or as the status has them once there are more. */
+  const runs = () => { const read = older()?.runs ?? [], now = t()?.runs ?? []; return now.length > read.length ? now : read; };
+  const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: runs() }, talk()));
   /** The questions this task put to the owner, oldest first, each with its answer (or that it still waits), and the last run's
    *  result: the head sums up what was decided and where it ended, so the owner need not read the whole conversation. */
   const decisions = computed(() => {
@@ -3142,7 +3144,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     }
     return out;
   });
-  const lastRun = computed(() => { const r = older()?.runs ?? t()?.runs ?? []; const x = r[r.length - 1]; return x && t()?.state !== "active" && x.summary ? x : null; });
+  const lastRun = computed(() => { const x = runs().at(-1); return x && t()?.state !== "active" && x.summary ? x : null; });
   const timeline = computed(() => rows(conversation()));
   const latest = computed(() => lastReply(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
