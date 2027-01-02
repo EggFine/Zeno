@@ -485,56 +485,87 @@ export function classifyFor(a: Account, output: string): Failure {
 
 /** Try to read the reset time from messages like "resets at 3pm", "resets 7:20pm", "try again in 2h 13m". */
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTH = String.raw`(${MONTHS.join("|")})(?:uary|ruary|ch|il|e|y|ust|t|tember|ober|ember)?\.?`;
 export function resetTime(output: string, now = new Date()): Date {
   return statedReset(output, now) ?? new Date(now.getTime() + 60 * 60_000);
 }
 
-/** The reset time the message itself names; null when it names none (the caller then guesses 1h). */
+/** An account is tried this long after its reset. */
+const GRACE = 2 * 60_000;
+/** "7:20pm", "3:38 PM", "19:20": hour, minute, am/pm. */
+const TIME = String.raw`(\d{1,2})(?::(\d{2}))?(?::\d{2})?(?![\d:-])\s*(?:([ap]m)\b)?`;
+/** The zone right behind a time, as Claude Code names its own: "(Asia/Singapore)", "(UTC)". */
+const ZONE = String.raw`(?:\s*\(([a-z][\w+-]*(?:\/[\w+-]+)*)\))?`;
+/** The zone in which to read a clock; undefined (this machine's) for a name that is none. */
+const zoneNamed = (name?: string): string | undefined => { try { return name && new Intl.DateTimeFormat("en-US", { timeZone: name }) ? name : undefined; } catch { return undefined; } };
+/** What a clock in `zone` (this machine's without one) shows at a moment, in the UTC fields of a Date. */
+function clock(at: number, zone?: string): Date {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" })
+    .formatToParts(at).map((x) => [x.type, +x.value]));
+  return new Date(Date.UTC(p.year!, p.month! - 1, p.day, p.hour, p.minute, p.second));
+}
+/** The moment at which a clock in `zone` shows `wall` (see `clock`), by that day's own offset: summer time may begin or end before. */
+function moment(wall: number, zone?: string): number {
+  let t = wall;
+  for (let i = 0; i < 2; i++) t = wall - (clock(t, zone).getTime() - Math.floor(t / 1000) * 1000);
+  return t;
+}
+
+/** The reset time the message itself names; null when it names none (the caller then guesses 1h). Claude Code writes
+ *  "resets 7:20pm (Asia/Singapore)", for a day further on "resets Dec 1, 4pm (…)", with the year only when it is another one
+ *  ("resets Jan 3, 2027, 5am (…)") and for a month's limit no time; Codex "try again at 3:38 PM" or "… at Dec 10th, 2026 3:38 PM"
+ *  on this machine's clock; Antigravity and the APIs "Resets in 2h6m7s", "will reset after 21h34m18s", "try again in 2 days 3 hours". */
 export function statedReset(output: string, now = new Date()): Date | null {
   // only the end of a run is its failure message: earlier log lines ("passed in 812ms") are not reset hints
-  const text = output.slice(-4000);
-  // Claude names its zone: "resets 7:20pm (Asia/Singapore)". Read the clock in that zone, not this machine's,
-  // so a host on another zone does not park the account hours too long or too short.
-  const zone = text.match(/\(([A-Za-z]+\/[A-Za-z_+\-\/]+)\)/)?.[1];
-  let shift = 0, wall = now;
-  if (zone) try { wall = new Date(now.toLocaleString("en-US", { timeZone: zone })); wall.setMilliseconds(now.getMilliseconds()); shift = now.getTime() - wall.getTime(); } catch { wall = now; }
-  const back = (d: Date) => new Date(d.getTime() + shift);
-  // A weekly limit names a date: "resets Dec 1, 4pm (Asia/Singapore)". Without this the account got a 1h cooldown
-  // and every hour another run was spent finding out the subscription was still out.
-  // Codex names the date and year on this machine's clock: "try again at Dec 10th, 2026 3:38 PM". Unparsed, a Codex
-  // out for two days was retried, and the owner told it was "back in an hour", after every task.
-  const day = text.match(/(?:resets?|again\s+at)\s+(?:on\s+)?([A-Za-z]{3})[a-z]*\.?\s+(\d{1,2})(?:st|nd|rd|th)?,?\s+(?:(\d{4}),?\s+)?(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/i);
-  const mon = day ? MONTHS.indexOf(day[1].toLowerCase()) : -1;
-  if (day && mon >= 0) {
-    const h = day[6] ? +day[4] % 12 + (day[6].toLowerCase() === "pm" ? 12 : 0) : +day[4];
-    const d = new Date(wall); d.setFullYear(day[3] ? +day[3] : wall.getFullYear(), mon, +day[2]); d.setHours(h, +(day[5] ?? 0) + 2, 0, 0);
-    if (!day[3] && d.getTime() < wall.getTime() - 86_400_000) d.setFullYear(d.getFullYear() + 1);
-    if (d > wall) return back(d);
-  }
+  const text = output.slice(-4000), at = now.getTime();
+  const found: { index: number; at: number }[] = [];
+  /** `read` gives the moment that a match names, or several that it may mean, the likeliest first. */
+  const look = (re: RegExp, read: (m: RegExpMatchArray) => number | number[] | undefined) => {
+    for (const m of text.matchAll(re)) for (const t of [read(m) ?? []].flat()) {
+      // two minutes of grace; a time just gone (a late report, clock skew) is now, and one long gone is no answer
+      if (!(t + GRACE > at - 30 * 60_000)) continue;
+      found.push({ index: m.index!, at: Math.max(t, at) + GRACE });
+      break;
+    }
+  };
+  /** Hour and minute of the three groups from `i` on; undefined where they are no time of day. */
+  const time = (m: RegExpMatchArray, i: number): [number, number] | undefined => {
+    const pm = m[i + 2]?.toLowerCase(), h = pm ? +m[i]! % 12 + (pm === "pm" ? 12 : 0) : +m[i]!, min = +(m[i + 1] ?? 0);
+    return h < 24 && min < 60 && !(pm && +m[i]! > 12) ? [h, min] : undefined;
+  };
+  look(/(?:resets?|again)\s+(?:(?:at|on)\s+)?(\d{4}-\d\d-\d\d)[T ](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)\s?(Z|UTC|[+-]\d\d:?\d\d)?/gi,
+    (m) => Date.parse(`${m[1]}T${m[2]}${/^(?:Z|UTC)$/i.test(m[3] ?? "") ? "Z" : m[3] ?? ""}`));
+  look(/limit reached\|(\d{10})\b/gi, (m) => +m[1]! * 1000); // older versions of Claude Code
+  look(new RegExp(String.raw`(?:resets?|again\s+at)\s+(?:(?:at|on)\s+)?${MONTH}\s+(\d{1,2})(?:st|nd|rd|th)?(?!\d)(?:,?\s+(\d{4})(?![\d:]))?(?:,?\s+(?:at\s+)?${TIME})?${ZONE}`, "gi"), (m) => {
+    const mon = MONTHS.indexOf(m[1]!.toLowerCase()), zone = zoneNamed(m[7]);
+    const [h, min] = m[4] && (m[5] || m[6]) ? time(m, 4) ?? [0, 0] : [0, 0]; // a limit for the month names no time
+    const year = clock(at, zone).getUTCFullYear(), on = (y: number) => moment(Date.UTC(y, mon, +m[2]!, h, min), zone);
+    // without a year it is the nearest such day: in December January is next year's, and in January December was last year's
+    return m[3] ? on(+m[3]) : [year - 1, year, year + 1].map(on).sort((a, b) => Math.abs(a - at) - Math.abs(b - at))[0];
+  });
   // The API gateway's daily budget: "今日 Claude 模型的用量已达上限 $600（分组 vip），明天 0 点恢复". Unparsed it fell to a 1h
   // cooldown, so every machine spent another run on a key that stays refused until midnight (T-13928).
-  const cn = text.match(/(今天|明天)\s*(\d{1,2})\s*[点時时](?:\s*(\d{1,2})\s*分)?\s*恢复/);
-  if (cn) {
-    const d = new Date(now); d.setHours(+cn[2], +(cn[3] ?? 0) + 2, 0, 0);
-    if (cn[1] === "明天") d.setDate(d.getDate() + 1);
-    if (d > now) return d;
+  look(/(今天|明天)\s*(\d{1,2})\s*[点時时](?:\s*(\d{1,2})\s*分)?\s*恢复/g, (m) => {
+    const d = clock(at);
+    return moment(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + (m[1] === "明天" ? 1 : 0), +m[2]!, +(m[3] ?? 0)));
+  });
+  // Without am/pm the hour must carry minutes or an "at" ("resets 19:20"), so a bare number elsewhere is not read as a time.
+  look(new RegExp(String.raw`(?:resets?|again)\s+(at\s+)?${TIME}${ZONE}`, "gi"), (m) => {
+    const t = time(m, 2), zone = zoneNamed(m[5]), d = clock(at, zone);
+    if (!t || !(m[1] || m[3] || m[4])) return;
+    return [-1, 0, 1].map((day) => moment(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate() + day, ...t), zone));
+  });
+  const LENGTH = String.raw`(?=\d)(?:(\d+)\s*d(?:ays?)?(?![a-z])[\s,]*)?(?:(\d+)\s*h(?:ours?|rs?)?(?![a-z])[\s,]*)?(?:(\d+)\s*m(?:in(?:ute)?s?)?(?![a-z])[\s,]*)?(?:(\d+(?:\.\d+)?)\s*s(?:ec(?:ond)?s?)?(?![a-z]))?`;
+  const length = (m: RegExpMatchArray) => (m[1] || m[2] || m[3] || m[4]
+    ? at + (((+(m[1] ?? 0) * 24 + +(m[2] ?? 0)) * 60 + +(m[3] ?? 0)) * 60 + +(m[4] ?? 0)) * 1000 : undefined);
+  look(new RegExp(String.raw`(?:reset(?:s|ting)?|again|retry|available|back)\s+(?:in|after)\s+${LENGTH}`, "gi"), length);
+  // the last one is the one that stopped the run
+  let last = found.sort((a, b) => a.index - b.index).at(-1);
+  if (!last) { // in other words, but on a line about a limit: "passed in 4m" is not
+    look(new RegExp(String.raw`(?<=(?:limit|quota|too many requests|429)[^\n]*)\bin\s+${LENGTH}`, "gi"), length);
+    last = found.at(-1);
   }
-  // Claude's 5-hour limit says "resets 7:20pm (Asia/Singapore)" with no "at": unparsed it fell to a 1h cooldown,
-  // so Settings showed "back at 16:35" for a subscription that stayed out until 19:20 (T-14132). Without am/pm
-  // the hour must carry minutes ("resets 19:20"), so a bare number elsewhere is not read as a time.
-  const at = text.match(/(?:resets?|again)\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b/i)
-    ?? text.match(/(?:resets?|again)\s+at\s+(\d{1,2})(?::(\d{2}))?()/i)
-    ?? text.match(/(?:resets?|again)\s+(\d{1,2}):(\d{2})()/i);
-  if (at) {
-    const h = at[3] ? +at[1] % 12 + (at[3].toLowerCase() === "pm" ? 12 : 0) : +at[1];
-    const d = new Date(wall); d.setHours(h, +(at[2] ?? 0) + 2, 0, 0);
-    // a time just gone (a late report, clock skew) is now, not tomorrow
-    if (d < wall) d.setTime(wall.getTime() - d.getTime() < 30 * 60_000 ? wall.getTime() + 2 * 60_000 : d.getTime() + 86_400_000);
-    return back(d);
-  }
-  const m = text.match(/\bin\s+(?=\d)(?:(\d+)\s*h(?:ours?)?(?![a-z]))?\s*(?:(\d+)\s*m(?:in(?:utes?)?)?(?![a-z]))?/i);
-  if (m && (m[1] || m[2])) return new Date(now.getTime() + ((+m[1] || 0) * 60 + (+m[2] || 0) + 2) * 60_000);
-  return null;
+  return last ? new Date(last.at) : null;
 }
 
 /** Keep concurrent failures in the same cooldown episode so they share one notification; a later failure that
@@ -544,6 +575,13 @@ export function quotaCooldownUntil(current: string | undefined, output: string):
   if (!current || Date.parse(current) <= now.getTime()) return resetTime(output, now).toISOString();
   const stated = statedReset(output, now);
   return stated && stated.getTime() - Date.parse(current) > 5 * 60_000 ? stated.toISOString() : current;
+}
+
+/** The end of a cooldown for the owner, with the date when it is on another day. */
+function backAt(iso: string): string {
+  const until = new Date(iso), loc = L("en-US", "zh-CN");
+  const day = until.toDateString() === new Date().toDateString() ? "" : `${until.toLocaleDateString(loc, { month: "short", day: "numeric" })} `;
+  return day + until.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
 }
 
 export async function reportFailure(a: Account, kind: Failure, output: string, cfg: Cfg) {
@@ -567,10 +605,7 @@ export async function reportFailure(a: Account, kind: Failure, output: string, c
       st.told = st.cooldown_until;
       const same = accounts(cfg, a.cli).filter((other) => key(other) !== key(a) && usable(other)).map((other) => `${other.cli}/${other.name}`);
       const others = [...same, ...clisInUse(cfg).filter((c) => c !== a.cli && Bun.which(c) && accounts(cfg, c).some(usable))];
-      const until = new Date(st.cooldown_until), loc = L("en-US", "zh-CN");
-      // Include the date when the cooldown ends on a different day.
-      const day = until.toDateString() === new Date().toDateString() ? "" : `${until.toLocaleDateString(loc, { month: "short", day: "numeric" })} `;
-      const at = day + until.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
+      const at = backAt(st.cooldown_until);
       void notify([L(`${cliName(a.cli)} (${host}) is out of quota. This account is on cooldown until ${at}.`, `${cliName(a.cli)}（${host}）额度用完了。此账号冷却至 ${at}。`),
         others.length
           ? L(`This machine can use ${others.join(", ")} where the member's CLI settings allow it.`, `本机的其他可用选项为 ${others.join("、")}，任务仍按角色配置分配。`)
@@ -672,7 +707,7 @@ async function alertIfAllExhausted(cfg: Cfg) {
   save(s);
   const lines = on.map((a) => {
     const st = load().accounts[key(a)] ?? {};
-    return L(`• ${key(a)}: ${st.needs_login ? "needs login" : st.cooldown_until ? `out of quota, back around ${new Date(st.cooldown_until).toLocaleTimeString()}` : "?"}`, `• ${key(a)}：${st.needs_login ? "需要登录" : st.cooldown_until ? `额度用尽，约 ${new Date(st.cooldown_until).toLocaleTimeString()} 恢复` : "?"}`);
+    return L(`• ${key(a)}: ${st.needs_login ? "needs login" : st.cooldown_until ? `out of quota, back around ${backAt(st.cooldown_until)}` : "?"}`, `• ${key(a)}：${st.needs_login ? "需要登录" : st.cooldown_until ? `额度用尽，约 ${backAt(st.cooldown_until)} 恢复` : "?"}`);
   });
   await notify([L(`All AI accounts on ${hostName(cfg)} are unavailable, so the team is paused:`, `${hostName(cfg)} 上所有 AI 账号都不可用，团队先暂停：`), ...lines,
     L("You can finish a sign-in that is waiting, or add an account in Settings, AI accounts.", "可以完成还没做完的登录，或者在 设置 的 AI 账号 里加一个账号。")].join("\n"), cfg);
@@ -950,7 +985,7 @@ export function accountsStatus(cfg: Cfg): string[] {
   return AGENT_CLIS.filter((c) => Bun.which(c)).flatMap((c) => allAccounts(cfg, c)).map((a) => {
     const st = s.accounts[key(a)] ?? {};
     const state = !enabled(a, cfg) ? "off" : st.needs_login ? "needs login" : st.cooldown_until && Date.parse(st.cooldown_until) > Date.now()
-      ? `cooldown → ${new Date(st.cooldown_until).toLocaleTimeString()}` : "ok";
+      ? `cooldown → ${backAt(st.cooldown_until)}` : "ok";
     return `${key(a).padEnd(20)} ${state}`;
   });
 }
