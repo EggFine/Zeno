@@ -21,6 +21,7 @@ import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
 import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
+import { claudeModel } from "../cloud/src/models";
 import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
@@ -774,16 +775,57 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
 
 /** The last result in a text; undefined when it has none. */
 function resultIn(out: string): Result | undefined {
-  const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]).reverse();
+  if (!HAS_RESULT.test(out)) return undefined;
+  const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]!).reverse();
   for (const b of blocks) {
-    for (const text of [b, repairJson(b)]) {
-      const r = parsed(text);
-      if (r) return r;
-    }
+    const r = parsed(b) ?? parsed(repairJson(b));
+    if (r) return r;
   }
-  // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
-  const bare = out.match(/\{[\s\S]*\}/);
-  return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
+  return bareResult(out);
+}
+const HAS_RESULT = /"status"\s*:\s*"(?:done|needs_decision|failed|delegated|waiting)"/;
+
+/** codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block. It begins a line of its own, or
+ *  stands on one between marks alone (a list, a quote, "Result:"), or the whole reply ends on it. Inside of a sentence that goes on
+ *  it is another tool's, which the agent quotes. */
+function bareResult(out: string): Result | undefined {
+  let best: Result | undefined, rank = -1, past = 0;
+  const take = (r: Result, value: number) => { if (value >= rank) { best = r; rank = value; } }; // of two alike the later one
+  for (const m of [...out.matchAll(/^([ \t]*(?:(?:[-+>`*_"'(]|\d+[.)]|(?:result|结果)[ \t]*[:：])[ \t]*)*)\{(?=\s*")/gim)].slice(-200)) { // the last ones, as each may be read to the end
+    const at = m.index! + m[1]!.length, own = m[1]!.trim() ? 0 : 1;
+    if (at < past) continue;
+    const alone = (to: number) => own || new RegExp(`^${CLOSING}*(?:\\n|$)`).test(out.slice(to, to + 200));
+    const end = objectEnd(out, at);
+    let value: any;
+    try { value = JSON.parse(out.slice(at, end)); } catch {}
+    if (end > 0 && value) {
+      past = end;
+      const r = alone(end) && parsed(out.slice(at, end));
+      if (r) take(r, own + (typeof value.summary === "string" && value.summary.trim() ? 2 : 0)); // the JSON of some service has no summary
+      continue;
+    }
+    const to = out.lastIndexOf("}") + 1, r = alone(to) && parsed(repairJson(out.slice(at, to)));
+    if (r) { take(r, own + 2); break; }
+    if (end < 0 && /^\{\s*"status"/.test(out.slice(at, at + 200))) break; // cut off: a result that it quotes is not its own
+  }
+  if (best) return best;
+  const tail = new RegExp(`\\}${CLOSING}*$`).test(out.slice(-200)) ? out.slice(out.search(/\{\s*"/), out.lastIndexOf("}") + 1) : "";
+  return parsed(tail) ?? parsed(repairJson(tail)) ?? undefined;
+}
+/** What may follow an object that ends a line or the reply. */
+const CLOSING = "[\\s`*_.\"')。”’）]";
+
+/** The end of the JSON object that begins at `at`; -1 when it does not close. */
+function objectEnd(text: string, at: number): number {
+  let depth = 0, inString = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (inString) { if (c === "\\") i++; else if (c === '"') inString = false; }
+    else if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && !--depth) return i + 1;
+  }
+  return -1;
 }
 
 export const parseResult = (out: string): Result =>
@@ -843,6 +885,10 @@ function repairJson(json: string): string {
   return out;
 }
 
+/** What a one-shot call answered: its last ```json block, else from the first brace that a name follows (`{ id }` in its words is
+ *  none) to the last one. Throws when that is no JSON. */
+const answerIn = (out: string): any => JSON.parse(([...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{\s*"[\s\S]*\})/))![1]!);
+
 /** The models that route each owner message: a choice made within seconds, not a judgement. They are tried in the order
  * for every member; `[router] cli/model` in config.toml puts one first, unless that order leaves it out. */
 const ROUTERS: Record<string, string> = { claude: "claude-haiku-5-5", codex: "gpt-6-luna" };
@@ -878,8 +924,7 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
       await proc.exited;
       clearTimeout(timer);
       log += `${r.cli}/${a.name} ${model}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;
-      const m = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{[\s\S]*\})/);
-      try { return { result: JSON.parse(m![1]), output: out }; } catch { onFail?.(`${out}\n${err}`); return { result: null, output: `${out}\n${err}` }; }
+      try { return { result: answerIn(out), output: out }; } catch { onFail?.(`${out}\n${err}`); return { result: null, output: `${out}\n${err}` }; }
     }, { tryParked: false }); // The inbox retries every tick. Leave parked accounts alone until they recover.
     if (result) break;
   }
@@ -912,7 +957,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       const agy = cli === "agy" ? agyAsk(text, cli === set ? String(cfg.judge?.model ?? "") : "") : undefined;
       const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
-        : ["codex", "exec", "--skip-git-repo-check", "-"];
+        : ["codex", "exec", "--skip-git-repo-check", ...(cli === set && cfg.judge?.model && !claudeModel(String(cfg.judge.model)) ? ["-m", String(cfg.judge.model)] : []), "-"]; // a Claude model stayed there from before
       const input = promptStdin(agy?.input ?? text);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
@@ -922,8 +967,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       await proc.exited;
       clearTimeout(timer);
       log += `${cli}/${a.name}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;
-      const m = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{[\s\S]*\})/);
-      try { return { result: JSON.parse(m![1]), output: out }; } catch { return { result: null, output: `${out}\n${err}` }; }
+      try { return { result: answerIn(out), output: out }; } catch { return { result: null, output: `${out}\n${err}` }; }
     });
     if (result) break;
   }
