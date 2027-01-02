@@ -1,0 +1,32 @@
+# Temporary: the phone pass's test build on an Android emulator, installed over the released app. Not for main.
+name: t81
+on: { push: { branches: [agent/T-0081-probe] } }
+permissions: { contents: read, actions: read }
+jobs:
+  phone:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { include: [ { api: 34, night: "no" }, { api: 36, night: "yes" } ] } }
+    steps:
+      - uses: actions/checkout@v4
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download v1.0.2 -R EggFine/Zeno -p zeno-android.apk -O before.apk
+          gh run download 53281499828 -R EggFine/Zeno -n zeno-android.apk -D after && ls -l before.apk after
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          cores: 4
+          ram-size: 4096M
+          emulator-boot-timeout: 400
+          disable-animations: false
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
+          script: NIGHT=${{ matrix.night }} timeout 1000 bash probe/run.sh
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "shots-${{ matrix.api }}", path: shots }
