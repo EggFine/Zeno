@@ -88,6 +88,16 @@ unix("what cannot be in the patch is named in the answer, and the folder stays",
   expect(readFileSync(join(kept(posts[2]), "repo/a.txt"), "utf8")).toBe("one\ntwo\n");
 });
 
+unix("a file that looks like a secret stays on the guest machine, and the answer names it", async () => {
+  tasks = [task("T-14")];
+  agent(`mkdir conf; for f in .env conf/.env.local conf/tls.pem id_ed25519; do echo not-for-others > $f; done; for f in .env.example id_map.py env.ts; do echo fine > $f; done; echo done`);
+  await round();
+  expect(posts[0].text).toBe("done\n\n\n[Left out, as they look like secrets: .env, conf/.env.local, conf/tls.pem, id_ed25519.]");
+  expect(JSON.stringify(posts[0])).not.toContain("not-for-others");
+  expect(posts[0].patch.match(/^\+\+\+ .*/gm)).toEqual(["+++ b/.env.example", "+++ b/env.ts", "+++ b/id_map.py"]);
+  expect(readdirSync(scratch).some((d) => existsSync(join(scratch, d, "repo/.env")))).toBe(false); // nor does it lie around here
+});
+
 unix("finished work waits for the Worker, also over a restart, and comes before new work", async () => {
   tasks = [task("T-2"), task("T-3")]; answers = [503, 429];
   agent("echo done");
