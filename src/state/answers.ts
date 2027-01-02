@@ -9,3 +9,7 @@ export function answerOf(events: { kind: string; text: string; ref?: string }[],
   }
   return null;
 }
+
+/** Whether an answer to a proposals card (P-0001) takes something from it: item numbers, all or none. Words ("just the docs one", "what
+ *  is 2 about?") go to the chat assistant, which makes a pick of them or leaves the card open. */
+export const isPick = (answer: string): boolean => /^(all|none)\b|^[\d\s,，]+$/i.test(answer.trim());

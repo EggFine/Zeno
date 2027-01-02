@@ -3126,7 +3126,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const latest = computed(() => lastReply(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
   const answering = signal<ReadonlyMap<string, Outgoing>>(new Map());
-  const settled = computed(() => new Set([...answeredIds(heard()), ...answering().keys()]));
+  const settled = computed(() => new Set([...answeredIds(heard(), props.hub.status()?.decisions), ...answering().keys()]));
   /** The same answer pressed again keeps its id: one whose reply was lost counts once. */
   const answerIds = new Map<string, string>();
   function answer(ref: string, choice: string) {
@@ -8719,10 +8719,10 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   // one answer state for every view: the owner may answer a card in the main chat that a channel also shows
   const answered = computed(() => {
     const lost = new Set(unsent().map((o) => o.id));
-    return answeredIds(merge(hub.events(), lost.size ? shown().filter((e) => !lost.has(e.id)) : shown()));
+    return answeredIds(merge(hub.events(), lost.size ? shown().filter((e) => !lost.has(e.id)) : shown()), hub.status()?.decisions);
   });
   // every view's pending replies, not just this one's: the Today page takes cards from all channels
-  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))]));
+  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))], hub.status()?.decisions));
   // a different hub or a sign-out starts with no reports kept from the last one
   cleanup(clearDocCache);
   const readerWide = signal(false);
@@ -9121,7 +9121,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const { text, ref, files, channel, ask: who, card } = o;
     // pressed on a card settled elsewhere meanwhile (another device, a withdrawal): nothing is left to answer
     const st = untracked(hub.status);
-    if (card && (answeredIds(untracked(hub.events)).has(card.ref) || (card.open && st && !waiting(st).some((d) => d.id === card.ref)))) return void outbox.update((l) => l.filter((x) => x.id !== id));
+    if (card && (answeredIds(untracked(hub.events), st?.decisions).has(card.ref) || (card.open && st && !waiting(st).some((d) => d.id === card.ref)))) return void outbox.update((l) => l.filter((x) => x.id !== id));
     if (o.state === "failed" && untracked(statusId) === id) statusId.set(null); // retried: nothing to say until it is known
     outbox.update((l) => l.map((x) => (x.id === id ? { ...x, state: "sending" } : x)));
     try {
@@ -9140,7 +9140,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   effect(() => {
     if (!hub.links()) return;
     untracked(() => {
-      const done = answeredIds(hub.events()), open = new Set(waiting(hub.status()).map((d) => d.id));
+      const done = answeredIds(hub.events(), hub.status()?.decisions), open = new Set(waiting(hub.status()).map((d) => d.id));
       const again = unsent().filter((o) => {
         const ref = cardOf(o);
         if (!ref || o.files.length || o.byHand || ref === replyTo()) return false; // or the owner is writing another answer to it
