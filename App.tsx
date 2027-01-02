@@ -432,6 +432,8 @@ class SendError extends Error { constructor(text: string, readonly status: numbe
 const TODAY_SAVE_MS = 5_000;
 /** What comes in within this time makes one notification. */
 const TELL_MS = 1_000;
+/** How long a message of the conversation stands on screen before its list says so. */
+const VIEWED_MS = 300;
 
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
@@ -9073,16 +9075,17 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     built = next;
     return out;
   });
-  // What came in late stands above what was read already: it is read once it was on screen itself. By the places on screen, as the
-  // list reports nothing new when another row has come to stand in one of them.
+  // What came in late stands above what was read already: it is read once it was on screen itself. By the places on screen: the list
+  // tells them only when they are others, not when another row, or another conversation, has come to stand in the same ones. It tells
+  // them VIEWED_MS after the rows changed, so until well after that the ones known here may be from before.
   effect(() => {
     if (!reads.loaded() || !reads.state().late?.length || lifecycle() !== "active" || !onChannel()) return;
     const on = visibleMessages(), all = timeline();
-    if (on.scope !== scope()) return;
-    const t = setTimeout(() => reads.seen(all.slice(Math.max(0, on.rows[0]), on.rows[1] + 1).flatMap((r) => ("event" in r ? [r.event] : []))), 300);
+    const t = setTimeout(() => reads.seen(all.slice(Math.max(0, on.rows[0]), on.rows[1] + 1).flatMap((r) => ("event" in r ? [r.event] : []))), VIEWED_MS + 400);
     cleanup(() => clearTimeout(t));
   });
   const pending = computed(() => hub.events().filter((e) => isAsk(e) && !answered().has(e.ref!)));
+    scope();
   /** The badge and the tray count the hub's open cards, as the Today page does (see badge.ts). */
   const waitingCount = computed(() => badgeCount(hub.status(), answered(), pending().length));
   /** What waits for the owner, newest first, as the Today page takes it one by one. The hub's list of open cards knows best: a
@@ -9843,7 +9846,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               testID="timeline"
               each={timeline()}
               fadingEdgeLength={{ start: 16, end: 20 }}
-              viewabilityConfig={{ minimumViewTime: 300 }}
+              viewabilityConfig={{ minimumViewTime: VIEWED_MS }}
               onViewableItemsChange={({ viewableItems }) => {
                 firstVisibleRow = viewableItems.reduce((m, t) => Math.min(m, t.index ?? Infinity), Infinity);
                 lastVisibleRow = viewableItems.reduce((m, t) => Math.max(m, t.index ?? -1), -1);

@@ -78,6 +78,34 @@ test("a message that came in late and stands on screen is read there", async () 
   expect(unread(app)).toBe("");
 });
 
+test("late messages above the screen stay unread while the end is on it", async () => {
+  const s = server(long(40, -400)), { app } = await start(s);
+  await app.waitFor("text:Message old-39");
+  await app.waitUntil(() => record(app).ids?.length === 40);
+  await app.wait(1000); // the list has told what stands on screen
+  // as many as fill the places that were on screen, and now stand above it
+  s.log.push(...Array.from({ length: 10 }, (_, i) => ({ ...notice(`late-${i}`, 0), ts: new Date(Date.parse(s.log[24]!.ts) + 10_000 + i * 1000).toISOString() })));
+  await app.waitUntil(() => record(app).late?.length === 10, { timeout: 15_000 });
+  await app.wait(2500);
+  expect([unread(app), record(app).late?.length]).toEqual(["10", 10]);
+  await app.scroll("id:timeline", -700);
+  await app.waitUntil(() => (record(app).late?.length ?? 10) < 10);
+});
+
+test("a late message in a channel is read on screen there, also when the channel has as many rows as the view before", async () => {
+  const channel = { slug: "web", name: "Web", goal: "g", status: "active", created: at(-900), last_activity: at(-5), stale: false, count: 0, items: [], refs: [] };
+  const s = server([...Array.from({ length: 4 }, (_, i) => notice(`main-${i}`, -60 + i)), notice("w1", -50, { channel: "web" }), notice("w3", -30, { channel: "web" })]);
+  Object.assign(s.network, { [`GET ${URL}/api/channels`]: { body: { channels: [channel] } }, [`GET ${URL}/api/channels/feed?*`]: () => ({ body: { events: s.log.filter((e) => e.channel === "web") } }) });
+  const { app } = await start(s);
+  await app.waitFor("text:Message main-3");
+  await app.waitUntil(() => (record(app).ids?.length ?? 0) >= 4);
+  s.log.push(notice("w2", -40, { channel: "web" }));
+  await app.waitUntil(() => !!record(app).late?.includes("w2"), { timeout: 15_000 });
+  await app.press("id:channel-picker"); await app.press("id:channel-web");
+  await app.waitFor("text:Message w2");
+  await app.waitUntil(() => !!record(app).ids?.includes("w2"));
+});
+
 test("a message from before everything was marked as read, but sent on only while the app was closed, is unread", async () => {
   const s = server(long(40, -400)), { app } = await start(s);
   await app.waitFor("text:Message old-39");
