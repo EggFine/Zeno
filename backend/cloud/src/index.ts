@@ -1086,7 +1086,9 @@ export class Hub extends DurableObject<Env> {
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !action)
         return json({ error: "repo, number and action required" }, 400);
       const opId = `action:${action}:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_action", repo, number, action, note: typeof b.note === "string" ? b.note.slice(0, 1200) : "",
+      // the first words in a PR's conversation are a message, and go on as whole as one from the chat
+      const note = typeof b.note !== "string" ? "" : action === "custom" ? b.note : b.note.slice(0, 4000);
+      this.toInbox({ type: "pr_action", repo, number, action, note,
         ...(typeof b.headSha === "string" && /^[0-9a-f]{40}$/i.test(b.headSha) ? { headSha: b.headSha } : {}), ...prSeen(b), opId });
       return json({ ok: true, queued: true, opId });
     }

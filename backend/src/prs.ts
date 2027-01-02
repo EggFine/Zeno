@@ -2215,7 +2215,7 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
   const repo = String(input.repo ?? "").trim().toLowerCase();
   const number = Number(input.number);
   const action = input.action;
-  const note = String(input.note ?? "").trim().slice(0, MAX_REASON + 200);
+  const words = String(input.note ?? "").trim(), note = action === "custom" ? words : words.slice(0, MAX_REASON + 200); // "custom": a message like any other
   if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0) {
     return { ok: false, error: L("Invalid PR reference.", "无效的 PR 信息。") };
   }
