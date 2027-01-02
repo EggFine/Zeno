@@ -291,14 +291,17 @@ function statements(toml: string): string[] {
   return from < toml.length ? [...out, toml.slice(from)] : out;
 }
 
-/** config.toml text with these keys of [cloud] set (null: taken out). What already says so, every other key, comment and table stays. */
+/** config.toml text with these keys of [cloud] set (null: taken out). What already says so, every other key, comment and table stays.
+ *  Throws, with what to write instead, where the result could not be read: `cloud = { … }` and `cloud.url = …` cannot have a section too. */
 export function withCloud(toml: string, values: Record<string, string | null | undefined>): string {
+  const wanted = Object.entries(values).filter(([, v]) => v !== undefined);
+  const says = (text: string) => { try { const c = (Bun.TOML.parse(text) as Cfg).cloud ?? {}; return wanted.every(([k, v]) => (v === null ? !(k in c) : c[k] === v)); } catch { return false; } };
+  if (says(toml)) return toml;
   const eol = toml.includes("\r\n") ? "\r\n" : "\n", all = statements(toml);
   let at = all.findIndex((s) => /^\s*\[\s*(["']?)cloud\1\s*\]/.test(s));
   if (at < 0) { all.splice(0, all.length, ...(toml.trim() ? [toml.trimEnd() + eol, eol] : []), `[cloud]${eol}`); at = all.length - 1; }
   const next = all.findIndex((s, i) => i > at && /^\s*\[/.test(s)), section = all.splice(at + 1, (next < 0 ? all.length : next) - at - 1);
-  for (const [key, value] of Object.entries(values)) {
-    if (value === undefined) continue;
+  for (const [key, value] of wanted) {
     const i = section.findIndex((s) => new RegExp(`^\\s*(["']?)${key}\\1\\s*=`).test(s));
     if (i >= 0 && (Bun.TOML.parse(section[i]!) as Cfg)[key] === value) continue;
     const line = value === null ? [] : [`${key} = ${JSON.stringify(value)}${eol}`];
@@ -306,7 +309,10 @@ export function withCloud(toml: string, values: Record<string, string | null | u
     else section.splice(section.findLastIndex((s) => !/^\s*(#|$)/.test(s)) + 1, 0, ...line); // after the last key, before the blank line
   }
   const whole = [...all.slice(0, at + 1), ...section, ...all.slice(at + 1)];
-  return whole.map((s, i) => (i < whole.length - 1 && !s.endsWith("\n") ? s + eol : s)).join("");
+  const result = whole.map((s, i) => (i < whole.length - 1 && !s.endsWith("\n") ? s + eol : s)).join("");
+  if (says(result)) return result;
+  const lines = wanted.filter(([, v]) => v !== null).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(", ");
+  throw new Error(L(`Zeno cannot change cloud in config.toml the way it is written there. Make it a section of its own, [cloud], with these lines: ${lines}`, `config.toml 里 cloud 现在的写法，Zeno 改不了。请把它改成单独一节 [cloud]，下面写这几行：${lines}`));
 }
 
 /** config.toml text with `[cloud] allow_ips` set to `value`. */
@@ -324,6 +330,8 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
     const mine = (await fetch(`${base(cfg)}/cdn-cgi/trace`, { signal: AbortSignal.timeout(15_000) }).then((r) => r.text()).catch(() => "")).match(/^ip=(.+)$/m)?.[1]?.trim();
     if (mine && !ipAllowed(mine, nets)) return fail(L(`The primary's public IP ${mine} is not in the new list: it could not reach the Worker any more.`, `主机 ${host} 的出口 IP ${mine} 不在新名单里，保存后它会连不上 Worker。`));
   }
+  const toml = () => (existsSync(P("config.toml")) ? readFileSync(P("config.toml"), "utf8") : "");
+  try { withAllowIps(toml(), value); } catch (e) { return fail((e as Error).message); } // else the next deploy would bring the old list back
   const dir = join(CODE, "backend", "cloud");
   const account = process.env.CLOUDFLARE_ACCOUNT_ID || cfg.cloud?.account;
   const env = { ...process.env, ...(account ? { CLOUDFLARE_ACCOUNT_ID: account } : {}) };
@@ -336,8 +344,7 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
   }
   await locked(async () => {
     await _pull();
-    const f = P("config.toml");
-    writeFileSync(f, withAllowIps(existsSync(f) ? readFileSync(f, "utf8") : "", value));
+    writeFileSync(P("config.toml"), withAllowIps(toml(), value));
     journal(host, `🛡️ IP allow-list set from the app: ${value ? `${value.split(",").length} entries` : "off"}`);
     await _commitPush("cloud allow_ips from the app");
   });
@@ -442,7 +449,8 @@ async function deployHere(cfg: Cfg, hasClient: boolean) {
     await _pull();
     const f = P("config.toml");
     // the account too: without it the primary's next redeploy (on every update) may land in another account
-    writeFileSync(f, withCloud(readFileSync(f, "utf8"), { url, name, account, domain: domain || undefined }));
+    try { writeFileSync(f, withCloud(readFileSync(f, "utf8"), { url, name, account, domain: domain || undefined })); }
+    catch (e) { console.log((e as Error).message); journal(hostName(cfg), `⚠️ ${(e as Error).message}`); } // deployed all the same
     writeFileSync(P("README.md"), L(`# zeno data\n\nPrivate data (kept in your own Cloudflare Worker): tasks, decisions, memory, logs.\n\n## Client\n\nAddress: **${url}**\n\nOpen it and paste the token to connect (or log in with an email code; the machine token is in ~/.zeno/zeno.toml on the host). This address is deployed in your own Cloudflare account and does not change.\n`, `# zeno data\n\n私有数据（保存在你自己的 Cloudflare Worker 里）：任务、决策、记忆、日志。\n\n## 客户端\n\n地址：**${url}**\n\n打开后粘贴 token 连接（或用邮箱验证码登录；机器 token 在主机的 ~/.zeno/zeno.toml 里）。这个地址部署在你自己的 Cloudflare 账号里，固定不变。\n`));
     journal(hostName(cfg), `☁️ cloud hub deployed: ${url}`);
     await _commitPush(`cloud hub ${url}`);

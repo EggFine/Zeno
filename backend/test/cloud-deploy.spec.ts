@@ -57,6 +57,12 @@ describe("[cloud] in config.toml", () => {
   test("the allow-list from the app takes the place of a whole list", () => {
     expect(withCloud(`[cloud]\nallow_ips = [\n  "192.0.2.1",\n  "192.0.2.2",\n]\nurl = "u"\n`, { allow_ips: "192.0.2.3" })).toBe(`[cloud]\nallow_ips = "192.0.2.3"\nurl = "u"\n`);
   });
+  test("one that is not a section of its own is left alone, and it says what to write instead", () => {
+    for (const toml of [`cloud = { url = "u", name = "n" }\n[owner]\nlanguage = "en"\n`, `cloud.url = "u"\ncloud.name = "n"\n[owner]\nlanguage = "en"\n`]) {
+      expect(withCloud(toml, { url: "u", name: "n", domain: undefined, account: null })).toBe(toml); // it says so already
+      expect(() => withCloud(toml, { url: "https://new", name: "n" })).toThrow(/\[cloud\].*url = "https:\/\/new".*name = "n"/s);
+    }
+  });
   test("it is made when it is missing, and a key can be taken out", () => {
     expect(withCloud("", { url: "u" })).toBe(`[cloud]\nurl = "u"\n`);
     expect(cloud(withCloud(`[cloud.extra]\na = 1`, { url: "u" }))).toEqual({ extra: { a: 1 }, url: "u" });
@@ -71,6 +77,15 @@ describe.skipIf(process.platform === "win32")("on an installed primary", () => {
     const m = primary("list", list);
     expect((await m.zenoCli("cloud", "deploy")).out).toContain("Deployed");
     expect((Bun.TOML.parse(m.config()) as any).cloud).toEqual({ url: "https://zeno.example.workers.dev", name: "zeno", allow_ips: ["203.0.113.0/24", "198.51.100.7"], poll_seconds: 5 });
+    expect((await m.zenoCli("agents")).code).toBe(0);
+  });
+  test("a deploy does not touch a config.toml whose [cloud] it cannot change", async () => {
+    const m = primary("inline", "");
+    writeFileSync(join(m.data, "config.toml"), `cloud = { url = "http://127.0.0.1:1", name = "zeno" }\n${m.config()}`);
+    const before = m.config(), r = await m.zenoCli("cloud", "deploy");
+    expect(m.config()).toBe(before);
+    expect(r.out).toContain(`url = "https://zeno.example.workers.dev"`);
+    expect(m.journal()).toContain("config.toml");
     expect((await m.zenoCli("agents")).code).toBe(0);
   });
   test("so does taking over a Worker that was made with the button", async () => {
