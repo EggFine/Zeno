@@ -1,5 +1,6 @@
 // "Load more" in Tasks while the list moves: a task changes between the first page and the next one.
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { pageAsked, taskPage } from "../src/state/task-pages";
 
 const URL = "http://hub.test:8787";
