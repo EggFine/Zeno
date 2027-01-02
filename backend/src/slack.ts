@@ -17,7 +17,7 @@
 
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { extname, join } from "node:path";
-import { type Cfg, HOME_DIR, isPrimary, journal, loadConfig, newTask, now, P, readDoc, signed, writeDoc } from "./core";
+import { type Cfg, HOME_DIR, hostForOwnFiles, L, isPrimary, journal, loadConfig, newTask, now, P, readDoc, signed, writeDoc } from "./core";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 
 export type SlackEvent = { channel: string; ts: string; thread: string; user: string; dm: boolean; mention: boolean; self: boolean; text: string };
@@ -176,8 +176,8 @@ export function flush(cfg: Cfg, host: string): string | null {
     return null;
   }
   let id: string;
-  if (!dir) {
-    id = newTask(title(events.length), batchBody(events, cfg), { agent: "lead", source: "routine:slack-watch", priority: "normal", extra: { origin: "owner" } });
+  if (!dir) { // pinned: `zeno slack reply` goes by the record of the threads that only this (primary) machine has
+    id = newTask(title(events.length), batchBody(events, cfg), { agent: "lead", source: "routine:slack-watch", priority: "normal", host: hostForOwnFiles(cfg, host), extra: { origin: "owner" } });
   } else {
     id = s.task!;
     const f = P("tasks", dir, `${id}.md`);
@@ -185,10 +185,10 @@ export function flush(cfg: Cfg, host: string): string | null {
     if (dir === "inbox" || dir === "proposed" || dir === "blocked") {
       // a blocked one keeps its card: the owner's answer resumes it with these messages too
       const n = Number(meta.title?.match(/(\d+) 条/)?.[1] ?? 0) + events.length;
-      writeDoc(f, { ...meta, title: title(n), cli: "auto" }, `${body}\n\n## More Slack messages ${now()}\n${rows(events).join("\n")}\n`);
+      writeDoc(f, { ...meta, host: hostForOwnFiles(cfg, host, meta.host), title: title(n), cli: "auto" }, `${body}\n\n## More Slack messages ${now()}\n${rows(events).join("\n")}\n`);
     } else {
       // done, failed or waiting: back to the queue under the same id, with only the new messages as its request
-      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
+      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, host: hostForOwnFiles(cfg, host, meta.host), title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
         `${batchBody(events, cfg)}\n\nThis is the standing Slack task: its earlier runs handled earlier messages. Handle only the messages above.\n`);
       unlinkSync(f);
     }
@@ -243,7 +243,7 @@ For each thread decide:
 - Nothing to do (FYI, chatter, already answered by the owner) → skip it.
 - Answerable from facts you checked (state of a PR, issue, release, task, CI run; where a document is) or covered by an owner precedent in decisions/closed or memory, with no commitment on the owner's behalf → \`zeno slack reply --channel <c> --thread <t> --kind fact|precedent --evidence "<link or D-/T- id you checked>" --text "<reply in the thread's language>"\`.
 - Only the owner can act and you have no reply worth sending for them (your recommendation would be "do not reply") → no card: a card whose best option is to do nothing is only noise. Say it in one line of the summary that starts with "需要老板处理：" (that wording makes sure it is delivered): who asks, what they need, by when.
-- Anything else (approval, opinion, date, money, access, people, anything you are unsure about) → return needs_decision for the most important one: who asked, link, what they need, the facts you checked, your analysis. Options "A: <drafted reply>" (recommended), "B: <alternative>" if real, "C: 不回复，我自己处理". When resumed with the answer, send it with \`zeno slack reply --channel <c> --thread <t> --decision <D-id> --text "<chosen reply or the owner's wording>"\`; for C send nothing.
+- Anything else (approval, opinion, date, money, access, people, anything you are unsure about) → return needs_decision for the most important one: who asked, link, what they need, the facts you checked, your analysis. Options "A: ${L("Zeno sends it", "由 Zeno 发送")} — <drafted reply>" (recommended), "B: <name> — <alternative>" if real, "C: 不回复 — 我自己处理". When resumed with the answer, send it with \`zeno slack reply --channel <c> --thread <t> --decision <D-id> --text "<chosen reply without its name, or the owner's wording>"\`; for C send nothing.
 
 When the owner tells you in the chat to reply to someone (an "Owner follow-up" on this task), send it like any other reply; a person in the owner's Slack contacts can also get it with \`zeno slack send --to <name> --text "…"\`. Refused because the owner already replied there → one card, and after the answer \`zeno slack reply … --decision <D-id>\` sends it: ${CARD_FORM}.
 
@@ -271,15 +271,21 @@ export function ownerAnswered(k: string, s: SlackState): boolean {
   const said = s.said?.[k];
   return !said || !t.asked || Number(said) > Number(t.asked);
 }
+/** When the owner last wrote in the DM of this message, in whichever thread (seconds), if that was after it; else 0. People
+ *  mostly answer a DM with a new line, not in the message's thread. */
+function wroteInDm(k: string, s: SlackState): number {
+  const asked = s.threads[k]?.asked, line = k.startsWith("D") ? Number(s.said?.[k.slice(0, k.indexOf(":"))] ?? 0) : 0;
+  return asked && line > Number(asked) ? line : 0;
+}
 
-export type Answered = { answer?: string; task?: string; by?: string; created?: string; options?: string; body?: string; attachments?: string };
+export type Answered = { answer?: string; answered?: string; task?: string; by?: string; created?: string; options?: string; body?: string; attachments?: string };
 /** The owner's answer on a card, read from decisions/closed (undefined without an id, {} when still open or unknown). */
 export function answeredCard(id?: string): Answered | undefined {
   if (!id) return undefined;
   const f = /^D-[A-Z]?\d+$/.test(id) ? P("decisions", "closed", `${id}.md`) : "";
   if (!f || !existsSync(f)) return {};
   const { meta, body } = readDoc(f);
-  return { answer: meta.answer, task: meta.task, by: meta.answered_by, created: meta.created, options: meta.options, body, attachments: meta.attachments };
+  return { answer: meta.answer, answered: meta.answered, task: meta.task, by: meta.answered_by, created: meta.created, options: meta.options, body, attachments: meta.attachments };
 }
 /** Why a card does not allow sending the reply it asked about, or null when the owner chose to send one. */
 export function cardRefusal(id: string, d: Answered | undefined, task: string | undefined, used: string[] = []): string | null {
@@ -323,19 +329,21 @@ export function cardShows(r: ReplyReq, d: Answered | undefined): boolean {
 /** Whether the owner's last line in the thread (and, in a DM, in the conversation) is older than the card: they knew they
  *  had answered and still chose to have the reply sent. A line written after it may be the owner sending it themselves. */
 function askedAfterOwner(r: ReplyReq, s: SlackState, d: Answered | undefined): boolean {
-  const said = s.said?.[`${r.channel}:${r.thread}`], dm = r.channel.startsWith("D") ? s.said?.[r.channel] : undefined;
-  return !!said && Date.parse(d?.created ?? "") > Math.max(Number(said), Number(dm ?? 0)) * 1000;
+  const k = `${r.channel}:${r.thread}`, said = s.said?.[k], dm = r.channel.startsWith("D") ? s.said?.[r.channel] : undefined;
+  return !!(said || wroteInDm(k, s)) && Date.parse(d?.created ?? "") > Math.max(Number(said ?? 0), Number(dm ?? 0)) * 1000;
 }
 
 /** Returns why the reply may not be sent, or null when it may. Pure, so the rules are tested directly. */
 export function checkReply(r: ReplyReq, s: SlackState, cfg: Cfg, today: string, decision?: Answered): string | null {
-  const t = s.threads[`${r.channel}:${r.thread}`];
+  const k = `${r.channel}:${r.thread}`, t = s.threads[k];
   if (!t) return "this thread did not come in through the Slack listener; Zeno only replies where it was asked";
   if (t.replied?.startsWith(SENDING)) return "another run is sending a reply in this thread; try again in two minutes if it is not there";
   if (t.replied) return `Zeno already replied in this thread (${t.replied}); one reply per thread`;
   // the owner may still want something added where they answered: only a card that showed them this very reply says so (D-J0382)
   const shown = !!r.decision && cardShows(r, decision) && askedAfterOwner(r, s, decision);
-  if (ownerAnswered(`${r.channel}:${r.thread}`, s) && !shown)
+  // a line elsewhere in the DM may be about anything ("let me look"): a reply they picked on a card after it still goes out
+  const line = wroteInDm(k, s), picked = !!r.decision && Date.parse(decision?.answered ?? "") > line * 1000;
+  if ((ownerAnswered(k, s) || (line && !picked)) && !shown)
     return `the owner already replied in this thread after the latest message; if they ask for this reply anyway, put it on a card: ${CARD_FORM}`;
   if (!r.text.trim()) return "empty reply";
   if (r.decision) return cardRefusal(r.decision, decision, shown ? undefined : t.task, s.cards); // the owner chose this reply on a card: only the card's own task may send it, or any task whose card showed it
@@ -435,6 +443,8 @@ function client(cfg: Cfg) {
     self: async () => (await slackApi(user, "auth.test")).user_id as string,
     thread: async (channel: string, ts: string): Promise<Msg[]> =>
       ((await slackApi(user, "conversations.replies", { channel, ts, limit: 200 })).messages ?? []).map((m: any) => ({ ts: m.ts, user: m.user ?? m.bot_id ?? "", text: m.text ?? "" })),
+    /** What was written in a DM itself, not in a thread, since `ts`. */
+    since: async (channel: string, ts: string): Promise<any[]> => (await slackApi(user, "conversations.history", { channel, oldest: ts, limit: 100 })).messages ?? [],
     send: async (channel: string, m: { text: string; blocks: unknown[] }, thread?: string) =>
       (await slackApi(user, "chat.postMessage", { channel, text: m.text, blocks: JSON.stringify(m.blocks), thread_ts: thread })).ts as string,
   };
@@ -477,7 +487,9 @@ export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string): Promise<str
   // re-read the thread right before sending: if the owner answered meanwhile, Zeno stays quiet
   const c = client(cfg);
   const self = await c.self();
-  const msgs = readState().threads[k] ? await c.thread(r.channel, r.thread) : [];
+  const known = readState().threads[k];
+  const msgs = known ? await c.thread(r.channel, r.thread) : [];
+  const lines = known && r.channel.startsWith("D") ? await c.since(r.channel, known.asked ?? r.thread) : []; // one page: from the last question on
   // checked and marked as sending in one step, before the post: two runs cannot both send, and an unwritable state fails
   // here instead of leaving an unrecorded post that a retry would send again
   let before!: SlackState;
@@ -491,6 +503,7 @@ export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string): Promise<str
       const asked = msgs.filter((m) => m.user !== self && !isOurs(s, m)).at(-1);
       if (asked && (!t.asked || Number(t.asked) < Number(asked.ts))) t.asked = asked.ts;
       if (last) ownerSpoke({ channel: r.channel, thread: r.thread, ts: last.ts, user: self, dm: false, mention: false, self: true, text: "" }, s);
+      for (const m of lines) { const e = fromSocket({ type: "message", ...m, channel: r.channel, channel_type: "im" }, self); if (e?.self && !isOurs(s, e)) ownerSpoke(e, s); }
     }
     const no = checkReply(r, s, cfg, today, decision);
     before = structuredClone(s);

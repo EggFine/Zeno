@@ -17,7 +17,7 @@
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Cfg, HOME_DIR, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
+import { type Cfg, HOME_DIR, hostForOwnFiles, L, journal, loadConfig, newTask, now, P, readDoc, writeDoc, watchClis, signed } from "./core";
 import { cleanSignature } from "../../src/state/signature";
 import { cachedSecrets, sharedSecrets } from "./secrets";
 import { answeredCard, type Answered, cardRefusal, COMMIT_RE } from "./slack";
@@ -183,7 +183,7 @@ ${rows(events).join("\n")}
 
 Read the context with \`zeno discord thread <channel>\` (read-only). Never post to Discord any other way: every reply goes through \`zeno discord reply <channel> <message-id> --evidence <source> --text "<reply>"\`, which checks it in code, signs it, and refuses what is not allowed.
 
-The owner's own rules come first: before deciding, read every line about Discord in memory/work-style.md and memory/principles.md (\`grep -i discord\`). Where they differ from the defaults below (which messages to handle, asking before answering, tone), follow them. If they say to ask first, return needs_decision, one topic per card: the message and its id, options "A: <drafted reply>", "C: 不回复". When resumed, send the chosen reply with \`zeno discord reply <channel> <message-id> --decision <D-id> --text "<chosen reply or the owner's wording>"\` (for C or an ignored card send nothing), then ask about the next open topic if there is one.
+The owner's own rules come first: before deciding, read every line about Discord in memory/work-style.md and memory/principles.md (\`grep -i discord\`). Where they differ from the defaults below (which messages to handle, asking before answering, tone), follow them. If they say to ask first, return needs_decision, one topic per card: the message and its id, options "A: ${L("Zeno sends it", "由 Zeno 发送")} — <drafted reply>", "C: 不回复". When resumed, send the chosen reply with \`zeno discord reply <channel> <message-id> --decision <D-id> --text "<chosen reply without its name, or the owner's wording>"\` (for C or an ignored card send nothing), then ask about the next open topic if there is one.
 
 Defaults, for each message:
 - A technical question you can answer from a source you checked (the project's docs, an issue or PR, the code at a path) → reply in the asker's language, short and concrete, with the source link in the text and in --evidence.
@@ -197,23 +197,23 @@ If \`zeno discord reply\` refuses, do not work around it. Return done with one l
 /** Hands spooled messages to the one standing Discord task (like the Slack watch's `flush`): appended while it waits,
  *  held while it runs, reopened under the same id when it finished. */
 export function flush(host: string): string | null {
-  const s = readState();
+  const s = readState(), cfg = loadConfig();
   const dir = taskDir(s.task);
   if (dir === "active") return null;
   const lines = spoolLines();
   const events = lines.slice(s.acked).filter((e) => !e.bot);
   if (!events.length) { if (s.acked !== lines.length) { s.acked = lines.length; writeState(s); } return null; }
   let id: string;
-  if (!dir) id = newTask(title(events.length), batchBody(events), { agent: "lead", source: DISCORD_SOURCE, priority: "normal", host }) // the spool is local to this (primary) machine;
+  if (!dir) id = newTask(title(events.length), batchBody(events), { agent: "lead", source: DISCORD_SOURCE, priority: "normal", host: hostForOwnFiles(cfg, host) }) // the spool is local to this (primary) machine;
   else {
     id = s.task!;
     const f = P("tasks", dir, `${id}.md`);
     const { meta, body } = readDoc(f);
     if (dir === "inbox" || dir === "proposed" || dir === "blocked") {
       const n = Number(meta.title?.match(/(\d+) 条/)?.[1] ?? 0) + events.length;
-      writeDoc(f, { ...meta, title: title(n), cli: "auto" }, `${body}\n\n## More Discord messages ${now()}\n${rows(events).join("\n")}\n`);
+      writeDoc(f, { ...meta, host: hostForOwnFiles(cfg, host, meta.host), title: title(n), cli: "auto" }, `${body}\n\n## More Discord messages ${now()}\n${rows(events).join("\n")}\n`);
     } else {
-      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
+      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, host: hostForOwnFiles(cfg, host, meta.host), title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
         `${batchBody(events)}\n\nThis is the standing Discord task: its earlier runs handled earlier messages. Handle only the messages above.\n`);
       unlinkSync(f);
     }
@@ -251,6 +251,7 @@ export function checkReply(r: ReplyReq, s: DiscordState, cfg: Cfg, today: string
   if (m.channel !== r.channel) return `message ${r.message} is in channel ${m.channel}, not ${r.channel}`;
   if (!watched(cfg).has(m.parent)) return `channel ${m.parent} is no longer watched`;
   if (m.author === s.self || m.bot) return "never reply to Zeno's own or another bot's message";
+  if (m.replied?.startsWith(SENDING)) return "a reply to this message may be on its way; try again in two minutes if it is not there";
   if (m.replied) return `Zeno already answered this message (${m.replied})`;
   if (!r.text.trim()) return "empty reply";
   if (r.decision) return cardRefusal(r.decision, decision, s.task, s.cards); // the owner approved this reply on a card: no automatic-reply limits
@@ -294,31 +295,68 @@ export async function threadCmd(cfg: Cfg, channel: string, fetcher: typeof fetch
   return msgs.reverse().map((m) => `${m.id} ${m.timestamp?.slice(0, 16) ?? ""} ${m.author?.global_name || m.author?.username}${m.author?.bot ? " (bot)" : ""}: ${m.content}`).join("\n");
 }
 
+/** `replied` while the post is on its way, and for good when no answer came back: "sending:<ms>:<card>". */
+const SENDING = "sending", SENDING_STALE_MS = 120_000, SETTLE_PAGES = 5;
+/** Takes a reply back that is not in the channel: the message, its card and the day's slot are free again. */
+function takeBack(message: string) {
+  const u = readState(), [, at, card] = u.seen[message]?.replied?.match(/^sending:(\d+):(.*)$/) ?? [];
+  if (!u.seen[message]?.replied?.startsWith(SENDING)) return;
+  delete u.seen[message]!.replied;
+  const day = at && new Date(Number(at)).toISOString().slice(0, 10);
+  if (card) u.cards = (u.cards ?? []).filter((d) => d !== card);
+  else if (day && u.sent[day]) u.sent[day]!--;
+  writeState(u);
+}
+/** A reply Discord did not confirm may stand in the channel all the same. Before the next try the channel is read: there, it
+ *  counts as sent; not there, the message is open again. It can only stand near the time it was sent: with too much to read
+ *  through in those minutes the message stays closed. */
+async function settle(token: string, message: string, fetcher: typeof fetch) {
+  const s = readState(), m = s.seen[message], at = Number(m?.replied?.split(":")[1] ?? 0);
+  if (!m?.replied?.startsWith(SENDING) || Date.now() - at < SENDING_STALE_MS) return;
+  // Discord's ids count milliseconds since 2015; ten minutes each way, as this clock may be off
+  const idAt = (ms: number) => BigInt(Math.max(0, ms - 1420070400000)) << 22n, from = idAt(at - 600_000), until = idAt(at + 600_000);
+  let after = from > BigInt(message) ? from : BigInt(message), found: any;
+  for (let page = 1; !found; page++) { // each page: the next 100 after that one, in any order
+    const msgs = await discordApi(token, "GET", `/channels/${m.channel}/messages?after=${after}&limit=100`, undefined, fetcher) as any[];
+    found = msgs.find((x) => x.author?.id === s.self && x.message_reference?.message_id === message);
+    for (const x of msgs) if (BigInt(x.id) > after) after = BigInt(x.id);
+    if (!found && (msgs.length < 100 || after > until)) return takeBack(message);
+    if (!found && page === SETTLE_PAGES) return;
+  }
+  const u = readState();
+  u.seen[message] = { ...u.seen[message]!, replied: String(found.id) };
+  writeState(u);
+}
+
 /** `zeno discord reply`: the only way an agent posts to Discord. */
 export async function replyCmd(cfg: Cfg, r: ReplyReq, host: string, fetcher: typeof fetch = fetch): Promise<string> {
   await sharedSecrets(cfg);
+  const t = botToken(cfg);
+  if (t) await settle(t, r.message, fetcher);
   const s = readState();
   const today = new Date().toISOString().slice(0, 10);
   const decision = answeredCard(r.decision);
   const why = checkReply(r, s, cfg, today, decision);
   if (why) { journal(host, `🚫 Discord reply refused in ${r.channel}/${r.message}: ${why}`); throw new Error(`refused: ${why}`); }
-  const t = botToken(cfg);
   if (!t) throw new Error("Discord is not connected: add the bot token in Settings → Discord");
   // reserve the message and the day's slot before posting, so two runs (or a retry) never both pass the gate
   const res = readState();
   const again = checkReply(r, res, cfg, today, decision);
   if (again) throw new Error(`refused: ${again}`);
-  res.seen[r.message] = { ...res.seen[r.message]!, replied: "sending" };
+  res.seen[r.message] = { ...res.seen[r.message]!, replied: `${SENDING}:${Date.now()}:${r.decision ?? ""}` };
   if (r.decision) res.cards = [...(res.cards ?? []), r.decision].slice(-500);
   else res.sent[today] = (res.sent[today] ?? 0) + 1;
   writeState(res);
-  const undo = () => { const u = readState(); if (u.seen[r.message]?.replied === "sending") delete u.seen[r.message]!.replied; if (r.decision) u.cards = (u.cards ?? []).filter((d) => d !== r.decision); else u.sent[today] = Math.max(0, (u.sent[today] ?? 1) - 1); writeState(u); };
   const sent = await discordApi(t, "POST", `/channels/${r.channel}/messages`, {
     content: replyContent(r.text, signature(cfg, process.env.ZENO_MODEL)),
     message_reference: { message_id: r.message, fail_if_not_exists: false },
     allowed_mentions: { parse: [], replied_user: true }, // never ping @everyone or roles
     flags: SUPPRESS_EMBEDS, // links stay plain: link previews make a short reply noisy (owner, T-16637)
-  }, fetcher).catch((e) => { undo(); throw e; });
+  }, fetcher).catch((e) => {
+    // only what Discord turned down is not there; without an answer, or after an error of its own, it may be
+    if (/^discord POST \S+: 4\d\d\b/.test(String((e as Error)?.message))) takeBack(r.message);
+    throw e;
+  });
   const s2 = readState();
   s2.seen[r.message] = { ...s2.seen[r.message]!, replied: String(sent.id) };
   writeState(s2);
@@ -393,7 +431,7 @@ function connectLoop(host: string, token: string, onSpool: () => void, WS: typeo
               const cfg = loadConfig(), s = readState();
               const e = onDispatch(p.t, p.d, cfg, s);
               if (e) spool(e, s);
-              if (e || p.t === "READY" || p.t.startsWith("THREAD") || p.t === "GUILD_CREATE") writeState(s);
+              if (e || p.t === "READY" || p.t.startsWith("THREAD") || p.t.startsWith("GUILD_ROLE") || p.t === "GUILD_CREATE") writeState(s);
               if (e && !e.bot) onSpool();
             }
           };

@@ -19,7 +19,7 @@
  *
  * It imports nothing from this repository, so it also runs as a single downloaded file.
  */
-import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 
@@ -27,14 +27,20 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 const MARK = "moving-to-zeno";
 /** What the sync compares with the cloud, and Git's packed objects. */
 const KEEP = new Set(["sync-base", "sync.json", MARK]);
-/** Of no use under Zeno: notes of Noop's installer. */
-const DROP = ["install.log", "noop-task.xml"];
+/** Of no use under Zeno: notes of Noop's installer, and the Finder's. */
+const DROP = ["install.log", "noop-task.xml", ".DS_Store"];
+/** Folders of Noop's own that can be too big for its disk: a link in their place is looked into. Other links lead to anybody's files. */
+const LINKED = ["data", "work", "accounts"];
 /** Settings of other programs that may name the folder. Nobody's own projects are searched or changed. */
 const SETTINGS = [".claude.json", ".claude/CLAUDE.md", ".claude/settings.json", ".claude/settings.local.json", ".codex/AGENTS.md", ".codex/config.toml", ".gitconfig", ".cargo/config.toml", ".config/git/config"];
 /** Read by shells: they are only named, as a line there may be anything. */
 const SHELLS = [".profile", ".bashrc", ".bash_profile", ".zshrc", ".zprofile", ".zshenv", ".config/fish/config.fish"];
-/** Files with a checksum, a signature or an order of their own: APK, ZIP, JAR, DEX, SQLite, gzip, zstd, xz, Git's, pictures. */
-const SEALED = ["PK\x03\x04", "dex\n", "SQLite format 3", "\x1f\x8b", "\x28\xb5\x2f\xfd", "\xfd7zXZ", "PACK", "\xfftOc", "DIRC", "\x89PNG", "RIFF", "\xff\xd8\xff"].map((s) => Buffer.from(s, "latin1"));
+/** Files with a checksum, a signature or an order of their own: APK, ZIP, JAR, DEX, SQLite with its two kinds of log (the newest rows),
+ *  gzip, zstd, xz, Git's, pictures, programs of a Mac (every page is signed). */
+const SEALED = ["PK\x03\x04", "dex\n", "SQLite format 3", "\x1f\x8b", "\x28\xb5\x2f\xfd", "\xfd7zXZ", "PACK", "\xfftOc", "DIRC", "\x89PNG", "RIFF", "\xff\xd8\xff",
+  "\x37\x7f\x06\x82", "\x37\x7f\x06\x83", "\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", "\xcf\xfa\xed\xfe", "\xce\xfa\xed\xfe"].map((s) => Buffer.from(s, "latin1"));
+/** A Mac's program for several processors, told from a Java class by the small number of them; and tar, whose headers have a checksum. */
+const sealedToo = (head: Buffer) => /^\xca\xfe\xba[\xbe\xbf]\0\0\0[\x01-\x2c]/.test(head.toString("latin1", 0, 8)) || head.toString("latin1", 257, 262) === "ustar";
 /** The commit of Noop that Zeno started from. */
 const FORK = "d6a7b0022aed678caf3d05bb565e1a80906b0526";
 
@@ -50,6 +56,7 @@ const expand = (p: string, home: string) => resolve(p.replace(/^~(?=$|[\\/])/, h
 const posix = (p: string) => p.replaceAll("\\", "/");
 const readIf = (p: string) => { try { return readFileSync(p, "utf8"); } catch { return ""; } };
 const exists = (p: string) => !!lstatSync(p, { throwIfNoEntry: false });
+const isDir = (p: string) => !!statSync(p, { throwIfNoEntry: false })?.isDirectory(); // also through a link
 const ls = (p: string) => { try { return readdirSync(p, { withFileTypes: true }); } catch { return []; } };
 
 // ---------------------------------------------------------------- the old name, wherever a file says it
@@ -98,7 +105,7 @@ function changeFile(path: string, list: Swap[], apply: boolean, date: "keep" | "
   try {
     for (let pos = 0; pos < st.size; pos += BLOCK) {
       const n = readSync(fd, block, 0, block.length, pos), buf = block.subarray(0, n);
-      if (!pos) sealed = SEALED.some((m) => buf.subarray(0, m.length).equals(m));
+      if (!pos) sealed = SEALED.some((m) => buf.subarray(0, m.length).equals(m)) || sealedToo(buf);
       hits.push(...find(buf, list, pos, pos ? 1 : 0, pos + BLOCK < st.size ? BLOCK + 1 : n));
       if (sealed && hits.length) return { places: hits.length, sealed };
     }
@@ -130,7 +137,7 @@ function changeLink(path: string, list: Swap[], apply: boolean): boolean {
   return true;
 }
 
-/** Every file of `root` that may name the folder. `skip` gets the path below `root`, with forward slashes. */
+/** Every file of `root` that may name the folder, also where LINKED lead. `skip` gets the path below `root`, with forward slashes. */
 function* walk(root: string, skip: (rel: string) => boolean): Generator<{ path: string; rel: string; link: boolean }> {
   const todo = [""];
   while (todo.length) {
@@ -138,7 +145,7 @@ function* walk(root: string, skip: (rel: string) => boolean): Generator<{ path: 
     for (const e of ls(join(root, dir))) {
       const rel = dir ? `${dir}/${e.name}` : e.name;
       if (skip(rel) || (git && e.name === "objects")) continue;
-      if (e.isSymbolicLink()) yield { path: join(root, rel), rel, link: true };
+      if (e.isSymbolicLink()) { yield { path: join(root, rel), rel, link: true }; if (LINKED.includes(rel) && isDir(join(root, rel))) todo.push(rel); }
       else if (e.isDirectory()) todo.push(rel);
       else if (e.isFile()) yield { path: join(root, rel), rel, link: false };
     }
@@ -188,33 +195,46 @@ const git = (cwd: string, ...args: string[]) => {
   try { const r = Bun.spawnSync(["git", "-C", cwd, ...args], { stdout: "pipe", stderr: "pipe" }); return { ok: r.exitCode === 0, out: r.stdout.toString().trim() }; } catch { return { ok: false, out: "" }; }
 };
 
-/** Whether Noop's checkout holds work that is nowhere else: edits, commits of its own, or worktrees of tasks. */
+/** Whether Noop's checkout holds work that is nowhere else: edits, also stashed ones, commits of its own, or worktrees of tasks. */
 function unpublished(app: string): boolean {
   if (!existsSync(join(app, ".git"))) return false;
   const edits = git(app, "status", "--porcelain", "--untracked-files=no"), own = git(app, "log", "--branches", "HEAD", "--not", "--remotes", "--format=%h");
-  return !edits.ok || !own.ok || !!edits.out || !!own.out || ls(join(app, ".git", "worktrees")).length > 0;
+  const stashed = git(app, "stash", "list"); // where the installer puts edits before it updates
+  return [edits, own, stashed].some((r) => !r.ok || !!r.out) || ls(join(app, ".git", "worktrees")).length > 0;
+}
+
+/** This machine's name as Noop and Zeno take it (backend/src/machine.ts): on a Mac hostname() is what the network calls it today. */
+function machineName(): string {
+  let mac = "";
+  if (process.platform === "darwin") try { mac = Bun.spawnSync(["/usr/sbin/scutil", "--get", "LocalHostName"], { stderr: "ignore" }).stdout.toString().trim(); } catch {}
+  return mac || hostname().split(".")[0]!;
 }
 
 /** Returns the exit code. */
-export function migrate({ home, env, apply, services, log, host = hostname().split(".")[0]! }: Options): number {
+export function migrate({ home, env, apply, services, log, host = machineName() }: Options): number {
   const homes = [
     { what: "data", from: expand(env.NOOP_HOME ?? "~/.noop", home), to: expand(env.ZENO_HOME ?? "~/.zeno", home), holds: ["zeno.toml", "data"] },
     { what: "guest worker", from: expand(env.NOOP_GUEST_HOME ?? "~/.noop-guest", home), to: expand(env.ZENO_GUEST_HOME ?? "~/.zeno-guest", home), holds: null },
   ].map((h) => ({ ...h, begun: existsSync(join(h.to, MARK)) })).filter((h) => existsSync(h.from) || h.begun);
   if (!homes.length) { log("No Noop data on this machine: nothing to do."); return 0; }
 
-  for (const h of homes) {
-    const has = existsSync(h.to) && !h.begun ? readdirSync(h.to).filter((n) => (h.holds ? h.holds.includes(n) : true)) : [];
-    if (has.length) { log(`✗ ${h.to} already holds Zeno's own ${h.what} (${has.join(", ")}). Move it away first; nothing was changed.`); return 1; }
+  for (const h of homes) { // also what both folders have, as two cannot become one: all of it now, not at the second try or half way
+    const both = (n: string) => (n !== "app" && n !== MARK && exists(join(h.from, n))) || (n === "zeno.toml" && [h.from, h.to].some((d) => exists(join(d, "noop.toml")))); // which becomes zeno.toml
+    const has = ls(h.to).map((e) => e.name).filter((n) => !DROP.includes(n) && (both(n) || (!h.begun && (h.holds ? h.holds.includes(n) : true))));
+    if (!has.length) continue;
+    log(h.begun ? `✗ The move of ${h.from} to ${h.to} stands half way, and both have ${has.join(", ")}${has.includes("zeno.toml") ? " (Noop's is noop.toml)" : ""}. Move the one you do not need away, then run this again; nothing was changed now.`
+      : `✗ ${h.to} already holds Zeno's own ${h.what} (${has.join(", ")}). Move it away first; nothing was changed.`);
+    return 1;
   }
   const running = services.running();
   if (running.length && apply) { log(`✗ Noop is still running (${running.join(", ")}). Stop it with \`noop stop\`, wait for its agents to finish, then run this again; nothing was changed.`); return 1; }
 
   for (const h of homes) {
     log(h.begun ? `Going on with ${h.what}: ${h.to}` : `${apply ? "Moving" : "Would move"} ${h.what}: ${h.from} → ${h.to}`);
-    if (apply && !h.begun) {
+    if (apply && existsSync(h.from)) {
       try { moveFolder(h.from, h.to); } catch (e) {
-        log(`✗ The folder could not be moved: ${(e as Error).message}. Close what still uses it (a terminal, an editor), then run this again; nothing was changed.`);
+        const half = homes.some((x) => existsSync(join(x.to, MARK)));
+        log(`✗ The folder could not be moved: ${(e as Error).message}. Close what still uses it (a terminal, an editor), then run this again; ${half ? "it goes on where it stopped" : "nothing was changed"}.`);
         return 1;
       }
     }
@@ -233,34 +253,36 @@ export function migrate({ home, env, apply, services, log, host = hostname().spl
   return 0;
 }
 
-/** Renames the folder. When Zeno's installer ran first, its code stays and everything else joins it. */
+/** Renames the folder, or goes on with it. When Zeno's installer ran first, its code stays and everything else joins it. */
 function moveFolder(from: string, to: string) {
   const mark = join(from, MARK);
-  writeFileSync(mark, `${from}\n`);
-  try {
-    mkdirSync(dirname(to), { recursive: true });
-    if (!existsSync(to)) return renameSync(from, to);
-  } catch (e) { rmSync(mark, { force: true }); throw e; }
-  // the mark goes first: from then on a second run goes on here
-  for (const name of [MARK, ...readdirSync(from).filter((n) => n !== MARK)]) renameSync(join(from, name), join(to, name === "app" && existsSync(join(to, "app")) ? "noop-app" : name));
-  rmdirSync(from);
+  if (!existsSync(join(to, MARK))) {
+    writeFileSync(mark, `${from}\n`);
+    try {
+      mkdirSync(dirname(to), { recursive: true });
+      if (!existsSync(to)) return renameSync(from, to);
+      renameSync(mark, join(to, MARK)); // the mark goes first: from then on a second run goes on here
+    } catch (e) { rmSync(mark, { force: true }); throw e; }
+  }
+  for (const name of readdirSync(from)) renameSync(join(from, name), join(to, name === "app" && existsSync(join(to, "app")) ? "noop-app" : name));
+  if (lstatSync(from).isSymbolicLink()) unlinkSync(from); else rmdirSync(from);
 }
 
 /** Everything after the folder has its new name. Each step can be done twice, so an interrupted run goes on. */
 function settle(from: string, to: string, apply: boolean, home: string, host: string, log: (line: string) => void) {
   const at = apply ? to : from, data = join(at, "data"), list = swaps(from, to);
-  if (apply && existsSync(from)) { // stopped half way through moveFolder
-    for (const name of readdirSync(from)) renameSync(join(from, name), join(to, name === "app" ? "noop-app" : name));
-    rmdirSync(from);
-  }
 
   // Noop's own code goes, unless it holds work of yours
   const app = [join(at, "noop-app"), join(at, "app")].find((p) => existsSync(p) && (existsSync(join(p, "bin", "noop")) || basename(p) === "noop-app"));
   if (app) {
-    const newer = git(app, "rev-list", "--count", `${FORK}..HEAD`), keep = unpublished(app), kept = join(at, "work", "noop-code");
+    const newer = git(app, "rev-list", "--count", `${FORK}..HEAD`), keep = unpublished(app);
+    let kept = join(at, "work", "noop-code");
     if (Number(newer.out) > 0) log(`  this Noop is ${newer.out} commits newer than the one Zeno started from: what Zeno does not know (starred tasks, the map of machines) stays in the data unused`);
+    if (apply && keep) try { mkdirSync(dirname(kept), { recursive: true }); renameSync(app, kept); } catch { // work/ may be a link to another disk
+      renameSync(app, kept = join(at, "noop-code"));
+    }
     log(keep ? `  Noop's code holds unpublished work: ${apply ? "kept" : "would be kept"} as ${kept}` : `  ${apply ? "removed" : "would remove"} Noop's code`);
-    if (apply && keep) { mkdirSync(dirname(kept), { recursive: true }); renameSync(app, kept); } else if (apply) rmSync(app, { recursive: true, force: true, maxRetries: 3 });
+    if (apply && !keep) rmSync(app, { recursive: true, force: true, maxRetries: 3 });
   }
   if (apply) {
     for (const name of DROP) rmSync(join(at, name), { force: true });
@@ -279,6 +301,10 @@ function settle(from: string, to: string, apply: boolean, home: string, host: st
     } catch (e) { if (exists(path)) count.failed.push(`${path}: ${(e as Error).message}`); }
   };
   const shared = (rel: string) => rel.startsWith("data/") && !/^data\/logs(\/|$)/.test(rel) && rel !== "data/config.local.toml";
+  for (const e of ls(at)) if (e.isSymbolicLink() && isDir(join(at, e.name))) {
+    const real = realpathSync(join(at, e.name));
+    if (!real.startsWith(realpathSync(at) + sep)) log(`  ${LINKED.includes(e.name) ? `${apply ? "changed" : "would be changed"} in its own place` : "a linked folder, not looked into"}: ${e.name} → ${real}`);
+  }
   let looked = 0, told = Date.now();
   for (const f of walk(at, (rel) => KEEP.has(rel) || rel === "app" || (!mine && shared(rel)))) {
     change(f.path, f.link, f.rel.startsWith("data/") ? "new" : "keep");
@@ -293,7 +319,7 @@ function settle(from: string, to: string, apply: boolean, home: string, host: st
   for (const f of count.failed.slice(0, 10)) log(`  ! not changed: ${f}`);
   if (count.failed.length > 10) log(`  ! and ${count.failed.length - 10} more`);
 
-  if (apply && existsSync(join(at, "work", "noop-code", ".git", "worktrees"))) git(join(at, "work", "noop-code"), "worktree", "repair");
+  if (apply) for (const kept of [join(at, "work", "noop-code"), join(at, "noop-code")]) if (existsSync(join(kept, ".git", "worktrees"))) git(kept, "worktree", "repair");
   // Claude Code files a folder's conversations under its path: without this a task could not go on in its own
   const projects = join(home, ".claude", "projects"), old = from.replace(/[^A-Za-z0-9]/g, "-");
   let talks = 0;
@@ -355,7 +381,8 @@ export function systemServices(platform = process.platform, home = homedir()): S
     const unit = { daemon: "noop.service", guest: "noop-guest.service" }, file = (u: string) => join(home, ".config/systemd/user", u);
     const there = () => names.map((n) => unit[n]).filter((u) => existsSync(file(u)));
     return {
-      running: () => there().filter((u) => run("systemctl", "--user", "is-active", u).ok),
+      // one that is stopping still lets its agents finish, and is-active fails for it
+      running: () => there().filter((u) => { const r = run("systemctl", "--user", "is-active", u); return r.ok || /^(activating|deactivating|reloading)/.test(r.out); }),
       remove: () => there().map((u) => {
         const off = run("systemctl", "--user", "disable", u).ok;
         rmSync(file(u), { force: true });
@@ -369,7 +396,7 @@ export function systemServices(platform = process.platform, home = homedir()): S
     const uid = process.getuid?.() ?? 0, plist = (n: string) => join(home, "Library/LaunchAgents", `dev.noop.${n}.plist`);
     const there = () => names.filter((n) => existsSync(plist(n)));
     return {
-      running: () => there().filter((n) => /^\tstate = running$/m.test(run("launchctl", "print", `gui/${uid}/dev.noop.${n}`).out)).map((n) => `dev.noop.${n}`),
+      running: () => there().filter((n) => /^\t(state = running|pid = \d+)$/m.test(run("launchctl", "print", `gui/${uid}/dev.noop.${n}`).out)).map((n) => `dev.noop.${n}`),
       remove: () => there().map((n) => {
         run("launchctl", "bootout", `gui/${uid}/dev.noop.${n}`);
         rmSync(plist(n), { force: true });

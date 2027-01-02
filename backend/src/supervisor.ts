@@ -67,7 +67,7 @@ export function classify(t: Task, ctx: Ctx): Verdict | null {
   // clock-based card here would only add a second unanswered card about the first one (2026-11-14: 167 identical
   // "long run on <host>" cards, every one a routine copy waiting on the same unanswered card).
   if (m.wait_kind === "human") return null;
-  if (t.folder === "blocked" && (m.waiting_on ?? "").match(/D-\d+/g)?.some((id) => ctx.decision(id) === "open")) return null;
+  if (t.folder === "blocked" && (m.waiting_on ?? "").match(/D-[A-Z]?\d+/g)?.some((id) => ctx.decision(id) === "open")) return null;
   // a wake the runner already scheduled is progress too (CI waits cap at 120 minutes in waits.ts)
   if (m.wake_at && Date.parse(m.wake_at) > ctx.now) return null;
   const age = (ctx.now - startedAt(m)) / 3_600_000;
@@ -153,13 +153,13 @@ export function cardFor(cause: string, items: { id: string; title: string; reaso
   const lines = items.map((i) => L(`- ${i.id} ${i.title} (${i.reasons.join("; ")})`, `- ${i.id} ${i.title}（${i.reasons.join("；")}）`)).join("\n");
   const platformCause = cause.startsWith("platform:") || cause.startsWith("host:");
   const options = platformCause ? [
-    L("A: Drop these native checks, record the unverified gap in the PR/task and finish the rest — the tasks end today and the gap is visible", "A: 放弃这些原生验证，在 PR/任务里记录未验证的缺口，其余部分收尾 — 任务今天结束，验证缺口公开可见"),
-    L("B: Wait for the environment (the tasks continue once you unlock or log in to that machine) — they stay parked, no more reminders", "B: 等环境恢复（你解锁/登录那台机器后任务自动继续） — 任务继续挂起，不再提醒"),
-    L("C: Cancel these tasks — no checks and no further follow-up", "C: 取消这些任务 — 不做验证也不再跟进"),
+    L("A: Skip checks — leave out these native checks, record the unverified gap in the PR/task and finish the rest; the tasks end today and the gap is visible", "A: 放弃这些验证 — 不做这些原生验证，在 PR/任务里记录未验证的缺口，其余部分收尾；任务今天结束，验证缺口公开可见"),
+    L("B: Keep waiting — for the environment: the tasks continue once you unlock or log in to that machine; they stay parked, no more reminders", "B: 等环境恢复 — 你解锁/登录那台机器后任务自动继续；在那之前继续挂起，不再提醒"),
+    L("C: Cancel tasks — cancel these tasks; no checks and no further follow-up", "C: 取消这些任务 — 不做验证也不再跟进"),
   ] : [
-    L("A: Let each task's agent decide: finish what it can, record the state of the rest and end — nothing stays parked", "A: 由各任务的 agent 自行判断：能收尾就收尾，跑不完的记录现状后结束 — 不再挂起"),
-    L("B: Wait one more round, then treat anything unfinished as A — at most a few more hours", "B: 再等一轮，之后仍未完成就按 A 处理 — 最多再等几个小时"),
-    L("C: Cancel these tasks — no further follow-up", "C: 取消这些任务 — 不再跟进"),
+    L("A: Wrap them up — each task's agent decides: finish what it can, record the state of the rest and end; nothing stays parked", "A: 让它们收尾 — 由各任务的 agent 自行判断：能收尾就收尾，跑不完的记录现状后结束；不再挂起"),
+    L("B: One more round — wait one more round, then treat anything unfinished as A; at most a few more hours", "B: 再等一轮 — 之后仍未完成就按 A 处理；最多再等几个小时"),
+    L("C: Cancel tasks — cancel these tasks; no further follow-up", "C: 取消这些任务 — 不再跟进"),
   ];
   return {
     question: L(`${CAUSE_LABEL(cause)}: what to do with ${items.length} task(s)?`, `${CAUSE_LABEL(cause)}，${items.length} 个任务怎么办？`).slice(0, 60),
@@ -171,7 +171,7 @@ export function cardFor(cause: string, items: { id: string; title: string; reaso
 /** How many parked tasks a stall card lists by id before it summarizes the rest. */
 const CARD_TASK_LINES = 12;
 
-const taskNum = (id: string) => Number(id.match(/^T-(\d+)/)?.[1] ?? 0);
+const taskNum = (id: string) => Number(id.match(/^T-[A-Z]?(\d+)/)?.[1] ?? 0);
 
 /** A stall card's face is written once, when it is created: folding other cards in or parking new stalls on it only
  * updated the `tasks` metadata, so D-0197 still asked "what to do with 5 task(s)?" while 473 tasks were parked behind

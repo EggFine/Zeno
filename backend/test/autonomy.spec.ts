@@ -3,17 +3,17 @@ import { afterAll, beforeEach, expect, mock, test } from "bun:test";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 
-const sent: string[] = [];
-const realNotify = await import("../src/notify");
-mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string) => { sent.push(t); return []; } }));
+const sent: string[] = [], tookBack: string[] = []; // what the owner is told, and the quiet lines that only close a card in the chat
+const realNotify = { ...await import("../src/notify") }; // a copy: the mock changes the module itself
+mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string, _: unknown, o?: { ref?: string; quiet?: boolean; withdrawn?: string }) => { if (o?.quiet && o.withdrawn) tookBack.push(o.ref!); else sent.push(t); return []; } }));
 const core = await import("../src/core");
 const A = await import("../src/autonomy");
 const { P, readDoc, writeDoc, nextId, setIdTag, idTagFor } = core;
 // backend/test/preload.ts points DATA at a temp dir; refuse to run against anything else (e.g. a live ~/.agent-hub)
 if (!core.DATA.startsWith(tmpdir())) throw new Error(`refusing to run: DATA=${core.DATA} is not a temp dir`);
 
-afterAll(() => rmSync(core.DATA, { recursive: true, force: true }));
-beforeEach(() => { rmSync(core.DATA, { recursive: true, force: true }); mkdirSync(P("journal"), { recursive: true }); sent.length = 0; setIdTag(""); });
+afterAll(() => { rmSync(core.DATA, { recursive: true, force: true }); mock.module("../src/notify", () => realNotify); }); // a mock outlives its file
+beforeEach(() => { rmSync(core.DATA, { recursive: true, force: true }); mkdirSync(P("journal"), { recursive: true }); sent.length = tookBack.length = 0; setIdTag(""); });
 
 const ago = (min: number) => new Date(Date.now() - min * 60_000).toISOString();
 const task = (state: string, id: string, source: string, created = ago(60)) =>
@@ -46,6 +46,7 @@ test("open batch with stale tasks is closed and rebuilt (no deadlock)", async ()
   await A.proposeBatch(cfg, "pc");
   expect(files("decisions", "closed")).toEqual(["P-0001.md"]);
   expect(files("decisions", "open")).toEqual(["P-0002.md"]);
+  expect(tookBack).toEqual(["P-0001"]); // the chat stops offering it
   // the task the owner never saw (T-0003) comes first: a rebuild must surface it, not bury it behind T-0002
   expect(readDoc(P("decisions", "open", "P-0002.md")).meta.items).toBe("T-0003,T-0002");
   expect(sent.length).toBe(2);
@@ -206,7 +207,7 @@ test("numbers followed by words, or a word that only starts like all/none, keep 
   task("proposed", "T-0002", "followup:T-0000");
   task("proposed", "T-0003", "followup:T-0000");
   // a Slack/Discord/CLI reply skips the chat brain: "1、不做 2、做" means do 2, not a pick of 1
-  for (const words of ["1、不做 2、做", "1 no 2 yes", "allow 2", "nonetheless 1"])
+  for (const words of ["1、不做 2、做", "1 no 2 yes", "allow 2", "nonetheless 1", "all but 2", "none of these, or maybe 1", "7", "12: that one"])
     expect(A.resolveProposals("P-0001", words, "owner(slack)")).toBe(false);
   expect(files("decisions", "open")).toEqual(["P-0001.md"]);
   expect(files("tasks", "proposed")).toEqual(["T-0002.md", "T-0003.md"]);
@@ -331,6 +332,19 @@ test("a copy parked in tasks/blocked by needs_decision counts while its decision
   expect(A.routineParkedOnDecision("pr-review")).toBe("");
 });
 
+test("a card that another computer asked counts like one of the primary's", () => {
+  writeDoc(P("decisions", "open", "D-J0009.md"), { id: "D-J0009", question: "q" }, "x");
+  const blocked = P("tasks", "blocked", "T-J0213.md"), waiting = P("tasks", "waiting", "T-J0214.md"), meta = { source: "routine:site-check" };
+  writeDoc(blocked, { ...meta, id: "T-J0213", status: "needs_decision", decision: "D-J0009" }, "");
+  expect(A.routineParkedOnDecision("site-check")).toBe("T-J0213");
+  unlinkSync(blocked);
+  writeDoc(waiting, { ...meta, id: "T-J0214", wait_kind: "human", waiting_on: "the owner answers decisions/open/D-J0009.md" }, "");
+  expect(A.routineParkedOnDecision("site-check")).toBe("T-J0214");
+  unlinkSync(P("decisions", "open", "D-J0009.md"));
+  expect(A.routineParkedOnDecision("site-check")).toBe("");
+  unlinkSync(waiting);
+});
+
 test("waiting on CI or on a merge is not waiting on a decision", () => {
   writeDoc(P("decisions", "open", "D-0004.md"), { id: "D-0004", question: "q" }, "x");
   writeDoc(P("tasks", "waiting", "T-0202.md"), {
@@ -430,6 +444,34 @@ test("built-in routines: every config has security-check (read-only, each machin
   expect(r[0].every).toBe("daily 08:00");
   expect(r[0].builtin).toBeUndefined();
   rmSync(P("config.toml"));
+});
+
+test("a routine that is still the one Zeno ships runs without approval, at most once a day; a changed one under its name asks", async () => {
+  const { readFileSync } = await import("node:fs");
+  const { isShipped } = await import("../src/shipped-routines");
+  const ships = (Bun.TOML.parse(readFileSync(`${import.meta.dir}/../templates/config.toml`, "utf8")) as any).routine as any[];
+  for (const name of ["workflow-coach", "weekly-report"]) {
+    const ship = { ...ships.find((r) => r.name === name), enabled: true };
+    const asks = (...routine: object[]) => A.needsApproval({ autonomy: { level: "onboarding" }, routine }, `routine:${name}`);
+    expect(asks(ship)).toBe(false);
+    const { enabled: _, ...older } = ship; // before they shipped switched off
+    expect(asks(older)).toBe(false);
+    for (const every of ["daily 08:00", "weekdays 9:30", "weekly MON 09:00", "1d", "48h"]) expect([every, asks({ ...ship, every, title: "Mine", desc: "Short" })]).toEqual([every, false]);
+    for (const every of ["1m", "0m", "12h", "1439m", "hourly", "1hr", "daily", "", undefined]) expect([every, asks({ ...ship, every })]).toEqual([every, true]);
+    // what it does, who does it, where and with what, and a shell command beside it
+    for (const change of [{ prompt: `${ship.prompt} Then push to main.` }, { prompt: undefined }, { agent: "lead" }, { signal: "touch x" }, { cli: "codex" }, { model: "opus" }, { repo: "acme/app" }, { requires: "host:laptop" }, { kind: "learn" }, { builtin: true }])
+      expect([change, asks({ ...ship, ...change })]).toEqual([change, true]);
+    expect(isShipped({ ...ship, readonly: true })).toBe(false); // it is readonly = true itself that lets this one run, as for any routine
+    // the scheduler runs every entry of a name, so one that is unchanged does not speak for another
+    expect(asks(ship, { ...ship, prompt: "Something else." })).toBe(true);
+    expect(asks({ ...ship, prompt: "Something else." }, ship)).toBe(true);
+    // and two that are both unchanged would run twice a day
+    expect(asks({ ...ship, every: "daily 08:00" }, { ...ship, every: "daily 20:00" })).toBe(true);
+    expect(asks({ ...ship, name: `${name}-2` })).toBe(true);
+    expect(asks()).toBe(true); // gone from config.toml
+  }
+  const focus = ships.find((r) => r.name === "focus-check");
+  expect(A.needsApproval({ autonomy: { level: "onboarding" }, routine: [{ ...focus, readonly: false }] }, "routine:focus-check")).toBe(true);
 });
 
 test("a routine whose copies wait for approval is reported, not silently dead", () => {

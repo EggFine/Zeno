@@ -1,6 +1,7 @@
 /** The fourth batch in the app: what a new team still needs, why work waits, what is wrong with the connection, searching
  *  what was said, ending a task in words, updates and repairs as switches, and letters for avatars. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };

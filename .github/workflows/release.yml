@@ -163,6 +163,16 @@ jobs:
           esac
           rm release/sha256sums
 
+      # The installer that people download, made from the package above with the version of NSH Setup that
+      # installer/nsh-setup.ps1 names, and tried here. The package stays for install-client.ps1 and the app's own updates.
+      - name: Build and try the Windows installer
+        if: matrix.target == 'windows' && matrix.channel != 'store'
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          installer/build.ps1 -Zip release/zeno-windows-x86_64.zip -Output release/zeno-windows-x86_64-setup.exe
+          installer/test.ps1 -Setup release/zeno-windows-x86_64-setup.exe -Zip release/zeno-windows-x86_64.zip
+
       # Reuse this ARM runner and its nsh for Intel after packaging and testing the native app: the app's Rust
       # (nsh-extra) builds the Intel runner from source. The installer currently supports only Apple silicon; Intel
       # users download the archive.

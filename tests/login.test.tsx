@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 
@@ -14,7 +15,7 @@ describe("the login's language", () => {
     expect(app.storage()["hub.lang"]).toBe("zh");
     await app.press("id:try-demo");
     await app.waitFor("id:today");
-    await app.waitFor("和团队说话");
+    await app.waitFor("会话");
   });
 
   test("a saved choice is the one the login opens in, and English is one press away", async () => {

@@ -5,10 +5,10 @@
 import { computed, openUrl, signal, Text, untracked, View } from "nsh";
 import { Menu } from "nsh/base";
 import { L } from "../state/i18n";
-import { isPrMergeRequested, isPrReadyToMerge, shortRepoName, type PrActionKind, type PrItem } from "../state/prs";
-import { alpha, Button, colors, corner, focusRing, Icon, isDark, Spinner, touch, type IconName } from "../ui";
-import { menuBox, menuEnter, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
-import { cleanTitle, forgetPrActions, mergedHere, mergeLabel, prActionOn, prActionOnLabel, prHeld, prPending, sendPrAction } from "./merge";
+import { isPrMergeRequested, isPrReadyToMerge, prStanding, shortRepoName, type PrActionKind, type PrItem, type PrStanding } from "../state/prs";
+import { alpha, Button, colors, corner, duration, eases, focusRing, Icon, isDark, sink, Spinner, touch, type IconName, textSize } from "../ui";
+import { menuBox, menuEnter, menuLeave, MenuPanel, MenuRow, MenuSep } from "../ui/menu";
+import { cleanTitle, forgetPrActions, mergedHere, mergeLabel, prActionOn, prActionOnLabel, prHeld, prPending, prStandingLabel, sendPrAction } from "./merge";
 import type { PrsHubBridge } from "./PrsPage";
 
 /** What the rows need from the app; `onMerge` asks for the confirmation. */
@@ -49,7 +49,7 @@ export function PrRows(props: { host: PrRowsHost; ids: string[]; /** As wide as 
         <If when={more()}>
           <View role="button" testID="msg-prs-more" onPress={() => all.set(true)} hoverStyle={{ backgroundColor: alpha(colors.text, 0.05) }} focusVisibleStyle={focusRing()}
             style={{ height: touch ? 40 : 28, justifyContent: "center", paddingLeft: 32, borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}>
-            <Text style={{ fontSize: 12.5, color: colors.muted }}>{L(`Show ${more()} more`, `还有 ${more()} 个`)}</Text>
+            <Text style={{ fontSize: textSize.small, color: colors.muted }}>{L(`Show ${more()} more`, `还有 ${more()} 个`)}</Text>
           </View>
         </If>
       </View>
@@ -81,14 +81,14 @@ export function TaskPrs(props: { host: PrRowsHost; ids: string[] }) {
                 hoverStyle={{ backgroundColor: alpha(colors.text, 0.08) }} focusVisibleStyle={focusRing()}
                 style={{ ...link, backgroundColor: alpha(colors.text, isDark() ? 0.05 : 0.032) }}>
                 <Icon name="git-pr" size={13} tint={colors.muted} />
-                <Text style={{ fontSize: 12.5, color: colors.text, fontVariant: ["tabular-nums"], cursor: "pointer", userSelect: "none" }}>{shortRepoName(id())}</Text>
+                <Text style={{ fontSize: textSize.small, color: colors.text, fontVariant: ["tabular-nums"], cursor: "pointer", userSelect: "none" }}>{shortRepoName(id())}</Text>
                 <Icon name="external-link" size={11} tint={colors.faint} />
               </View>
             )}
           </Each>
           <If when={rest().length > shown().length}>
             <View role="button" testID="task-prs-more" onPress={() => all.set(true)} hoverStyle={{ opacity: 0.8 }} focusVisibleStyle={focusRing()} style={link}>
-              <Text style={{ fontSize: 12.5, color: colors.muted, cursor: "pointer", userSelect: "none" }}>{L(`Show ${rest().length - shown().length} more`, `还有 ${rest().length - shown().length} 个`)}</Text>
+              <Text style={{ fontSize: textSize.small, color: colors.muted, cursor: "pointer", userSelect: "none" }}>{L(`Show ${rest().length - shown().length} more`, `还有 ${rest().length - shown().length} 个`)}</Text>
             </View>
           </If>
         </View>
@@ -96,6 +96,11 @@ export function TaskPrs(props: { host: PrRowsHost; ids: string[] }) {
     </View>
   );
 }
+
+const STANDING_TINT = (): Record<PrStanding, string> => ({
+  held: colors.warn, conflicts: colors.warn, ci_failed: colors.danger, draft: colors.faint, pushed: colors.warn, changes: colors.text,
+  decision: colors.warn, testing: colors.muted, ready: colors.up, review: colors.muted,
+});
 
 function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
   const b = props.host.bridge;
@@ -127,18 +132,10 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
     if (props.ended) return mergedHere().has(p.id) ? { text: L("Merged", "已合并"), tint: colors.up } : { text: L("Merged or closed", "已合并或关闭"), tint: colors.muted };
     if (under() === "merge") return { text: mergeLabel(p), tint: colors.up };
     if (under() === "override") return { text: L("Updating…", "更新中…"), tint: colors.warn };
-    if (solving()) return { text: L("Agent on the conflicts", "Agent 解决冲突中"), tint: colors.muted };
-    if (p.merge?.state === "held") return { text: L("Not merged", "未合并"), tint: colors.warn };
-    if (conflict()) return { text: L("Conflicts", "有冲突"), tint: colors.warn };
-    if (fixing()) return { text: L("Agent on the changes", "Agent 按意见修改中"), tint: colors.muted };
-    if (p.ci.state === "failed") return { text: L("CI failed", "CI 失败"), tint: colors.danger };
-    if (p.isDraft) return { text: L("Draft", "草稿"), tint: colors.faint };
-    if (p.reviewStatus === "changes_requested") return { text: L("Changes requested", "要修改"), tint: colors.text };
-    if (p.reviewStatus === "needs_decision") return { text: L("Needs call", "待拍板"), tint: colors.warn };
-    if (p.reviewStale) return { text: L("New commits since review", "评审后有新提交"), tint: colors.warn };
-    if (p.ci.state === "pending") return { text: L("CI running", "CI 运行中"), tint: colors.muted };
-    if (p.reviewStatus === "approved") return { text: L("Approved", "评审通过"), tint: colors.up };
-    return { text: L("Awaiting review", "待评审"), tint: colors.muted };
+    if (solving()) return { text: L("A member is on the conflicts", "成员在解决冲突"), tint: colors.muted };
+    const at = prStanding(p);
+    if (fixing() && at !== "held") return { text: L("A member is on the changes", "成员在按意见修改"), tint: colors.muted };
+    return { text: prStandingLabel(at), tint: STANDING_TINT()[at] };
   };
   const ref = () => `${shortRepoName(pr().repo)}#${pr().number}`;
 
@@ -160,18 +157,18 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
         accessibilityState={{ disabled: props.ended }}
         onPress={() => !props.ended && props.host.onOpen(pr().id)}
         hoverStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.05) }}
-        activeStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.09) }}
+        activeStyle={props.ended ? undefined : { backgroundColor: alpha(colors.text, 0.09), ...sink() }}
         focusVisibleStyle={focusRing()}
-        style={{ flex: 1, minWidth: 0, minHeight: touch ? 46 : 42, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}
+        style={{ flex: 1, minWidth: 0, minHeight: touch ? 46 : 42, flexDirection: "row", alignItems: "center", gap: 9, paddingHorizontal: 9, borderRadius: corner.item, borderCurve: "continuous", cursor: "default", ...eases("transform", duration.settle) }}
       >
         <If when={spinning()} else={<Icon name={icon().name} size={14} weight={2.3} tint={icon().tint} />}>
           <Spinner size={14} tint={under() === "merge" ? colors.up : colors.muted} />
         </If>
         <View style={{ flex: 1, minWidth: 0, gap: 1 }}>
-          <Text style={{ minWidth: 0, fontSize: touch ? 14 : 13, lineHeight: 18, fontWeight: "500", color: props.ended ? colors.muted : colors.text, numberOfLines: 1 }}>{cleanTitle(pr().title)}</Text>
+          <Text style={{ minWidth: 0, fontSize: textSize.note, lineHeight: 18, fontWeight: "500", color: props.ended ? colors.muted : colors.text, numberOfLines: 1 }}>{cleanTitle(pr().title)}</Text>
           <View style={{ flexShrink: 0, flexDirection: "row", alignItems: "center", gap: 6 }}>
-            <Text style={{ fontSize: 12, lineHeight: 16, color: colors.faint, fontVariant: ["tabular-nums"] }}>{ref()}</Text>
-            <Text testID={`msg-pr-note-${ref()}`} style={{ flexShrink: 1, fontSize: 12, lineHeight: 16, color: note().tint, numberOfLines: 1 }}>{note().text}</Text>
+            <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.faint, fontVariant: ["tabular-nums"] }}>{ref()}</Text>
+            <Text testID={`msg-pr-note-${ref()}`} style={{ flexShrink: 1, fontSize: textSize.small, lineHeight: 16, color: note().tint, numberOfLines: 1 }}>{note().text}</Text>
           </View>
         </View>
       </View>
@@ -188,7 +185,7 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
           offset={6}
           margin={8}
           popupStyle={menuBox()}
-          popupStartingStyle={menuEnter("bottom")}
+          popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
           trigger={
             <View role="button" testID={`msg-pr-menu-${ref()}`} accessibilityLabel={L(`More actions for ${ref()}`, `${ref()} 的更多操作`)}
               hoverStyle={{ backgroundColor: alpha(colors.text, 0.07) }} activeStyle={{ backgroundColor: alpha(colors.text, 0.11) }} focusVisibleStyle={focusRing()}
@@ -207,7 +204,7 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
             <If when={!isPrReadyToMerge(pr()) && !conflict() && !pr().isDraft && !under()}>
               <MenuRow testID="msg-pr-bypass-merge" icon="git-merge" label={L("Merge without approval…", "跳过评审直接合并…")} onSelect={() => props.host.onMerge(pr())} />
             </If>
-            <MenuRow testID="msg-pr-review" icon="refresh" disabled={held() || on("review")} label={on("review") ? prActionOnLabel("review") : pr().reviewStatus === "pending" ? L("Ask Agent to review", "派 Agent 审查") : L("Re-review", "重新审查")} onSelect={() => void act("review")} />
+            <MenuRow testID="msg-pr-review" icon="refresh" disabled={held() || on("review")} label={on("review") ? prActionOnLabel("review") : pr().reviewStatus === "pending" ? L("Ask a member to review", "派成员评审") : L("Re-review", "重新评审")} onSelect={() => void act("review")} />
             <If when={pr().ci.state === "failed" && !conflict()}>
               <MenuRow testID="msg-pr-fix-ci" icon="alert-triangle" label={on("fix_ci") ? prActionOnLabel("fix_ci") : L("Fix CI", "修复 CI")} disabled={held() || on("fix_ci")} onSelect={() => void act("fix_ci")} />
             </If>

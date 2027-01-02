@@ -1,9 +1,9 @@
 // hub init / install / update — out-of-the-box setup and self-update.
 import { $ } from "bun";
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, cpSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir, uptime } from "node:os";
 import { join, win32 } from "node:path";
-import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost } from "./core";
+import { type Cfg, CODE, DATA, HOME_DIR, P, isCloudDeployHost, runningRev } from "./core";
 import { alive, leaseHeld, registerAgent, unregisterAgent } from "./bench";
 import { pairOf } from "../../src/state/pair";
 import { machineName } from "./machine";
@@ -27,6 +27,8 @@ function seedTemplates() {
   for (const d of STATE_DIRS) { mkdirSync(P(d), { recursive: true }); if (!readdirSync(P(d)).length) writeFileSync(P(d, ".gitkeep"), ""); }
 }
 
+/** Whether the last joinViaLogin failed for the link, the code or the lack of one, so that a new one helps; not for the network or the server. */
+export let joinRefused = false;
 /** A machine that joins: the owner signs in here, with a pairing link (`zeno pair` on the first machine, or Settings on a device
  *  that is signed in) or by email → POST /api/host/join → this machine's token. */
 export async function joinViaLogin(url: string, host: string, pairCode?: string, ask: (q: string) => string | null = prompt): Promise<string | null> {
@@ -35,20 +37,22 @@ export async function joinViaLogin(url: string, host: string, pairCode?: string,
       headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${auth}` } : {}) } }).catch(() => null);
     return { ok: !!r?.ok, status: r?.status ?? 0, json: (await r?.json().catch(() => ({}))) as any };
   };
+  const failed = (status: number, line: string) => { console.error(line); joinRefused = status >= 400 && status < 500; return null; };
+  joinRefused = true;
   const answer = pairCode ?? (ask("pairing link or code (run zeno pair on your first computer), or the owner's email:") ?? "").trim();
   if (!answer) return null;
   let v: Awaited<ReturnType<typeof post>>;
   if (answer.includes("@")) {
     const s = await post("/api/auth/start", { email: answer });
-    if (!s.ok) { console.error(`login failed (${s.status}): ${s.json?.error ?? ""}`); return null; }
+    if (!s.ok) return failed(s.status, `login failed (${s.status}): ${s.json?.error ?? ""}`);
     const code = (ask("code from the email:") ?? "").trim();
     const totp = (ask("6-digit code from the authenticator app:") ?? "").replace(/\s/g, "");
     v = await post("/api/auth/verify", { email: answer, code, totp });
   } else v = await post("/api/auth/pair", { code: pairOf(answer)?.code ?? answer });
-  if (!v.ok || !v.json?.session) { console.error(`verification failed (${v.status}): ${v.json?.error ?? ""}`); return null; }
+  if (!v.ok || !v.json?.session) return failed(v.status, `verification failed (${v.status}): ${v.json?.error ?? ""}`);
   const j = await post("/api/host/join", { host }, v.json.session);
   await post("/api/auth/logout", {}, v.json.session); // the session was only needed to mint the machine token
-  if (!j.ok || !j.json?.token) { console.error(`join failed (${j.status}): ${j.json?.error ?? ""}; or use: zeno init ${url} --token <machine-token>`); return null; }
+  if (!j.ok || !j.json?.token) return failed(j.status, `join failed (${j.status}): ${j.json?.error ?? ""}; or use: zeno init ${url} --token <machine-token>`);
   return String(j.json.token);
 }
 
@@ -56,18 +60,42 @@ export async function joinViaLogin(url: string, host: string, pairCode?: string,
  *  `hub init --primary`: the fleet's one primary: deploy your own Worker, seed templates, push them.
  *  A host already set up as the primary (or already joined) keeps its role when init runs again. */
 export async function init(opts: { worker?: string; token?: string; primary?: boolean } = {}) {
-  const { commitPush, pull, loadConfig, hostName } = await import("./core");
-  const { readHubToml, syncMode, writeHubToml } = await import("./sync");
+  const { commitPush, heartbeat, pull, loadConfig, hostName, nameInTeam, onlineHosts } = await import("./core");
+  const { readHubToml, resetSyncState, syncMode, writeHubToml } = await import("./sync");
   mkdirSync(DATA, { recursive: true });
-  const me = machineName();
+  const joinedHere = existsSync(P("config.local.toml")); // written last: the data alone may be from a join that was cut off
+  // the data folder was deleted: everything comes anew. By the old record nothing would, and all that is missing here would
+  // go up as deleted, for the whole team
+  if (!existsSync(P("config.toml"))) resetSyncState();
+  const me = hostName(loadConfig());
   const joined = readHubToml().cloud?.url;
-  const primaryHere = existsSync(P("config.toml")) && new RegExp(`^\\s*primary\\s*=\\s*"${me}"`, "m").test(readFileSync(P("config.toml"), "utf8"));
+  const primaryHere = joinedHere && existsSync(P("config.toml")) && new RegExp(`^\\s*primary\\s*=\\s*"${me}"`, "m").test(readFileSync(P("config.toml"), "utf8"));
+  /** The end of a join: the name this computer goes by, its own settings, and its first sign of life. */
+  const finish = async (url: string) => {
+    const cfg = loadConfig(), file = P("config.local.toml");
+    let name = process.env.HUB_HOST || cfg.host?.name ? me : nameInTeam(me, cfg, joinedHere && url === joined); // one that was set stays
+    // the primary may be the computer this one was bought to replace, switched off a day or some minutes ago; nothing runs the
+    // team until one has its name
+    const primary = name !== me && cfg.fleet?.primary === me, online = onlineHosts(cfg).some((h) => h.host === me);
+    if (primary && process.stdin.isTTY && /^\s*y/i.test(prompt(`your team's primary is named ${me} too, and it ${online
+      ? "still looks online. Does this computer replace it? If so, Zeno must not run there any more" : "is not online. Does this computer replace it?"} [y/N]`) ?? "")) name = me;
+    if (name !== me) {
+      writeHubToml({ host: { name } }); // not in the data folder: it stays when that one is made anew
+      console.log(`! your team already has another computer named ${me}, so this one is now called ${name}\n  ${primary
+        ? `that one is the primary and ${online ? "still looks online" : "is not online"}. If this computer replaces it, ${online ? "stop Zeno there, then" : "no primary runs until you"} set name = "${me}" under [host] in ${file}`
+        : `to call it something else, set name under [host] in ${file}`}`);
+    }
+    writeLocalConfig(name);
+    heartbeat(loadConfig(), 0); // so that the next one to join sees this name taken
+    if (!(await commitPush(`[${name}] joined`))) console.error("could not tell the team yet; the service will once it runs");
+    console.log(`✔ joined ${url} as ${name}; data mirrored to ${DATA}\n  next: hub install   (runs the daemon as a service)`);
+  };
   if (!opts.primary && !primaryHere) {
     const given = (opts.worker || joined || (prompt("pairing link (run zeno pair on your first computer), or your Zeno address (set up the first computer with --primary):") ?? "")).trim();
     const pair = pairOf(given), url = pair?.url ?? given.replace(/\/$/, "");
-    if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 1; return; }
+    if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 2; return; } // 2: nothing is broken, a new link helps (install.sh)
     const token = opts.token ?? (url === joined && !pair ? readHubToml().server?.token : undefined) ?? await joinViaLogin(url, me, pair?.code);
-    if (!token) { process.exitCode = 1; return; }
+    if (!token) { process.exitCode = joinRefused ? 2 : 1; return; }
     writeHubToml({ cloud: { url }, server: { token } });
     // The first pull mirrors all of the data and can take minutes: show it moving instead of a silent terminal.
     let shown = false;
@@ -78,9 +106,7 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     const synced = await pull({ progress });
     if (shown) process.stdout.write("\n");
     if (!synced) { console.error(`could not sync from ${url} (check the URL / token)`); process.exitCode = 1; return; }
-    writeLocalConfig(me);
-    console.log(`✔ joined ${url}; data mirrored to ${DATA}\n  next: hub install   (runs the daemon as a service)`);
-    return;
+    return finish(url);
   }
   // `init --primary <url> --token <HUB_TOKEN>`: adopt a Worker deployed with the Deploy to Cloudflare button
   // (deploy/cloudflare) instead of deploying one with wrangler
@@ -92,12 +118,15 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     process.exitCode = 1;
     return;
   }
+  // another computer is at work under this name, as both took themselves for the primary: this one joins with its own
+  if (!opts.primary && joined && !loadConfig().host?.name && nameInTeam(me, loadConfig(), true) !== me) return finish(joined);
   seedTemplates();
   const cfgPath = P("config.toml");
   let cfg = readFileSync(cfgPath, "utf8");
   if (adopt) { // record it in the shared config too, as `zeno cloud deploy` does
-    const block = `[cloud]\nurl = "${adopt.cloud.url}"\nname = "${adopt.cloud.name}"\n`;
-    cfg = /^\[cloud\]/m.test(cfg) ? cfg.replace(/^\[cloud\][^\[]*/m, `${block}\n`) : `${cfg.trimEnd()}\n\n${block}`;
+    const { withCloud } = await import("./cloud"), same = (Bun.TOML.parse(cfg) as Cfg).cloud?.url === adopt.cloud.url;
+    try { cfg = withCloud(cfg, { ...adopt.cloud, ...(same ? {} : { account: null, domain: null }) }); } // those of another Worker lead elsewhere
+    catch (e) { console.error((e as Error).message); process.exitCode = 1; return; }
     writeFileSync(cfgPath, cfg);
   }
   if (cfg.includes('"__LANGUAGE__"')) { cfg = cfg.replace('"__LANGUAGE__"', `"${/^zh/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en"}"`); writeFileSync(cfgPath, cfg); }
@@ -182,6 +211,16 @@ export function rejectionKind(depsExit: number, testOutput: string): { kind: "ti
  *  20 min for a suite CI runs in a few. */
 export const SUITE_DEADLINE_MS = 30 * 60_000;
 
+/** End a process that was started `detached` (not on Windows) together with everything it started. */
+export function killTree(p: Pick<Bun.Subprocess, "pid" | "exitCode" | "kill">) {
+  try {
+    // Windows has no process groups, and killing only the parent leaves its children running
+    if (process.platform !== "win32") process.kill(-p.pid, "SIGKILL");
+    else if (p.exitCode === null) Bun.spawnSync(["taskkill", "/PID", String(p.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true, timeout: 5000 });
+  } catch {}
+  try { p.kill("SIGKILL"); } catch {}
+}
+
 /** Run a command to completion, or kill its whole process tree once `ms` passes (caffeinate and bun test's own
  *  workers included, so nothing is left holding the code directory). `started` gets its pid. Time while `held` is true (a
  *  measurement paused it) does not count, and `paused` tells the caller that wall-clock tests in it may have failed for that. */
@@ -196,12 +235,7 @@ export async function runWithDeadline(cmd: string[], cwd: string, ms: number, st
     if (left > 0) return;
     clearInterval(timer);
     timedOut = true;
-    try {
-      // Windows has no process groups, and killing only the parent leaves its children running
-      if (process.platform !== "win32") process.kill(-p.pid, "SIGKILL");
-      else if (p.exitCode === null) Bun.spawnSync(["taskkill", "/PID", String(p.pid), "/T", "/F"], { stdout: "ignore", stderr: "ignore", windowsHide: true, timeout: 5000 });
-    } catch {}
-    try { p.kill("SIGKILL"); } catch {}
+    killTree(p);
     // A child the kill missed (Git Bash's are not in the Windows process tree) still holds the pipes: stop reading
     setTimeout(() => { for (const r of readers) void r.cancel().catch(() => {}); }, 1000);
   }, Math.min(1000, ms / 4));
@@ -228,6 +262,25 @@ function hostLoad(cfg: Cfg): string {
   } catch { return "under load"; }
 }
 
+/** Save the uncommitted edits (staged or not) at `dir` as a patch under `backupDir`, before a reset deletes them. Returns what
+ *  the journal says of it, empty when there were none. */
+async function saveEdits(dir: string, backupDir: string): Promise<string> {
+  const g = (...a: string[]) => $`git ${a}`.cwd(dir).quiet().nothrow();
+  const dirty = dirtyPaths((await g("status", "--porcelain", "--untracked-files=no")).stdout.toString());
+  if (!dirty.length) return "";
+  const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
+  const patch = join(backupDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${head.slice(0, 7)}.patch`);
+  try {
+    mkdirSync(backupDir, { recursive: true });
+    const diff = await g("diff", "--no-ext-diff", "--no-color", "--binary", "HEAD");
+    if (diff.exitCode !== 0) throw new Error("git diff failed");
+    // a reset that git refused is tried again, with the same edits there still: one patch of them is enough
+    const same = readdirSync(backupDir).filter((f) => f.endsWith(`-${head.slice(0, 7)}.patch`)).map((f) => join(backupDir, f)).find((f) => readFileSync(f).equals(diff.stdout));
+    if (!same) writeFileSync(patch, diff.stdout);
+    return `discarded local edits ${dirty.join(", ")} (saved to ${same ?? patch})`;
+  } catch { return `discarded local edits ${dirty.join(", ")} (could not save a patch)`; }
+}
+
 /** Move the checkout at `dir` to `target`, whatever is in the way. Uncommitted edits (staged or not) are saved as a
  *  patch under `backupDir`; commits that `target` lacks stay reachable on a `zeno/local-<sha>` branch; then
  *  `switchTo` (when set) is checked out and reset hard to `target`. `note` says what was set aside, empty when nothing. */
@@ -235,17 +288,8 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   const g = (...a: string[]) => $`git ${a}`.cwd(dir).quiet().nothrow();
   const notes: string[] = [];
   const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
-  const dirty = dirtyPaths((await g("status", "--porcelain", "--untracked-files=no")).stdout.toString());
-  if (dirty.length) {
-    const patch = join(backupDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${head.slice(0, 7)}.patch`);
-    try {
-      mkdirSync(backupDir, { recursive: true });
-      const diff = await g("diff", "--no-ext-diff", "--no-color", "--binary", "HEAD");
-      if (diff.exitCode !== 0) throw new Error("git diff failed");
-      writeFileSync(patch, diff.stdout);
-      notes.push(`discarded local edits ${dirty.join(", ")} (saved to ${patch})`);
-    } catch { notes.push(`discarded local edits ${dirty.join(", ")} (could not save a patch)`); }
-  }
+  const edits = await saveEdits(dir, backupDir);
+  if (edits) notes.push(edits);
   const branch = (await g("rev-parse", "--abbrev-ref", "HEAD")).stdout.toString().trim();
   if (switchTo && branch !== switchTo) {
     if (branch === "HEAD") {
@@ -274,6 +318,118 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   return { ok: true, note: notes.join("; "), from };
 }
 
+const DISCARDED = () => join(HOME_DIR, "update-discarded"); // machine-local: patches of the local edits an update had to remove
+const TESTING = () => join(HOME_DIR, "update-testing"); // machine-local: "<from> <to> <pid>", from before a release is put in place until its tests are over
+/** The release that is in place without having passed its tests, or the code that is being deployed (from = to); `busy`: another process
+ *  is at it right now. */
+function untested(): { from: string; to: string; busy: boolean } | null {
+  try {
+    const [from, to, pid] = readFileSync(TESTING(), "utf8").trim().split(" "), at = statSync(TESTING()).mtimeMs, t = Date.now();
+    // after a reboot, or hours later, that number may belong to any process. This one only asks while it tests nothing itself
+    const busy = Number(pid) !== process.pid && alive(Number(pid)) && at > t - uptime() * 1000 - 5000 && t - at < 4 * SUITE_DEADLINE_MS;
+    return from && to ? { from, to, busy } : null;
+  } catch { return null; }
+}
+/** False when another process has just taken the code for an update or a deploy of its own. */
+function noteUntested(from: string, to: string): boolean {
+  try {
+    mkdirSync(HOME_DIR, { recursive: true });
+    let fd: number;
+    try { fd = openSync(TESTING(), "wx"); } catch { if (untested()) return false; fd = openSync(TESTING(), "w"); }
+    try { writeFileSync(fd, `${from} ${to} ${process.pid}`); fsyncSync(fd); } finally { closeSync(fd); } // it has to outlive a power cut
+  } catch {}
+  return true;
+}
+/** Waits until no other process updates or deploys the code here: `zeno update` and `zeno cloud deploy` in a terminal share one checkout
+ *  with the daemon. False: an update was cut off before its tests were over, and git could not take it back. */
+async function codeIsFree(): Promise<boolean> {
+  if (untested()?.busy) console.log("another update or deploy is under way on this machine; waiting for it");
+  do {
+    while (untested()?.busy) await Bun.sleep(1000);
+    await takeBackUntested();
+  } while (untested()?.busy);
+  return !untested();
+}
+/** Runs a deploy on code that has passed its tests and that no update replaces meanwhile. Null: there is none, see codeIsFree. */
+export async function onSteadyCode<T>(deploy: () => Promise<T>): Promise<T | null> {
+  for (;;) {
+    if (!(await codeIsFree())) return null;
+    const head = (await $`git rev-parse HEAD`.cwd(CODE).quiet().nothrow()).stdout.toString().trim();
+    if (!head) return deploy(); // not a checkout: nothing updates it
+    if (noteUntested(head, head)) break;
+  }
+  try { return await deploy(); } finally { rmSync(TESTING(), { force: true }); }
+}
+
+/** A release is in place, and the process that tested it is gone: a crash, a power cut, Ctrl+C in the terminal. Back to the
+ *  version before it, so nothing untested stays in use. The release counts as one whose tests timed out: a machine that goes
+ *  down under the very tests must not start them again at once. Returns true when this changed the code. */
+export async function takeBackUntested(): Promise<boolean> {
+  const u = untested();
+  if (!u || u.busy) return false;
+  if (u.from === u.to) { rmSync(TESTING(), { force: true }); return false; } // it was only deployed
+  const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
+  const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
+  if (!head) return false;
+  const say = async (line: string) => { try { const { loadConfig, hostName, journal } = await import("./core"); journal(hostName(loadConfig()), line); } catch {} };
+  if (head === u.to || head === u.from) { // else somebody has moved it since
+    // edits made since, or, on the old version still, the ones it had not come to save when it went down amid the switch
+    const edits = await saveEdits(CODE, DISCARDED());
+    const back = await g("reset", "--hard", "-q", u.from);
+    if (back.exitCode !== 0) { // the next look tries again
+      const line = `⏸ an interrupted self-update to ${u.to.slice(0, 7)} could not be taken back: ${back.stderr.toString().trim().slice(-300)}`;
+      if (updateBlocked(line)) await say(line);
+      return false;
+    }
+    if (head === u.to) await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
+    if (!updateRejected(u.to)) try { writeFileSync(REJECTED(), `${u.to} ${Date.now()} timeout`); } catch {}
+    await say(`↩️ self-update to ${u.to.slice(0, 7)} was interrupted before its tests were over: back on ${u.from.slice(0, 7)}${edits && `; ${edits}`}`);
+  }
+  rmSync(TESTING(), { force: true });
+  return head === u.to;
+}
+
+/** Newer code is in place than this process runs: `zeno update` in a terminal or the installer put it there, and nothing
+ *  restarted Zeno since. Not a release that is untested or was refused here, nor the commits of somebody who works on Zeno
+ *  in this checkout. */
+export async function codeWaits(): Promise<boolean> {
+  const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
+  const head = (await g("rev-parse", "HEAD")).stdout.toString().trim(), running = runningRev().rev;
+  if (!head || !running || head === running || untested()) return false;
+  try { if (readFileSync(REJECTED(), "utf8").startsWith(head)) return false; } catch {}
+  return (await g("merge-base", "--is-ancestor", "HEAD", "@{u}")).exitCode === 0;
+}
+
+/** What the Worker is made of: its own code, and the app, whose web client it serves. */
+const WORKER_FILES = /^(backend\/cloud\/|src\/|assets\/|App\.tsx$|theme\.json$|nsh\.(json|lock)$)/m;
+const DEPLOY_RETRY_MS = 30 * 60_000;
+/** Deploys after an update. A failure is told once, until a deploy works again or the owner `asked` for this one, and catchUpWorker tries
+ *  again: at the next check, then ever more seldom, at last once a day, as a deploy that fails at its last step still restarts the Worker. */
+async function deployWorker(c: Cfg, { asked = false, hasClient = false, now = Date.now() } = {}) {
+  const cloud = await import("./cloud");
+  const why = await cloud.cloudDeploy(c, hasClient).then((url) => (url ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
+  if (!why) return;
+  const last = cloud.lastDeploy(), failed = (last.failed ?? 0) + 1;
+  cloud.saveDeploy({ ...last, failed, next: now + Math.min(DEPLOY_RETRY_MS * 2 ** (failed - 1), 24 * 60 * 60_000) - 5 * 60_000 });
+  if (failed > 1 && !asked) return;
+  const { L, hostName, journal } = await import("./core"), said = why.replace(/\s+/g, " ").trim().slice(-300), auto = c.update?.auto !== false;
+  journal(hostName(c), L(`⚠️ the Worker and the web page are still the old version, updating them failed: ${said}. ${auto ? "Zeno tries again by itself; to do it now" : "To try again"}, run \`zeno cloud deploy\``, `⚠️ 云端和网页还是旧版，更新失败：${said}。${auto ? "Zeno 会自己再试；想马上更新" : "要再试一次"}，运行 \`zeno cloud deploy\``));
+}
+
+/** At a check that finds the code current, and before any other update can begin: brings the Worker up to date when its last deploy failed, or when the code here (the installer, an
+ *  update that was cut off) or the released web client, which is published after its commit, has moved on since. One request to GitHub, none
+ *  to the Worker. Leaves the Worker alone on a machine that never deployed it. */
+export async function catchUpWorker(now = Date.now()) {
+  const c = (await import("./core")).loadConfig(), { lastDeploy } = await import("./cloud"), last = lastDeploy();
+  if (untested() || !c.cloud?.url || !isCloudDeployHost(c) || (!last.rev && !last.failed) || now < (last.next ?? 0)) return;
+  const { clientRelease, ensureWebClient } = await import("./webclient");
+  if (!(await ensureWebClient())) return;
+  const changed = async () => { const d = await $`git diff --name-only ${last.rev} HEAD`.cwd(CODE).quiet().nothrow(); return d.exitCode !== 0 || WORKER_FILES.test(d.stdout.toString()); };
+  if (last.failed || clientRelease() !== last.client || (await changed())) await deployWorker(c, { hasClient: true, now });
+}
+
+/** Why the last selfUpdate returned false: "" when the code was already the newest. */
+export let lastUpdateError: "" | "unreachable" | "refused" = "";
 /** Move framework code to origin's new commits if they pass tests, overriding local changes. Returns true if updated. */
 export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?: boolean } = {}): Promise<boolean> {
   // Never restart under running work. A caller that says how busy the host is waits until it is idle; the daemon (a host
@@ -281,7 +437,10 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   if ((opts.busy ?? 0) > 0 && !opts.force) return false;
   const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
   if (!existsSync(join(CODE, ".git"))) return false;
-  await g("fetch", "-q", "origin");
+  lastUpdateError = "";
+  if (!(await codeIsFree())) { lastUpdateError = "refused"; return false; }
+  // a full fetch also fails on a stale branch name that is in the way of a new one, with main fetched all the same
+  if ((await g("fetch", "-q", "origin")).exitCode !== 0 && (await g("fetch", "-q", "origin", "main")).exitCode !== 0) lastUpdateError = "unreachable";
   // The install must track main. A task that branched inside it (e.g. an evolve PR) leaves it following that
   // branch, which reads as "already current" forever. Go back to main; the branch keeps its commits.
   const branch = (await g("rev-parse", "--abbrev-ref", "HEAD")).stdout.toString().trim();
@@ -293,8 +452,11 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   if (!opts.force && updateRejected(up)) return false; // already failed its tests here; wait for the next release
   // Updating always wins over local changes (owner, 2026-12-02): a hand edit or a medic fix left in the install
   // froze a host for days ("self-update blocked — local edits"). Save them first, then follow origin.
-  const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, join(HOME_DIR, "update-discarded"));
+  if (!noteUntested((onOtherBranch && (await g("rev-parse", "--verify", "-q", "refs/heads/main")).stdout.toString().trim()) || head, up)) return selfUpdate(opts); // look again after that one
+  const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, DISCARDED());
   if (!forced.ok) { // never test, report and restart on code that was not actually switched
+    rmSync(TESTING(), { force: true });
+    lastUpdateError ||= "refused";
     if (updateBlocked(`git could not move to ${up.slice(0, 7)}: ${forced.error}`)) {
       try {
         const { loadConfig, hostName, journal } = await import("./core");
@@ -323,8 +485,11 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   const test = await runWithDeadline(testCmd, CODE, SUITE_DEADLINE_MS, (pid) => { suite = pid; try { registerAgent("self-update", pid); } catch {} }, () => !!leaseHeld());
   try { unregisterAgent("self-update", suite); } catch {}
   if (deps.exitCode !== 0 || test.exitCode !== 0) {
-    await g("reset", "--hard", "-q", head); // roll back a bad release
+    lastUpdateError ||= "refused";
+    const edits = await saveEdits(CODE, DISCARDED()); // made while the tests ran
+    const back = await g("reset", "--hard", "-q", head); // roll back a bad release
     await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
+    if (back.exitCode === 0) rmSync(TESTING(), { force: true }); // else takeBackUntested tries again
     // A suite that outlived its deadline counts as a timeout: it is retried later rather than refused for good
     // and so does one a measurement paused: its wall-clock tests can fail without a fault in the release
     const { kind, timedOut } = (test.timedOut || test.paused) && deps.exitCode === 0
@@ -334,6 +499,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
     console.error(`self-update to ${up.slice(0, 7)} failed tests → rolled back to ${head.slice(0, 7)}`);
     const { hostName, journal, loadConfig } = await import("./core");
     const cfg = loadConfig();
+    if (edits) try { journal(hostName(cfg), `♻️ self-update ${up.slice(0, 7)} → ${head.slice(0, 7)} (taken back) ${edits}`); } catch {}
     if (kind === "timeout") {
       // Nothing for the medic to fix: the same suite passed CI, and the timeouts measure this host, not the code
       // (2026-12-02: a Mac with 600 MB of swap left took 20 min over the budget simulation's 2; each attempt woke
@@ -347,14 +513,14 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
       cfg, { auto: true, kind: "update" });
     return false;
   }
+  for (const f of [TESTING(), REJECTED()]) rmSync(f, { force: true }); // tested, whatever became of it before
   seedTemplates(); // new template agents/policies appear; existing ones untouched
   { // designated deployment host keeps its own Cloudflare hub in step with the code (Worker or app changed)
     const { loadConfig } = await import("./core");
     const c = loadConfig();
     const changed = (await g("diff", "--name-only", head, up)).stdout.toString();
-    if (c.cloud?.url && isCloudDeployHost(c) && (opts.deploy || /^(backend\/cloud\/|src\/|assets\/|App\.tsx$|theme\.json$|nsh\.(json|lock)$)/m.test(changed))) {
-      const { cloudDeploy } = await import("./cloud");
-      await cloudDeploy(c);
+    if (c.cloud?.url && isCloudDeployHost(c) && (opts.deploy || WORKER_FILES.test(changed))) {
+      await deployWorker(c, { asked: opts.deploy });
     }
   }
   try { unlinkSync(BLOCKED()); } catch {} // the next block is a new event, not a repeat of this one

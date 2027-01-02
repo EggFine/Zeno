@@ -149,13 +149,13 @@ test("resetToUpstream also discards a zero-filled file", async () => {
   expect(await remoteText("memory/reset.md")).toBe("# reset\n- good\n");
 });
 
-test("guardMemory (daemon): restores, journals what it did, takes today's snapshot, and never throws", () => {
+test("guardMemory (daemon): restores, journals what it did, takes today's snapshot, and never throws", async () => {
   sync.setSyncData(DATA, HOME_DIR); sync.setTransport(null);
   mkdirSync(P("memory"), { recursive: true }); mkdirSync(P("journal"), { recursive: true });
   writeFileSync(P("memory/focus.md"), zeros(64)); // damaged, but a good copy sits in sync-base
   mkdirSync(join(sync.syncBaseDir(), "memory"), { recursive: true }); writeFileSync(join(sync.syncBaseDir(), "memory/focus.md"), "# focus\n");
   writeFileSync(P("memory/lost.md"), zeros(10)); // damaged, no copy anywhere
-  guardMemory("testhost", { full: true });
+  await guardMemory("testhost", { full: true });
   expect(readFileSync(P("memory/focus.md"), "utf8")).toBe("# focus\n");
   const journal = readdirSync(P("journal")).map((f) => readFileSync(P("journal", f), "utf8")).join("\n");
   expect(journal).toContain("memory/focus.md");
@@ -164,5 +164,29 @@ test("guardMemory (daemon): restores, journals what it did, takes today's snapsh
   expect(readdirSync(sync.snapshotDir()).length).toBe(1);
   expect(readFileSync(join(sync.snapshotDir(), readdirSync(sync.snapshotDir())[0], "memory/focus.md"), "utf8")).toBe("# focus\n");
   rmSync(P("memory"), { recursive: true, force: true }); // a missing folder is fine too
-  expect(() => guardMemory("testhost")).not.toThrow();
+  await guardMemory("testhost");
+});
+
+test("guardMemory: an older copy put back after a crash does not replace the newer version in the cloud", async () => {
+  const host = process.env.HUB_HOST;
+  process.env.HUB_HOST = "testhost";
+  sync.setSyncData(DATA, HOME_DIR); sync.resetSyncState();
+  const cloud = await sync.fakeTransport(":memory:");
+  sync.setTransport(cloud);
+  try {
+    mkdirSync(P("memory"), { recursive: true });
+    writeFileSync(P("memory/garden.md"), "# garden\n- one\n"); expect(await sync.commitPush("one", { force: true })).toBe(true);
+    writeFileSync(P("memory/garden.md"), "# garden\n- one\n- two\n");
+    sync.setTransport(async (p, i) => { await cloud(p, i); return null; }); // stored, and the answer is lost
+    expect(await sync.commitPush("two", { force: true })).toBe(false);
+    writeFileSync(P("memory/garden.md"), zeros(64)); // the power goes
+    await guardMemory("testhost", { full: true });
+    expect(readFileSync(P("memory/garden.md"), "utf8")).toBe("# garden\n- one\n");
+    sync.setTransport(cloud);
+    expect(await sync.pull({ force: true })).toBe(true);
+    expect(readFileSync(P("memory/garden.md"), "utf8")).toBe("# garden\n- one\n- two\n");
+  } finally {
+    sync.setTransport(null); sync.resetSyncState();
+    if (host === undefined) delete process.env.HUB_HOST; else process.env.HUB_HOST = host;
+  }
 });

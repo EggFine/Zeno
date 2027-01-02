@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 import { createDemoHub, isDemo } from "../src/state/demo";
 
 describe("demo server", () => {
@@ -45,6 +46,10 @@ describe("demo server", () => {
     expect(hub.status().decisions.map((d) => d.id)).toEqual(["D-0041", "P-0007"]);
     await hub.handle("POST", "/api/messages", { text: "D-0041 A", reply_to: "D-0041" });
     expect(hub.status().decisions.map((d) => d.id)).toEqual(["P-0007"]);
+    await hub.handle("POST", "/api/messages", { text: "All right, but what is 2 about?", reply_to: "P-0007" }); // a question leaves the proposals open
+    expect(hub.status().decisions.map((d) => d.id)).toEqual(["P-0007"]);
+    await hub.handle("POST", "/api/messages", { text: "2", reply_to: "P-0007" });
+    expect(hub.status().decisions).toEqual([]);
   });
 
   test("history, task detail, channels, files and settings answer", async () => {
@@ -146,7 +151,9 @@ describe("demo in the app", () => {
   test("a phone turned on its side and back keeps the PR page that was open", async () => {
     const storage = { "hub.url": "http://demo", "hub.token": "demo", "hub.email": "demo@zeno.example", "hub.notifyAsked": "1" };
     const app = await open("../App.tsx", { network: {}, storage, width: 430, height: 932, platform: "ios" });
+    await app.waitFor("id:today-prs");
     await app.press("id:today-prs");
+    await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:page-pr");
     await app.type("id:pr-composer-input", "Check the side panel too");
@@ -168,7 +175,7 @@ describe("demo in the app", () => {
     await app.waitFor("id:pr-row-acme-mobile-8559");
     await app.keyboard.press("alt+j");
     await app.waitFor("id:page-pr");
-    await app.press("label:Back to Pull Requests");
+    await app.press("label:Back to PR");
     await app.waitFor("id:prs-filter-ready");
     await app.press("id:prs-filter-ready");
     await app.waitFor("id:pr-row-acme-mobile-8625");

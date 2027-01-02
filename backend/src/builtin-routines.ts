@@ -1,6 +1,7 @@
 // Routines every Zeno deployment can turn on (all off until the owner does), defined with the code (not in config.toml) so fixes and new safety checks reach
 // every fleet with the next update. A [[routine]] of the same name in config.toml replaces one; the settings page can
-// turn one off (settings.json routines.<name>.enabled) like any other routine.
+// turn one off (settings.json routines.<name>.enabled) like any other routine. Data only: the Worker lists them as well
+// (backend/cloud/src/tools.ts listRoutines), so nothing of Node or Bun may be imported here.
 
 /** The built-in weekly routine (same-name [[routine]] in config.toml overrides it, and the settings page turns it on). Each machine checks itself; the result goes to the owner as the task's result. */
 const SECURITY_ROUTINE = {

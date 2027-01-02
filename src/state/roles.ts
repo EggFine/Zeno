@@ -4,7 +4,7 @@
 /** The built-in members: their name in English and Chinese, and in Chinese what they do (profiles are written in English). */
 export const ROLES: Record<string, { en: string; zh: string; about?: string }> = {
   lead: { en: "Lead", zh: "负责人", about: "任务的默认负责人，决定一件事需要走多少流程" },
-  reviewer: { en: "Reviewer", zh: "评审", about: "仔细审查并实际验证你项目上的 PR，尤其是别人提的" },
+  reviewer: { en: "Reviewer", zh: "评审", about: "仔细评审并实际验证你项目上的 PR，尤其是别人提的" },
   "rust-maintainer": { en: "Maintainer", zh: "项目维护", about: "开发和维护你的核心项目" },
   "release-manager": { en: "Releases", zh: "发布", about: "版本号、CHANGELOG、Homebrew 和软件包发布" },
   "ops-watcher": { en: "Monitoring", zh: "线上值守", about: "盯线上告警和 CI 健康" },
@@ -37,8 +37,8 @@ export function memberId(from: string): string {
 
 /** A sender's name on screen: the one the owner gave (`names`), else what the member does, else its id. */
 export function memberLabel(from: string, zh: boolean, names: Record<string, string> = {}): string {
-  const id = memberId(from);
-  return names[id] || (zh ? ROLES[id]?.zh : ROLES[id]?.en) || id;
+  const id = memberId(from), own = names[from.replace(/@.*/, "").trim()]; // a member of the owner's own may have an id the built-in ones had before
+  return own || names[id] || (zh ? ROLES[id]?.zh : ROLES[id]?.en) || id;
 }
 
 /** A member's file in parts: "# Title (标题) — what it does", an optional "Name: …" line, then its instructions. */
@@ -73,7 +73,7 @@ export function describeMember(id: string, text: string, zh: boolean): { name: s
 /** A new member's id from its name: "Data analyst" → "data-analyst"; a name without Latin letters gets "member-2". */
 export function memberSlug(name: string, taken: string[]): string {
   const base = name.normalize("NFKD").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30) || "member";
-  for (let n = base === "member" ? 2 : 1; ; n++) { const id = n === 1 ? base : `${base}-${n}`; if (!taken.includes(id) && !ROLES[id]) return id; }
+  for (let n = base === "member" ? 2 : 1; ; n++) { const id = n === 1 ? base : `${base}-${n}`; if (!taken.includes(id) && !ROLES[id] && !FORMER[id]) return id; }
 }
 
 const PROFILE_PATH = /^agents\/([\w-]{1,40})\/profile\.md$/;

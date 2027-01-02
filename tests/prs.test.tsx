@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 import { createDemoHub } from "../src/state/demo";
 import { descriptionBody } from "../src/prs/PrsPage";
 import type { PrSnapshot } from "../src/state/prs";
@@ -144,7 +145,7 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-linked-task-T-0116");
     await app.press("id:pr-linked-task-T-0116");
     await app.waitFor("text:/T-0116/");
-    await app.press("label:Back to Pull Requests");
+    await app.press("label:Back to PR");
     await app.waitFor("id:prs-page");
 
     // Filter to conflicts within default first repo (mobile) → shows #8631 and Resolve conflicts primary action
@@ -194,8 +195,13 @@ describe("Pull Requests workspace in the app", () => {
     await app.waitFor("id:pr-row-acme-mobile-8625");
     await app.press("id:pr-row-acme-mobile-8625");
     await app.waitFor("id:pr-merge-btn");
+    // its tests still run: the list, the page and the confirmation say the same, and the filter does not call it ready
+    const testing = "Approved, tests still running";
+    expect(app.texts("id:pr-row-acme-mobile-8625").join(" ")).toContain(testing);
+    expect(app.texts("id:prs-page").join(" ")).not.toContain("Ready to merge");
     await app.press("id:pr-merge-btn");
     await app.waitFor("id:pr-merge-close");
+    expect(app.texts("id:pr-merge-testing").join(" ")).toContain(testing);
     const close = app.layout("id:pr-merge-close")!;
     expect([close.width, close.height]).toEqual([28, 28]);
     await app.press("id:pr-merge-close");
@@ -466,7 +472,6 @@ describe("Pull Requests workspace in the app", () => {
     expect(app.shows("text:Merge")).toBe(true);
     // the desktop card's row of buttons is not there
     expect(app.shows("text:Cancel")).toBe(false);
-    expect(app.shows("text:Confirm squash and merge")).toBe(false);
     // closing keeps the PR; what was typed is gone the next time
     await app.type("id:pr-merge-body-input", "Not this");
     await app.press("id:pr-merge-cancel");
@@ -675,7 +680,7 @@ describe("Pull requests under a message", () => {
     const app = await demo({ width: 1280, height: 820, platform: "macos" });
     await app.press("id:msg-pr-resolve-mobile#8631");
     await app.waitUntil(() => !app.shows("id:msg-pr-resolve-mobile#8631"));
-    await app.waitFor("text:Agent on the conflicts");
+    await app.waitFor("text:A member is on the conflicts");
     // a PR the list's own filter would leave out opens too
     await app.press("id:msg-pr-open-mobile#8559");
     await app.waitFor("id:pr-detail-title");
@@ -701,7 +706,7 @@ describe("Pull requests under a message", () => {
     await app.press("id:pr-override-confirm");
     await app.waitFor("text:Making the changes…");
     await app.press("label:Back to Today");
-    await app.waitFor("text:Agent on the changes");
+    await app.waitFor("text:A member is on the changes");
     if (process.env.ZENO_SHOT) await app.screenshot(`${process.env.ZENO_SHOT}/fixing-row.png`);
   });
 

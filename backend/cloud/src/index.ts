@@ -3,9 +3,10 @@
 // The machines (which run Claude/Codex) only make outbound HTTPS calls here; nothing needs to reach them.
 //
 // Client API (same shape as the local hub server):
-//   GET /api/feed?since=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
+//   GET /api/feed?since=&after=&before=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
 //   GET /api/status  · GET|PUT /api/settings  · POST /api/media (multipart) · GET /media/<id>
 //   POST /api/uploads (multipart `file`; the owner's files for a message: any type, ≤ 25 MB) → {url: "/media/<id>"}
+//   POST /api/uploads/part?n=&of= (the bytes; &name=&type= with the first, &id= with the others) → {url}: the same, in parts
 // Fleet API (primary host):
 //   POST /api/events (event)  · PUT /api/host/state {status, settings}  · GET /api/host/inbox?after=<seq>
 //   POST /api/host/revoke-sessions (HUB_TOKEN only)
@@ -25,15 +26,17 @@ import { AGENT_CLIS, type Ask, askOf } from "./models";
 import { CHANNEL_SLUG, channelDigest, channelsView, runTool, TASK_ACTS, taskHistory, taskInfo } from "./tools";
 import { CODE_RE, newCode, normCode, pairLink } from "./authcode";
 import { newSecret, otpauthUri, totpMatch } from "./totp";
-import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "./uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, UPLOAD_PART, uploadId, uploadPart, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
 import { loginCodeMail, mimeBody } from "./codemail";
+import { MAX_MEDIA } from "./uploads"; // the fleet's files; the owner's are above
 import { EmailMessage } from "cloudflare:email";
 
 import { GUEST_TOKEN, guestApi, guestJoin, guestWho, guestsAdmin, initGuestSchema } from "./guests";
 import { ACCOUNT_SECRET, seal, secretProblem, unseal } from "./secrets";
 import { type OAuthState, PENDING_TTL_MS, authorizeUrl, callbackPage, discover, freshTokens, oauthVar, pkceChallenge, randomToken, register, tokenRequest } from "./mcp-oauth";
 import { mcpServers } from "../../../src/state/mcp-servers";
+import { pageAsked } from "../../../src/state/task-pages";
 
 /** The settings view with one save laid over it, until the primary reports it applied. */
 function withSettingsPatch(view: any, patch: any): any {
@@ -62,6 +65,8 @@ import { alertTime, L, setLang } from "./i18n";
 import { DailyReport, telemetryUrl } from "./telemetry";
 import { checkAllowEdit, ipAllowed, normalizeAllowList, parseAllowList } from "./ipallow";
 import { notificationFor, type NotifyRules } from "../../../src/state/notify";
+import { pushBadge } from "../../../src/state/badge";
+import { optionButtons } from "../../../src/state/options";
 
 interface Env {
   HUB: DurableObjectNamespace<Hub>; HUB_TOKEN: string; ASSETS: Fetcher;
@@ -81,10 +86,12 @@ interface Env {
 
 const json = (d: unknown, status = 200) => Response.json(d, { status });
 const CHUNK = 1_000_000; // SQLite row limit is 2 MB
-const MAX_MEDIA = 30_000_000;
 const STALE_MS = 3 * 60_000;
 // Free-plan budget (backend/cloud/src/budget.ts): every request and every row read/written is metered below.
-const SHEDDABLE = new Set(["system", "daemon", "notice"]);
+/** Routine chatter, which a day over budget does without. Not `notice`: that is what machines say to the owner (the result of a task
+ *  they asked for, an error), some dozens a day at a few rows each; what a routine or a sub-step reports is `system`. Nor a
+ *  `system` line that belongs to something of theirs: an answer to their message, or a card withdrawn, whose buttons would stay. */
+const sheddable = (e: Partial<Ev>) => ["system", "daemon"].includes(String(e.kind ?? "")) && !e.assistant && !e.answers && !e.re && !e.withdrawn;
 const HOT = new Set(["status", "host_seen", "prs"]), HOT_PERSIST_MS = 5 * 60_000;
 const CODE_TTL = 10 * 60_000, CODE_TRIES = 5, RESEND_MS = 60_000, SENDS_PER_HOUR = 10, SEEN_EVERY = 3600_000;
 // Wrong code guesses are capped per UTC day across every code (authcode.ts: 31^8 codes), so guessing can't add up over
@@ -101,6 +108,8 @@ function sameStr(a: string, b: string) { // constant-time for equal lengths
   let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+/** The tag on a login's open pages. */
+const sessionTag = (id: string) => `session:${id}`;
 const normEmail = (e: unknown) => typeof e === "string" ? e.trim().toLowerCase() : "";
 const validEmail = (e: string) => e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
@@ -173,7 +182,7 @@ async function hashedAsset(req: Request, env: Env, url: URL): Promise<Response> 
  *  network from the phone itself: JSON for the app and API clients, a small page for a browser. */
 function ipBlocked(req: Request, ip: string): Response {
   const headers = { "cache-control": "no-store", "x-content-type-options": "nosniff" };
-  const msg = L(`This network's public IP ${ip || "unknown"} is not on the allow-list (HUB_ALLOW_IPS)`, `这个网络的出口 IP ${ip || "未知"} 不在允许名单（HUB_ALLOW_IPS）里`);
+  const msg = L(`This network's public IP ${ip || "unknown"} is not on the allow-list (HUB_ALLOW_IPS)`, `这个网络的出口 IP ${ip || "未知"} 不在 IP 白名单（HUB_ALLOW_IPS）里`);
   if (!(req.headers.get("accept") ?? "").includes("text/html"))
     return Response.json({ error: "ip_blocked", ip, message: msg }, { status: 403, headers });
   const esc = (t: string) => t.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
@@ -197,10 +206,11 @@ export const routeKey = (req: Request) => {
 
 type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 
-/** The base branch and review the app showed at the press: the host may read the message much later. */
-const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown }) => ({
+/** The base branch and review the app showed at the press, and when its list was read: the host may read the message much later. */
+const prSeen = (b: { baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown }) => ({
   ...(typeof b.baseRef === "string" && b.baseRef ? { baseRef: b.baseRef.slice(0, 250) } : {}),
   ...(typeof b.ledgerSeen === "string" ? { ledgerSeen: b.ledgerSeen.slice(0, 200) } : {}),
+  ...(typeof b.seenAt === "string" && Date.parse(b.seenAt) ? { seenAt: new Date(b.seenAt).toISOString() } : {}),
 });
 
 export class Hub extends DurableObject<Env> {
@@ -352,7 +362,7 @@ export class Hub extends DurableObject<Env> {
 
   // ---- free-plan budget. Past the daily allowance every DO operation of that kind errors until 00:00 UTC, so the Hub
   // meters itself (requests, and the rows each query really read and wrote) and gets frugal well before the cap:
-  // "lean" persists hot state rarely, "shed" refuses fleet chatter (heartbeats, journals, routine notices).
+  // "lean" persists hot state rarely, "shed" refuses fleet chatter (heartbeats, journals, what routines report).
   mem = new Map<string, string>();
   /** Public IPs machines called from lately (memory only, never billed): an allow-list edit that would shut one out asks twice. */
   machineIps = new Map<string, number>();
@@ -427,8 +437,9 @@ export class Hub extends DurableObject<Env> {
     const live = normalizeAllowList(this.env.HUB_ALLOW_IPS);
     const { nets } = parseAllowList(live);
     const ip = req.headers.get("cf-connecting-ip") ?? "";
-    let pending = this.get("allow_pending") as { value: string; at: number; error?: string } | null;
-    if (pending && pending.value === live) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); pending = null; }
+    let pending = this.get("allow_pending") as { value: string; at: number; error?: string; seq?: number } | null;
+    // the list in force is the one asked for, unless others still wait before it (`seq`): the primary applies those first
+    if (pending && pending.value === live && !(pending.seq && this.sql.exec("SELECT 1 FROM inbox WHERE seq = ?", pending.seq).toArray().length)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); pending = null; }
     const entries = live ? live.split(",") : [];
     return {
       entries: entries.map((e) => ({ value: e, mine: ipAllowed(ip, parseAllowList(e).nets) })),
@@ -495,15 +506,15 @@ export class Hub extends DurableObject<Env> {
     const note = notificationFor(ev, (this.get("settings")?.current?.notify_prefs ?? {}) as NotifyRules);
     if (!note) return null;
     const ref = typeof ev.ref === "string" ? ev.ref : undefined;
-    const opts = Array.isArray(ev.options) ? (ev.options as unknown[]).map((o) => String(o).slice(0, 20)).slice(0, 3) : [];
-    const decisions = (this.get("status")?.decisions ?? []) as { held?: boolean }[];
+    // its buttons: whole names, or none
+    const opts = (kind === "decision" || kind === "menu") && !ev.read_first && Array.isArray(ev.options) ? optionButtons((ev.options as unknown[]).map(String), kind === "menu").slice(0, 3) : [];
     return {
       urgency: kind === "decision" || kind === "login" ? "high" : "normal",
       payload: {
         ...note,
-        ref, kind, options: kind === "decision" || kind === "menu" ? opts : [],
+        ref, kind, options: opts,
         url: ref ? `/?ref=${encodeURIComponent(ref)}` : "/", tag: ref ?? kind,
-        badge: decisions.filter((d) => !d.held).length,
+        badge: pushBadge(this.get("status"), ev),
       },
     };
   }
@@ -548,7 +559,7 @@ export class Hub extends DurableObject<Env> {
       return json({ ok: true });
     }
     if (p === "/api/push/test") {
-      const r = await this.pushAll({ title: "Zeno", body: L("Test notification: phone push is working.", "测试通知：手机推送已开通。"), kind: "notice", url: "/", tag: "test", options: [], badge: 0 }, "normal", who.session);
+      const r = await this.pushAll({ title: "Zeno", body: L("Test notification: phone push is working.", "测试通知：手机推送已开通。"), kind: "notice", url: "/", tag: "test", options: [], badge: pushBadge(this.get("status")) }, "normal", who.session);
       return json({ ok: true, ...r });
     }
     return json({ error: "not found" }, 404);
@@ -591,14 +602,18 @@ export class Hub extends DurableObject<Env> {
     const r = this.sql.exec("SELECT last_seen, email, ua, scope FROM sessions WHERE id = ?", id).toArray()[0];
     if (!r) return null;
     const now = Date.now();
-    if (!this.ownerOk(r.email) || now - (r.last_seen as number) > SESSION_IDLE_MS) {
-      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
-      this.sql.exec("DELETE FROM push_subs WHERE session = ?", id);
-      return null;
-    }
+    if (!this.ownerOk(r.email) || now - (r.last_seen as number) > SESSION_IDLE_MS) { this.endSession(id); return null; }
     if (now - (r.last_seen as number) > SEEN_EVERY) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
     const scope = r.scope === "mcp" || (r.scope == null && String(r.ua ?? "").startsWith("mcp:")) ? "mcp" : "owner";
     return { session: id, scope, email: String(r.email) };
+  }
+
+  /** One login ends, with its notifications and all it has open: every window of it is asked to sign in when it comes back. */
+  endSession(id: string) {
+    this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+    this.sql.exec("DELETE FROM push_subs WHERE session = ?", id);
+    for (const ws of this.ctx.getWebSockets(sessionTag(id))) try { ws.close(1008, "signed out"); } catch {}
+    this.mcp.closeStreams(id);
   }
 
   async auth(p: string, req: Request): Promise<Response> {
@@ -660,10 +675,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/auth/logout") {
       const w = await this.who(req, new URL(req.url));
-      if (w && w !== "machine") {
-        this.sql.exec("DELETE FROM sessions WHERE id = ?", w.session);
-        this.sql.exec("DELETE FROM push_subs WHERE session = ?", w.session);
-      }
+      if (w && w !== "machine") this.endSession(w.session);
       return json({ ok: true });
     }
     return json({ error: "not found" }, 404);
@@ -685,13 +697,36 @@ export class Hub extends DurableObject<Env> {
   async mcpOAuthWrite(name: string, s: OAuthState) {
     this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, sealed, updated) VALUES (?, ?, ?)", name, await seal(this.env.HUB_TOKEN, `mcp-oauth:${name}`, JSON.stringify(s)), new Date().toISOString());
   }
+  /** Changes what is kept of a server in one step, however long the caller was away: `change` gets what is there now, and null
+   *  leaves it. Returns what is kept then. */
+  async mcpOAuthChange(name: string, change: (now: OAuthState | null) => OAuthState | null): Promise<OAuthState | null> {
+    const row = () => this.sql.exec("SELECT sealed FROM mcp_oauth WHERE name = ?", name).toArray()[0]?.sealed;
+    for (;;) {
+      const was = row(), now = await this.mcpOAuthRead(name), next = change(now);
+      if (!next) return now;
+      const sealed = await seal(this.env.HUB_TOKEN, `mcp-oauth:${name}`, JSON.stringify(next));
+      if (row() !== was) continue; // somebody else was faster
+      this.sql.exec("INSERT OR REPLACE INTO mcp_oauth (name, sealed, updated) VALUES (?, ?, ?)", name, sealed, new Date().toISOString());
+      return next;
+    }
+  }
+  /** The renewals under way: a refresh token works once, so everybody who asks meanwhile gets the same answer. */
+  renewals?: Map<string, Promise<string | null>>;
   /** The access token to hand a machine now (refreshed when it ends soon), or null. */
-  async mcpOAuthToken(name: string): Promise<string | null> {
-    const s = await this.mcpOAuthRead(name);
-    if (!s?.tokens) return null;
-    const { tokens, changed } = await freshTokens(fetch, s);
-    if (changed && tokens) await this.mcpOAuthWrite(name, { ...s, tokens });
-    return tokens?.access_token ?? null;
+  mcpOAuthToken(name: string): Promise<string | null> {
+    const all = (this.renewals ??= new Map()), busy = all.get(name);
+    if (busy) return busy;
+    const run = (async () => {
+      const s = await this.mcpOAuthRead(name), used = s?.tokens;
+      if (!used) return null;
+      const { tokens, changed, refused } = await freshTokens(fetch, s);
+      if (!changed) return tokens?.access_token ?? null;
+      // only the tokens that were used are replaced: who signed in again or out meanwhile wins
+      const kept = await this.mcpOAuthChange(name, (now) => now?.tokens?.access_token === used.access_token && now.tokens.refresh_token === used.refresh_token ? { ...now, tokens: tokens ?? undefined, refused } : null);
+      return kept?.tokens?.access_token ?? null;
+    })().finally(() => all.delete(name));
+    all.set(name, run);
+    return run;
   }
   /** What the app shows: signed in or not, until when; never a token. */
   async mcpOAuthList() {
@@ -703,18 +738,24 @@ export class Hub extends DurableObject<Env> {
     }
     return out;
   }
-  async mcpOAuthStart(name: string, origin: string): Promise<Response> {
+  /** How often everybody was signed out while this object is in memory, which it is as long as a request is under way. */
+  revokes = 0;
+  /** `signedIn`: asked again after the calls to the other server, which can take their time. */
+  async mcpOAuthStart(name: string, origin: string, signedIn: () => Promise<unknown>): Promise<Response> {
     const server = this.mcpHttpServer(name);
     if (!server?.url) return json({ error: L("No remote MCP server with that name", "没有这个名称的远程 MCP 服务") }, 404);
     const redirect = `${origin}/api/mcp-oauth/callback`;
     const found = await discover(fetch, server.url);
     if (!found) return json({ error: L("This server does not support signing in with OAuth", "这个服务不支持 OAuth 登录") }, 422);
     const prev = await this.mcpOAuthRead(name);
-    // reuse the registered client while the server's endpoints are unchanged
-    const client = prev && prev.meta.token_endpoint === found.meta.token_endpoint ? prev.client : await register(fetch, found.meta, redirect);
+    // reuse the registered client while the server's endpoints are unchanged; after a refusal only when there is no new one
+    const known = prev?.meta.token_endpoint === found.meta.token_endpoint ? prev.client : null;
+    const client = known && !prev?.refused ? known : ((await register(fetch, found.meta, redirect)) ?? known);
     if (!client) return json({ error: L("This server does not allow registering Zeno as a client", "这个服务不允许 Zeno 自动注册为客户端") }, 422);
-    const s: OAuthState = { meta: found.meta, resource: found.resource, client, ...(prev?.tokens ? { tokens: prev.tokens } : {}) };
-    await this.mcpOAuthWrite(name, s);
+    const s: OAuthState = { meta: found.meta, resource: found.resource, client };
+    // the tokens of now: they can have been renewed since, or refused together with this client
+    await this.mcpOAuthChange(name, (now) => ({ ...s, ...(now?.tokens ? { tokens: now.tokens } : {}), ...(now?.refused && now.client.client_id === client.client_id ? { refused: true as const } : {}) }));
+    if (!(await signedIn())) return json({ error: "unauthorized" }, 401);
     const state = randomToken(), verifier = randomToken(48);
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE created < ?", Date.now() - PENDING_TTL_MS);
     this.sql.exec("INSERT INTO mcp_oauth_pending (state, name, verifier, created) VALUES (?, ?, ?, ?)", state, name, verifier, Date.now());
@@ -722,7 +763,7 @@ export class Hub extends DurableObject<Env> {
   }
   async mcpOAuthCallback(url: URL): Promise<Response> {
     const fail = (text: string) => callbackPage(false, L("Sign-in failed", "登录失败"), text);
-    const state = url.searchParams.get("state") ?? "";
+    const state = url.searchParams.get("state") ?? "", revokes = this.revokes;
     const row = this.sql.exec("SELECT name, verifier, created FROM mcp_oauth_pending WHERE state = ?", state).toArray()[0];
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE state = ?", state); // one use
     if (!row || Date.now() - (row.created as number) > PENDING_TTL_MS) return fail(L("This sign-in link expired. Start again from Zeno.", "登录链接已失效，请回到 Zeno 重新开始。"));
@@ -733,9 +774,10 @@ export class Hub extends DurableObject<Env> {
     if (!s) return fail(L("Start again from Zeno.", "请回到 Zeno 重新开始。"));
     const tokens = await tokenRequest(fetch, s, { grant_type: "authorization_code", code, redirect_uri: `${url.origin}/api/mcp-oauth/callback`, code_verifier: row.verifier as string });
     if (!tokens) return fail(L("The server did not issue a token.", "服务没有签发令牌。"));
-    await this.mcpOAuthWrite(name, { ...s, tokens });
-    this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every machine uses it from its next task.`, `已登录 MCP 服务 ${name}，各机器下一个任务起即可使用。`) });
-    return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every machine can use it now. You can close this page.", "所有机器都可以使用了，可以关闭这个页面。"));
+    if (this.revokes !== revokes) return fail(L("This sign-in link expired. Start again from Zeno.", "登录链接已失效，请回到 Zeno 重新开始。"));
+    await this.mcpOAuthWrite(name, { ...s, tokens, refused: undefined });
+    this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every computer uses it from its next task.`, `已登录 MCP 服务 ${name}，各电脑下一个任务起即可使用。`) });
+    return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every computer can use it now. You can close this page.", "所有电脑都可以使用了，可以关闭这个页面。"));
   }
 
   /** Once a day, the usage counts to the owner's NsMetry, when one is set (telemetry.ts). */
@@ -784,12 +826,18 @@ export class Hub extends DurableObject<Env> {
     }
     // the browser lands here after signing in to an MCP server: no session, the one-time state is the credential
     if (p === "/api/mcp-oauth/callback" && m === "GET") return this.mcpOAuthCallback(url);
-    if (isMcpPath(p)) return this.mcp.fetch(req, await this.who(req, url));
+    if (isMcpPath(p)) return this.mcp.fetch(req, await this.who(req, url), () => this.who(req, url));
     const who = await this.who(req, url);
     if (!who) return json({ error: "unauthorized" }, 401);
     if (who === "machine") { const ip = req.headers.get("cf-connecting-ip"); if (ip) this.machineIps.set(ip, Date.now()); }
     // a connector's OAuth token is for /mcp only: never the owner API (settings, machine key via /api/host/join, …)
     if (who !== "machine" && who.scope === "mcp") return json({ error: "forbidden" }, 403);
+    // A body can take its time: it is read first and the login looked up again, so one that ended meanwhile does nothing
+    // more. Uploads look again themselves: a file is too large to hold twice.
+    if (who !== "machine" && m !== "GET" && m !== "HEAD" && req.body && p !== "/api/uploads" && p !== "/api/media") {
+      req = new Request(req, { body: await req.arrayBuffer() });
+      if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
+    }
     if (p.startsWith("/api/push/")) return this.push(p, req, who);
     const ga = await guestsAdmin(this.sql, req, url, who === "machine" ? "machine" : "owner");
     if (ga) return ga;
@@ -874,7 +922,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/host/join" && m === "POST") { // a new machine, approved by the owner's login, gets the machine key
       if (who === "machine") return json({ error: "forbidden" }, 403);
       const { host } = (await req.json().catch(() => ({}))) as { host?: string };
-      this.append({ from: "hub", kind: "notice", text: L(`New machine ${String(host ?? "?").slice(0, 60)} joined the team.`, `新机器 ${String(host ?? "?").slice(0, 60)} 已加入团队。`) });
+      this.append({ from: "hub", kind: "notice", text: L(`New computer ${String(host ?? "?").slice(0, 60)} joined the team.`, `新电脑 ${String(host ?? "?").slice(0, 60)} 已加入团队。`) });
       return json({ token: this.env.HUB_TOKEN });
     }
     if (p === "/api/host/revoke-sessions" && m === "POST") {
@@ -887,6 +935,14 @@ export class Hub extends DurableObject<Env> {
       this.sql.exec("DELETE FROM oauth_refresh");
       this.sql.exec("DELETE FROM oauth_codes");
       this.sql.exec("DELETE FROM auth_codes");
+      // and what still waits to be used: a pairing code, the code `zeno login` shows, a guest's join code (guests that
+      // joined stay), a sign-in to an MCP server
+      this.sql.exec("DELETE FROM kv WHERE k IN ('pair', 'cli_code')"); this.mem.delete("pair"); this.mem.delete("cli_code");
+      this.sql.exec("DELETE FROM guest_codes");
+      this.sql.exec("DELETE FROM mcp_oauth_pending"); this.revokes++;
+      // open pages and MCP streams end with their login; on reconnecting they are asked to sign in
+      for (const ws of this.ctx.getWebSockets("owner")) try { ws.close(1008, "signed out"); } catch {}
+      this.mcp.closeStreams();
       this.alert(L("All logins revoked", "所有登录已撤销"), [L(`${n} login(s) (phones, browsers, MCP connectors) were signed out and need to log in again with an email code.`, `${n} 个登录（手机、浏览器、MCP 连接器）已被踢下线，需要重新用邮箱验证码登录。`), L(`By: ${req.headers.get("x-zeno-host") ?? "a host holding the machine key"}`, `操作方：${req.headers.get("x-zeno-host") ?? "持有机器密钥的主机"}`)]);
       return json({ ok: true, revoked: n });
     }
@@ -924,18 +980,33 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/stream") {
       if (req.headers.get("upgrade") !== "websocket") return json({ error: "websocket expected" }, 426);
+      // signed out while this was on its way: from here on nothing waits
+      if (who !== "machine" && !this.sql.exec("SELECT 1 FROM sessions WHERE id = ?", who.session).toArray().length) return json({ error: "unauthorized" }, 401);
       const [client, server] = Object.values(new WebSocketPair());
       // ?v=2 clients take {"$status": …} frames, so they need not poll /api/status
-      this.ctx.acceptWebSocket(server, url.searchParams.get("v") === "2" ? ["owner", "v2"] : ["owner"]);
+      this.ctx.acceptWebSocket(server, ["owner", ...(url.searchParams.get("v") === "2" ? ["v2"] : []), ...(who !== "machine" ? [sessionTag(who.session)] : [])]);
       this.tellWatchers();
       return new Response(null, { status: 101, webSocket: client });
     }
     if (p === "/api/usage" && m === "GET") return json(this.usageView());
 
     if (p === "/api/feed") {
-      const since = url.searchParams.get("since") ?? "";
-      const rows = this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
-      return json({ events: rows.map((r) => JSON.parse(r.json as string)) });
+      // `after`: the `seq` of the client's last answer. What came in since then, whatever time it carries; without it (the first
+      // call, an older client) or past the end (another hub), by time. With `after` too the newest by time come along: by `seq`
+      // alone, 300 old events a machine uploads at once push out a message in time that came in just before them, and the client
+      // would never ask for it again. At most the newest 300 of each, off an index. Where more came in, `more` is the number the
+      // rest stands before: the client asks for that with `before`, the newest 300 of it at a time, while the owner is there.
+      const since = url.searchParams.get("since") ?? "", after = url.searchParams.get("after"), before = Number(url.searchParams.get("before"));
+      if (after && before) {
+        const part = this.sql.exec("SELECT seq, json FROM events WHERE seq > ? AND seq < ? ORDER BY seq DESC LIMIT 300", Number(after), before).toArray().reverse();
+        const first = Number(part[0]?.seq);
+        return json({ events: part.map((r) => JSON.parse(r.json as string)), ...(part.length === 300 && first > Number(after) + 1 ? { more: first } : {}) });
+      }
+      const seq = Number(this.sql.exec("SELECT MAX(seq) AS n FROM events").toArray()[0]?.n ?? 0);
+      const rows = after && Number(after) <= seq
+        ? this.sql.exec("SELECT json FROM (SELECT * FROM (SELECT seq, json FROM events WHERE seq > ? ORDER BY seq DESC LIMIT 300) UNION SELECT * FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300)) ORDER BY seq", Number(after), since).toArray()
+        : this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
+      return json({ events: rows.map((r) => JSON.parse(r.json as string)), seq, ...(after && Number(after) <= seq && seq - Number(after) > 300 ? { more: seq - 299 } : {}) });
     }
 
     if (p === "/api/feed/search") { // the owner looks for something said: a bounded step back by key, read row by row until enough is found
@@ -962,6 +1033,7 @@ export class Hub extends DurableObject<Env> {
     // The owner's files for a message (paste / drop / pick in the app): any type, ≤ 25 MB, kept with the media.
     if (p === "/api/uploads" && m === "POST") {
       const f = (await req.formData().catch(() => null))?.get("file") as File | null;
+      if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
       if (!f || typeof f === "string") return json({ error: "file required" }, 400);
       const bytes = new Uint8Array(await f.arrayBuffer());
       const type = sniffImage(bytes.subarray(0, 16), f.type);
@@ -970,6 +1042,21 @@ export class Hub extends DurableObject<Env> {
       const id = uploadId(f.name);
       for (let i = 0, n = 0; i < bytes.length; i += CHUNK, n++)
         this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n, type, bytes.slice(i, i + CHUNK));
+      return json({ url: `/media/${id}` });
+    }
+    if (p === "/api/uploads/part" && m === "POST") { // the same in parts, in order; one may come again when its answer got lost
+      const bytes = new Uint8Array(await req.arrayBuffer());
+      const part = uploadPart(url.searchParams, bytes.length);
+      if ("error" in part) return json({ error: part.error }, part.status);
+      const { id, n } = part;
+      // One row per request (1 MB at most, as CHUNK), numbered by its first part: rows written are billed, and a request may carry many parts.
+      const end = this.sql.exec("SELECT n, length(data) AS size FROM media WHERE id = ? ORDER BY n DESC LIMIT 1", id).toArray()[0];
+      const have = end ? Number(end.n) + Math.ceil(Number(end.size) / UPLOAD_PART) : 0;
+      if (n > have) return json({ error: "upload not found" }, 409);
+      for (let at = have - n; at * UPLOAD_PART < bytes.length; at += 32) { // the parts before `have` are there already
+        const type = n + at ? "" : sniffImage(bytes.subarray(0, 16), url.searchParams.get("type") ?? ""); // the first row's counts
+        this.sql.exec("INSERT INTO media (id, n, type, data) VALUES (?, ?, ?, ?)", id, n + at, type, bytes.slice(at * UPLOAD_PART, (at + 32) * UPLOAD_PART));
+      }
       return json({ url: `/media/${id}` });
     }
 
@@ -996,7 +1083,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/merge" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; headSha?: unknown; method?: unknown; subject?: unknown; body?: unknown; title?: unknown; deleteBranch?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number), headSha = String(b.headSha ?? "").trim();
       const method = typeof b.method === "string" && ["squash", "merge", "rebase"].includes(b.method) ? b.method : undefined;
       const subject = typeof b.subject === "string" ? b.subject.trim().slice(0, 256) : "";
@@ -1032,14 +1119,22 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/prs/action" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
-      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown };
+      const b = (await req.json().catch(() => ({}))) as { repo?: unknown; number?: unknown; action?: unknown; note?: unknown; headSha?: unknown; baseRef?: unknown; ledgerSeen?: unknown; seenAt?: unknown; client_id?: unknown };
       const repo = String(b.repo ?? "").trim().toLowerCase(), number = Number(b.number);
       const allowed = new Set(["resolve_conflict", "resolve_conflict_and_merge", "followup_stale", "review", "fix_ci", "cancel_merge", "custom"]);
       const action = typeof b.action === "string" && allowed.has(b.action) ? b.action : "";
       if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || !Number.isInteger(number) || number <= 0 || !action)
         return json({ error: "repo, number and action required" }, 400);
       const opId = `action:${action}:${repo}#${number}:${Date.now()}`;
-      this.toInbox({ type: "pr_action", repo, number, action, note: typeof b.note === "string" ? b.note.slice(0, 1200) : "",
+      // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+      if (action === "custom" && typeof b.client_id === "string" && /^[\w:-]{1,100}$/.test(b.client_id)) {
+        const said = (this.get("pr_said") ?? []) as { id: string; opId: string }[], had = said.find((x) => x.id === b.client_id);
+        if (had) return json({ ok: true, queued: true, opId: had.opId });
+        this.set("pr_said", [...said.slice(-19), { id: b.client_id, opId }]);
+      }
+      // the first words in a PR's conversation are a message, and go on as whole as one from the chat
+      const note = typeof b.note !== "string" ? "" : action === "custom" ? b.note : b.note.slice(0, 4000);
+      this.toInbox({ type: "pr_action", repo, number, action, note,
         ...(typeof b.headSha === "string" && /^[0-9a-f]{40}$/i.test(b.headSha) ? { headSha: b.headSha } : {}), ...prSeen(b), opId });
       return json({ ok: true, queued: true, opId });
     }
@@ -1059,9 +1154,11 @@ export class Hub extends DurableObject<Env> {
           : L("Too many entries (200 at most)", "条目太多（最多 200 项）");
         return json({ error: msg, code: r.code, ips: r.ips }, r.code === "machines" ? 409 : 400);
       }
-      if (r.value === normalizeAllowList(this.env.HUB_ALLOW_IPS)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); return json(this.allowView(req)); }
-      this.set("allow_pending", { value: r.value, at: Date.now() });
+      // the list in force already; but when another one is on its way to the primary, this one has to follow it there
+      const on = this.get("allow_pending");
+      if (r.value === normalizeAllowList(this.env.HUB_ALLOW_IPS) && (!on || on.error)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); return json(this.allowView(req)); }
       this.toInbox({ type: "allow_ips", value: r.value });
+      this.set("allow_pending", { value: r.value, at: Date.now(), ...(on && !on.error ? { seq: this.sql.exec("SELECT MAX(seq) AS n FROM inbox").toArray()[0]!.n } : {}) });
       const n = r.value ? r.value.split(",").length : 0;
       this.alert(L("IP allow-list changed", "IP 白名单已修改"), [r.value ? L(`New list (${n}): ${r.value.split(",").join(", ")}`, `新名单（${n} 项）：${r.value.split(",").join("、")}`) : L("The allow-list was turned off: any network can reach the login page.", "白名单已关闭：任何网络都能访问登录页。"), ...this.origin(req)]);
       return json(this.allowView(req));
@@ -1119,7 +1216,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/mcp-oauth/start" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
       const { name } = (await req.json().catch(() => ({}))) as { name?: unknown };
-      return this.mcpOAuthStart(String(name ?? ""), url.origin);
+      return this.mcpOAuthStart(String(name ?? ""), url.origin, () => this.who(req, url));
     }
     if (p === "/api/mcp-oauth" && m === "DELETE") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
@@ -1128,7 +1225,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/settings" && m === "GET") return json(this.get("settings") ?? { current: {}, effective: {}, options: {} });
     if (p === "/api/tasks" && m === "GET") {
-      return json(taskHistory(this.mcp.store(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+      return json(taskHistory(this.mcp.store(), pageAsked(url.searchParams)));
     }
     if (p === "/api/tasks/get" && m === "GET") {
       const t = taskInfo(this.mcp.store(), url.searchParams.get("id") ?? "");
@@ -1220,6 +1317,7 @@ export class Hub extends DurableObject<Env> {
 
     if (p === "/api/media" && m === "POST") {
       const f = (await req.formData()).get("file") as File | null;
+      if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
       if (!f) return json({ error: "file required" }, 400);
       if (f.size > MAX_MEDIA) return json({ error: "file too large" }, 413);
       const id = `${Date.now()}-${safeName(f.name) || "file"}`;
@@ -1236,11 +1334,12 @@ export class Hub extends DurableObject<Env> {
       return mediaResponse(req, new Blob(parts), rows[0].type as string, id);
     }
 
-    // ---- fleet side
+    // ---- fleet side: the computers' own routes, as docs/architecture.md lists them
+    if ((p === "/api/events" || p.startsWith("/api/host/")) && who !== "machine") return json({ error: "forbidden" }, 403);
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through
-      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? "")) && !e.assistant) return json({ dropped: "write budget" });
+      if (this.level() === "shed" && sheddable(e)) return json({ dropped: "write budget" });
       // the event id is the idempotency key: a host that never saw the reply (timeout, Worker restart, a retry after a
       // dropped response) posts the same event again, and storing it twice shows the same message twice in the chat.
       // Same rule ownerMessage already applies to client_id. The check and the insert below run without an await in

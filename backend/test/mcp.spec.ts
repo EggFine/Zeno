@@ -4,6 +4,7 @@ import { expect, test } from "bun:test";
 import { initFilesSchema } from "../cloud/src/files";
 import { Mcp, type McpHost, okRedirect, pkceChallenge } from "../cloud/src/mcp";
 import { taskHistory, taskInfo } from "../cloud/src/tools";
+import { taskCursor } from "../../src/state/task-pages";
 
 function sqlOf() {
   const db = new Database(":memory:");
@@ -142,6 +143,19 @@ test("initialize, tools/list, resources", async () => {
   const read = (await rpc(mcp, "resources/read", { uri: "zeno://tasks/T-0184" })).body.result.contents[0];
   expect(JSON.parse(read.text).title).toBe("zeno: MCP server");
   expect((await rpc(mcp, "nope/x")).body.error.code).toBe(-32601);
+});
+
+test("an answer that is changed over MCP goes as the tool call, not as a second tap on the card", async () => {
+  const { mcp, said, queued, file } = hub();
+  file("decisions/closed/D-0098.md", "---\nid: D-0098\ntask: T-0184\nquestion: Which colour?\noptions: A: red | B: blue\nanswer: A\nanswered_by: owner(chat)\n---\nx\n");
+  expect((await tool(mcp, "answer_decision", { id: "D-0098", answer: "B" })).data).toMatchObject({ ok: true, queued: true });
+  expect([said, queued]).toEqual([[], [{ tool: "answer_decision", id: "D-0098", answer: "B" }]]);
+  expect((await tool(mcp, "answer_decision", { id: "D-0098", answer: "a" })).data).toMatchObject({ ok: true, note: expect.stringContaining("nothing was changed") }); // the same once more
+  expect([said.length, queued.length]).toEqual([0, 1]);
+  // the option that was picked, in any of the ways to write it; words of the owner's own are news
+  file("decisions/closed/D-0098.md", "---\nid: D-0098\ntask: T-0184\nquestion: Which colour?\noptions: A: Red (recommended) — as on the site | B: Blue — calmer\nanswer: A\nanswered_by: owner(chat)\n---\nx\n");
+  for (const answer of ["A: Red", "A: red (recommended) — as on the site", "Red", "a."]) expect([answer, (await tool(mcp, "answer_decision", { id: "D-0098", answer })).data.queued]).toEqual([answer, undefined]);
+  for (const answer of ["B: Blue", "blue", "A, but darker", "A: dark red", "B: Red"]) expect([answer, (await tool(mcp, "answer_decision", { id: "D-0098", answer })).data.queued]).toEqual([answer, true]);
 });
 
 test("tools: read and owner-level writes", async () => {
@@ -316,6 +330,41 @@ test("wait_for_events over a POST SSE response: progress with the client's token
   expect(plain.headers.get("content-type")).toContain("application/json");
 });
 
+test("closeStreams ends every open stream and waiting call of a login; a client with the machine key keeps its own", async () => {
+  const { mcp, sql, append } = hub();
+  const open = async (who: "machine" | { session: string }) => {
+    const { sid } = await rpc(mcp, "initialize", { protocolVersion: "2025-06-18" });
+    const g = await mcp.fetch(new Request(`${B}/mcp`, { headers: { accept: "text/event-stream", "mcp-session-id": sid } }), who);
+    const call = await mcp.fetch(post("/mcp", { jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "wait_for_events", arguments: { cursor: 0, timeout_seconds: 30 }, _meta: { progressToken: 1 } } },
+      { "mcp-session-id": sid, "mcp-protocol-version": "2025-06-18" }), who);
+    return { sid, g, call };
+  };
+  const login = await open({ session: "s1" }), machine = await open("machine");
+  expect([mcp.streams.size, mcp.inflight.size]).toEqual([4, 2]);
+  mcp.closeStreams("s2"); // another login signed out
+  expect([mcp.streams.size, mcp.inflight.size]).toEqual([4, 2]);
+  mcp.closeStreams("s1");
+  expect(await login.g.text()).not.toContain("data:"); // both bodies end
+  expect(await login.call.text()).not.toContain('"result"');
+  expect([mcp.streams.size, mcp.inflight.size]).toEqual([2, 1]);
+  append({ from: "hub", kind: "notice", text: "after" });
+  expect(await machine.call.text()).toContain('"result"'); // the machine's call gets its answer
+  expect(mcp.streams.size).toBe(1);
+  expect(sql.exec("SELECT id FROM mcp_sessions").toArray()).toHaveLength(2); // the session stays: signed in again, the client goes on with it
+  mcp.endSession(machine.sid);
+  await machine.g.text();
+});
+
+test("a login that ended while its request was on the way does nothing", async () => {
+  const { mcp, said } = hub();
+  const { sid } = await rpc(mcp, "initialize", { protocolVersion: "2025-06-18" });
+  const say = (still: { session: string } | null) => mcp.fetch(post("/mcp", { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "send_message", arguments: { text: "hi" } } }, { "mcp-session-id": sid }), { session: "s1" }, async () => still);
+  expect((await say(null)).status).toBe(401);
+  expect(said).toHaveLength(0);
+  expect((await say({ session: "s1" })).status).toBe(200);
+  expect(said).toHaveLength(1);
+});
+
 test("notifications/cancelled aborts wait_for_events and no response is sent", async () => {
   const { mcp } = hub();
   const { sid } = await rpc(mcp, "initialize", { protocolVersion: "2025-11-25" });
@@ -371,6 +420,16 @@ test("task history: every task in pages, newest first, and any one of them on it
   const ids = new Set<string>();
   for (let offset = 0; offset < first.total; offset += 50) for (const t of taskHistory(st, { offset, limit: 50 }).tasks) ids.add(t.id);
   expect(ids.size).toBe(123);
+  // by the last row: a task that moves to the top between two pages is on neither page twice, and comes with the next one
+  const shown = [...first.tasks], start = taskCursor(shown[0]!, "");
+  files["tasks/active/T-0060.md"] = doc("T-0060", "started: 2026-11-03T00:00:00Z");
+  let page = taskHistory(st, { after: taskCursor(shown.at(-1)!, ""), newer: start, limit: 50 });
+  expect([page.newer!.map((t) => t.id), page.tasks.length, page.left]).toEqual([["T-0060"], 50, 22]);
+  const rows = [...page.newer!, ...shown, ...page.tasks];
+  while (page.left) rows.push(...(page = taskHistory(st, { after: taskCursor(rows.at(-1)!, ""), limit: 50 })).tasks);
+  expect([rows.length, new Set(rows.map((t) => t.id)).size]).toEqual([123, 123]);
+  expect(taskHistory(st, { after: taskCursor(rows.at(-1)!, "") })).toMatchObject({ tasks: [], left: 0, total: 123 });
+  delete files["tasks/active/T-0060.md"];
   expect(taskHistory(st, { query: "T-0204" }).tasks.map((t) => t.id)).toEqual(["T-0204"]);
   expect(taskInfo(st, "T-0204")).toMatchObject({ state: "done", request: "fix it", runs: [{ status: "done", summary: "fixed" }] });
   expect(taskInfo(st, "T-9999")).toBeNull();

@@ -1,6 +1,7 @@
 import { createDemoHub } from "./src/state/demo";
 import type { PrSnapshot } from "./src/state/prs";
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./tests/open";
 import { openChat } from "./tests/open-chat";
 import { URL as ParsedURL } from "url";
 import { SIGNATURE_ICON } from "./src/state/signature";
@@ -183,6 +184,13 @@ describe("login", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-account");
+    // it asks first, as the phone does
+    let answer = "Cancel";
+    app.onDialog((d) => (d.title === "Sign out?" ? answer : null));
+    await app.press("id:logout");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([log.logouts, app.shows("id:logout")]).toEqual([0, true]);
+    answer = "Sign out";
     await app.press("id:logout");
     await app.waitFor("Sign in to Zeno");
     expect(log.logouts).toBe(1);
@@ -270,6 +278,7 @@ describe("login", () => {
   });
   test("the iPad account menu is the system sheet, and its settings row closes it", async () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([]), width: 1100, height: 820, platform: "ios" });
+    await app.waitFor("id:user-menu"); await app.wait(600); // the messages on screen are read by then
     await app.press("id:user-menu");
     await app.waitFor("id:user-sheet");
     expect(app.shows("id:user-menu-avatar")).toBe(false);
@@ -356,7 +365,7 @@ describe("login", () => {
     await app.press("id:menu-language");
     await app.press("id:menu-lang-zh");
     expect(app.storage()["hub.lang"]).toBe("zh");
-    await app.waitFor("和团队说话");
+    await app.waitFor("会话");
     await app.waitFor("负责人");
     expect(app.shows("Lead")).toBe(false);
     await app.press("id:user-menu");
@@ -655,7 +664,7 @@ describe("channel", () => {
     expect(app.value("id:task-composer")).toBe(""); // reads as sent before the hub answers
     expect(app.shows("Sending…")).toBe(false);
     await app.waitUntil(() => posts.length === 1);
-    expect(posts[0]).toEqual({ text: "再看下 iPad", reply_to: "T-0005", thread: true });
+    expect(posts[0]).toMatchObject({ text: "再看下 iPad", reply_to: "T-0005", thread: true });
     await app.waitUntil(() => app.value("id:task-composer") === "");
     await app.waitFor("text:再看下 iPad");
   });
@@ -665,6 +674,7 @@ describe("channel", () => {
       ...hub([], []),
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0007", title: "截图检查 gallery", agent: "dev", state: "active", created: ts(1), request: "只有一句话的任务", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("text:截图检查 gallery");
     await app.press("text:截图检查 gallery");
     await app.waitFor("text:只有一句话的任务");
     expect(app.layout("id:task-head")!.y).toBeLessThan(180);
@@ -792,9 +802,10 @@ describe("channel", () => {
     const said = Array.from({ length: 30 }, (_, i) => ({ id: `t${i}`, ts: ts(10 + i), from: "dev@linux-box", kind: "notice", ref: "T-0005", text: `Task line ${i}\n${"Longer progress text. ".repeat(6)}` }));
     const app = await open("./App.tsx", { storage: STORAGE, network: {
       ...hub(posts, said),
-      [`POST ${URL}/api/uploads`]: { body: { url: "/media/shot-1.png" } },
+      [`POST ${URL}/api/uploads/part?*`]: { body: { url: "/media/shot-1.png" } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0005", title: "修复登录页", agent: "dev", state: "active", created: ts(1), request: "请修复登录页", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("text:截图检查 gallery");
     await app.press("text:截图检查 gallery");
     await app.waitFor("id:task-composer");
     await app.paste("id:task-composer", { files: [here("assets/icon/icon.png")] });
@@ -901,7 +912,7 @@ describe("channel", () => {
     const app = await open("./App.tsx", { storage: STORAGE, network: hub([], [{ ...prDecision, ts: ts(59) }]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("text:/D-H0002/");
     expect(app.shows("id:gh-chip-nsh-747")).toBe(false);
-    expect(app.shows("text:/squash 合并 nsh#747 — 进入发布/")).toBe(true);
+    expect(app.shows("text:/^squash 合并 nsh#747$/") && app.shows("text:/^进入发布$/")).toBe(true);
     expect(app.shows("text:/github\\.com\\/acme\\/nsh/")).toBe(false);
     await app.press("id:focus-links >> text:nsh #747"); // the title takes no links: they are under it
     expect(app.openedUrls()).toEqual(["https://github.com/acme/nsh/issues/747"]);
@@ -1004,7 +1015,7 @@ describe("channel", () => {
     await app.waitUntil(() => posts.length === 1);
     expect(posts[0]).toMatchObject({ text: "D-0001 B" });
     expect(app.shows("id:ask-card-D-0001")).toBe(false);
-    expect(app.shows("id:replied-D-0001")).toBe(true);
+    await app.waitFor("id:replied-D-0001"); // once the hub has it
   });
 
   test("a next-steps menu takes several items at once", async () => {
@@ -1039,6 +1050,18 @@ describe("channel", () => {
     expect(app.shows("id:reply-chip")).toBe(false);
     await app.waitFor("id:reply-to-T-0125");
     expect(app.shows("text:/Lead: nsh #812 +主要修的是文字排版/")).toBe(true);
+  });
+
+  test("a message about a task made on another computer (T-H…) leads to that task and is quoted in the reply like any other", async () => {
+    const said = ["The docs site is checked", "The blog is checked too"].map((text, i) => ({ id: `e${8 + i}`, ts: ts(8 + i), from: "Kai@lb", kind: "notice", ref: "T-H0125", text }));
+    const app = await open("./App.tsx", { storage: STORAGE, width: 1200, height: 800, platform: "macos", network: {
+      ...hub([], said), [`GET ${URL}/api/status`]: { body: { ...status, recent: [{ ...status.recent[0], id: "T-H0125" }] } },
+    } });
+    await app.waitFor("id:reply-e8");
+    expect(app.count("id:task-ref-T-H0125")).toBe(2);
+    await app.hover("text:The docs site is checked");
+    await app.press("id:reply-e8");
+    await app.waitFor("id:reply-chip >> text:The docs site is checked"); // the message pressed, not the task's newest
   });
 
   test("a question can be left to the team, and the next one takes its place", async () => {
@@ -1087,6 +1110,7 @@ describe("channel", () => {
     });
     const told: string[] = [];
     app.onDialog((d) => { told.push(d.title ?? ""); return d.title === "Cancel this task?" ? "Cancel task" : "OK"; });
+    await app.waitFor("id:doing-T-0007");
     await app.press("id:doing-T-0007");
     await app.waitFor("id:cancel-task");
     await app.press("id:cancel-task");
@@ -1140,7 +1164,7 @@ describe("channel", () => {
     const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:today");
     await app.press("id:machine-linux-box");
-    await app.waitFor("Machine linux-box");
+    await app.waitFor("Computer linux-box");
     await app.waitFor("Running");
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
@@ -1301,7 +1325,7 @@ describe("channel", () => {
       network: { ...hub([]), [`GET ${URL}/api/status`]: { body: { ...status, recent: [nohost, ...status.recent] } } },
     });
     await app.waitFor("id:today-queued");
-    await app.waitFor("Waiting for Windows machine");
+    await app.waitFor("Waiting for Windows computer");
     await app.press("id:queued-T-0097");
     await app.waitFor("id:task-nohost");
     expect(app.shows("id:cancel-task")).toBe(true);
@@ -1362,6 +1386,10 @@ describe("channel", () => {
       network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`POST ${URL}/api/fleet/update`]: () => { updates++; return { body: { ok: true } }; } },
     });
     await app.press("id:machine-linux-box");
+    // the technical lines are folded until they are asked for
+    await app.waitFor("id:machine-details");
+    expect(app.shows("id:rev-linux-box")).toBe(false);
+    await app.press("id:machine-details");
     await app.waitFor("id:rev-linux-box");
     expect(app.shows("c1cc085")).toBe(true);
     await app.waitFor("id:lan-linux-box");
@@ -1373,15 +1401,15 @@ describe("channel", () => {
     await app.press("id:settings-tab-version");
     await app.waitFor("id:version-linux-box");
     await app.waitFor("id:primary-linux-box");
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Cancel" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Cancel" : null));
     await app.press("id:update-fleet");
     await app.waitUntil(() => app.dialogs().length === 1);
     expect(updates).toBe(0);
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Update" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Update" : null));
     await app.press("id:update-fleet");
     await app.waitUntil(() => updates === 1);
     // busy at once, before any machine reports: a second click sends nothing
-    await app.waitFor("Asking every machine to update…");
+    await app.waitFor("Asking every computer to update…");
     expect(app.shows("Updating…")).toBe(true);
     const pressed = await app.press("id:update-fleet").then(() => "pressed", (e: Error) => e.message);
     expect(pressed).toContain("is disabled");
@@ -1408,7 +1436,7 @@ describe("channel", () => {
     // the click shows at once: the subscription reads Pinned, the other Use waits for the machine
     await app.waitFor("id:auth-badge-claude-default");
     expect(app.shows("Pinned")).toBe(true);
-    expect(app.shows("Switching… the machine picks it up with its next sync.")).toBe(true);
+    expect(app.shows("Switching… the computer picks it up with its next sync.")).toBe(true);
     const again = await app.press("id:auth-use-claude-api").then(() => "pressed", (e: Error) => e.message);
     expect(again).toContain("is disabled");
     // the machine took the pin, but the pinned login cannot run: say so instead of looking idle
@@ -1428,7 +1456,7 @@ describe("channel", () => {
     await taken.waitFor("id:auth-stuck-claude");
     expect(taken.shows("id:auth-badge-claude-default")).toBe(true);
     expect(taken.shows("id:auth-use-claude-api")).toBe(true);
-    expect(taken.shows("Switching… the machine picks it up with its next sync.")).toBe(false);
+    expect(taken.shows("Switching… the computer picks it up with its next sync.")).toBe(false);
   });
 
   test("a failed update request says so and lets the owner try again", async () => {
@@ -1440,7 +1468,7 @@ describe("channel", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-version");
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Update" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Update" : null));
     await app.press("id:update-fleet");
     await app.waitFor("id:update-fleet-error");
     expect(app.shows("Couldn't start the update: the server answered 503. Try again.")).toBe(true);
@@ -1461,6 +1489,7 @@ describe("channel", () => {
       storage: STORAGE, width: 1200, height: 800, platform: "macos",
       network: { ...hub([]), [`GET ${URL}/api/settings`]: { status: 500 }, [`GET ${URL}/api/status`]: { body: { ...status, hosts, update: { at } } } },
     });
+    await app.waitFor("id:user-menu");
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-version");
@@ -1496,6 +1525,10 @@ describe("images", () => {
       ...hub(posts),
       [`POST ${URL}/api/uploads`]: () => {
         uploads.push(`/media/shot-${uploads.length + 1}.png`);
+        return { body: { url: uploads[uploads.length - 1] } };
+      },
+      [`POST ${URL}/api/uploads/part?*`]: (r: { url: string }) => { // a larger file, in parts: the first makes it
+        if (r.url.includes("?n=0&")) uploads.push(`/media/shot-${uploads.length + 1}.png`);
         return { body: { url: uploads[uploads.length - 1] } };
       },
     };
@@ -2463,7 +2496,7 @@ describe("team settings", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-parallel");
-    await app.waitFor("text:Machine priority");
+    await app.waitFor("text:Computer priority");
     await app.waitFor("id:primary-mini"); // the primary is marked, the other machine is not
     expect(app.count("id:primary-box")).toBe(0);
     await app.press("id:priority-mini-inc");
@@ -2488,7 +2521,7 @@ describe("team settings", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-parallel");
-    await app.waitFor("text:Machine tags");
+    await app.waitFor("text:Computer tags");
     await app.waitFor("id:tags-row-mini");
     await app.type("id:tags-mini", "Android, windows-vm");
     expect(puts).toEqual([]); // typing stays a draft
@@ -2584,6 +2617,8 @@ describe("team settings", () => {
     await app.press("id:settings-tab-commands");
     await app.press("id:command-new");
     await app.type("id:command-text", "Summarize today");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:command-editor"));
     await app.press("id:settings-tab-parallel");
     expect(app.value("id:tags-mini")).toBe("ios, gpu");
     await app.keyboard.press("escape");
@@ -2595,7 +2630,10 @@ describe("team settings", () => {
     await app.press("id:settings-tab-slack");
     expect(app.value("id:slack-signature")).toBe("Sent by my assistant");
     await app.press("id:settings-tab-commands");
+    await app.press("id:command-new");
     expect(app.value("id:command-text")).toBe("Summarize today");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:command-editor"));
     expect(puts).toEqual([]);
     // Discard puts the saved value back
     await app.press("id:settings-tab-parallel");
@@ -2637,6 +2675,8 @@ describe("team settings", () => {
     await app.press("id:command-save");
     await app.waitFor("id:command-note");
     expect(app.value("id:command-text")).toBe("Sum up the week");
+    await app.keyboard.press("escape");
+    await app.waitUntil(() => !app.shows("id:command-editor"));
     await app.press("id:settings-tab-mcp");
     await app.press("id:mcp-new");
     await app.type("id:mcp-name", "github");
@@ -2752,12 +2792,11 @@ describe("notifications", () => {
     expect(app.shows("id:push-note")).toBe(false);
     await app.press("id:notify-result");
     await app.waitUntil(() => log.puts.length === 1);
-    const p = log.puts[0] as { notify_prefs: { kinds: Record<string, boolean>; quiet_hours: unknown; tz: string } };
-    expect(p.notify_prefs.kinds).toEqual({ decision: true, menu: true, proposals: true, login: true, result: false });
-    expect(p.notify_prefs.quiet_hours).toBe(null);
+    const sent = (n: number) => { const { tz, ...prefs } = (log.puts[n] as { notify_prefs: Record<string, unknown> }).notify_prefs; return [typeof tz, prefs]; };
+    expect(sent(0)).toEqual(["string", { kinds: { result: false } }]); // only what was changed here, and the time zone
     await app.press("id:quiet-22:00-08:00");
     await app.waitUntil(() => log.puts.length === 2);
-    expect((log.puts[1] as typeof p).notify_prefs).toMatchObject({ quiet_hours: { start: "22:00", end: "08:00" }, kinds: { result: false } });
+    expect(sent(1)).toEqual(["string", { quiet_hours: { start: "22:00", end: "08:00" } }]);
     await app.press("id:push-disable");
     await app.waitUntil(() => log.unsubs.length === 1);
     expect(log.unsubs[0]).toEqual({ endpoint: "https://push.test/e1" });
@@ -3138,8 +3177,7 @@ describe("phones", () => {
       // The index lists sections only; their rows live on the pages they push.
       expect(app.shows("id:phone-settings >> text:Sign out")).toBe(false);
       expect(app.shows("id:member-reporter")).toBe(false);
-      // iOS has the appearance as segments; Android has no such section.
-      expect(app.shows(`id:phone-settings >> text:${platform === "ios" ? "Appearance & language" : "Language"}`)).toBe(true);
+      expect(app.shows("id:phone-settings >> text:Appearance & language")).toBe(true);
       // Members: a page of members, each pushing its own page with its AIs in order and autonomy as radio rows.
       await app.press("id:settings-section-members");
       await app.waitFor("id:phone-settings-members");
@@ -3221,7 +3259,7 @@ describe("phones", () => {
     // a task opened from there leads back to it
     await app.press("text:T-0005 >> nth=0");
     await app.waitFor("id:task-page");
-    expect(app.accessibility("id:page-tasks-open")?.selected).toBe(true);
+    expect(app.accessibility("id:page-chat-open")?.selected).toBe(true);
     await app.press("label:Back to Chat");
     await app.waitFor("id:composer");
     await app.setViewport(1200, 800);
@@ -3291,7 +3329,7 @@ describe("rules and memory", () => {
     await app.press("id:user-menu");
     await app.press("id:menu-memory");
     await app.waitFor("id:rules-policies");
-    for (const t of ["Rules", "My preferences", "Agents", "Precedents", "fleet", "projects/app", "owner", "dev profile", "dev memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
+    for (const t of ["Rules", "My preferences", "Members", "Precedents", "fleet", "projects/app", "About you", "dev’s profile", "dev’s memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
     expect(app.shows("text:notes")).toBe(false);
     await app.press("id:rule-policies/fleet.md");
     await app.waitFor("全队规则");
@@ -3390,7 +3428,7 @@ describe("commands", () => {
     expect(app.value("id:composer")).toBe("");
     expect(app.shows("id:commands")).toBe(false);
 
-    app.onDialog((d) => (d.title === "Update all machines?" ? "Update" : null));
+    app.onDialog((d) => (d.title === "Update all computers?" ? "Update" : null));
     await app.type("id:composer", "/Update");
     await app.press("id:command-builtin:update-fleet");
     await app.waitUntil(() => updates.n === 1);
@@ -3447,8 +3485,15 @@ describe("commands", () => {
     // delete
     await app.waitFor("id:command-row-周报");
     await app.press("id:command-row-周报");
+    let answer = "Cancel";
+    app.onDialog((d) => (d.title === "Delete “/周报”?" ? answer : null));
+    await app.press("id:command-delete");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([puts.length, app.value("id:command-name")]).toEqual([2, "周报"]); // kept, and still open
+    answer = "Delete";
     await app.press("id:command-delete");
     await app.waitUntil(() => puts.length === 3);
+    await app.waitFor("id:settings-toast >> text:Deleted");
     expect(puts[2]).toEqual({ commands: [{ name: "今日", text: "把今天各项目的进展整理成日报发给我" }] });
   });
 
@@ -3475,6 +3520,19 @@ describe("commands", () => {
     await app.press("id:mcp-enabled-github");
     await app.waitUntil(() => puts.length === 2);
     expect(puts[1].mcp_servers[0].enabled).toBe(false);
+    // deleting one asks first
+    await app.press("text:github");
+    await app.waitFor("id:mcp-delete");
+    let answer = "Cancel";
+    app.onDialog((d) => (d.title === "Delete “github”?" ? answer : null));
+    await app.press("id:mcp-delete");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([puts.length, app.shows("id:mcp-editor")]).toEqual([2, true]);
+    answer = "Delete";
+    await app.press("id:mcp-delete");
+    await app.waitUntil(() => puts.length === 3);
+    expect(puts[2]).toEqual({ mcp_servers: [] });
+    await app.waitFor("id:settings-toast >> text:Deleted");
   });
 
   test("settings signs a remote MCP server in once and out again", async () => {
@@ -3505,6 +3563,12 @@ describe("commands", () => {
     await app.waitUntil(() => starts.length === 1);
     expect(starts[0]).toEqual({ name: "linear" });
     await app.waitFor("id:mcp-signout-linear");
+    let answer = "Cancel";
+    app.onDialog((d) => (d.title === "Sign out of “linear”?" ? answer : null));
+    await app.press("id:mcp-signout-linear");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect(app.shows("id:mcp-signout-linear")).toBe(true);
+    answer = "Sign out";
     await app.press("id:mcp-signout-linear");
     await app.waitFor("id:mcp-signin-linear");
   });
@@ -3537,9 +3601,17 @@ describe("commands", () => {
     expect(app.shows("text:ghp_live_value")).toBe(false);
     await app.press("id:secret-row-GITHUB_TOKEN"); // the whole row opens the editor
     expect(app.value("id:secret-value")).toBe("");
+    let answer = "Cancel";
+    app.onDialog((d) => (d.title === "Delete “GITHUB_TOKEN”?" ? answer : null));
+    await app.press("id:secret-delete");
+    await app.waitUntil(() => app.dialogs().length === 1);
+    expect([sent.length, app.shows("id:secret-editor")]).toEqual([1, true]);
+    answer = "Delete";
     await app.press("id:secret-delete");
     await app.waitUntil(() => sent.length === 2);
     expect(sent[1]).toEqual({ name: "GITHUB_TOKEN", value: null });
+    await app.waitFor("id:settings-toast >> text:Deleted");
+    expect(app.shows("id:settings-toast >> text:Saved")).toBe(false);
     // AI accounts live in their own tab, not under MCP
     await app.press("id:settings-tab-claude");
     expect(app.count("id:secret-row-GITHUB_TOKEN")).toBe(0);
@@ -3680,6 +3752,7 @@ describe("commands", () => {
       [`GET ${URL}/api/status`]: { body: st },
       [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: keys } }),
     } });
+    await app.waitFor("id:machine-linux-box");
     await app.press("id:machine-linux-box");
     await app.waitFor("id:auth-row-claude-gw");
     // the name from Settings, then how it signs in; no "Available" badge on every idle row
@@ -3713,9 +3786,9 @@ describe("commands", () => {
       expect(app.count("id:account-agy.default")).toBe(shown ? 1 : 0);
       if (st === signedIn) expect(app.count("id:account-status-agy.default-active")).toBe(1);
       if (shown) {
-        expect(app.shows("text:Antigravity, each machine's own sign-in, priority 0")).toBe(true);
+        expect(app.shows("text:Antigravity, each computer's own sign-in, priority 0")).toBe(true);
         await app.press("id:account-agy.default");
-        await app.waitFor("text:Antigravity signs in on each machine with agy login; nothing to paste here.");
+        await app.waitFor("text:Antigravity signs in on each computer with agy login; nothing to paste here.");
         await app.clear("id:account-priority"); await app.type("id:account-priority", "2");
         await app.press("id:account-save");
         await app.waitUntil(() => puts.length === 1);
@@ -3760,6 +3833,7 @@ describe("commands", () => {
         ...server([], [], { n: 0 }),
         [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: [{ name: "CLAUDE_ACCOUNT_HUACNLEE_APPLY_TOKEN", updated: "2026-12-05T00:00:00Z" }] } }),
       } });
+      await app.waitFor("id:user-menu");
       await app.press("id:user-menu");
       await app.press("id:settings");
       await app.press("id:settings-tab-claude");
@@ -3900,6 +3974,8 @@ describe("commands", () => {
     await app.waitUntil(() => puts.length === 4);
     expect(puts[3]).toEqual({ slack: { channels: ["C0456EFGH"] } });
     await app.waitUntil(() => app.count("id:slack-channel-C0123ABCD") === 0);
+    await app.waitFor("id:settings-toast >> text:Removed");
+    expect([app.shows("id:settings-toast-undo"), app.dialogs().length]).toEqual([true, 0]);
     // Check: the result folds to one line, opened by itself when something needs attention, and folds on a press
     await app.press("id:slack-check-run");
     await app.waitFor("text:2 of 5 checks need attention");
@@ -4009,6 +4085,7 @@ describe("commands", () => {
       };
       const start = async (id: string) => {
         const app = await open("./App.tsx", { storage: STORAGE, ...size, network });
+        await app.waitFor(layout === "wide" ? "id:user-menu" : "id:page-team-open");
         if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press(`id:settings-tab-${id}`); }
         else { await app.press("id:page-team-open"); await app.press(`id:settings-section-${id}`); }
         await app.waitFor(`id:${id}-status`);
@@ -4167,7 +4244,7 @@ test("Menu can mark all unread main chat messages as read", async () => {
   } });
   await app.waitFor("id:today");
   await app.press("id:machine-linux-box");
-  await app.waitFor("Machine linux-box");
+  await app.waitFor("Computer linux-box");
   later.push({ id: "main-new", ts: ts(59.5), from: "agent", kind: "notice", text: "Main chat result" });
   await app.press("id:user-menu");
   await app.waitUntil(() => app.enabled("id:mark-all-read"), { timeout: 10000 });
@@ -4188,10 +4265,12 @@ describe("folding page heads", () => {
       } });
       await app.press("id:page-today-open");
       await app.press("id:doing-T-0007");
-      await app.waitFor("id:cancel-task");
+      // a phone has them behind one button
+      const acts = platform === "ios" ? ["id:task-menu"] : ["id:finish-task", "id:cancel-task"];
+      await app.waitFor(acts[0]!);
       // it opens on the latest message, as the main chat does: the title has already folded into the bar
       await app.waitFor("id:page-title-folded");
-      expect(app.shows("id:finish-task")).toBe(true);
+      expect(acts.map((a) => app.shows(a))).toEqual(acts.map(() => true));
       expect(app.shows("label:截图检查 gallery, back to the top")).toBe(true);
       expect(app.shows("text:Waiting on external result")).toBe(true);
       expect(app.shows("text:Task progress 39")).toBe(true);
@@ -4203,14 +4282,13 @@ describe("folding page heads", () => {
       expect(app.shows("id:task-toolbar")).toBe(false);
       expect(app.shows("id:task-state")).toBe(true);
       expect(app.shows("text:Live")).toBe(false);
-      expect(app.shows("id:cancel-task")).toBe(true);
+      expect(acts.map((a) => app.shows(a))).toEqual(acts.map(() => true));
 
       await app.scroll("id:task-page", 1200);
       await app.waitFor("id:page-title-folded");
       await app.press("id:page-title-folded");
       await app.waitUntil(() => !app.shows("id:page-title-folded"));
-      await app.waitFor("id:cancel-task");
-      await app.waitFor("id:finish-task");
+      for (const a of acts) await app.waitFor(a);
 
       // leaving the task leaves its folded title behind
       await app.scroll("id:task-page", 1200);

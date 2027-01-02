@@ -2,14 +2,15 @@
 // It stores only its own guest token (no HUB_TOKEN, no DATA mirror, no memory, no GitHub credentials of ours) in
 // ZENO_GUEST_HOME (default ~/.zeno-guest). Each OS account / person on a shared machine uses its own home, so several
 // people's guests on one device never see each other. Tasks run in a fresh scratch folder with this machine's own
-// claude/codex login; the answer (text + `git diff`) goes back as an untrusted result the primary reviews.
+// claude/codex login; the answer (text + a patch of all it changed) goes back as an untrusted result the primary reviews.
 //   zeno guest join <url> <code>   ·   zeno guest run [--cli claude|codex] [--once]   ·   zeno guest install | uninstall
 // Primary (machine key): zeno guest invite <label> · zeno guest list · zeno guest assign <G-id> <T-id> [title] [-b body] [--repo url] · zeno guest results · zeno guest revoke <G-id>
 import { $ } from "bun";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir, userInfo } from "node:os";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, userInfo } from "node:os";
 import { join } from "node:path";
 import { GUEST_IDLE_MS } from "../cloud/src/budget";
+import { MAX_RESULT } from "../cloud/src/guests";
 
 const HOME = () => process.env.ZENO_GUEST_HOME || join(homedir(), ".zeno-guest");
 type GuestCfg = { url: string; id: string; token: string };
@@ -41,34 +42,108 @@ export function guestCommand(cli: string): string[] {
 
 class Revoked extends Error {}
 
+/** Everything that differs from `base` in a clone, new files and pictures too, whether the agent staged or committed it or not.
+ *  Plumbing, as the settings of this account (colours, prefixes) would make a patch nobody can apply. `failed`: what git said
+ *  when it could not take in everything. */
+function changes(cwd: string, base: string): { patch: string; failed: string } {
+  let failed = "";
+  const index = join(cwd, "../index"); // a copy: the clone's own stays locked when a git of the agent was cut off
+  if (existsSync(join(cwd, ".git/index"))) copyFileSync(join(cwd, ".git/index"), index);
+  const git = (...a: string[]) => { // never the repository around it: some keep their home folder in one
+    const r = Bun.spawnSync(["git", "-c", "core.fsmonitor=false", "-c", "core.quotePath=false", ...a], { cwd, env: { ...process.env, GIT_INDEX_FILE: index, GIT_CEILING_DIRECTORIES: join(cwd, "..") }, stdout: "pipe", stderr: "pipe" });
+    if (r.exitCode !== 0) failed += `git ${a[0]}: ${r.stderr.toString().trim().slice(-500) || r.exitCode}\n`;
+    return r.stdout.toString();
+  };
+  git("add", "-u"); // by itself: the next one gives up altogether on some things an agent can leave behind (an empty repository)
+  git("add", "-A", "--ignore-errors");
+  return { patch: git("diff-index", "--cached", "-p", "--binary", "--no-ext-diff", "--no-textconv", base), failed };
+}
+const byFile = (patch: string) => patch.split(/^(?=diff --git )/m).filter(Boolean);
+const fileName = (diff: string) => diff.match(/^diff --git "?a\/.* "?b\/(.*?)"?$/m)?.[1] ?? "?";
+/** A repository inside the clone: git puts only the number of its commit in a patch, not what is in it. */
+const isRepo = (diff: string) => /^(new file mode|index \S+) 160000$/m.test(diff);
+/** A new file with the name of settings that have keys in them (a sample has none) or of a private key. */
+const isSecret = (diff: string) => /^new file mode /m.test(diff)
+  && /^(\.env(\.(?!(.*\.)?(example|sample|template)$).*)?|.*\.pem|id_(rsa|dsa|ecdsa|ed25519)(_sk)?)$/i.test(fileName(diff).split("/").at(-1)!);
+const names = (files: string[]) => files.slice(0, 20).map((f) => f.slice(0, 100)).join(", ") + (files.length > 20 ? ` and ${files.length - 20} more` : "");
+
+/** Its length as the Worker counts it: inside the request. */
+const size = (s: string) => JSON.stringify(s).length;
+/** What of an answer fits into one result. The patch goes first, by whole files, so what arrives can be applied; `left`: the
+ *  files that did not fit. Of the text its end stays, where the report is. */
+export function fitResult(text: string, patch: string, max = MAX_RESULT - 4_000): { text: string; patch: string; left: string[] } {
+  const tail = (s: string, n: number) => { for (let j = size(s); j > n; j = size(s)) s = s.slice(-Math.floor((s.length * n * 0.99) / j)); return s; };
+  text = tail(text, Math.max(max - size(patch), Math.floor(max / 4)));
+  let room = max - size(text), fits = "";
+  const left: string[] = [];
+  for (const file of byFile(patch)) {
+    if (size(file) <= room) { fits += file; room -= size(file); } else left.push(fileName(file));
+  }
+  return { text, patch: fits, left };
+}
+
+/** Finished work that is not handed in yet. It stays here until the Worker has it, also over a restart. */
+const RESULT = () => join(HOME(), "result.json");
+/** Hands it in. False when that has to be tried again: no network, or the Worker is not taking it right now. */
+async function handIn(c: GuestCfg): Promise<boolean> {
+  const body = readFileSync(RESULT(), "utf8"), { id, ok } = (() => { try { return JSON.parse(body); } catch { return {}; } })();
+  const res = id ? await call(c, "/api/guest/result", { method: "POST", body }) : null;
+  const again = !!id && (!res || res.status >= 500 || res.status === 408 || res.status === 429);
+  if (!again) rmSync(RESULT(), { force: true }); // taken, or refused for good (the first try had arrived, the task is gone)
+  if (id) console.log(`${ok ? "✓" : "✗"} ${id} ${again ? "is done and will be handed in later" : "reported"} (${res?.status ?? "network error"})`);
+  return !again;
+}
+
+/** How long work that could not be handed in whole stays here: the folders of its tasks (`zeno-work-…`) and the long
+ *  patches. ZENO_GUEST_HOME may be a folder with other things in it, so nothing else is taken for one of them. */
+const KEEP_DAYS = 30;
 async function runOne(c: GuestCfg, cli: string): Promise<boolean> {
+  for (const f of readdirSync(HOME()).filter((f) => /^zeno-work-\w{6}$|^T-[\w-]+\.patch$/.test(f)).map((f) => join(HOME(), f)))
+    try { if (Date.now() - statSync(f).mtimeMs > KEEP_DAYS * 86_400_000) rmSync(f, { recursive: true, force: true }); } catch { /* next time */ }
+  if (existsSync(RESULT()) && !(await handIn(c))) return false; // no new work before the last is off our hands
   const r = await call(c, "/api/guest/next"); // also the heartbeat: the Worker refreshes last_seen on every guest request
   if (r?.status === 401) throw new Revoked("this guest was revoked or its token is invalid: run `zeno guest join` again");
   const t = r?.ok ? ((await r.json()) as any).task : null;
   if (!t) return false;
   console.log(`▶ ${t.id} ${t.title}`);
-  const dir = mkdtempSync(join(tmpdir(), "zeno-guest-"));
-  let ok = false, text = "", patch = "";
+  const dir = mkdtempSync(join(HOME(), "zeno-work-"));
+  let ok = false, text = "", patch = "", failed = "";
   try {
-    let cwd = dir;
+    let cwd = dir, base = "";
     if (t.repo) {
       if (!/^https:\/\/[^\s]+$/.test(String(t.repo))) throw new Error("only https:// repositories are allowed");
       // `--` keeps a hostile URL from being read as a git option; no hooks/templates from outside the clone
       const clone = Bun.spawnSync(["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "clone", "--depth", "50", "--no-recurse-submodules", "--", t.repo, "repo"], { cwd: dir, stdout: "pipe", stderr: "pipe" });
       if (clone.exitCode !== 0) throw new Error(`git clone failed: ${clone.stderr.toString().slice(-500)}`);
       cwd = join(dir, "repo");
+      const git = (...a: string[]) => Bun.spawnSync(["git", ...a], { cwd, stdin: "ignore" }).stdout.toString().trim();
+      base = git("rev-parse", "--verify", "-q", "HEAD") || git("hash-object", "-t", "tree", "--stdin"); // no commit yet: the empty tree
     }
     const cmd = guestCommand(cli);
     const p = Bun.spawn(cmd, { cwd, stdin: new Blob([guestPrompt(t)]), stdout: "pipe", stderr: "pipe" });
     const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
     ok = (await p.exited) === 0;
-    text = (out || err).slice(-200_000);
-    if (t.repo) patch = Bun.spawnSync(["git", "diff"], { cwd }).stdout.toString().slice(0, 50_000);
-  } catch (e) { text = String((e as Error).message ?? e); }
-  finally { rmSync(dir, { recursive: true, force: true }); }
-  const res = await call(c, "/api/guest/result", { method: "POST", body: JSON.stringify({ id: t.id, ok, text, ...(patch ? { patch } : {}) }) });
-  console.log(`${ok ? "✓" : "✗"} ${t.id} reported (${res?.status ?? "network error"})`);
-  return true;
+    text = out || err;
+    if (t.repo) ({ patch, failed } = changes(cwd, base));
+  } catch (e) { const m = String((e as Error).message ?? e); if (ok || text) failed = m; else text = m; }
+  const files = byFile(patch), repos = files.filter(isRepo).map(fileName), secrets = files.filter(isSecret).map(fileName);
+  patch = files.filter((f) => !isRepo(f) && !isSecret(f)).join("");
+  let note = "";
+  if (failed) note += `\n\n[Git could not take in all the changes, so some may not be in the patch. It said: ${failed.slice(0, 1500).trim()}]`;
+  if (repos.length) note += `\n\n[Not in the patch, as they are repositories of their own: ${names(repos)}.]`;
+  if (secrets.length) note += `\n\n[Left out, as they look like secrets: ${names(secrets)}.]`;
+  if (note) note += `\n\n[The whole folder is still at ${dir} on this machine for ${KEEP_DAYS} days.]`;
+  const fit = fitResult(text, patch, MAX_RESULT - 4_000 - size(note));
+  fit.text += note;
+  if (fit.left.length) { // the rest stays here, whole
+    const kept = join(HOME(), `${t.id}.patch`);
+    writeFileSync(kept, patch, { mode: 0o600 });
+    fit.text += `\n\n[The changes are too long for one result. Not in the patch: ${names(fit.left)}. All of them are in ${kept} on this machine for ${KEEP_DAYS} days.]`;
+  }
+  writeFileSync(`${RESULT()}.new`, JSON.stringify({ id: t.id, ok, text: fit.text, ...(fit.patch ? { patch: fit.patch } : {}) }), { mode: 0o600 });
+  renameSync(`${RESULT()}.new`, RESULT()); // never half a result, should this be cut off here
+  if (!note) rmSync(dir, { recursive: true, force: true });
+  return handIn(c);
 }
 
 /** Untrusted text for a terminal: drop C0/C1 controls and DEL (escape sequences could rewrite the screen or the clipboard). */
@@ -107,9 +182,10 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
       const code = a[1] ?? (process.stdin.isTTY ? prompt("join code:") : (await Bun.stdin.text()).trim());
       if (!url || !code) { process.exitCode = 1; return void console.log("usage: zeno guest join <url> [code]   (code from stdin when omitted)"); }
       const base = url.replace(/\/$/, "");
-      const r = await fetch(`${base}/api/guest/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+      const r = await fetch(`${base}/api/guest/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) }).catch((e) => e as Error);
+      if (r instanceof Error) { process.exitCode = 1; return void console.log(`join failed: ${r.message}`); }
       const b = (await r.json().catch(() => ({}))) as any;
-      if (!r.ok) { process.exitCode = 1; return void console.log(`join failed: ${b.error ?? r.status}`); }
+      if (!r.ok) { process.exitCode = r.status < 500 ? 2 : 1; return void console.log(`join failed: ${b.error ?? r.status}`); } // 2: refused, a new code helps (the installers)
       mkdirSync(HOME(), { recursive: true });
       const f = join(HOME(), "guest.json");
       writeFileSync(f, JSON.stringify({ url: base, id: b.id, token: b.token }, null, 2));

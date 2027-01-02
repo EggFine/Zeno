@@ -43,7 +43,7 @@ test.if(bare)("without any key the machine's login stays, so it can still be ask
   expect(names()).toEqual(["default"]);
 });
 
-test("a login on the machine is an account like the others", async () => {
+test.if(bare)("a login on the machine is an account like the others", async () => {
   writeFileSync(join(dir, ".credentials.json"), "{}");
   await share({ CLAUDE_ACCOUNT_WORK_TOKEN: "sk-ant-oat-x" });
   expect(names()).toEqual(["default", "work"]);

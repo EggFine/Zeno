@@ -52,10 +52,10 @@ const WHILE_RUNNING = /^(?:(?:pgrep|ps|kill -0|systemctl (?:--user )?is-active)\
 const WATCHES_RUN = /\b(?:pgrep|ps|kill -0|is-active)\b|! (?:test |\[ )?-/;
 /** The check had nothing left to wait for when its task parked, going by its baseline ("<exit code> <command>", cli.ts
  *  `parkedWaitBase`): it will not change, so it must not hold the task. In doubt it is not over: no baseline (the check
- *  timed out), or several commands of which one watches something that runs. */
+ *  timed out), none to compare with (-1: it could not ask GitHub), or several commands of which one watches something that runs. */
 function checkIsOver(base: string | undefined): boolean {
   const [, code, line] = base?.match(/^(-?\d+) ([\s\S]*)$/) ?? [];
-  if (code === undefined) return false;
+  if (code === undefined || Number(code) < 0) return false;
   const cmd = line.replace(/'[^']*'|"[^"]*"/g, "").replace(/\d*&?>+&?\s*\S+/g, "").replace(/\s+/g, " ").trim();
   if (/[|&;]/.test(cmd)) return code === "0" && !WATCHES_RUN.test(cmd);
   const bare = cmd.replace(/^! /, "");
@@ -119,10 +119,21 @@ export function mergeCardPrs(meta: { question?: string; options?: string; kind?:
   return [...out];
 }
 
-/** First line of a merge card: the PR link and what the owner has to do. */
-export function mergeHeadline(text: string): string {
-  const url = text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/)?.[0];
-  return url ? L(`${url} needs you to merge`, `${url} 需要你点合并`) : L("needs you to merge", "需要你点合并");
+/** A summary can start with already shipped PRs. Prefer links in the question and merge
+ *  actions, before the explanation following the dash. A short ref can rule out a link,
+ *  but cannot disambiguate two URLs (it might name an issue or another repository). */
+export function mergeHeadline(question: string, context = "", options: string[] = []): string {
+  const links = (text: string) => text.match(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+/g);
+  const actions = options.map((o) => o.split("—", 1)[0]).filter(mergesPr);
+  const proposal = [question, ...actions].join("\n");
+  const candidates = new Set(links(proposal) ?? links([context, ...options].join("\n")));
+  const generic = L("needs you to merge", "需要你点合并");
+  if (candidates.size !== 1) return generic;
+  const [url] = candidates;
+  for (const [, repo, n] of proposal.matchAll(/(?:([\w.-]+\/[\w.-]+))?#(\d+)/g)) {
+    if (!url.toLowerCase().endsWith(repo ? `/${repo.toLowerCase()}/pull/${n}` : `/pull/${n}`)) return generic;
+  }
+  return `${url} ${generic}`;
 }
 
 /** A routine run that changed nothing: journal it, do not send it to the owner's channel. */

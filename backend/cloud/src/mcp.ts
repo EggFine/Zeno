@@ -19,9 +19,24 @@
 //   GET|POST /oauth/authorize (email-code sign-in page) · POST /oauth/token (authorization_code, refresh_token)
 // Never exposed: merge, release, settings, machine credentials.
 
+import { splitOption, unmarked } from "../../../src/state/options";
 import { L } from "./i18n";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, DECISION_ID, TASK_ID, feedView, getTask, listDecisions, listTasks, runTool, statusView, toolsFor } from "./tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, DECISION_ID, TASK_ID, feedView, getTask, listDecisions, listTasks, parseDoc, runTool, statusView, toolsFor } from "./tools";
 export { parseDoc, listTasks, getTask, listDecisions } from "./tools";
+
+/** Whether two answers to a decision card pick the same option and say nothing more: its letter, its words or its name, or both
+ *  ("A", "A: red", "red"). Words of the owner's own make another answer of it ("A, but darker"). */
+export function sameAnswer(options: string | undefined, a: string, b: string): boolean {
+  const plain = (s: string) => unmarked(s.trim().replace(/\s+/g, " ").replace(/[.。!！]+$/, "")).toLowerCase();
+  const words = (s: string) => s.replace(/^\s*(?:[A-Za-z]|\d+)\s*[:：.、)）]\s*/, "");
+  const all = (options ?? "").split(" | ").filter(Boolean).map((o) => ({ ...splitOption(o), all: plain(words(o)) }));
+  const pick = (s: string) => {
+    const letter = (s.trim().match(/^([A-Za-z]|\d+)\s*(?:$|[:：.、)）])/)?.[1] ?? "").toUpperCase(), rest = plain(words(s));
+    const o = all.find((x) => x.letter && (plain(s) === x.letter.toLowerCase() || ((!letter || letter === x.letter) && !!rest && (rest === x.all || rest === plain(x.name)))));
+    return o ? `option ${o.letter}` : plain(s);
+  };
+  return pick(a) === pick(b);
+}
 
 export interface McpSql { exec(query: string, ...bindings: any[]): { toArray(): any[] } }
 
@@ -123,7 +138,7 @@ const MCP_TOOLS = toolsFor("mcp");
 // so a client that reconnects with Last-Event-ID gets exactly what it missed on *that* stream:
 //   "g"      the session's standalone GET stream (one live connection per session; a new GET replaces the old one)
 //   "p<hex>" the SSE response to one POST (progress notifications, then the JSON-RPC response)
-type Live = { session: string; stream: string; write: (s: string) => void; close: () => void };
+type Live = { session: string; stream: string; who: Who; write: (s: string) => void; close: () => void };
 type Who = "machine" | { session: string; scope?: string };
 type Ctx = { signal?: AbortSignal; progress?: (progress: number, total?: number, message?: string) => void };
 
@@ -137,7 +152,7 @@ export class Mcp {
   streams = new Set<Live>();
   conns = new Map<string, Live>(); // `${session} ${stream}` → live connection
   waiters = new Set<() => void>();
-  inflight = new Map<string, { ac: AbortController; stream?: string }>(); // `${session} ${JSON(id)}`
+  inflight = new Map<string, { ac: AbortController; who: Who; stream?: string }>(); // `${session} ${JSON(id)}`
   keepAliveMs = 15_000;
   progressEveryMs = 5_000;
   private listSig: string | undefined;
@@ -189,12 +204,12 @@ export class Mcp {
   }
 
   /** Opens an SSE response bound to (session, stream). */
-  connect(session: string, stream: string, version: string, req: Request, replayAfter?: number): { live: Live; res: Response } {
+  connect(session: string, stream: string, who: Who, version: string, req: Request, replayAfter?: number): { live: Live; res: Response } {
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const w = writable.getWriter(), enc = new TextEncoder(), key = `${session} ${stream}`;
     let timer: ReturnType<typeof setInterval> | undefined, closed = false;
     const live: Live = {
-      session, stream,
+      session, stream, who,
       write: (s) => { if (!closed) w.write(enc.encode(s)).catch(() => live.close()); },
       close: () => {
         if (closed) return;
@@ -236,9 +251,16 @@ export class Mcp {
     for (const s of [...this.streams]) if (s.session === sid) s.close();
     for (const [k, f] of this.inflight) if (k.startsWith(`${sid} `)) f.ac.abort();
   }
+  /** Ends what every login has open (all were revoked), or this one: each needs to sign in to come back. Clients with the machine key go on. */
+  closeStreams(login?: string) {
+    const ended = (who: Who) => who !== "machine" && (!login || who.session === login);
+    for (const s of [...this.streams]) if (ended(s.who)) s.close();
+    for (const f of this.inflight.values()) if (ended(f.who)) f.ac.abort();
+  }
 
   // -------- HTTP
-  async fetch(req: Request, who: Who | null): Promise<Response> {
+  /** `again` looks the login up once more when the body is in: it may have ended meanwhile. */
+  async fetch(req: Request, who: Who | null, again?: () => Promise<Who | null>): Promise<Response> {
     const url = new URL(req.url), base = url.origin;
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const p = url.pathname;
@@ -248,8 +270,9 @@ export class Mcp {
     if (p === "/oauth/authorize") return this.authorize(req, url);
     if (p === "/oauth/token" && req.method === "POST") return this.token(req);
     if (p !== "/mcp") return json({ error: "not found" }, 404);
-    if (!who) return json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "unauthorized" } }, 401,
+    const unauthorized = () => json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "unauthorized" } }, 401,
       { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource", scope="zeno"` });
+    if (!who) return unauthorized();
     if (!["GET", "POST", "DELETE"].includes(req.method)) return json({ error: "method not allowed" }, 405, { allow: "GET, POST, DELETE, OPTIONS" });
 
     const pv = req.headers.get("mcp-protocol-version");
@@ -259,6 +282,7 @@ export class Mcp {
     let msg: any;
     if (req.method === "POST") {
       try { msg = await req.json(); } catch { return rpcErr(400, -32700, "parse error"); }
+      if (again && !(await again())) return unauthorized();
       if (!Array.isArray(msg) && msg?.method === "initialize") return this.initialize(msg, who, base);
     }
     // Everything but initialize needs a live session (spec: 400 without the header, 404 once it's gone → re-initialize).
@@ -267,7 +291,7 @@ export class Mcp {
     if (!sess) return rpcErr(404, -32001, "session not found; initialize a new one");
     this.h.sql.exec("UPDATE mcp_sessions SET last = ? WHERE id = ?", Date.now(), sess.id);
 
-    if (req.method === "GET") return this.openStream(req, sess);
+    if (req.method === "GET") return this.openStream(req, sess, who);
     if (req.method === "DELETE") { this.endSession(sess.id); return new Response(null, { status: 204, headers: CORS }); }
 
     if (Array.isArray(msg)) { // JSON-RPC batches only exist in 2025-03-26
@@ -289,7 +313,7 @@ export class Mcp {
     }
     // SSE response: progress notifications for this request first, then its response; resumable via GET + Last-Event-ID.
     const stream = `p${rand(6)}`;
-    const { live, res } = this.connect(sess.id, stream, sess.version, req);
+    const { live, res } = this.connect(sess.id, stream, who, sess.version, req);
     let last = -1;
     const ctx: Ctx = {
       progress: token === undefined ? undefined : (progress, total, message) => {
@@ -318,28 +342,28 @@ export class Mcp {
   async handle(m: any, sid: string, who: Who, base: string, ctx: Ctx = {}, stream?: string): Promise<any | null> {
     if (!m || typeof m !== "object" || !("id" in m) || typeof m.method !== "string") return this.rpc(m, sid, who, base, ctx);
     const key = `${sid} ${JSON.stringify(m.id)}`, ac = new AbortController();
-    this.inflight.set(key, { ac, stream });
+    this.inflight.set(key, { ac, who, stream });
     try {
       const r = await this.rpc(m, sid, who, base, { ...ctx, signal: ac.signal });
       return ac.signal.aborted ? null : r;
     } finally { if (this.inflight.get(key)?.ac === ac) this.inflight.delete(key); }
   }
 
-  openStream(req: Request, sess: { id: string; version: string }): Response {
+  openStream(req: Request, sess: { id: string; version: string }, who: Who): Response {
     if (!(req.headers.get("accept") ?? "").includes("text/event-stream")) return json({ error: "Accept: text/event-stream required" }, 406);
     const lastId = req.headers.get("last-event-id");
     if (lastId) {
       const m = lastId.match(/^(g|p[0-9a-f]+)\.(\d+)$/);
       if (!m) return rpcErr(400, -32600, "bad Last-Event-ID");
       const [, stream, seq] = m;
-      const { live, res } = this.connect(sess.id, stream, sess.version, req, Number(seq));
+      const { live, res } = this.connect(sess.id, stream, who, sess.version, req, Number(seq));
       if (stream === "g") this.h.sql.exec("UPDATE mcp_sessions SET g_seen = ? WHERE id = ?", Date.now(), sess.id);
       // A finished POST stream: replay, then close (its response was the last message).
       else if (![...this.inflight.values()].some((f) => f.stream === stream)) queueMicrotask(() => live.close());
       return res;
     }
     this.h.sql.exec("UPDATE mcp_sessions SET g_seen = ? WHERE id = ?", Date.now(), sess.id);
-    return this.connect(sess.id, "g", sess.version, req).res;
+    return this.connect(sess.id, "g", who, sess.version, req).res;
   }
 
   // -------- JSON-RPC
@@ -434,7 +458,13 @@ export class Mcp {
       act: async (op) => {
         // owner-equivalent messages stay messages; everything else is performed by the daemon that owns the data
         if (op.tool === "send_message") { const ev = h.say(op.text, op.reply_to); return { ok: true, id: ev.id, ts: ev.ts }; }
-        if (op.tool === "answer_decision") { const ev = h.say(`${op.id} ${op.answer}`, op.id); return { ok: true, id: ev.id }; }
+        if (op.tool === "answer_decision") {
+          // A changed answer goes as the tool call it is: as a message, the primary takes its letter for a second tap on the card
+          const closed = readFile(h.sql, `decisions/open/${op.id}.md`) ? null : readFile(h.sql, `decisions/closed/${op.id}.md`);
+          if (!closed) { const ev = h.say(`${op.id} ${op.answer}`, op.id); return { ok: true, id: ev.id }; }
+          const { answer, options } = parseDoc(closed.text).meta;
+          if (answer && sameAnswer(options, answer, op.answer)) return { ok: true, id: op.id, note: "That is the answer already; nothing was changed." };
+        }
         h.enqueue(op);
         return { ok: true, queued: true, host_online: h.hostOnline?.() ?? undefined,
           note: "Handed to the fleet's primary machine, which applies it within seconds and reports in the feed (watch with wait_for_events)." };

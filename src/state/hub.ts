@@ -1,7 +1,9 @@
 // zeno: the server's shapes and the pure logic of the timeline (no UI, no I/O), shared by App.tsx and the tests.
 import type { Stall } from "./queue";
+import type { QuotaWindow } from "./quota";
 import { L, plainFields } from "./i18n";
 import { isWaiting } from "./badge";
+import { clockIn, parseEvery, type RoutineSkip, type Schedule, utcOffset, validClock, WEEKDAYS, zoneName } from "./schedule";
 
 export type Kind = "notice" | "decision" | "menu" | "proposals" | "login" | "owner" | "system";
 
@@ -30,12 +32,17 @@ export type HubEvent = {
   task?: { id: string; title: string; agent: string };
   /** The owner's message this answers (its id). */
   re?: string;
+  /** On what the chat assistant says or makes in the main chat (or a channel): the owner's message it comes from. Not `re`, which
+   *  ends a discussion's "thinking" mark: one message may bring a word, a task and a discussion that is still being thought about. */
+  answers?: string;
   /** With an answer in a discussion: what the team could do about it. Sent back with `act`, it is done. */
   proposal?: string;
   /** The owner's message is an agreed order, not something to talk about. */
   act?: boolean;
   /** An answer is being prepared; the event with the same `re` replaces it. */
   thinking?: boolean;
+  /** The message `re` could not be handled: it can be sent again. */
+  failed?: boolean;
 };
 
 export type HostInfo = {
@@ -56,7 +63,9 @@ export type HostInfo = {
   clis?: string[];
   accounts?: { cli: string; name: string; label?: string; state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string;
     /** How it signs in, as whom (email or API host, never a secret), the owner's pinned mode, and whether the next run uses it. */
-    auth?: "oauth" | "api"; identity?: string; mode?: "auto" | "oauth" | "api"; active?: boolean }[];
+    auth?: "oauth" | "api"; identity?: string; mode?: "auto" | "oauth" | "api"; active?: boolean;
+    /** How much of its subscription is used, as its CLI last said (quota.ts). */
+    quota?: QuotaWindow[] }[];
   running?: { id: string; title: string; agent: string; started?: string; activity?: Activity }[];
   recent?: { id: string; title: string; state?: string; finished?: string }[];
   /** The code the machine runs: its git commit, and that commit on GitHub. */
@@ -154,6 +163,8 @@ export type Status = {
   channels_revision?: string;
   /** The email this device is signed in with. Only in the answer to GET /api/status, not in what the hub pushes. */
   account?: string;
+  /** From the cloud: when it last heard from a machine (ms). */
+  hub?: { seen?: number };
   tasks: Record<"proposed" | "inbox" | "active" | "blocked" | "failed" | "done", number>;
   active: TaskInfo[];
   recent?: TaskInfo[];
@@ -191,22 +202,45 @@ export function recommended(e: HubEvent): string | null {
 
 export const choiceLabel = (c: string) => (c === "all" ? L("All", "全部") : c === "none" ? L("None", "都不要") : c);
 
-/** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. */
-export function answeredIds(events: HubEvent[]): Set<string> {
-  const done = new Set<string>();
+/** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. Words to a
+ *  proposals card settle it only once the hub's own list (`open`) has it no more: they may have been a question about it. A sign-in
+ *  (L-0001) is never on that list: only the code, done or cancel settle it, and no longer once the hub says that it still waits. */
+export function answeredIds(events: HubEvent[], open: readonly { id: string }[] | undefined): Set<string> {
+  const lines = (ref: string) => { const card = events.find((e) => e.kind === "proposals" && e.ref === ref); return (card && choicesOf(card).filter((c) => /^\d/.test(c)).length) || undefined; };
+  const bare = (text: string) => text.replace(/^\s*[DLP]-[A-Z]?\d{4}\b[\s:：,，-]*/, "").trim();
+  // files go to the assistant with the words, as the hub does it
+  const settles = (ref: string, e: HubEvent) => {
+    const said = bare(e.text);
+    if (ref.startsWith("L-")) return !!loginReply(said); // a picture next to the code changes nothing
+    return !ref.startsWith("P-") || !open?.some((d) => d.id === ref) || (!e.attachments?.length && isPick(said, lines(ref)));
+  };
+  const done = new Set<string>(), gone = new Set<string>();
+  // a sign-in's last reply, and the one that did not end it: the hub does not look at the same words a second time
+  const last = new Map<string, string>(), idle = new Map<string, string>();
   for (const e of events) {
-    if (e.withdrawn && e.ref) done.add(e.ref);
+    if (e.withdrawn && e.ref) gone.add(e.ref);
+    const waits = signInWaits(e);
+    if (waits && last.has(waits)) { idle.set(waits, last.get(waits)!); done.delete(waits); }
     if (e.kind !== "owner") continue;
-    if (e.ref) done.add(e.ref);
-    const m = e.text.match(LEADING_ID);
-    if (m) done.add(m[1]);
+    for (const ref of new Set([e.ref, e.text.match(LEADING_ID)?.[1]])) {
+      if (!ref || !settles(ref, e)) continue;
+      const said = bare(e.text);
+      if (ref.startsWith("L-")) last.set(ref, said);
+      if (idle.get(ref) !== said) done.add(ref);
+    }
   }
-  return done;
+  return new Set([...done, ...gone]);
 }
+
+/** The sign-in the hub says still needs its code, after a reply without one (backend/src/accounts.ts `answerLogin`). One with a device
+ *  code ends by itself: the owner has nothing left to do there. */
+export const signInWaits = (e: Pick<HubEvent, "from" | "kind" | "text">): string | undefined =>
+  isHub(e.from) && e.kind === "notice" ? e.text.match(/^(L-[A-Z]?\d{4}) (?:still waits for the code|还在等登录页)/)?.[1] : undefined;
 
 /** The notice that withdrew a card, if it was. */
 export const withdrawalOf = (events: HubEvent[], ref: string): HubEvent | undefined => events.find((e) => e.withdrawn && e.ref === ref);
 
+import { isPick, loginReply } from "./answers";
 export { answerOf } from "./answers";
 
 export const TAGS = (): Partial<Record<Kind, string>> => ({ decision: L("Decide", "需要决定"), menu: L("Next", "下一步"), proposals: L("Approve", "待批准"), login: L("Login", "登录") });
@@ -286,7 +320,8 @@ export function dayRangeLabel(newest: string, oldest: string, now = new Date()):
   return newest === oldest || !oldest ? dayLabel(newest, now) : `${dayLabel(newest, now)} – ${dayLabel(oldest, now)}`;
 }
 
-/** The timeline's rows: the events with a separator before each new day. */
+/** The timeline's rows: the events with a separator before each new day. The hub's copy of a message this device sent keeps the row
+ *  its local one had: a new one, sized only after it is placed, moves what stands below it (the dots) and the list off its end. */
 export type Row = { key: string; day: string } | { key: string; event: HubEvent };
 export function rows(events: HubEvent[]): Row[] {
   const out: Row[] = [];
@@ -295,7 +330,7 @@ export function rows(events: HubEvent[]): Row[] {
     const d = dayKey(e.ts);
     if (d !== last) out.push({ key: `day:${d}`, day: d });
     last = d;
-    out.push({ key: e.id, event: e });
+    out.push({ key: e.client_id ?? e.id, event: e });
   }
   return out;
 }
@@ -352,6 +387,8 @@ export type Attachment = { id: string; name: string; type: string; size: number;
 
 export const ATTACH_MAX_BYTES = 25 * 1024 * 1024;
 export const ATTACH_MAX_COUNT = 10;
+/** A larger file goes up in parts of this size (UPLOAD_PART in backend/cloud/src/uploads.ts). */
+export const ATTACH_PART_BYTES = 32 * 1024;
 const IMAGE_EXT: Record<string, string> = {
   png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", heic: "image/heic", heif: "image/heif", bmp: "image/bmp",
 };
@@ -419,6 +456,8 @@ export type SettingsView = {
     assistant?: RunWith & { clis?: string[]; use?: Record<string, RunWith> };
     autonomy: Autonomy;
     routines: Routine[];
+    /** Minutes the primary's clock is ahead of UTC: routines run by that clock. Servers up to 1.0.1 leave it out. */
+    utc_offset?: number;
     /** The language the team writes in, and how it works; absent on an older primary. */
     language?: "en" | "zh";
     /** The owner's own text under what Zeno posts ("" = Zeno's own line), and the owner as GitHub mentions them; absent on an older primary. */
@@ -442,8 +481,9 @@ export type SettingsView = {
 };
 
 /** A routine: `title` for people, `name` its id. `kind` "learn" reads local history, "usage-report" is code; `custom` is the owner's own.
- *  `agent` is empty where there is no member to pick (learning, the usage report); servers up to 1.0.0 leave it out. */
-export type Routine = { name: string; title?: string; desc?: string; every: string; agent?: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string };
+ *  `agent` is empty where there is no member to pick (learning, the usage report); servers up to 1.0.0 leave it out.
+ *  `last` and `next`: when its time came last and comes next, from the scheduler; `skipped`: why nothing was started last time. */
+export type Routine = { name: string; title?: string; desc?: string; every: string; agent?: string; enabled: boolean; kind?: string; custom?: boolean; prompt?: string; last?: string; next?: string; skipped?: RoutineSkip };
 /** A ready-made member the team does not have yet. */
 export type MemberPreset = { id: string; name: string; about?: string; text: string };
 /** What the owner picks for one message or task: who does it, with which model and how hard it thinks, for which repository and where. */
@@ -504,6 +544,40 @@ export function everyLabel(every: string): string {
   }
   return e;
 }
+/** The same where the reader's clock may differ from the one it runs by: "Daily 01:00 UTC". */
+export const scheduleLabel = (every: string, offset: number | undefined, here = utcOffset()): string =>
+  everyLabel(every) + (offset !== undefined && offset !== here && parseEvery(every).kind !== "interval" ? ` ${zoneName(offset)}` : "");
+/** What a clock time being set comes to on this device, "" when that is the same: "By UTC, so Tue 07:00 on this device". */
+export function scheduleHere(s: Schedule, offset: number | undefined, here = utcOffset()): string {
+  if (s.kind === "interval" || offset === undefined || offset === here || !validClock(s.at)) return "";
+  const { at, days } = clockIn(s.at, offset, here), zone = zoneName(offset);
+  if (s.kind === "weekly") {
+    const [en, zh] = DAYS[WEEKDAYS[(WEEKDAYS.indexOf(s.day as (typeof WEEKDAYS)[number]) + days + 7) % 7]!]!;
+    return L(`By ${zone}, so ${en} ${at} on this device`, `按 ${zone} 算，也就是你这里的周${zh} ${at}`);
+  }
+  const moved = s.kind === "weekdays" && days !== 0;
+  return L(`By ${zone}, so ${at}${moved ? (days > 0 ? " the day after" : " the day before") : ""} on this device`, `按 ${zone} 算，也就是你这里${moved ? (days > 0 ? "后一天" : "前一天") : ""}的 ${at}`);
+}
+
+const SKIPPED: Record<RoutineSkip, () => string> = {
+  "nothing-new": () => L("nothing new", "没有新内容"),
+  "still-running": () => L("the run before was not finished", "前一次还没做完"),
+  "your-answer": () => L("it waits for your answer", "在等你回答"),
+  "no-computer": () => L("no computer can run it", "没有电脑能运行"),
+  "discord-off": () => L("Discord is off", "Discord 没打开"),
+};
+/** When a routine runs next and ran last, by this device's clock: "Next tomorrow 09:00", "Last today 09:00". What nobody knows is left out. */
+export function routineTimes(r: Routine, now = new Date()): string[] {
+  const day = (n: number) => dayKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() + n, 12).toISOString());
+  const at = (iso: string) => {
+    const k = dayKey(iso), ahead = [2, 3, 4, 5, 6].some((n) => day(n) === k) ? DAYS[WEEKDAYS[(new Date(iso).getDay() + 6) % 7]!]! : undefined;
+    const near = k === day(0) ? L("today", "今天") : k === day(1) ? L("tomorrow", "明天") : k === day(-1) ? L("yesterday", "昨天") : ahead && L(ahead[0], `周${ahead[1]}`);
+    return near ? `${near} ${timeOf(iso)}` : dateTimeOf(iso, now);
+  };
+  const last = r.last ? L(`Last ${at(r.last)}`, `上次 ${at(r.last)}`) + (r.skipped && SKIPPED[r.skipped] ? L(", ", "，") + SKIPPED[r.skipped]() : "") : "";
+  const next = !r.enabled || !r.next ? "" : Date.parse(r.next) <= +now ? L("Due now", "到时间了") : L(`Next ${at(r.next)}`, `下次 ${at(r.next)}`);
+  return [next, last].filter(Boolean);
+}
 export const intervalsWith = (every: string) => (INTERVALS.includes(every) ? INTERVALS : [...INTERVALS, every]);
 
 /** The rules the primary reported, with the saved ones over them. A primary from before the app had the agent order
@@ -517,7 +591,9 @@ function routinesShown(list: Routine[], saved: Record<string, Partial<Routine> &
   const over = (t: Partial<Routine>) => Object.fromEntries(Object.entries(t).filter(([k, x]) => x !== "" && x !== undefined && k !== "deleted"));
   const mine = Object.entries(saved).filter(([name, t]) => t.custom && t.prompt && !list.some((r) => r.name === name))
     .map(([name, t]) => ({ name, agent: "lead", every: "1d", enabled: true, ...over(t) }) as Routine);
-  return [...list.map((r) => ({ ...r, ...over(saved[r.name] ?? {}) })), ...mine].filter((r) => !saved[r.name]?.deleted);
+  // the next run the primary reported is of the schedule it knew
+  const retimed = (r: Routine, now: Routine) => (now.every !== r.every || now.enabled !== r.enabled ? { ...now, next: undefined } : now);
+  return [...list.map((r) => retimed(r, { ...r, ...over(saved[r.name] ?? {}) })), ...mine].filter((r) => !saved[r.name]?.deleted);
 }
 
 /** A choice per CLI with what was saved over it. An older primary says nothing of a CLI it does not know. */
@@ -667,7 +743,7 @@ export type Command = { name: string; text: string };
 export type CommandItem = { id: string; name: string; detail: string; action?: "update-fleet"; text?: string };
 
 export const BUILTIN_COMMANDS = (): CommandItem[] => [
-  { id: "builtin:update-fleet", name: L("Update all machines", "更新所有机器"), detail: L("Every machine pulls the latest code and restarts", "所有机器拉取最新代码并重启"), action: "update-fleet" },
+  { id: "builtin:update-fleet", name: L("Update all computers", "更新所有电脑"), detail: L("Every computer pulls the latest code and restarts", "所有电脑拉取最新代码并重启"), action: "update-fleet" },
 ];
 
 /** The owner's saved commands, as settings hold them (anything malformed is left out). */
@@ -694,8 +770,8 @@ export function slashQuery(draft: string): string | null {
 const NOTIFY_KIND_IDS = ["decision", "menu", "proposals", "login", "result"] as const;
 export type NotifyKind = (typeof NOTIFY_KIND_IDS)[number];
 export const NOTIFY_KINDS = (): [NotifyKind, string][] => [
-  ["decision", L("Decisions", "决策")],
-  ["menu", L("Menus", "菜单")],
+  ["decision", L("Waiting for you", "等你决定")],
+  ["menu", L("Suggested next steps", "下一步建议")],
   ["proposals", L("Proposals", "待批任务")],
   ["login", L("Login", "登录")],
   ["result", L("Results", "结果通知")],
@@ -717,7 +793,8 @@ export function notifyPrefsOf(view: SettingsView | null, tz: string): NotifyPref
   const kinds = Object.fromEntries(NOTIFY_KIND_IDS.map((k) => [k, saved.kinds?.[k] ?? true])) as Record<NotifyKind, boolean>;
   return { kinds, quiet_hours: saved.quiet_hours ?? null, tz: saved.tz ?? tz };
 }
-export const notifyPatch = (prefs: NotifyPrefs) => ({ notify_prefs: prefs });
+/** The PUT body for the preferences that changed: the hub lays them over the saved ones. */
+export const notifyPatch = (change: Partial<Omit<NotifyPrefs, "kinds">> & { kinds?: Partial<NotifyPrefs["kinds"]> }) => ({ notify_prefs: change });
 
 /** The event to draw "以下为新消息" above: the first one from others after what was last seen. */
 export function firstUnread(events: HubEvent[], seenTs: string | null): string | null {
@@ -744,35 +821,50 @@ export const RULE_PREFIXES = ["policies/", "memory/", "agents/", "decisions/clos
 const stem = (p: string) => p.slice(p.lastIndexOf("/") + 1).replace(/\.md$/i, "");
 
 /** The four groups of the 团队规则与记忆 list, from what /api/files/list returned for each prefix. */
-export function groupRules(lists: Record<string, DataFile[]>): RuleGroup[] {
+export function groupRules(lists: Record<string, DataFile[]>, roleName: (id: string) => string = (id) => id): RuleGroup[] {
   const md = (pre: string) => (lists[pre] ?? []).filter((f) => /\.md$/i.test(f.path));
   const day = (f: DataFile) => (f.updated ? dayKey(f.updated) : ""); // the file's own day, local like the chat
   const plain = (f: DataFile, title = stem(f.path)) => ({ path: f.path, title, detail: day(f) });
   const agents = md("agents/")
     .map((f) => f.path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i))
     .filter((m): m is RegExpMatchArray => !!m)
-    .map((m) => ({ path: m[0], title: `${m[1]} ${m[2].toLowerCase() === "profile" ? L("profile", "档案") : L("memory", "记忆")}`, detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
-  const memory = md("memory/").map((f) => plain(f, f.path.slice("memory/".length).replace(/\.md$/i, "")));
+    .map((m) => ({ path: m[0], title: ruleTitle(m[0], roleName), detail: day(lists["agents/"]!.find((f) => f.path === m[0])!) }));
+  const memory = md("memory/").map((f) => plain(f, ruleTitle(f.path)));
   const newest = (a: DataFile, b: DataFile) => ((b.updated ?? "") < (a.updated ?? "") ? -1 : (b.updated ?? "") > (a.updated ?? "") ? 1 : a.path < b.path ? 1 : -1);
   const decisions = [...md("decisions/closed/")].sort(newest).map((f) => plain(f));
   return [
-    { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, f.path.slice("policies/".length).replace(/\.md$/i, ""))), older: [] },
+    { key: "policies", title: L("Rules", "规则"), hint: L("Rules the whole team follows, including the ones you set for each project.", "全队遵守的规则，包括你为各项目定的规则。"), items: md("policies/").map((f) => plain(f, ruleTitle(f.path))), older: [] },
     { key: "memory", title: L("My preferences", "我的偏好"), hint: L("Your preferences, principles and lessons the team has noted. Archives hold superseded entries.", "团队记下的你的偏好、原则和教训。归档里是被替换的旧条目。"), items: memory.filter((it) => !isArchived(it.path)), older: memory.filter((it) => isArchived(it.path)) },
-    { key: "agents", title: "Agents", hint: L("Each member's profile and memory.", "每个成员的档案和记忆。"), items: agents, older: [] },
-    { key: "decisions", title: L("Precedents", "决策先例"), hint: L("Settled decisions, newest first; similar questions follow them.", "已经拍板的决策，最新的在前，之后同类问题照此处理。"), items: decisions.slice(0, RECENT_PRECEDENTS), older: decisions.slice(RECENT_PRECEDENTS) },
+    { key: "agents", title: L("Members", "成员"), hint: L("Each member's profile and memory.", "每个成员的档案和记忆。"), items: agents, older: [] },
+    { key: "decisions", title: L("Precedents", "以前的决定"), hint: L("Settled decisions, newest first; similar questions follow them.", "已经定下来的事，最新的在前，以后同类的事照着做。"), items: decisions.slice(0, RECENT_PRECEDENTS), older: decisions.slice(RECENT_PRECEDENTS) },
   ];
 }
 
 /** The markdown body without its YAML front matter. */
 export const stripFrontMatter = (s: string) => s.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
 
+/** What the files the team starts with are about, for a reader; one it added later goes by its own name. */
+export const FILE_TITLES = (): Record<string, string> => ({
+  "policies/gates": L("What to ask you first", "哪些事先问你"), "policies/autonomy": L("What to ask you first", "哪些事先问你"), "policies/review": L("How changes are reviewed", "怎么评审改动"), "policies/verification": L("How results are checked", "怎么检查结果"),
+  "policies/orchestration": L("How work is split", "怎么分工"), "policies/experiments": L("How new things are tried", "怎么试新东西"), "memory/experiments": L("What is being tried", "正在试的新东西"),
+  "memory/preferences": L("Your preferences", "你的偏好"), "memory/taste": L("Your taste", "你的喜好"), "memory/principles": L("How you decide", "你怎么做决定"), "memory/owner": L("About you", "关于你"), "memory/focus": L("What matters now", "现在的重点"),
+  "memory/projects": L("Your projects", "你的各个项目"), "memory/lessons": L("Lessons learned", "学到的教训"),
+});
+/** A file of the rules or the memory, by what it is about: in the list, over the page, and on the way back to it. */
+export function ruleTitle(path: string, roleName: (id: string) => string = (id) => id): string {
+  const own = path.match(/^agents\/([^/]+)\/(profile|memory)\.md$/i);
+  if (own) return own[2]!.toLowerCase() === "profile" ? L(`${roleName(own[1]!)}’s profile`, `${roleName(own[1]!)}的档案`) : L(`${roleName(own[1]!)}’s memory`, `${roleName(own[1]!)}的记忆`);
+  const name = path.replace(/\.md$/i, "");
+  return FILE_TITLES()[name] ?? name.replace(/^(?:policies|memory|decisions\/closed)\//, "");
+}
+
 /** A task's hard requirement as words: "os:windows" → "Windows 机器". */
 export function needsLabel(needs = ""): string {
   const os: Record<string, string> = { windows: "Windows", linux: "Linux", macos: "Mac", darwin: "Mac", ios: "iOS", android: "Android" };
   const parts = needs.split(",").map((x) => x.trim()).filter(Boolean);
   const o = parts.find((x) => x.startsWith("os:"));
-  if (o && parts.length === 1) return L(`${os[o.slice(3)] ?? o.slice(3)} machine`, `${os[o.slice(3)] ?? o.slice(3)} 机器`);
-  return L(`A machine with ${parts.join(" + ")}`, `有 ${parts.join(" + ")} 的机器`);
+  if (o && parts.length === 1) return L(`${os[o.slice(3)] ?? o.slice(3)} computer`, `${os[o.slice(3)] ?? o.slice(3)} 电脑`);
+  return L(`A computer with ${parts.join(" + ")}`, `有 ${parts.join(" + ")} 的电脑`);
 }
 
 /** Not finished and not running now: queued, waiting on sub-tasks or something slow, or waiting for a machine that can run it. */
@@ -794,13 +886,13 @@ export function updateLine(h: HostInfo, request: string | undefined, now = Date.
     if (age > UPDATE_SHOWN_MS) return null;
     return age < UPDATE_SILENT_MS
       ? { text: L("Waiting for a reply…", "等待响应…"), tone: "busy", busy: true }
-      : { text: L("No reply: it may run an old version that doesn't report progress; update it by hand on that machine once", "没有响应：可能还在运行不会汇报进度的旧版本，需要在这台机器上手动更新一次"), tone: "bad", busy: false };
+      : { text: L("No reply: it may run an old version that doesn't report progress; update it by hand on that computer once", "没有响应：可能还在运行不会汇报进度的旧版本，需要在这台电脑上手动更新一次"), tone: "bad", busy: false };
   }
   const settled = ["done", "current", "failed"].includes(u.state);
   if (settled && now - Date.parse(u.ts) > UPDATE_SHOWN_MS) return null;
   switch (u.state) {
     case "updating": return { text: L("Pulling and testing the new code…", "正在拉取并测试新代码…"), tone: "busy", busy: true };
-    case "waiting": return { text: `${u.detail ?? L("Restarting once running tasks finish", "等运行中的任务跑完后重启")}…`, tone: "busy", busy: true };
+    case "waiting": return { text: `${u.detail ?? L("Restarting once running tasks finish", "等进行中的任务做完后重启")}…`, tone: "busy", busy: true };
     case "restarting": return { text: L("Restarting…", "正在重启…"), tone: "busy", busy: true };
     case "deploying": return { text: L("Redeploying…", "正在重新发布线上…"), tone: "busy", busy: true };
     case "done": return { text: L(`Updated to ${u.detail ?? h.rev?.slice(0, 7) ?? "latest"}`, `已更新到 ${u.detail ?? h.rev?.slice(0, 7) ?? "最新"}`), tone: "ok", busy: false };
@@ -818,8 +910,8 @@ export function requestLine(req: FleetRequest | null | undefined, s: Status | nu
   if (!req) return null;
   if (req.error) return now - req.since < UPDATE_SHOWN_MS ? { text: L(`Couldn't start the update: ${req.error}. Try again.`, `没能发起更新：${req.error}，请重试。`), tone: "bad", busy: false } : null;
   if (s?.update?.at && s.update.at !== req.prev) return null; // the hub has it: each machine's line takes over
-  if (now - req.since > UPDATE_SILENT_MS) return { text: L("The primary machine hasn't picked up the request yet: check that it is online, then try again.", "主机还没接到更新请求：请确认它在线后重试。"), tone: "bad", busy: false };
-  return { text: L("Asking every machine to update…", "正在通知所有机器更新…"), tone: "busy", busy: true };
+  if (now - req.since > UPDATE_SILENT_MS) return { text: L("The primary computer hasn't picked up the request yet: check that it is online, then try again.", "主机还没接到更新请求：请确认它在线后重试。"), tone: "bad", busy: false };
+  return { text: L("Asking every computer to update…", "正在通知所有电脑更新…"), tone: "busy", busy: true };
 }
 
 /** The fleet's update as one line: "正在更新：1/3 完成", or null when nothing is on the way. */

@@ -8,6 +8,7 @@ import { pictureFor } from "../state/signature";
 import { Icon } from "./icons";
 import { type MediaItem, MediaMenu, openMedia, viewerOpen } from "./media-viewer";
 import { alpha, colors, isDark, radius } from "./theme";
+import { corner } from "./tokens";
 
 /** Opens the viewer on `src`, to page through every image and video of `doc`. */
 function openIn(doc: TextViewDocument, src: string, from?: ViewRef, at?: number) {
@@ -43,7 +44,7 @@ export function MarkdownImage(props: { image: TextViewImage; linked?: boolean; i
   const icon = () => typeof props.image.height === "number" && props.image.height <= 24;
   const zoom = () => openIn(props.doc(), props.image.src, box);
   const picture = () => (
-    <Image src={shown()} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => failed.set(shown())} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : 8, objectFit: "contain" }} />
+    <Image src={shown()} accessibilityLabel={props.linked ? props.image.alt ?? "" : "" /* the button around it says it */} onLoad={({ size }) => natural.set({ width: size.width, height: size.height })} onError={() => failed.set(shown())} style={{ width: "100%", aspectRatio: ratio(), borderRadius: icon() ? 0 : corner.badge, objectFit: "contain" }} />
   );
   return (
     <If when={!gone()} else={<Text style={{ color: colors.muted }}>{props.image.alt ?? ""}</Text>}>
@@ -105,7 +106,7 @@ export function MarkdownVideo(props: { src: string; doc: () => TextViewDocument;
             </Each>
             <If when={!started()}>
               <View testID="markdown-video-play" role="button" accessibilityLabel={L("Play video", "播放视频")} onPress={() => started.set(true)} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", cursor: "pointer" }}>
-                <View style={{ width: 48, height: 48, borderRadius: 24, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
+                <View style={{ width: 48, height: 48, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.55) }}>
                   <Icon name="play" size={22} tint="#ffffff" />
                 </View>
               </View>
@@ -118,7 +119,7 @@ export function MarkdownVideo(props: { src: string; doc: () => TextViewDocument;
           accessibilityLabel={L("Play full size", "放大播放")}
           onPress={zoom}
           hoverStyle={{ backgroundColor: alpha("#000000", 0.7) }}
-          style={{ position: "absolute", top: 8, right: 8, width: 30, height: 30, borderRadius: 15, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.5), cursor: "pointer" }}
+          style={{ position: "absolute", top: 8, right: 8, width: 30, height: 30, borderRadius: corner.round, alignItems: "center", justifyContent: "center", backgroundColor: alpha("#000000", 0.5), cursor: "pointer" }}
         >
           <Icon name="maximize" size={14} tint="#ffffff" />
         </View>

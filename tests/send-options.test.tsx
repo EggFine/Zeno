@@ -1,5 +1,6 @@
 /** What goes with a message: files of any kind, who does it and how; and what the owner can do about a task. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { openChat } from "./open-chat";
 import { attachmentName, isImage, shortName } from "../src/state/files";
 import { requestAttachments } from "../src/state/hub";

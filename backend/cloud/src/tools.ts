@@ -6,6 +6,8 @@
 // owner→fleet inbox — so a write has exactly one implementation, on the machine that owns the data.
 // Never exposed here: merge, release, settings, machine credentials (policies/autonomy.md hard gates).
 import { askOf, CLAUDE_MODELS, EFFORTS, validModel } from "./models";
+import { type PageAsked, taskPage } from "../../../src/state/task-pages";
+import { BUILTIN_ROUTINES } from "../../src/builtin-routines";
 
 export type Ev = { id: string; ts: string; from: string; kind: string; text: string; ref?: string; [k: string]: unknown };
 export type FileRow = { path: string; text: string; updated: string };
@@ -38,6 +40,9 @@ export interface ToolStore {
   lastSeq(): number;
   /** Performs (local) or forwards (cloud) a write; returns what happened. */
   act(op: WriteOp): Promise<Record<string, unknown>>;
+  /** What the owner pressed after the message this is done for, which stands: the id of a task or card that is to be left alone
+   *  (cancelled, done, paused, answered), or "set_priority T-0184" when only that write would undo it. */
+  settled?: readonly string[];
   /** Live state of a GitHub PR or issue (only where `gh` runs: the daemon). */
   github?(repo: string, number: number): Promise<Record<string, unknown>>;
 }
@@ -203,8 +208,7 @@ export const HISTORY_FILTERS: Record<string, string[]> = {
   active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked", "paused"], blocked: ["blocked"], done: ["done", "discussion"], failed: ["failed", "cancelled"],
 };
 
-export function taskHistory(st: ToolStore, opts: { query?: string; offset?: number; limit?: number; state?: string; sort?: string } = {}) {
-  const key = opts.sort === "created" ? "created" : "updated"; // newest last change, or newest first created
+export function taskHistory(st: ToolStore, opts: PageAsked & { query?: string; state?: string } = {}) {
   const q = (opts.query ?? "").trim().toLowerCase();
   const states = HISTORY_FILTERS[opts.state ?? ""];
   const seen = new Set<string>();
@@ -213,10 +217,8 @@ export function taskHistory(st: ToolStore, opts: { query?: string; offset?: numb
     .map((f) => historyRow(f, s)))
     .filter((t) => !seen.has(t.id) && !!seen.add(t.id)) // a task copied in two folders mid-sync shows once
     .filter((t) => !q || `${t.id} ${t.title} ${t.agent ?? ""}`.toLowerCase().includes(q))
-    .filter((t) => !states || states.includes(String(t.state ?? "")))
-    .sort((a, b) => String(b[key] ?? b.updated ?? "").localeCompare(String(a[key] ?? a.updated ?? "")));
-  const offset = Math.max(0, Number(opts.offset) || 0), limit = Math.max(1, Math.min(Number(opts.limit) || 50, 200));
-  return { tasks: all.slice(offset, offset + limit), total: all.length };
+    .filter((t) => !states || states.includes(String(t.state ?? "")));
+  return taskPage(all, opts);
 }
 
 /** One task for the app's task page, wherever it is. */
@@ -234,10 +236,12 @@ export function taskInfo(st: ToolStore, id: string) {
   return null;
 }
 
+/** A long text without its middle: what it is about stands at the start, the newest (a task's last result, a new rule) at the end. */
+export const clip = (s: string, max: number) => (s.length <= max ? s : `${s.slice(0, Math.floor(max * 0.3))}\n…(${s.length - max} characters left out)…\n${s.slice(-Math.ceil(max * 0.7))}`);
 export function getTask(st: ToolStore, id: string) {
   for (const s of TASK_STATES) {
     const f = st.read(`tasks/${s}/${id}.md`);
-    if (f) { const { meta, body } = parseDoc(f.text); return { ...taskRow(`tasks/${s}/${id}.md`, f.text, f.updated), meta, body: body.slice(0, 20_000) }; }
+    if (f) { const { meta, body } = parseDoc(f.text); return { ...taskRow(`tasks/${s}/${id}.md`, f.text, f.updated), meta, body: clip(body, 20_000) }; }
   }
   return null;
 }
@@ -260,19 +264,28 @@ export function listAgents(st: ToolStore) {
     return { name, about: prof.split("\n").find((l) => l.trim())?.replace(/^#\s*/, "").slice(0, 200) ?? "", memory_lines: mem.split("\n").filter((l) => l.trim()).length };
   });
 }
-/** Routines from config.toml ([[routine]] blocks): name, schedule, agent, enabled, and the first line of the prompt. */
+/** The routines as the scheduler has them (core.ts loadConfig): config.toml's [[routine]] blocks, the ones that come with Zeno
+ *  once the owner switched one on, and those the owner wrote in the app; each with the first line of what it does. */
 export function listRoutines(st: ToolStore) {
   const toml = st.read("config.toml")?.text ?? "";
-  // changes made from the UI live in settings.json and win over config.toml, as they do for the scheduler (loadConfig)
-  let ui: Record<string, { enabled?: boolean; every?: string }> = {};
+  // what the app changed lives in settings.json and wins; "" there gives a field back to the routine's own
+  let ui: Record<string, Record<string, any> | undefined> = {};
   try { ui = JSON.parse(st.read("settings.json")?.text ?? "{}").routines ?? {}; } catch {}
-  return toml.split(/^\[\[routine\]\]\s*$/m).slice(1).map((b) => {
+  const rows: Record<string, any>[] = toml.split(/^\[\[routine\]\]\s*$/m).slice(1).map((b) => {
     const block = b.split(/^\[/m)[0];
     const v = (k: string) => block.match(new RegExp(`^${k}\\s*=\\s*"""([\\s\\S]*?)"""|^${k}\\s*=\\s*"([^"]*)"|^${k}\\s*=\\s*(\\w+)`, "m"));
     const g = (k: string) => { const m = v(k); return m ? (m[1] ?? m[2] ?? m[3]) : undefined; };
-    const change = ui[g("name") ?? ""] ?? {};
-    return { name: g("name"), every: change.every ?? g("every"), at: g("at"), agent: g("agent"), enabled: change.enabled ?? g("enabled") !== "false", about: (g("desc") ?? g("prompt") ?? "").split("\n")[0].slice(0, 200) };
+    return { name: g("name"), every: g("every"), at: g("at"), agent: g("agent"), enabled: g("enabled") !== "false", title: g("title"), desc: g("desc"), prompt: g("prompt") };
   }).filter((r) => r.name);
+  const known = new Set(rows.map((r) => r.name));
+  for (const b of BUILTIN_ROUTINES as Record<string, any>[])
+    if (ui[b.name] && !known.has(b.name)) rows.push({ ...b, agent: b.agent && !st.read(`agents/${b.agent}/profile.md`) ? "lead" : b.agent });
+  for (const [name, t] of Object.entries(ui)) if (t?.custom === true && t.deleted !== true && t.prompt && !known.has(name)) rows.push({ name, agent: "lead" });
+  return rows.map((r) => {
+    const g = (k: string) => { const t = ui[r.name]?.[k]; return t === undefined || t === "" ? r[k] : t; };
+    return { name: String(r.name), title: (g("title") || undefined) as string | undefined, every: g("every") as string | undefined, at: r.at as string | undefined, agent: g("agent") as string | undefined,
+      enabled: g("enabled") !== false, about: String(g("desc") ?? g("prompt") ?? "").trim().split("\n")[0].slice(0, 200) };
+  });
 }
 /** Lines of the journal (journal/YYYY-MM-DD.md) that contain every word of the query, newest day first. */
 export function searchJournal(st: ToolStore, query: string, days = 14, limit = 40) {
@@ -294,7 +307,7 @@ export function readMemory(st: ToolStore, file?: string, query?: string) {
     const f = st.read(file);
     if (!f) return null;
     const q = (query ?? "").toLowerCase();
-    return { file, updated: f.updated, text: q ? f.text.split("\n").filter((l) => l.toLowerCase().includes(q)).join("\n").slice(0, 20_000) : f.text.slice(0, 20_000) };
+    return { file, updated: f.updated, text: clip(q ? f.text.split("\n").filter((l) => l.toLowerCase().includes(q)).join("\n") : f.text, 20_000) };
   }
   const files = [...st.list("memory/"), ...st.list("agents/").filter((f) => f.path.endsWith("/memory.md"))].filter((f) => MEMORY_FILE.test(f.path));
   const q = (query ?? "").toLowerCase();
@@ -356,7 +369,7 @@ export const TOOLS: Tool[] = [
   { name: "list_agents", title: "List agents", annotations: RO, inputSchema: obj({}),
     description: "The agent roster: each agent's name, what it is for, and how much memory it keeps. Use the names with create_task/reassign_task." },
   { name: "list_routines", title: "List routines", annotations: RO, inputSchema: obj({}),
-    description: "The fleet's recurring routines (name, schedule, agent, enabled, what it does)." },
+    description: "The fleet's recurring routines (name, the owner's title for it, schedule, agent, enabled, what it does)." },
   { name: "read_memory", title: "Read memory", annotations: RO,
     inputSchema: obj({ file: str("Optional: memory/<name>.md, agents/<name>/memory.md, agents/<name>/profile.md or policies/<name>.md; omit to list memory files"),
       query: str("Optional: only lines containing this text (case-insensitive)") }),
@@ -428,10 +441,13 @@ export const isWrite = (name: string) => !!TOOLS.find((t) => t.name === name)?.w
 export type ToolResult = { ok: true; data: any } | { ok: false; error: string };
 const s = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
+export const undoes = (settled: ToolStore["settled"], tool: string, id: unknown) => !!settled?.some((x) => x === id || x === `${tool} ${id}`);
+
 /** Validates a write's arguments; the op, or the problem. */
 export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
   a ??= {};
   const open = (id: string, dirs = ["inbox", "active", "waiting", "blocked"]) => dirs.some((d) => st.read(`tasks/${d}/${id}.md`));
+  if (undoes(st.settled, name, s(a.id))) return `after this message the owner has ${s(a.id).startsWith("T-") ? "changed" : "answered or closed"} ${s(a.id)} in the app, and that stands; leave it, make no task of it, and say so in the reply`;
   switch (name) {
     case "send_message": return s(a.text) ? { tool: name, text: s(a.text).slice(0, 20_000), ...(s(a.reply_to) ? { reply_to: s(a.reply_to) } : {}) } : "text required";
     case "create_task": {
@@ -593,11 +609,15 @@ export type ChannelItem = { id: string; kind: "task" | "decision" | "report"; ti
 export const CHANNEL_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const STALE_DAYS = 7;
 
+/** The file name a new channel gets. Letters it cannot hold become a stable short id, so that "Orbit 文档" and "Orbit 表格" are two;
+ *  channels from before that have only the Latin part of their name as slug ("orbit") keep it. */
 export function slugify(name: string): string {
-  const ascii = name.toLowerCase().normalize("NFKD").replace(/[^\x00-\x7f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
-  if (ascii) return ascii;
-  let h = 0; for (const c of name) h = (h * 31 + c.codePointAt(0)!) >>> 0; // all CJK: a stable short id
-  return `ch-${h.toString(36)}`;
+  const plain = name.toLowerCase().normalize("NFKD"), cut = (s: string, max: number) => s.slice(0, max).replace(/-+$/, "");
+  const ascii = plain.replace(/[^\x00-\x7f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const lost = plain.replace(/[^\p{L}\p{N}\p{M}]|[\x00-\x7f]/gu, ""); // without what lies between words: names are spaced in more ways than one
+  if (ascii && !/[\p{L}\p{N}]/u.test(lost)) return cut(ascii, 48); // at most accents
+  let h = 0; for (const c of ascii ? lost : name) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+  return `${ascii ? cut(ascii, 40) : "ch"}-${h.toString(36)}`;
 }
 
 export const taskChannels = (meta: Record<string, string>) => (meta.channels ?? "").split(",").map((s) => s.trim()).filter(Boolean);

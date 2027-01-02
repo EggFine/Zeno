@@ -1,12 +1,13 @@
 /** The owner edits the team in the app: members, routines, rules and memory, how it works; and signs devices in with a link. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { pairOf } from "../src/state/pair";
 
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };
 const PROFILE = "# Lead — default owner of any task\n\nDo it well.\n";
 const PRESET = { id: "reviewer", name: "Reviewer", about: "Reviews pull requests", text: "# PR Reviewer — Reviews pull requests\n\n- Read the diff.\n" };
-type Log = { writes: any[]; puts: any[]; pairs: any[] };
+type Log = { writes: any[]; puts: any[]; pairs: any[]; hold?: Promise<void> };
 const newLog = (): Log => ({ writes: [], puts: [], pairs: [] });
 
 function server(log: Log, o: { conflict?: string; older?: boolean; events?: unknown[] } = {}) {
@@ -23,11 +24,11 @@ function server(log: Log, o: { conflict?: string; older?: boolean; events?: unkn
     [`GET ${URL}/api/feed`]: { body: { events: o.events ?? [] } }, [`GET ${URL}/api/feed?*`]: { body: { events: o.events ?? [] } },
     [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [], hosts: [] } },
     [`GET ${URL}/api/settings`]: () => ({ body: view() }),
-    [`PUT ${URL}/api/settings`]: (r: any) => { const p = body(r); log.puts.push(p); current = deep(current, p); return { body: view() }; },
+    [`PUT ${URL}/api/settings`]: async (r: any) => { const p = body(r); log.puts.push(p); await log.hold; current = deep(current, p); return { body: view() }; },
     [`GET ${URL}/api/files/read?*`]: (r: any) => { const p = decodeURIComponent(r.url.split("path=")[1]); return files[p] === undefined ? { status: 404, body: { error: "not found" } } : { body: { path: p, content: files[p] } }; },
     [`GET ${URL}/api/files/list?*`]: (r: any) => { const pre = decodeURIComponent(r.url.split("prefix=")[1]); return { body: { files: Object.keys(files).filter((f) => f.startsWith(pre)).map((path) => ({ path, updated: "2026-12-01T00:00:00Z" })) } }; },
-    [`POST ${URL}/api/files/write`]: (r: any) => {
-      const w = body(r); log.writes.push(w);
+    [`POST ${URL}/api/files/write`]: async (r: any) => {
+      const w = body(r); log.writes.push(w); await log.hold;
       if (conflict !== undefined) { files[w.path] = conflict; conflict = undefined; return { status: 409, body: { error: "changed meanwhile", content: files[w.path] } }; }
       const id = w.path.match(/^agents\/([\w-]+)\/profile/)?.[1];
       if (w.content === null) { delete files[w.path]; agents = agents.filter((a) => a.id !== id); return { body: { ok: true } }; }
@@ -121,7 +122,7 @@ test("one that came with Zeno can be changed and put back", async () => {
 
 test("learning from the owner's history says what it reads before it is on", async () => {
   const log = newLog(), app = await settings(log, "routines");
-  const asked: string[] = []; let answer = "Not now";
+  const asked: string[] = []; let answer = "Cancel";
   app.onDialog((d) => { asked.push(`${d.title} ${d.message}`); return answer; });
   await app.press("id:routine-learn-ceo");
   await app.waitUntil(() => asked.length === 1);
@@ -151,6 +152,19 @@ test("how the team works: language, small decisions, idle suggestions, limits, f
   app.dispose();
 });
 
+test("what is typed in the folders while they are being saved is kept", async () => {
+  const log = newLog(), app = await settings(log, "parallel");
+  let release!: () => void;
+  log.hold = new Promise((done) => (release = done));
+  await app.type("id:work-dirs", "\n~/code"); await app.press("id:work-dirs-save");
+  await app.waitUntil(() => log.puts.length === 1);
+  await app.type("id:work-dirs", "\n~/more");
+  release();
+  await app.waitFor("id:settings-toast-ok");
+  expect(app.value("id:work-dirs")).toBe("~/work\n~/code\n~/more");
+  app.dispose();
+});
+
 test("switching the app's language takes the team along", async () => {
   const log = newLog(), app = await settings(log, "account");
   await app.press("id:lang-zh");
@@ -169,9 +183,46 @@ test("a primary from before this offers no edits it would drop", async () => {
   app.dispose();
 });
 
+/** Opens a memory file for editing, and presses Save on `text` without an answer until `release`. */
+async function savingRule(text: string) {
+  const log = newLog(), app = await settings(log, "rules");
+  await app.press("id:rule-memory/principles.md"); await app.press("id:rule-edit");
+  let release!: () => void;
+  log.hold = new Promise((done) => (release = done));
+  await app.clear("id:rule-text"); await app.type("id:rule-text", text);
+  await app.press("id:rule-save");
+  await app.waitUntil(() => log.writes.length === 1);
+  return { log, app, release };
+}
+
+test("what is typed in a memory file while it is being saved is kept, and saved next", async () => {
+  const { log, app, release } = await savingRule("- Mine.");
+  await app.type("id:rule-text", "\n- More.");
+  release();
+  await app.waitUntil(() => app.enabled("id:rule-save"));
+  expect(app.value("id:rule-text")).toBe("- Mine.\n- More.");
+  await app.press("id:rule-save");
+  await app.waitUntil(() => !app.shows("id:rule-text"));
+  expect(log.writes.map((w) => [w.content, w.was])).toEqual([["- Mine.", "# Principles\n\n- Be plain.\n"], ["- Mine.\n- More.", "- Mine."]]);
+  await app.waitFor("text:More.");
+  app.dispose();
+});
+
+test("Cancel while a memory file is being saved leaves the page on what was saved", async () => {
+  const { app, release } = await savingRule("- Mine.");
+  await app.press("id:rule-cancel");
+  expect(app.enabled("id:rule-edit")).toBe(false); // what it would start from is about to change
+  release();
+  await app.waitFor("text:Mine.");
+  expect(app.shows("id:rule-text")).toBe(false);
+  await app.press("id:rule-edit");
+  expect(app.value("id:rule-text")).toBe("- Mine.");
+  app.dispose();
+});
+
 for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`${layout}: memory is edited in place; a change the team made meanwhile is shown, not lost`, async () => {
   const log = newLog(), app = await open("../App.tsx", { storage: STORAGE, network: server(log, { conflict: "# Principles\n\n- The team wrote this.\n" }), ...size });
-  if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); await app.press("id:settings-rules"); }
+  if (layout === "wide") { await app.press("id:user-menu"); await app.press("id:settings"); await app.press("id:settings-tab-rules"); }
   else { await app.press("id:page-team-open"); await app.press("text:Rules & memory"); }
   await app.press("id:rule-memory/principles.md");
   await app.press("id:rule-edit");
@@ -188,7 +239,7 @@ for (const [layout, size] of [["wide", WIDE], ["phone", PHONE]] as const) test(`
 
 test("something to keep in mind becomes a line of the principles", async () => {
   const log = newLog(), app = await settings(log, "rules");
-  await app.press("id:settings-rules"); await app.press("id:rule-add");
+  await app.press("id:rule-add");
   await app.type("id:rule-add-text", "Ask before touching payments."); await app.press("id:rule-add-save");
   await app.waitUntil(() => log.writes.length === 1);
   expect(log.writes[0].content).toMatch(/^# Principles\n\n- Be plain\.\n- Ask before touching payments\. \(\d{4}-\d\d-\d\d\)\n$/);

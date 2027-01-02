@@ -1,4 +1,5 @@
 // Discussing a task where it is: what still waits for an answer, and the step an answer proposes (backend/src/discuss.ts).
+import { isAck } from "./ack";
 import type { HubEvent } from "./hub";
 
 /** An answer that has not come by then is not shown as coming any more. */
@@ -6,14 +7,51 @@ export const ANSWER_MS = 5 * 60_000;
 
 const said = (events: HubEvent[], ref?: string) => events.filter((e) => !ref || e.ref === ref);
 
-/** The owner's newest message in a task's (or PR's) conversation that is still being answered. */
-export function awaitingAnswer(events: HubEvent[], now: number, ref?: string): HubEvent | undefined {
+/** After a day a message without an answer is history. */
+const STALE_MS = 24 * 3600_000;
+
+const CARD = /^\s*[DLP]-[A-Z]?\d{4}\b/;
+
+const asked = (e: HubEvent) => e.from === "owner" && !!e.thread && !CARD.test(e.text) && // a card's answer gets none
+  !e.id.startsWith("talk:"); // from the task's file (hub.ts), which keeps a question only with its answer
+/** An answer names the message it is for, wherever it is shown: an order in the general discussion is answered with the task made
+ *  from it. One from an older hub only comes after it, in the same conversation. */
+const answers = (x: HubEvent, e: HubEvent) => !x.failed && x.re === e.id;
+const follows = (x: HubEvent, e: HubEvent) => x.from !== "owner" && !x.re && x.ts > e.ts;
+
+/** The cloud's line for a message that came while every machine was offline names that message. It holds until a machine was there
+ *  again after it: `online` would not do, as no one tells the app when the cloud gives a machine up. */
+const holds = (x: HubEvent, e: HubEvent, seen = 0) => x.ref === e.id && seen <= Date.parse(x.ts);
+
+/** The owner's newest message in a task's (or PR's) conversation that is still being answered. `feed`: everything said anywhere,
+ *  `seen`: when the cloud last heard from a machine. */
+export function awaitingAnswer(events: HubEvent[], now: number, ref?: string, feed = events, seen?: number): HubEvent | undefined {
   const all = said(events, ref);
-  return all.findLast((e) => e.from === "owner" && !!e.thread && !/^\s*[DLP]-[A-Z]?\d{4}\b/.test(e.text) && // a card's answer gets none
-    !e.id.startsWith("talk:") && // from the task's file (hub.ts), which keeps a question only with its answer
-    now - Date.parse(e.ts) < ANSWER_MS &&
-    // an answer names the message it is for; one from an older hub only comes after it
-    !all.some((x) => x.re === e.id || (x.from !== "owner" && !x.re && x.ts > e.ts)));
+  return all.findLast((e) => asked(e) && now - Date.parse(e.ts) < ANSWER_MS && !all.some((x) => follows(x, e)) &&
+    !feed.some((x) => x.re === e.id || holds(x, e, seen))); // answered, could not be handled, or held until a machine is back
+}
+
+/** The owner's last message there when nothing came of it yet: the hub could not handle it (`told` says so), no machine is there to
+ *  do it (`held` says so), or simply no answer so far. That last one is only the app's guess: it may still be in the queue. */
+export function unanswered(events: HubEvent[], now: number, ref?: string, feed = events, seen?: number): { event: HubEvent; told?: HubEvent; held?: HubEvent } | undefined {
+  const all = said(events, ref), event = all.findLast(asked), age = event ? now - Date.parse(event.ts) : 0;
+  if (!event || event.id.startsWith("local") || age >= STALE_MS || feed.some((x) => answers(x, event))) return undefined;
+  const told = feed.find((x) => x.re === event.id), held = feed.find((x) => holds(x, event, seen));
+  if (told) return { event, told };
+  if (all.some((x) => follows(x, event))) return undefined;
+  return held ? { event, held } : age >= ANSWER_MS ? { event } : undefined;
+}
+
+/** The answer the main chat (or a channel) still owes the owner: to which message, and until when (ms) it is shown as coming. `view`:
+ *  what is said there, with what is on its way; `feed`, `seen`: as above. A discussion that is being thought about counts whatever
+ *  else its message brought. A card's answer and a bare "ok" get none, and nothing is worked on while no machine is there. */
+export function awaitingReply(view: HubEvent[], now: number, feed = view, seen?: number): { event: HubEvent; until: number } | undefined {
+  const until = (e: HubEvent) => Date.parse(e.ts) + ANSWER_MS, mark = settleThinking(view, now).findLast((e) => e.thinking);
+  if (mark) return { event: view.find((e) => e.id === mark.re) ?? mark, until: until(mark) };
+  const event = view.findLast((e, i) => e.from === "owner" && !e.thread && !CARD.test(e.text) && !CARD.test(e.ref ?? "") && (!isAck(e.text) || !!e.attachments?.length) &&
+    until(e) > now && !feed.some((x) => x.re === e.id || x.answers === e.id || holds(x, e, seen)) &&
+    !view.some((x, n) => n > i && !!x.assistant && /^hub/.test(x.from) && !x.re && !x.answers)); // an older hub does not say which message it answers
+  return event && { event, until: until(event) };
 }
 
 /** The answer whose proposed step can still be taken: the newest one, until the owner says something else. */

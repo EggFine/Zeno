@@ -27,13 +27,13 @@ import type {
   PrSnapshot,
   PrStoryItem,
 } from "../../src/state/prs";
-import { coversPrAction, prExcerpt, prLedgerRejection, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
+import { cleanTitle, coversPrAction, prExcerpt, prLedgerRejection, sortPrs, STALE_RC_DAYS } from "../../src/state/prs";
 import { parseTaskBody, prLinks, runTexts, taskPrs } from "../cloud/src/tools";
 import { cutText } from "../../src/state/signature";
 import { type Cfg, L, P, _commitPush, fileId, hostName, journal, list, loadConfig, locked, newTask, now, readDoc, writeDoc } from "./core";
 import { agentMergeRepos } from "./merge";
 import {
-  type MergeEntry, classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, mergeRequestView, putMergeEntry,
+  type MergeEntry, classifyRefusal, dropMergeEntry, headChange, mergeEntries, mergeEntry, mergeRequestView, onlyQueued, putMergeEntry,
   resetMergeQueueForTest, retryDelayMs,
 } from "./merge-queue";
 import { mergeCardPrs } from "./waits";
@@ -89,18 +89,20 @@ async function resolveGithubToken(): Promise<string> {
   return "";
 }
 
-async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
+/** `errors`: why parts of `data` are null. */
+type GraphqlAnswer = { ok: true; data: any; errors?: { type?: string; path?: (string | number)[]; message?: string }[] } | { ok: false; error: string };
+
+async function graphqlByGh(gh: GhRunner, query: string): Promise<GraphqlAnswer> {
+  const r = await gh(["api", "graphql", "-f", `query=${query}`]);
+  let parsed: any;
+  try { parsed = JSON.parse(r.out); } catch {}
+  if (r.code !== 0 && !parsed?.data) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) }; // it also fails when only a part is missing
+  return parsed ? { ok: true, data: parsed.data ?? {}, errors: parsed.errors } : { ok: false, error: "invalid GraphQL JSON" };
+}
+
+async function runGraphql(query: string): Promise<GraphqlAnswer> {
   // In unit tests with a custom runner, always go through ghExec.
-  if (ghExec !== defaultGh) {
-    const r = await ghExec(["api", "graphql", "-f", `query=${query}`]);
-    if (r.code !== 0) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) };
-    try {
-      const parsed = JSON.parse(r.out);
-      return { ok: true, data: parsed?.data ?? {} };
-    } catch {
-      return { ok: false, error: "invalid GraphQL JSON" };
-    }
-  }
+  if (ghExec !== defaultGh) return graphqlByGh(ghExec, query);
 
   const token = await resolveGithubToken();
   if (token) {
@@ -123,7 +125,7 @@ async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok
         }
         if (res.ok) {
           const parsed = (await res.json()) as { data?: any; errors?: Array<{ message?: string }> };
-          if (parsed?.data) return { ok: true, data: parsed.data };
+          if (parsed?.data) return { ok: true, data: parsed.data, errors: parsed.errors };
           lastErr = (parsed?.errors?.[0]?.message ?? "GraphQL returned no data").slice(0, 200);
           return { ok: false, error: lastErr };
         }
@@ -145,14 +147,7 @@ async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok
   }
 
   // Fallback to `gh api graphql` if no token could be resolved directly.
-  const r = await defaultGh(["api", "graphql", "-f", `query=${query}`]);
-  if (r.code !== 0) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) };
-  try {
-    const parsed = JSON.parse(r.out);
-    return { ok: true, data: parsed?.data ?? {} };
-  } catch {
-    return { ok: false, error: "invalid GraphQL JSON" };
-  }
+  return graphqlByGh(defaultGh, query);
 }
 export function setPrRunners(r: { gh?: GhRunner; git?: GitRunner }) {
   ghExec = r.gh ?? defaultGh;
@@ -197,10 +192,14 @@ export function defaultMergeMethodOf(cfg: Cfg): PrMergeMethod {
 
 // ------------------------------------------------------------------ ledger & risk parsing
 
-/** Ledger file path for a PR: `reviews/<owner>__<repo>#<number>.md`. */
-export function ledgerPath(repo: string, number: number): string {
-  return P("reviews", `${repo.replace("/", "__")}#${number}.md`);
+/** Ledger file of a PR in the data folder: `reviews/<owner>__<repo>#<number>.md`, in lower case. One that an agent began by
+ *  hand with the capitals of the repo is used as it is, so that a PR never has two. */
+function ledgerName(repo: string, number: number): string {
+  const name = `${repo.replace("/", "__")}#${number}.md`.toLowerCase();
+  const byHand = existsSync(P("reviews", name)) ? undefined : list(P("reviews")).map((f) => basename(f)).find((f) => f.toLowerCase() === name);
+  return `reviews/${byHand ?? name}`;
 }
+export const ledgerPath = (repo: string, number: number): string => P(ledgerName(repo, number));
 
 function readLedgerFile(repo: string, number: number): string | null {
   const fp = ledgerPath(repo, number);
@@ -228,9 +227,25 @@ const PERF_REGRESSION_RE = /(?:important\s*\(perf|important:[^\n]*\+\d+(?:\.\d+)
 const PERF_HARMLESS_RE = /\bregression[\s-]+(?:pixel\s+)?(?:tests?|fixtures?|coverage)\b|\bnot\s+a\s+regression\b|\bzero[\s-]+regression\s+rule\b|\b(?:not|no(?:\s+(?:case|row|shape|file)s?)?)\s+slower\b|\bpeak\s+memory\s+(?:is\s+)?(?:equal|unchanged|the\s+same|level|at\s+or\s+below)\b|(?:无|没有|未见?)(?:任何|场景|性能|\s)*(?:变慢|回退)/gi;
 const PERF_CLEAN_RE = /\b0\s+of\s+\d+\s+files?\s+slower\b|\ball\s+shapes\s*[≤<=]\s*main\b|无性能回退|no\s+(?:perf(?:ormance)?\s+)?regression/i;
 
+/** The Request Changes that still stands. Only a ✅ for the commit at hand lifts it: not a 💡, a note that says "then ✅", or a
+ *  review of an older commit that ends late. Where the owner sent this very commit back, it takes the owner's. */
+function standingRejection(entries: (PrLedgerEntry & { raw: string })[]): PrLedgerEntry | undefined {
+  const verdicts = entries.filter((e) => e.verdict === "approve" || e.verdict === "changes_requested");
+  const owner = verdicts.findLast((e) => e.ownerOverride);
+  if (owner?.verdict === "changes_requested" && owner.matchesHead) return owner;
+  const at = verdicts.findLastIndex((e) => e.verdict === "changes_requested");
+  return verdicts.slice(at + 1).some((e) => e.matchesHead && /·\s*✅/.test(e.raw.split("\n")[0]!)) ? undefined : verdicts[at];
+}
+
 /** Parse `reviews/<owner>__<repo>#<n>.md` into the latest entry, all rounds, private report paths, and API/perf/security signals. */
 export function parseReviewLedger(content: string, currentHeadSha: string): {
   entry?: PrLedgerEntry;
+  /** The Request Changes that keeps agents from merging. */
+  sentBack?: PrLedgerEntry;
+  /** The last Request Changes, answered or not. */
+  lastSentBack?: PrLedgerEntry;
+  /** Every Request Changes, the oldest first. */
+  sentBacks: PrLedgerEntry[];
   rounds: PrLedgerEntry[];
   reportPaths: string[];
   risks: PrRiskFlags;
@@ -242,7 +257,7 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
 } {
   const risks: PrRiskFlags = { apiChange: false, perfRegression: false };
   const rawSections = content.split(/^##\s+/m).slice(1);
-  if (!rawSections.length) return { rounds: [], reportPaths: [], risks, approvedOn: [] };
+  if (!rawSections.length) return { sentBacks: [], rounds: [], reportPaths: [], risks, approvedOn: [] };
 
   const entries: (PrLedgerEntry & { raw: string })[] = [];
   const reportPaths = new Set<string>();
@@ -329,10 +344,12 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
     if (latest.matchesHead && !/NOT REVIEWED YET/i.test(latest.raw)) unreviewedHead = false;
   }
 
-  const rounds = entries.map(({ raw: _, ...e }) => e).reverse().slice(0, 6);
-  if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
+  const sentBack = standingRejection(entries), sentBacks = entries.filter((e) => e.verdict === "changes_requested"), lastSentBack = sentBacks.at(-1);
+  const all = entries.map(({ raw: _, ...e }) => e).reverse(), rounds = all.slice(0, 6), no = all.find((e) => e.verdict === "changes_requested");
+  if (no && !rounds.includes(no)) rounds[5] = no; // it may still stand: the owner has to see it, however much came after
+  if (!latest) return { sentBacks, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
-  return { entry, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
+  return { entry, sentBack, lastSentBack, sentBacks, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
 }
 
 /** Text of the `## Public API` section of a PR description, up to the next heading of its level or above, "" without one. */
@@ -385,6 +402,9 @@ export function detectBodyRisks(body: string, base: PrRiskFlags, ledgerText = ""
 
 // ------------------------------------------------------------------ GraphQL fetch & 2-tier incremental normalization
 
+/** How many of the reviews GitHub counts are asked for: in the list, and for one PR. */
+const LIST_REVIEWERS = 5, DETAIL_REVIEWERS = 20;
+
 /** Tier-1 fast index fields: fetches up to 100 open PRs/repo with full `body` (~2.2s, 2 points) so clicking ANY PR renders Description in 0ms; excludes slow commits/mergeable. */
 const PR_INDEX_FIELDS = `
   url number state title body isDraft createdAt updatedAt
@@ -395,15 +415,16 @@ const PR_INDEX_FIELDS = `
   headRepository { nameWithOwner }
   repository { nameWithOwner squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed }
   labels(first: 10) { nodes { name } }
-  latestOpinionatedReviews(last: 5) { nodes { state submittedAt author { login } commit { oid } } }
+  latestOpinionatedReviews(last: ${LIST_REVIEWERS}, writersOnly: true) { nodes { state submittedAt author { login } commit { oid } } }
 `;
 
 /** Tier-2 detail fields: hydrated on-demand for discussions & CI checks (~400ms, excludes slow git test-merge `mergeable` which refreshes in background). */
 const PR_DETAIL_FIELDS = `
-  state body headRefOid
+  state body headRefOid reviewDecision
+  latestOpinionatedReviews(last: ${DETAIL_REVIEWERS}, writersOnly: true) { nodes { state submittedAt author { login } commit { oid } } }
   reviewThreads(first: 25) { nodes { isResolved comments(last: 6) { nodes { body createdAt path author { login avatarUrl(size: 64) } } } } }
-  reviews(last: 15) { nodes { state submittedAt body author { login avatarUrl(size: 64) } } }
-  comments(last: 20) { nodes { body createdAt author { login avatarUrl(size: 64) } } }
+  reviews(last: 15) { nodes { state submittedAt body authorCanPushToRepository author { login avatarUrl(size: 64) } } }
+  comments(last: 20) { nodes { body createdAt viewerDidAuthor author { login avatarUrl(size: 64) } } }
   commits(last: 1) {
     nodes {
       commit {
@@ -423,13 +444,13 @@ const PR_DETAIL_FIELDS = `
   }
 `;
 
+// Small chunks of 4 repos run serially (never parallel fan-out) with lightweight Tier-1 index fields + rateLimit telemetry.
+const REPOS_PER_QUERY = 4;
 export function buildPrGraphqlQueries(repos: string[], includePersonal = true): string[] {
   const queries: string[] = [];
   const valid = repos.filter((r) => REPO_RE.test(r));
-  // Small chunks of 4 repos run serially (never parallel fan-out) with lightweight Tier-1 index fields + rateLimit telemetry.
-  const CHUNK_SIZE = 4;
   const chunks: string[][] = [];
-  for (let i = 0; i < valid.length; i += CHUNK_SIZE) chunks.push(valid.slice(i, i + CHUNK_SIZE));
+  for (let i = 0; i < valid.length; i += REPOS_PER_QUERY) chunks.push(valid.slice(i, i + REPOS_PER_QUERY));
   if (!chunks.length) chunks.push([]);
 
   chunks.forEach((chunk, idx) => {
@@ -440,7 +461,7 @@ export function buildPrGraphqlQueries(repos: string[], includePersonal = true): 
     }
     chunk.forEach((r, i) => {
       const [owner, name] = r.split("/");
-      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
+      parts.push(`r${i}: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { nameWithOwner pullRequests(states: OPEN, first: 100, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { ${PR_INDEX_FIELDS} } } }`);
     });
     if (parts.length > 1) queries.push(`query { ${parts.join("\n")} }`);
   });
@@ -490,6 +511,8 @@ export function normalizeCi(rollup: any): PrItem["ci"] {
   return { state, total, passed, failed, pending, checks };
 }
 
+const testsEnded = (ci: PrItem["ci"]) => (ci.state === "passed" || ci.state === "failed") && !ci.pending;
+
 /** Latest meaningful review or Zeno verdict comment from GitHub. */
 function pickLatestReview(node: any): PrReviewComment | undefined {
   const candidates: PrReviewComment[] = [];
@@ -513,8 +536,19 @@ function pickLatestReview(node: any): PrReviewComment | undefined {
   return candidates[0];
 }
 
-/** All GitHub reviews, PR comments, and inline review thread replies from everyone, strictly newest-first. */
-function collectDiscussions(node: any): PrDiscussionItem[] {
+/** Logins of everybody whose review GitHub counts: those who can push. Undefined when it did not say, or there may be more than it was `asked` for. */
+function countedReviewers(node: any, asked: number): string[] | undefined {
+  const reviews = node?.latestOpinionatedReviews?.nodes;
+  if (!Array.isArray(reviews) || reviews.length >= asked) return undefined;
+  return reviews.map((r: any) => String(r?.author?.login ?? "").toLowerCase()).filter(Boolean);
+}
+
+/** All GitHub reviews, PR comments, and inline review thread replies from everyone, strictly newest-first.
+ *  The verdict of somebody who cannot push is marked as an opinion. GitHub says it of a review; of a comment it is known from who
+ *  is `counted` and from that person's reviews (one whose approval was taken back at a push is not counted, and can push). */
+function collectDiscussions(node: any, counted?: string[]): PrDiscussionItem[] {
+  const login = (by: any) => String(by?.login ?? "").toLowerCase();
+  const pushers = new Set([...(counted ?? []), ...(node.reviews?.nodes ?? []).filter((r: any) => r?.authorCanPushToRepository).map((r: any) => login(r.author))]);
   const out: PrDiscussionItem[] = [];
   const seen = new Set<string>();
   const add = (item: PrDiscussionItem) => {
@@ -535,6 +569,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       author: String(r.author?.login ?? "unknown"),
       ...(r.author?.avatarUrl ? { avatarUrl: String(r.author.avatarUrl) } : {}),
       state,
+      ...((state === "APPROVED" || state === "CHANGES_REQUESTED") && r.authorCanPushToRepository === false ? { opinion: true as const } : {}),
       body: cutText(body, 2000),
       at: String(r.submittedAt ?? ""),
     });
@@ -549,7 +584,8 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
       kind: "comment",
       author: String(c.author?.login ?? "unknown"),
       ...(c.author?.avatarUrl ? { avatarUrl: String(c.author.avatarUrl) } : {}),
-      ...(state ? { state } : {}),
+      // our own ✅ stands for the Approve that GitHub refuses on one's own PR
+      ...(state ? { state, ...(counted && c.viewerDidAuthor === false && login(c.author) && !pushers.has(login(c.author)) ? { opinion: true as const } : {}) } : {}),
       body: cutText(body, 2000),
       at: String(c.createdAt ?? ""),
     });
@@ -576,7 +612,7 @@ function collectDiscussions(node: any): PrDiscussionItem[] {
 
 /** Authoritative review status:
  *  1. Owner override in trusted local ledger (matching current head)
- *  2. Real GitHub review state (`reviewDecision` or `latestOpinionatedReviews` from non-authors)
+ *  2. Real GitHub review state (`reviewDecision` or `latestOpinionatedReviews` of people who can push, not the author)
  *  3. Trusted local `reviews/` ledger matching current `headSha` (handles owner's own PRs where GitHub forbids self-approve)
  *  Never trusts the spoofable GitHub `Approved` / `Request Changes` label! */
 export function resolveReviewStatus(opts: {
@@ -636,11 +672,14 @@ export function resolveReviewStatus(opts: {
     }
   }
 
-  // Pushed to since every Request Changes on it: the review has the next move.
-  const asked = realReviews.filter((r) => String(r.state ?? "").toUpperCase() === "CHANGES_REQUESTED");
-  const answered = status === "changes_requested" && source === "github" && asked.length > 0 && asked.every((r) => r.commit?.oid && r.commit.oid !== opts.headSha);
+  // Pushed to since every review that says so: after Request Changes the review has the next move, an Approve is for other code.
+  // Without a commit nobody can tell what was approved, so such an Approve is not taken for this one.
+  const verdict = status === "changes_requested" ? "CHANGES_REQUESTED" : status === "approved" ? "APPROVED" : "";
+  const given = realReviews.filter((r) => String(r.state ?? "").toUpperCase() === verdict);
+  const pushedSince = source === "github" && given.length > 0 && given.every((r) => (r.commit?.oid ? r.commit.oid !== opts.headSha : status === "approved"))
+    && !(status === "approved" && opts.ledger?.verdict === "approve" && opts.ledger.matchesHead); // the ledger has seen this commit
   const stale = Boolean(
-    opts.unreviewedHead || answered ||
+    opts.unreviewedHead || pushedSince ||
     (opts.ledger && opts.ledger.verdict !== "note" && !opts.ledger.matchesHead && source !== "github" && source !== "owner"),
   );
   const hasApprovedLabel = (opts.labels ?? []).some((l) => l.toLowerCase() === "approved");
@@ -814,8 +853,8 @@ export function normalizePrNode(
   const author = String(node.author?.login ?? "unknown");
   const labels = (node.labels?.nodes ?? []).map((l: any) => String(l?.name ?? "")).filter(Boolean);
 
-  const relLedger = `reviews/${repo.replace("/", "__")}#${number}.md`;
   const ledgerRaw = (opts.readLedger ?? readLedgerFile)(repo, number);
+  const relLedger = ledgerRaw ? ledgerName(repo, number) : "";
   const parsedLedger = parseReviewLedger(ledgerRaw ?? "", headSha);
   // from the whole text: the section can stand below the part that is kept
   const risks = detectBodyRisks(String(node.body ?? ""), parsedLedger.risks, parsedLedger.latestText);
@@ -833,6 +872,7 @@ export function normalizePrNode(
   const commitNode = node.commits?.nodes?.[0]?.commit;
   const headCommittedAt = commitNode?.committedDate ? String(commitNode.committedDate) : opts.headDate?.(id, headSha);
   const ownerAccepted = ownerAnswerOn(repo, number, parsedLedger.approvedOn, headCommittedAt);
+  const counted = countedReviewers(node, LIST_REVIEWERS);
   const ci = normalizeCi(commitNode?.statusCheckRollup);
   const unresolvedThreads = (node.reviewThreads?.nodes ?? []).filter((t: any) => t && t.isResolved === false).length;
 
@@ -941,6 +981,7 @@ export function normalizePrNode(
     reviewStale: resolved.stale,
     ...(resolved.labelUnverified ? { labelUnverified: true } : {}),
     reviewedAt: resolved.reviewedAt,
+    ...(counted ? { countedReviewers: counted } : {}),
     staleRcDays,
     risks,
     ledger: parsedLedger.entry,
@@ -949,7 +990,7 @@ export function normalizePrNode(
     ...(parsedLedger.rounds.length ? { ledgerRounds: parsedLedger.rounds } : {}),
     ...(ledgerRaw ? { ledgerPath: relLedger } : {}),
     latestReview: pickLatestReview(node),
-    discussions: collectDiscussions(node),
+    discussions: collectDiscussions(node, counted),
     unresolvedThreads,
     ci,
     activeTask,
@@ -964,13 +1005,20 @@ export function normalizePrNode(
 // ------------------------------------------------------------------ live snapshot cache, local disk persistence & listeners
 
 const RATE_LIMIT_FLOOR = 400;
+/** Details marked with it stay on screen, and the app asks for new ones when the PR is open. */
+const LONG_AGO = new Date(0).toISOString();
 
 let snapshot: PrSnapshot = { items: [], repos: [], updatedAt: "", ops: [] };
 let lastRefreshMs = 0;
 let rateLimitedUntilMs = 0;
 let diskLoaded = false;
 let testModeNoDisk = false;
-let inflightRefresh: Promise<PrSnapshot> | null = null;
+let inflightRefresh: { job: Promise<PrSnapshot>; repos: string[]; force: boolean } | null = null;
+/** When each repository was last asked about, answered or not: one that cannot be read must not take every turn. */
+const lastAsked = new Map<string, number>();
+/** Followed repositories that GitHub answers for under another name, or not at all: their PRs do not show, and this says why. */
+const lost = new Map<string, string>();
+const lostNotes = (repos: string[]) => repos.flatMap((r) => lost.get(r) ?? []);
 const inflightDetails = new Map<string, Promise<PrItem | null>>();
 const prListeners = new Set<(snap: PrSnapshot) => void>();
 
@@ -987,8 +1035,8 @@ function loadDiskCacheOnce() {
     const parsed = JSON.parse(readFileSync(fp, "utf8")) as PrSnapshot;
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
-        // details from before they came with the commit's date count as old: kept, and fetched again when the PR is opened
-        items: parsed.items.map((x) => (x.headCommittedAt || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
+        // details from before they came with the commit's date or with who counts are old: kept, and fetched again when the PR is opened
+        items: parsed.items.map((x) => ((x.headCommittedAt && x.countedReviewers) || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: LONG_AGO })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
@@ -1050,8 +1098,10 @@ export function syncPrReposWithConfig(cfg = loadConfig()): PrSnapshot {
   for (const [k, v] of Object.entries(snapshot.repoUpdatedAt ?? {})) {
     if (allowed.has(k)) nextRepoUpdatedAt[k] = v;
   }
+  const { error: _, ...kept } = snapshot, notes = lostNotes(repos); // it may be about a repository that is followed no more
   snapshot = {
-    ...snapshot,
+    ...kept,
+    ...(notes.length ? { error: notes.join("; ") } : {}),
     repos,
     items: snapshot.items.filter((x) => allowed.has(x.repo)),
     repoUpdatedAt: nextRepoUpdatedAt,
@@ -1061,14 +1111,19 @@ export function syncPrReposWithConfig(cfg = loadConfig()): PrSnapshot {
   return snapshot;
 }
 
-export function resetPrCacheForTest() {
+/** `conflictWaits`: also ask for conflicts in the background, again after so many ms. */
+export function resetPrCacheForTest(o: { conflictWaits?: number[] } = {}) {
   resetMergeQueueForTest();
+  noConflictCheck = !o.conflictWaits;
+  conflictWaitsMs = o.conflictWaits ?? conflictWaitsMs;
   testModeNoDisk = true;
   diskLoaded = true;
   snapshot = { items: [], repos: [], updatedAt: "", ops: [] };
   lastRefreshMs = 0;
   rateLimitedUntilMs = 0;
   inflightRefresh = null;
+  lastAsked.clear();
+  lost.clear();
   inflightDetails.clear();
 }
 
@@ -1102,22 +1157,35 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   const fullBody = String(detailNode.body ?? item.body ?? "");
   const body = fullBody.slice(0, 16000);
   const commitNode = detailNode.commits?.nodes?.[0]?.commit;
-  const ci = commitNode?.statusCheckRollup ? normalizeCi(commitNode.statusCheckRollup) : item.ci;
+  // the head as it is now, which the owner sees here and merges: the PR may have a newer one than the list knew
+  const headSha = String(detailNode.headRefOid ?? "") || item.headSha, pushed = headSha !== item.headSha;
+  const ci = commitNode?.statusCheckRollup || pushed ? normalizeCi(commitNode?.statusCheckRollup) : item.ci; // a new head has none of the old one's checks
   const unresolvedThreads = detailNode.reviewThreads?.nodes
     ? (detailNode.reviewThreads.nodes as any[]).filter((t) => t && t.isResolved === false).length
     : item.unresolvedThreads;
   const latestReview = pickLatestReview(detailNode) ?? item.latestReview;
-  const discussions = collectDiscussions(detailNode);
+  const counted = countedReviewers(detailNode, DETAIL_REVIEWERS);
+  const discussions = collectDiscussions(detailNode, counted);
   // from the ledger again: `item.risks` already holds what the listed text said, and not whether the review cleared it
-  const ledger = parseReviewLedger(readLedgerFile(item.repo, item.number) ?? "", item.headSha);
+  const ledgerRaw = readLedgerFile(item.repo, item.number) ?? "";
+  const ledger = parseReviewLedger(ledgerRaw, headSha);
   const risks = detectBodyRisks(fullBody, ledger.risks, ledger.latestText);
-  // of this head only: the PR may have a newer one than the list knew
-  const headCommittedAt = commitNode?.committedDate && String(detailNode.headRefOid ?? "") === item.headSha ? String(commitNode.committedDate) : undefined;
+  // The verdict stays the list's until the next sync, but a push since it shows now: also where GitHub dismissed the review for it.
+  let reviewStale = item.reviewStale || (pushed && item.reviewStatus !== "pending"); // what is known when GitHub did not name the reviews
+  if (Array.isArray(detailNode.latestOpinionatedReviews?.nodes)) {
+    const live = resolveReviewStatus({
+      author: item.author, reviewDecision: detailNode.reviewDecision, opinionatedReviews: detailNode.latestOpinionatedReviews.nodes,
+      ledger: ledger.entry, unreviewedHead: ledger.unreviewedHead, headSha,
+    });
+    reviewStale = live.stale || ((pushed || !!item.reviewStale) && item.reviewStatus !== "pending" && live.status !== item.reviewStatus);
+  }
+  const headCommittedAt = commitNode?.committedDate && detailNode.headRefOid ? String(commitNode.committedDate) : undefined;
   const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
-  const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
+  const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : pushed ? "UNKNOWN" : item.mergeable;
   return {
     ...item,
+    headSha,
     body,
     excerpt: prExcerpt(body),
     mergeable,
@@ -1125,41 +1193,49 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
     unresolvedThreads,
     latestReview,
     discussions,
+    reviewStale,
+    ...(counted ? { countedReviewers: counted } : {}),
     risks,
     headCommittedAt,
     ownerAccepted,
-    detailFetchedAt: now(),
   };
 }
 
 const inflightMergeable = new Set<string>();
 
+/** GitHub works out a new commit's conflicts only once asked, and says UNKNOWN until it has: asked again after this long. */
+let conflictWaitsMs = [5_000, 20_000];
+let noConflictCheck = false;
+
 /** Non-blocking background refresh of GitHub `mergeable` (conflict status) so the fast list never waits 3s on git test-merge. */
-function refreshMergeableInBackground(repos: string[]) {
-  if (testModeNoDisk || !repos.length) return;
+function refreshMergeableInBackground(repos: string[], tries = 0) {
+  if (noConflictCheck || !repos.length) return;
   if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return;
   for (const repo of repos) {
     if (inflightMergeable.has(repo)) continue;
     const [owner, name] = repo.split("/");
     if (!owner || !name) continue;
     inflightMergeable.add(repo);
-    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable } } } }`;
+    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable headRefOid } } } }`;
     void runGraphql(q)
       .then((res) => {
         if (!res.ok) return;
         const rl = trackRateLimit(res.data?.rateLimit);
         const nodes: any[] = res.data?.r0?.pullRequests?.nodes ?? [];
-        const byNum = new Map<number, PrItem["mergeable"]>();
+        const byHead = new Map<string, PrItem["mergeable"]>(); // the answer is for one commit
+        let open = false;
         for (const n of nodes) {
-          const m = String(n?.mergeable ?? "").toUpperCase();
-          if (m === "MERGEABLE" || m === "CONFLICTING") byNum.set(Number(n.number), m);
+          const m = String(n?.mergeable ?? "").toUpperCase(), key = `${n?.number}@${n?.headRefOid}`;
+          if (m === "MERGEABLE" || m === "CONFLICTING") byHead.set(key, m);
+          else open ||= snapshot.items.some((x) => x.repo === repo && `${x.number}@${x.headSha}` === key && x.mergeable === "UNKNOWN");
         }
-        if (!byNum.size) return;
+        if (open && tries < conflictWaitsMs.length) setTimeout(() => refreshMergeableInBackground([repo], tries + 1), conflictWaitsMs[tries]).unref?.();
+        if (!byHead.size) return;
         let changed = false;
         const nextItems = sortPrs(
           snapshot.items.map((x) => {
             if (x.repo !== repo) return x;
-            const nextM = byNum.get(x.number);
+            const nextM = byHead.get(`${x.number}@${x.headSha}`);
             if (!nextM || nextM === x.mergeable) return x;
             changed = true;
             return { ...x, mergeable: nextM };
@@ -1185,7 +1261,8 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
   const existing = inflightDetails.get(prId);
   if (existing) return existing;
 
-  const job = (async (): Promise<PrItem | null> => {
+  const ask = async (again: boolean): Promise<PrItem | null> => {
+    const askedAt = now();
     const cur = snapshot.items.find((x) => x.id === prId);
     if (!cur) return null;
     if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return cur;
@@ -1208,15 +1285,22 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
       return null;
     }
 
-    const updated = applyDetailNode(cur, detailNode);
+    const latest = snapshot.items.find((x) => x.id === prId); // the list or the owner may have changed it while GitHub answered
+    if (!latest) return null;
+    // the list knows a commit that this answer does not: it is from before
+    if (latest.headSha !== cur.headSha && detailNode.headRefOid !== latest.headSha) return again ? ask(false) : latest;
+
+    const updated = { ...applyDetailNode(latest, detailNode), detailFetchedAt: askedAt };
     snapshot = {
       ...snapshot,
       items: snapshot.items.map((x) => (x.id === prId ? updated : x)),
       ...(rl ? { rateLimit: rl } : {}),
     };
     notifyPrListeners(true);
+    if (updated.mergeable === "UNKNOWN") refreshMergeableInBackground([repo]);
     return updated;
-  })().finally(() => { inflightDetails.delete(prId); });
+  };
+  const job = ask(true).finally(() => { inflightDetails.delete(prId); });
 
   inflightDetails.set(prId, job);
   return job;
@@ -1225,14 +1309,19 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
 /** Fetch fresh PR snapshot via 2-tier serial incremental GraphQL (per-repo scoped, deduped, rate-limit aware, local-first cached). */
 export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: boolean; repo?: string } = {}): Promise<PrSnapshot> {
   loadDiskCacheOnce();
-  if (inflightRefresh) return inflightRefresh;
   const repos = configuredPrRepos(cfg);
   const explicitRepo = typeof opts.repo === "string" && REPO_RE.test(opts.repo.trim().toLowerCase()) ? opts.repo.trim().toLowerCase() : "";
+  if (inflightRefresh) {
+    const { job, force, repos: reading } = inflightRefresh, wanted = explicitRepo ? [explicitRepo] : opts.force ? repos : [];
+    if ((force || !opts.force) && wanted.every((r) => reading.includes(r))) return job;
+    return job.then(() => {}, () => {}).then(() => refreshPrSnapshot(cfg, opts)); // it reads something else: this one comes after it
+  }
   // For non-forced background syncs with multiple repos, rotate 1 repo per tick (oldest synced first) so 8+ repos never burst GitHub rate limits.
   let targetRepo = explicitRepo;
   if (!targetRepo && !opts.force && repos.length > 1) {
     const map = snapshot.repoUpdatedAt ?? {};
-    targetRepo = [...repos].sort((a, b) => (map[a] ?? "").localeCompare(map[b] ?? ""))[0];
+    const turn = (r: string) => Math.max(Date.parse(map[r] ?? "") || 0, lastAsked.get(r) ?? 0);
+    targetRepo = [...repos].sort((a, b) => turn(a) - turn(b))[0];
   }
   if (!opts.force && targetRepo) {
     const prevAt = Date.parse(snapshot.repoUpdatedAt?.[targetRepo] ?? "");
@@ -1244,7 +1333,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     return snapshot;
   }
 
-  inflightRefresh = (async () => {
+  const queryRepos = targetRepo ? [targetRepo] : repos;
+  const job = (async () => {
     const defaultMergeMethod = defaultMergeMethodOf(cfg);
     if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs && !opts.force) {
       snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: false };
@@ -1252,19 +1342,22 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       return snapshot;
     }
 
-    const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
-    const queryRepos = targetRepo ? [targetRepo] : repos;
+    const before = new Map(snapshot.items.map((x) => [x.id, x]));
     // Strictly query configured repositories (never pull unrelated repos from global `author:@me` / `review-requested:@me` search when repos are configured)
     const queries = buildPrGraphqlQueries(queryRepos, queryRepos.length === 0);
-    const links = await scanLocalPrLinks();
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
     const byId = new Map<string, PrItem>();
+    const answers: any[] = [];
+    const read = new Set<string>(); // the repositories GitHub answered for
     const errors: string[] = [];
     let lastRateLimit = snapshot.rateLimit;
+    const readAt = now(); // before the question: what comes while GitHub answers may not be in it
 
     // Fast Tier 1: single warm HTTP/2 GraphQL index query (~300-600ms, ~1 point/repo).
     // Never blocks on Tier-2 heavy comments/CI hydration — details load on-demand when opening a PR!
-    for (const q of queries) {
+    for (const [i, q] of queries.entries()) {
+      const chunk = queryRepos.slice(i * REPOS_PER_QUERY, (i + 1) * REPOS_PER_QUERY);
+      for (const r of chunk) lastAsked.set(r, Date.now());
       const res = await runGraphql(q);
       if (!res.ok) {
         errors.push(res.error);
@@ -1273,6 +1366,23 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       const data = res.data;
       const rl = trackRateLimit(data.rateLimit);
       if (rl) lastRateLimit = rl;
+      answers.push(data);
+      for (const [n, r] of chunk.entries()) {
+        const repository = data[`r${n}`], name = String(repository?.nameWithOwner ?? r);
+        const why = res.errors?.find((e) => e.path?.[0] === `r${n}`), gone = !repository && /^(NOT_FOUND|FORBIDDEN)$/.test(why?.type ?? "");
+        if (!gone && !repository?.pullRequests) { errors.push(`${r}: ${why?.message?.slice(0, 200) ?? L("no answer from GitHub", "GitHub 没有返回数据")}`); continue; } // for now
+        read.add(r);
+        if (gone) lost.set(r, L(`GitHub shows no ${r}: it was deleted, or this account cannot see it`, `GitHub 上找不到 ${r}：可能已删除，或这个账号看不到它`));
+        else if (name.toLowerCase() !== r) lost.set(r, L(`${r} is now called ${name}. Change it in Settings, GitHub`, `${r} 已改名为 ${name}，请在 设置 的 GitHub 里改一下`));
+        else lost.delete(r);
+      }
+      if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
+    }
+
+    const links = await scanLocalPrLinks();
+    // Nothing waits from here on: details, a press or a merge that came while GitHub answered are not overwritten.
+    const prevById = new Map(snapshot.items.map((x) => [x.id, x]));
+    for (const data of answers) {
       for (const [alias, val] of Object.entries<any>(data)) {
         if (alias === "rateLimit") continue;
         const nodes: any[] = val?.pullRequests?.nodes ?? val?.nodes ?? [];
@@ -1281,8 +1391,11 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
           const item = normalizePrNode(n, { ownerGithub, involvesMe: personal, links,
             headDate: (id, head) => { const p = prevById.get(id); return p?.headSha === head ? p.headCommittedAt : undefined; } });
           if (!item) continue;
-          const prev = prevById.get(item.id);
-          const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : (prev?.mergeable ?? "UNKNOWN");
+          const prev = prevById.get(item.id), was = before.get(item.id);
+          if (was && !prev) continue; // merged or closed meanwhile
+          if (was && prev && prev.headSha !== was.headSha && item.headSha === was.headSha) { byId.set(prev.id, prev); continue; } // its details, opened meanwhile, know a newer commit
+          if (was && prev && prev.title !== was.title) item.title = prev.title; // renamed here meanwhile
+          const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : prev?.headSha === item.headSha ? prev.mergeable : "UNKNOWN";
           // Carry forward cached Tier-2 discussions & CI checks whenever (updatedAt, headSha) are unchanged!
           const hasInlineDetail = Boolean(n.reviews?.nodes || n.comments?.nodes);
           const merged: PrItem = hasInlineDetail
@@ -1297,7 +1410,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
                   latestReview: prev.latestReview,
                   unresolvedThreads: prev.unresolvedThreads,
                   ci: prev.ci.checks.length ? prev.ci : item.ci,
-                  detailFetchedAt: prev.detailFetchedAt,
+                  // tests start and end without moving `updatedAt`
+                  detailFetchedAt: opts.force || !testsEnded(prev.ci) ? LONG_AGO : prev.detailFetchedAt,
                 }
               : prev
                 ? {
@@ -1316,28 +1430,23 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
           else if (personal && !cur.involvesMe) byId.set(merged.id, { ...cur, involvesMe: true });
         }
       }
-      if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) break;
     }
 
-    // If per-repo refresh, keep only other configured repos' cached items intact
+    // Cached items of the other configured repos stay, and of those GitHub gave no answer for
     const allowedRepos = new Set(repos);
-    if (targetRepo && !errors.length) {
-      for (const prev of snapshot.items) {
-        if (prev.repo !== targetRepo && (!allowedRepos.size || allowedRepos.has(prev.repo)) && !byId.has(prev.id)) byId.set(prev.id, prev);
-      }
+    for (const prev of snapshot.items) {
+      if ((queryRepos.length ? !read.has(prev.repo) : errors.length) && !byId.has(prev.id)) byId.set(prev.id, prev);
     }
 
     const items = sortPrs([...byId.values()].filter((x) => !allowedRepos.size || allowedRepos.has(x.repo)));
     const allRepos = repos.length ? repos : [...new Set(items.map((i) => i.repo))];
     const syncedAt = now();
     const nextRepoUpdatedAt: Record<string, string> = { ...(snapshot.repoUpdatedAt ?? {}) };
-    if (!errors.length) {
-      if (targetRepo) nextRepoUpdatedAt[targetRepo] = syncedAt;
-      else for (const r of allRepos) nextRepoUpdatedAt[r] = syncedAt;
-    }
+    for (const r of queryRepos.length ? read : errors.length ? [] : allRepos) nextRepoUpdatedAt[r] = readAt;
     lastRefreshMs = Date.now();
+    errors.push(...lostNotes(repos));
     snapshot = {
-      items: items.length || !errors.length ? items : snapshot.items,
+      items,
       repos: allRepos,
       updatedAt: syncedAt,
       repoUpdatedAt: nextRepoUpdatedAt,
@@ -1349,11 +1458,12 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     };
     notifyPrListeners(true);
     // Fire-and-forget conflict (`mergeable`) check right after fast list is pushed (0ms blocking on list UI)
-    if (!errors.length) refreshMergeableInBackground(queryRepos);
+    refreshMergeableInBackground([...read]);
     return snapshot;
   })().finally(() => { inflightRefresh = null; });
 
-  return inflightRefresh;
+  inflightRefresh = { job, repos: queryRepos, force: opts.force === true };
+  return job;
 }
 
 // ------------------------------------------------------------------ Owner explicit merge
@@ -1373,7 +1483,7 @@ export type MergePrInput = {
 } & PrSeen;
 
 /** What the app showed at the press. Older apps do not send it. */
-type PrSeen = { baseRef?: string; ledgerSeen?: string };
+type PrSeen = { baseRef?: string; ledgerSeen?: string; /** When what it showed of this PR was read: the list, or the PR's details. */ seenAt?: string };
 
 /** Withdraw any open pure-merge decision cards that only ask about this PR, so no stale cards stay in chat. */
 export function withdrawMergeCardsForPr(repo: string, number: number): string[] {
@@ -1398,32 +1508,55 @@ export function withdrawMergeCardsForPr(repo: string, number: number): string[] 
 type MergeResult = { ok: true; message: string; withdrawnCards: string[]; waiting?: boolean } | { ok: false; error: string };
 
 /** What the owner had before them at the press. What comes after it (another base branch, a review) they have not seen. */
-function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry, "requestedAt" | "baseRef" | "ledgerSeen" | "oldTitle"> {
+function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry, "requestedAt" | "seenAt" | "baseRef" | "ledgerSeen" | "oldTitle"> {
   const at = Number(String(input.opId ?? "").match(/:(\d{13})$/)?.[1]); // the press itself: the message can reach this machine much later
   const pr = getPrSnapshot().items.find((x) => x.id === id);
   const baseRef = typeof input.baseRef === "string" && input.baseRef ? input.baseRef : pr?.baseRef;
+  const pressed = at && at < Date.now() ? new Date(at).toISOString() : now();
+  // an older app shows at best the list that is here; whether it showed the PR's details nobody knows
+  const read = Math.max(0, ...(typeof input.seenAt === "string" ? [input.seenAt] : pr ? [snapshot.repoUpdatedAt?.[pr.repo]] : []).map((t) => Date.parse(t ?? "") || 0));
   return {
-    requestedAt: at && at < Date.now() ? new Date(at).toISOString() : now(),
+    requestedAt: pressed,
+    ...(read && read < Date.parse(pressed) ? { seenAt: new Date(read).toISOString() } : {}),
     ...(baseRef ? { baseRef } : {}),
-    ledgerSeen: typeof input.ledgerSeen === "string" ? input.ledgerSeen : ledgerRejection(id),
+    ledgerSeen: ledgerSeenBy(id, input),
     ...(pr ? { oldTitle: pr.title } : {}),
   };
 }
 
-/** `prLedgerRejection` of the ledger file as it is now. The only place such a review shows on the owner's own PRs, where
- *  GitHub refuses a formal one. */
-function ledgerRejection(id: string): string {
-  const [repo, number] = id.split("#");
-  const file = ledgerPath(repo, Number(number));
-  return existsSync(file) ? prLedgerRejection(parseReviewLedger(readFileSync(file, "utf8"), "").entry) : "";
+/** The last Request Changes in the review ledger that the owner had seen at the press, for `pressOf`. An app that sends `seenAt`
+ *  names it. An older one names the ledger's last entry, if that is a Request Changes: when it still is as the app says, the
+ *  owner has seen those before it too, as far as the list here has them. */
+function ledgerSeenBy(id: string, { ledgerSeen, seenAt }: PrSeen): string {
+  const seen = typeof ledgerSeen === "string" ? ledgerSeen : undefined;
+  if (seen !== undefined && typeof seenAt === "string") return seen;
+  const [repo, number] = id.split("#"), { entry, lastSentBack } = parseReviewLedger(readLedgerFile(repo, Number(number)) ?? "", "");
+  const last = prLedgerRejection(lastSentBack), pr = snapshot.items.find((x) => x.id === id);
+  const listed = !pr || [pr.ledger, ...(pr.ledgerRounds ?? [])].some((e) => prLedgerRejection(e) === last);
+  return listed && (seen === undefined || seen === prLedgerRejection(entry)) ? last : seen ?? "";
 }
+/** The last Request Changes in the ledger by name, "" without one, and whether one that the owner has not `seen` stands against
+ *  merging `head`, by the rule that agents' merges go by. A ✅ for `approved`, the commit that the owner looked at, answers too,
+ *  but only what was said about that same commit. The only place such a review shows on the owner's own PRs, where GitHub
+ *  refuses a formal one. */
+function ledgerRejection(repo: string, number: number, head: string, approved: string, seen = ""): { last: string; stands: boolean } {
+  const ledger = readLedgerFile(repo, number) ?? "", { sentBack, lastSentBack } = parseReviewLedger(ledger, head), last = prLedgerRejection(lastSentBack);
+  if (!sentBack || last === seen) return { last, stands: false };
+  const before = parseReviewLedger(ledger, approved), unseen = before.sentBacks.slice(before.sentBacks.map(prLedgerRejection).lastIndexOf(seen) + 1);
+  return { last, stands: !!before.sentBack || !unseen.every((e) => e.matchesHead) };
+}
+/** The Request Changes in the ledger that keeps an agent from merging `head`. The owner's own merge goes by `ledgerRejection`. */
+export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
 
-type LiveReview = { author?: { login?: string } | null; state?: string; submittedAt?: string | null };
-/** Someone requested changes after `since` and has not approved since. */
+/** How the review begins that Zeno posts when the owner presses Request Changes. */
+const OWNER_SENT_BACK = "Changes requested by owner.";
+type LiveReview = { body?: string; author?: { login?: string } | null; state?: string; submittedAt?: string | null };
+const reviewedAt = (r: LiveReview) => Date.parse(r.submittedAt ?? "") || 0;
+/** Someone requested changes after `since`, and it stands: as on GitHub, the last verdict of each person counts, and a comment
+ *  they leave later is none. */
 function rejectedAfter(reviews: LiveReview[], since: string): boolean {
-  const at = (r: LiveReview) => Date.parse(r.submittedAt ?? "") || 0;
-  return reviews.some((r) => r.state === "CHANGES_REQUESTED" && at(r) > Date.parse(since)
-    && !reviews.some((o) => o.state === "APPROVED" && o.author?.login === r.author?.login && at(o) > at(r)));
+  const verdicts = reviews.filter((r) => /^(APPROVED|CHANGES_REQUESTED|DISMISSED)$/.test(r.state ?? "")).sort((a, b) => reviewedAt(a) - reviewedAt(b));
+  return [...new Map(verdicts.map((r) => [r.author?.login ?? "", r])).values()].some((r) => r.state === "CHANGES_REQUESTED" && reviewedAt(r) > Date.parse(since));
 }
 
 /** The owner pressed Merge. The request is kept until the PR is merged; `waiting` means it is not merged yet. */
@@ -1436,7 +1569,9 @@ export async function ownerMergePr(cfg: Cfg, input: MergePrInput): Promise<Merge
   }
   const id = `${repo}#${number}`;
   const opId = input.opId || `merge:${id}:${Date.now()}`;
+  const queued = mergeEntry(id)?.queued && "before";
   putMergeEntry({
+    ...(queued ? { queued } : {}),
     ...pressOf(id, { ...input, opId }),
     id, repo, number, headSha,
     method: MERGE_METHODS.has(input.method as PrMergeMethod) ? (input.method as PrMergeMethod) : defaultMergeMethodOf(cfg),
@@ -1452,12 +1587,40 @@ export async function ownerMergePr(cfg: Cfg, input: MergePrInput): Promise<Merge
   return r;
 }
 
-/** Drops the request; an agent already on the conflicts finishes and pushes, but nothing is merged. */
-export function cancelMergeRequest(id: string): boolean {
-  if (!dropMergeEntry(id)) return false;
+/** Drops the request; an agent already on the conflicts finishes and pushes, but nothing is merged. `stuck`: GitHub has it in
+ *  its own merge queue and did not take it out. */
+export async function cancelMergeRequest(id: string): Promise<{ had: boolean; stuck?: boolean }> {
+  const entry = mergeEntry(id);
+  if (!entry || !dropMergeEntry(id)) return { had: false };
   notifyPrListeners(false);
-  return true;
+  return { had: true, stuck: !!entry.queued && !(await letGo(entry)) };
 }
+/** Takes a canceled request out of GitHub's queue. If GitHub keeps it, it stays here on hold: to be seen, and canceled again. */
+async function letGo(entry: MergeEntry): Promise<boolean> {
+  if (await leaveGithubQueue(entry)) return true;
+  const cur = mergeEntry(entry.id); // pressed again meanwhile
+  putMergeEntry(cur ? { ...cur, queued: "before" } : { ...entry, state: "held", note: stillQueued(), taskId: undefined, queued: true });
+  notifyPrListeners(false);
+  return false;
+}
+
+/** Whether GitHub will merge the PR by itself; null when it does not say. */
+async function githubQueue({ repo, number }: MergeEntry): Promise<{ id: string; open: boolean; queued: boolean; auto: boolean } | null> {
+  const [owner, name] = repo.split("/");
+  const r = await runGraphql(`query { repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequest(number: ${number}) { id state isInMergeQueue autoMergeRequest { enabledAt } } } }`);
+  const pr = r.ok ? r.data.repository?.pullRequest : null;
+  return pr?.id ? { id: pr.id, open: pr.state === "OPEN", queued: !!pr.isInMergeQueue, auto: !!pr.autoMergeRequest } : null;
+}
+async function leaveGithubQueue(entry: MergeEntry): Promise<boolean> {
+  const at = await githubQueue(entry);
+  if (!at) return false;
+  const id = JSON.stringify(at.id);
+  const out = [...(at.queued ? [`queue: dequeuePullRequest(input: { id: ${id} }) { clientMutationId }`] : []), ...(at.auto ? [`auto: disablePullRequestAutoMerge(input: { pullRequestId: ${id} }) { clientMutationId }`] : [])];
+  if (!out.length) return true;
+  const r = await runGraphql(`mutation { ${out.join(" ")} }`);
+  return r.ok && !!(r.data.queue || !at.queued) && !!(r.data.auto || !at.auto);
+}
+const stillQueued = () => L("It is still in GitHub's merge queue: take it out there.", "它还在 GitHub 的合并队列里，请到 GitHub 上移出。");
 
 // One at a time per repository: every merge moves the base branch, and GitHub refuses a second one that is under way
 // ("Base branch was modified"), which is how several quick presses used to fail.
@@ -1497,17 +1660,36 @@ function advance(entry: MergeEntry, patch: Partial<MergeEntry>): MergeEntry | nu
 }
 const superseded = (id: string): MergeResult => ({ ok: true, message: L(`${id} has no merge waiting any more`, `${id} 已没有待处理的合并`), withdrawnCards: [], waiting: true });
 
+const notMerged = ({ repo, number }: MergeEntry, why: string) => L(`Not merged: https://github.com/${repo}/pull/${number}\n${why}`, `没有合并：https://github.com/${repo}/pull/${number}\n${why}`);
+
+/** The PR is not open any more. The press that waits for it is answered in the same frame: older apps take a PR that is gone,
+ *  with its press unanswered, for a merged one. */
+function leaveList(id: string, state: "done" | "error", message: string) {
+  const ops = (snapshot.ops ?? []).map((o) => (o.prId === id && o.kind === "merge" && o.state === "running" ? { ...o, state, message, at: now() } : o));
+  snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== id), ops };
+  notifyPrListeners(true);
+}
+
 /** Stops until the owner presses Merge again. */
-function hold(entry: MergeEntry, note: string, hooks: { onNotice?: (text: string) => void }): MergeResult {
-  if (mergeEntry(entry.id) === entry) {
-    putMergeEntry({ ...entry, state: "held", note, taskId: undefined });
-    notifyPrListeners(false);
-    hooks.onNotice?.(L(`Not merged: https://github.com/${entry.repo}/pull/${entry.number}\n${note}`, `没有合并：https://github.com/${entry.repo}/pull/${entry.number}\n${note}`));
+async function hold(entry: MergeEntry, note: string, hooks: { onNotice?: (text: string) => void }): Promise<MergeResult> {
+  if (mergeEntry(entry.id) !== entry) return { ok: false, error: note };
+  const held: MergeEntry = { ...entry, state: "held", note, taskId: undefined };
+  putMergeEntry(held);
+  notifyPrListeners(false);
+  if (entry.queued) {
+    const out = await leaveGithubQueue(entry);
+    if (!out) note = `${note} ${stillQueued()}`;
+    if (!advance(held, out ? { queued: undefined } : { note })) return { ok: false, error: note }; // canceled, or pressed again
+    if (!out) notifyPrListeners(false);
   }
+  hooks.onNotice?.(notMerged(entry, note));
   return { ok: false, error: note };
 }
 
 const MAX_CONFLICT_ROUNDS = 4;
+/** How often a branch is brought up to date for one press, and how long its PR goes first after that. */
+const MAX_UPDATES = 5, UPDATE_TURN_MS = 30 * 60_000;
+const justUpdated = (e: MergeEntry) => Date.now() - (e.updatedAt ?? 0) < UPDATE_TURN_MS;
 const OPEN_TASK_STATES = ["active", "inbox", "waiting", "blocked"];
 
 /** The agent task working for a merge request, and the commit it hands over for merging. "missing": between two folders
@@ -1556,9 +1738,9 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     entry = advance(entry, { taskId: undefined, tries: 0, ...(ended ? { ended } : {}), ...(task.head ? { handover: task.head } : {}) })!;
   }
 
-  const refused = (error: string): MergeResult => {
+  const refused = (error: string): MergeResult | Promise<MergeResult> => {
     const why = classifyRefusal(error);
-    if (why === "blocked") return later(entry, "waiting", L("Waiting for the checks or reviews GitHub requires", "等待 GitHub 要求的检查或评审"), Math.max(60_000, retryDelayMs(entry.tries)), { errors: 0 });
+    if (why === "blocked") return later(entry, "waiting", L("Waiting for the checks or reviews GitHub requires", "等待 GitHub 要求的检查或评审"), justUpdated(entry) ? 60_000 : Math.max(60_000, retryDelayMs(entry.tries)), { errors: 0 }); // soon: the base branch may move on again
     if (why === "temporary") return later(entry, "merging", L("GitHub is busy, trying again shortly", "GitHub 暂时没有接受，稍后自动重试"), undefined, { errors: 0 });
     if (entry.errors >= 2) return hold(entry, L(`GitHub refused the merge: ${error.slice(0, 300)}`, `GitHub 拒绝合并：${error.slice(0, 300)}`), hooks);
     return later(entry, "merging", L("Merge failed, trying again shortly", "合并出错，稍后自动重试"), undefined, { errors: entry.errors + 1 });
@@ -1571,10 +1753,11 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   try { live = JSON.parse(view.out); } catch { return refused("could not parse the PR state: timeout"); }
   if (live.state === "MERGED") return merged(cfg, entry, live, hooks); // by hand, or our own merge whose answer was lost
   if (live.state !== "OPEN") {
+    const error = L("The PR was closed without being merged.", "该 PR 已被关闭，没有合并。");
     dropMergeEntry(id);
-    snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== id) };
-    notifyPrListeners(true);
-    return { ok: false, error: L(`PR is already ${live.state}.`, `该 PR 当前状态为 ${live.state}，已从列表移除。`) };
+    leaveList(id, "error", error);
+    hooks.onNotice?.(notMerged(entry, error));
+    return { ok: false, error };
   }
   if (entry.ended) return hold(entry, entry.ended, hooks);
   if (live.isDraft) return hold(entry, L("The PR is a draft. Mark it ready for review, then merge again.", "该 PR 是草稿（Draft），请先转为 Ready 再合并。"), hooks);
@@ -1587,20 +1770,31 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.baseRef !== baseRef) {
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
-  const ledger = ledgerRejection(id);
-  if (rejectedAfter(live.reviews ?? [], entry.requestedAt) || (ledger && ledger !== entry.ledgerSeen)) {
-    return hold(entry, L("A review requested changes after you pressed Merge.", "你点合并之后，有评审要求修改。"), hooks);
+  const ledger = ledgerRejection(repo, number, live.headRefOid, entry.headSha, entry.ledgerSeen);
+  const owner = String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase();
+  // what the owner pressed here before is known to them, in whatever list; members post under the same account, and that is not
+  const pressed = (r: LiveReview) => !!owner && r.author?.login?.toLowerCase() === owner && r.state === "CHANGES_REQUESTED" && !!r.body?.startsWith(OWNER_SENT_BACK) && reviewedAt(r) <= Date.parse(entry.requestedAt);
+  if (rejectedAfter((live.reviews ?? []).filter((r) => !pressed(r)), entry.seenAt ?? entry.requestedAt) || ledger.stands) {
+    // the list shows it then, and a press of Merge in that one goes over it
+    if (snapshot.items.some((x) => x.id === id)) void refreshPrSnapshot(cfg, { force: true, repo }).catch(() => {});
+    return hold(entry, L("A review requested changes that you had not seen when you pressed Merge. Look at it, then merge again.", "有评审要求修改，你点合并时还没看到，请看过后再点一次合并。"), hooks);
+  }
+
+  if (ledger.last && ledger.last !== entry.ledgerSeen) { // answered: also once the base branch is merged in, which nobody reviews again
+    const next = advance(entry, { ledgerSeen: ledger.last });
+    if (!next) return superseded(id);
+    entry = next;
   }
 
   // Is this still the PR the owner approved?
   let handResolved = false;
   if (!shaMatches(entry.headSha, live.headRefOid)) {
     const checkout = await compareCheckout(repo, cfg);
-    const since = (approved: string) => checkout
+    const changeSince = (approved: string) => checkout
       ? headChange((args) => gitExec(checkout, args), number, baseRef, approved, live.headRefOid)
       : Promise.resolve("unknown" as const);
-    let change = await since(entry.headSha);
-    if (change === "resolved" && entry.handover && (entry.handover === live.headRefOid || (await since(entry.handover)) === "base-only")) change = "base-only";
+    let change = await changeSince(entry.headSha);
+    if (change === "resolved" && entry.handover && (entry.handover === live.headRefOid || (await changeSince(entry.handover)) === "base-only")) change = "base-only";
     // asked again a few times: a fetch can fail, or GitHub can answer with a commit the fetch does not have yet
     const unsure = entry.unsure ?? 0;
     if (change === "unknown" && unsure < 4) return later(entry, "merging", L("Checking the new commits", "正在核对新提交"), undefined, { unsure: unsure + 1 });
@@ -1620,8 +1814,17 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   // GitHub still shows the PR as it was before the agent's push
   if (entry.handover && entry.handover !== live.headRefOid && entry.tries < 4) return later(entry, "resolving", entry.note);
   if (conflicting || handResolved) {
+    if (entry.queued) { // GitHub would merge what the agent pushes before anybody has looked at it
+      if (!(await leaveGithubQueue(entry))) {
+        return hold(entry, conflicting ? L("The PR has conflicts now. Merge again to have a member resolve them.", "该 PR 现在有冲突了，再点一次合并，就会有成员去解决。")
+          : L("The base branch was merged in by hand after you pressed Merge. Look at it, then merge again.", "你点合并之后，有人手动并入了目标分支，请看过后再点一次合并。"), hooks);
+      }
+      const next = advance(entry, { queued: undefined });
+      if (!next) return superseded(id);
+      entry = next;
+    }
     const other = conflicting ? findExistingPrTask(id, "resolve_conflict") : null;
-    const note = conflicting ? L("An agent is resolving the conflicts", "Agent 正在解决冲突") : L("An agent is checking how the conflicts were resolved", "Agent 正在核对冲突的解法");
+    const note = conflicting ? L("A member is resolving the conflicts", "成员正在解决冲突") : L("A member is checking how the conflicts were resolved", "成员正在核对冲突的解法");
     // someone is on it already, e.g. the daily check of the owner's PRs: look again once they have pushed
     if (other && findExistingPrTask(id, "resolve_conflict_and_merge", true) !== other) return later(entry, "resolving", note, 180_000);
     if (entry.rounds >= MAX_CONFLICT_ROUNDS) {
@@ -1636,12 +1839,29 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
     return later(entry, "resolving", note, 20_000, { taskId: task.taskId, rounds: entry.rounds + 1, tries: 0 });
   }
 
-  const subject = entry.subject ?? "";
-  const updatedTitle = entry.title || (subject ? subject.replace(new RegExp(`\\s*\\(#${number}\\)\\s*$`), "").trim() : "");
-  if (updatedTitle && updatedTitle !== (live.title ?? "").trim() && live.title === entry.oldTitle) {
+  let subject = entry.subject ?? "";
+  const title = (live.title ?? "").trim();
+  let named = subject.replace(new RegExp(`\\s*\\(#${number}\\)\\s*$`), "").trim();
+  // older apps fill in the title without its backticks; a newer one sends `title` with words that are the owner's
+  if (!entry.title && named === cleanTitle(title)) { subject = subject.replace(named, () => title); named = title; }
+  const updatedTitle = entry.title || named;
+  if (updatedTitle && updatedTitle !== title && live.title === entry.oldTitle) {
     const patch = await ghExec(["api", "-X", "PATCH", `repos/${repo}/pulls/${number}`, "-f", `title=${updatedTitle}`]);
     if (patch.code !== 0) return refused(`Failed to update PR title before merge: ${(patch.err || patch.out).trim()}`);
     live.title = updatedTitle;
+  }
+
+  const inLine = (ms = 60_000, queued: MergeEntry["queued"] = true): MergeResult => later(entry, "waiting", L("In GitHub's merge queue", "已进入 GitHub 的合并队列"), ms, { errors: 0, queued });
+  if (entry.queued) {
+    const at = await githubQueue(entry), before = entry.queued === "before";
+    if (!at) return inLine(undefined, entry.queued);
+    if (!at.open) return inLine(0); // merged or closed just now
+    if (at.queued || at.auto) return inLine();
+    const next = advance(entry, { queued: undefined });
+    if (!next) return superseded(id);
+    entry = next;
+    // going on would only send it round again, unless that is what the owner asks for
+    if (!before) return hold(entry, L("GitHub took the PR out of its merge queue, mostly because a check failed there. Look at it, then merge again.", "GitHub 把该 PR 移出了合并队列，多半是那边有检查没通过，请看过后再点一次合并。"), hooks);
   }
 
   const args = ["pr", "merge", String(number), "-R", repo, `--${entry.method}`, "--match-head-commit", live.headRefOid];
@@ -1652,17 +1872,39 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.deleteBranch) args.push("--delete-branch");
   if (mergeEntry(id) !== entry) return superseded(id);
   const done = await ghExec(args);
-  if (done.code !== 0) return refused((done.err || done.out || "gh pr merge failed").trim());
+  if (done.code !== 0) {
+    const error = (done.err || done.out || "gh pr merge failed").trim();
+    if (classifyRefusal(error) !== "behind") return refused(error);
+    // Every merge puts the other PRs behind again. One at a time is brought up to date, so that the checks of each run about once.
+    const first = mergeEntries().find((e) => e.id !== id && e.repo === repo && e.baseRef === baseRef && e.state !== "held" && justUpdated(e));
+    if (first) return later(entry, "waiting", L(`Behind ${baseRef}, goes in after #${first.number}`, `落后于 ${baseRef}，等 #${first.number} 先合并`), 120_000, { errors: 0 });
+    if ((entry.updates ?? 0) >= MAX_UPDATES) {
+      return hold(entry, L(`${baseRef} moved on each time before the PR's checks were done: it was brought up to date ${MAX_UPDATES} times. Merge again to go on trying.`, `${baseRef} 更新太快：已经并入了 ${MAX_UPDATES} 次，每次检查还没跑完就又落后了。要继续就再点一次合并。`), hooks);
+    }
+    // the commit that was looked at, or none: what this makes of it is compared with what the owner approved, like any other push
+    const up = await ghExec(["api", "-X", "PUT", `repos/${repo}/pulls/${number}/update-branch`, "-f", `expected_head_sha=${live.headRefOid}`]);
+    if (up.code !== 0) return refused(`The branch could not be brought up to date with ${baseRef}: ${(up.err || up.out).trim()}`);
+    return later(entry, "waiting", L(`Brought up to date with ${baseRef}, waiting for the checks`, `已并入最新的 ${baseRef}，等待检查完成`), 30_000, { errors: 0, tries: 0, updates: (entry.updates ?? 0) + 1, updatedAt: Date.now() });
+  }
+  if (onlyQueued(done)) {
+    const cur = mergeEntry(id);
+    if (cur) {
+      if (cur !== entry) putMergeEntry({ ...cur, queued: "before" }); // pressed again meanwhile: that press has to know
+      return inLine();
+    }
+    if (await letGo(entry)) return superseded(id); // canceled meanwhile
+    hooks.onNotice?.(`${id}: ${stillQueued()}`);
+    return { ok: false, error: `${id}: ${stillQueued()}` };
+  }
   return merged(cfg, entry, live, hooks);
 }
 
 async function merged(cfg: Cfg, entry: MergeEntry, live: { headRefOid: string; title?: string }, hooks: { onNotice?: (text: string) => void }): Promise<MergeResult> {
   const { id, repo, number, method } = entry;
   // Remove immediately from snapshot & push `$prs` before git commit/push so clients update right away
-  dropMergeEntry(id);
-  snapshot = { ...snapshot, items: snapshot.items.filter((x) => x.id !== id) };
-  notifyPrListeners(true);
   const message = L(`Merged ${id} (${method})`, `已合并 ${id}（${method}）`);
+  dropMergeEntry(id);
+  leaveList(id, "done", message);
   const withdrawnCards = await locked(async () => {
     const cards = withdrawMergeCardsForPr(repo, number);
     journal(hostName(cfg), `🔀 merged ${id} (--${method}, ${live.headRefOid.slice(0, 9)})`);
@@ -1746,7 +1988,7 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
 
   // The owner's words are for the team, never for GitHub: the PR says what was decided, and an agent writes the author why.
   const explained = targetStatus === "changes_requested" && !!reason;
-  const said = targetStatus === "approved" ? "Approved by owner." : `Changes requested by owner.${explained ? " The details follow in a comment." : ""}`;
+  const said = targetStatus === "approved" ? "Approved by owner." : `${OWNER_SENT_BACK}${explained ? " The details follow in a comment." : ""}`;
 
   // 1. Real GitHub review (when not own PR — GitHub forbids self-approve / self-request-changes; also gracefully fall back if owner.github is unset)
   const postOwnComment = async () => {
@@ -1810,8 +2052,8 @@ async function overridePr(cfg: Cfg, input: OverridePrInput): Promise<OverrideRes
     })),
   };
 
-  if (targetStatus === "changes_requested") dropMergeEntry(prId); // the owner changed their mind about merging
-  const message = targetStatus === "approved"
+  const stuck = targetStatus === "changes_requested" && (await cancelMergeRequest(prId)).stuck; // the owner changed their mind about merging
+  const message = stuck ? `${prId}: ${stillQueued()}` : targetStatus === "approved"
     ? L(`Marked ${prId} as Approved`, `已将 ${prId} 改为 Approved`)
     : L(`Marked ${prId} as Request Changes`, `已将 ${prId} 改为 Request Changes`);
   recordOp({ id: opId, prId, kind: "override", state: "done", message });
@@ -1988,7 +2230,7 @@ export async function dispatchPrAction(cfg: Cfg, input: DispatchPrActionInput): 
       method: !pr?.allowedMethods?.length || pr.allowedMethods.includes(usual) ? usual : pr.allowedMethods[0],
       ...(before ? { method: before.method, subject: before.subject, body: before.body, title: before.title, oldTitle: before.oldTitle, deleteBranch: before.deleteBranch } : {}),
       id, repo, number: Number(input.number), headSha: seen, state: "resolving",
-      note: L("An agent is resolving the conflicts", "Agent 正在解决冲突"), nextAt: 0, tries: 0, errors: 0, ...(other ? { rounds: 0 } : { rounds: 1, taskId: r.taskId }),
+      note: L("A member is resolving the conflicts", "成员正在解决冲突"), nextAt: 0, tries: 0, errors: 0, ...(other ? { rounds: 0 } : { rounds: 1, taskId: r.taskId }),
     });
     notifyPrListeners(false);
   }
@@ -2024,6 +2266,21 @@ function linkDiscussion(prId: string, taskId: string) {
   notifyPrListeners(true);
 }
 
+/** Said to an AI beside a review that `isOpinion`: GitHub's own list of reviews does not tell them apart. */
+export const OPINION = "only an opinion: this person cannot push, GitHub does not count their review";
+type GhReview = { state?: string; submittedAt?: string; author?: { login?: string } | null };
+/** A review, as `gh pr view` gives it, by somebody GitHub does not count. False when that is not known: a PR that is not in the
+ *  list, a review newer than what the list knows, or, in `all` reviews, one of theirs that was dismissed: GitHub leaves out
+ *  a maintainer then too. */
+export function isOpinion(prId: string, r: GhReview, all: GhReview[] = []): boolean {
+  loadDiskCacheOnce();
+  const login = (x: GhReview) => String(x.author?.login ?? "").toLowerCase();
+  const pr = snapshot.items.find((x) => x.id === prId.toLowerCase()), who = login(r);
+  return /^(APPROVED|CHANGES_REQUESTED)$/.test(r.state ?? "") && !!pr?.countedReviewers && !!who && !pr.countedReviewers.includes(who)
+    && !all.some((x) => x.state === "DISMISSED" && login(x) === who)
+    && Date.parse(String(r.submittedAt)) <= Date.parse(pr.updatedAt);
+}
+
 const diffs = new Map<string, string>(); // by PR and head: a discussion asks for the same one again and again
 /** A PR as a discussion needs it: its facts, the review ledger and its diff, cut to size. */
 export async function prForDiscussion(pr: string, maxDiff = 70_000): Promise<string> {
@@ -2045,7 +2302,7 @@ export async function prForDiscussion(pr: string, maxDiff = 70_000): Promise<str
   try {
     const v = JSON.parse(view?.code === 0 ? view.out : "");
     const checks = (v.statusCheckRollup ?? []).map((c: any) => `${c.name ?? c.context}: ${c.conclusion || c.state || c.status}`);
-    const said = [...(v.reviews ?? []).map((r: any) => ({ at: r.submittedAt, who: r.author?.login, text: `[${r.state}] ${r.body}` })), ...(v.comments ?? []).map((c: any) => ({ at: c.createdAt, who: c.author?.login, text: c.body }))]
+    const said = [...(v.reviews ?? []).map((r: any) => ({ at: r.submittedAt, who: r.author?.login, text: `[${r.state}${isOpinion(id, r, v.reviews) ? `, ${OPINION}` : ""}] ${r.body}` })), ...(v.comments ?? []).map((c: any) => ({ at: c.createdAt, who: c.author?.login, text: c.body }))]
       .sort((a, b) => String(a.at).localeCompare(String(b.at))).slice(-15).map((c) => `- ${c.at} ${c.who}: ${String(c.text).slice(0, 1200)}`);
     facts = [`${id} ${v.title}\nState: ${v.state}${v.isDraft ? " (draft)" : ""}, ${v.headRefName} → ${v.baseRefName}, by ${v.author?.login}, mergeable ${v.mergeable}, review ${v.reviewDecision || "none"}, +${v.additions} −${v.deletions}`,
       `Files: ${(v.files ?? []).slice(0, 80).map((f: any) => `${f.path} (+${f.additions} −${f.deletions})`).join(", ")}`,
@@ -2072,7 +2329,7 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
   const repo = String(input.repo ?? "").trim().toLowerCase();
   const number = Number(input.number);
   const action = input.action;
-  const note = String(input.note ?? "").trim().slice(0, MAX_REASON + 200);
+  const words = String(input.note ?? "").trim(), note = action === "custom" ? words : words.slice(0, MAX_REASON + 200); // "custom": a message like any other
   if (!REPO_RE.test(repo) || !Number.isInteger(number) || number <= 0) {
     return { ok: false, error: L("Invalid PR reference.", "无效的 PR 信息。") };
   }
@@ -2081,7 +2338,11 @@ async function dispatchPrTaskNow(cfg: Cfg, input: DispatchPrActionInput): Promis
   const opId = input.opId || `action:${action}:${prId}:${Date.now()}`;
 
   if (action === "cancel_merge") {
-    const had = cancelMergeRequest(prId);
+    const { had, stuck } = await cancelMergeRequest(prId);
+    if (stuck) {
+      recordOp({ id: opId, prId, kind: "action", state: "error", message: `${prId}: ${stillQueued()}` });
+      return { ok: false, error: `${prId}: ${stillQueued()}` };
+    }
     const message = had ? L(`Merge of ${prId} canceled`, `已取消合并 ${prId}`) : L(`${prId} has no merge request`, `${prId} 没有待处理的合并`);
     recordOp({ id: opId, prId, kind: "action", state: "done", message });
     return { ok: true, taskId: "", message };
@@ -2162,21 +2423,20 @@ ${preflightSection}
     body = `Owner requested priority follow-up on stale Request Changes PR ${prUrl} (${prId}, ${cached?.staleRcDays ?? STALE_RC_DAYS}+ days since last update).
 ${ledgerNote}
 ## Goal (per reviewer profile & pr-hygiene)
-1. Inspect the PR diff, discussion, and \`reviews/${repo.replace("/", "__")}#${number}.md\` against latest \`${baseRef}\`.
+1. Inspect the PR diff, discussion, and \`${ledgerName(repo, number)}\` against latest \`${baseRef}\`.
 2. Decide whether the PR is still feasible and needed:
    - **If obsolete, already superseded on \`${baseRef}\`, or unfeasible**: DO NOT close unilaterally — send a concise \`needs_decision\` recommending Close with a 1-sentence reason.
    - **If feasible**: check \`maintainerCanModify\` and read outside code per security policy first; push small, clean fixes/tests/conflict merges directly to the PR branch (no new/changed public API without owner sign-off), leave one signed English comment summarizing the changes, and move the PR to \`✅ Approve\`.
 3. If the owner adds what they want changed: ${TELL_AUTHOR}${note ? `\n\n## Owner note\n${note}` : ""}`;
   } else if (action === "fix_review") {
     const writer = findExistingPrTask(prId, "write_review", true);
-    const ledgerFile = `reviews/${repo.replace("/", "__")}#${number}.md`;
     title = L(`Make the requested changes on ${prId}${titleSuffix}`, `按意见修改 ${prId}${titleSuffix}`);
     body = `The owner set ${prUrl} (${prId}, head \`${headSha.slice(0, 12) || "latest"}\`) to Request Changes and wants it fixed.
 
 ## What the owner asked for
 ${note || "See the latest review."}
 
-1. Read the PR diff, its discussion and \`${ledgerFile}\` against the latest \`${baseRef}\`. Read outside code per the security policy before running it.
+1. Read the PR diff, its discussion and \`${ledgerName(repo, number)}\` against the latest \`${baseRef}\`. Read outside code per the security policy before running it.
 2. ${TELL_AUTHOR}${writer ? ` ${writer} is already writing to the author about what the owner asked for before: leave that to it.` : ""} Say that a fix is on its way if you can push one.
 3. Fix every point on the PR branch (merge \`origin/${baseRef}\`, never rebase or force-push; no new or changed public API without the owner's sign-off), verify locally with before/after evidence, push, and leave one short signed English comment on what changed.
 4. If the branch does not take pushes (\`maintainerCanModify\`), or a point needs a decision, say so and stop via \`needs_decision\`.
@@ -2188,7 +2448,7 @@ ${note || "See the latest review."}
 ## What the owner asked for
 ${note}
 
-1. Read the PR diff, its discussion and \`reviews/${repo.replace("/", "__")}#${number}.md\`.
+1. Read the PR diff, its discussion and \`${ledgerName(repo, number)}\`.
 2. ${TELL_AUTHOR}
 3. Leave the PR's code, review state and labels as they are; the author makes the changes. If the owner's words cannot be turned into a concrete request, ask via \`needs_decision\` instead of guessing.`;
   } else if (action === "review") {
@@ -2196,7 +2456,7 @@ ${note}
     body = `Owner requested a thorough review of ${prUrl} (${prId}, head \`${headSha.slice(0, 12) || "latest"}\`).
 Follow your reviewer profile and \`policies/review.md\`:
 - Check public API changes (API design standard) and zero performance regression first.
-- Verify build/tests in a fresh worktree and update \`reviews/${repo.replace("/", "__")}#${number}.md\` (write the internal ledger summary in ${L("English", "Simplified Chinese")}, the owner's language; keep public GitHub comments in English).
+- Verify build/tests in a fresh worktree and update \`${ledgerName(repo, number)}\` (write the internal ledger summary in ${L("English", "Simplified Chinese")}, the owner's language; keep public GitHub comments in English).
 - Submit a real GitHub verdict (\`--approve\` / \`--request-changes\`, or signed \`✅\`/\`❌\` comment on owner's own PR).${note ? `\n\n## Owner note\n${note}` : ""}`;
   } else if (action === "fix_ci") {
     const failedChecks = (cached?.ci.checks ?? []).filter((c) => c.status === "failed").map((c) => `- ${c.name}${c.url ? ` (${c.url})` : ""}`).join("\n");

@@ -2,6 +2,7 @@
 // which may be what is broken) with the error, logs and environment; it diagnoses, fixes, verifies, and
 // if framework code changed, pushes a branch + PR so every machine gets the fix. Inspired by Omarchy's
 // "something's wrong → ask AI to fix it" integration.
+import { gateEnv } from "./gate";
 import { agyDenied, restrictedPushGates } from "./gates";
 import { $ } from "bun";
 import { AGY_STREAM, agyMessages, agySettingsJson, agyUserMessage } from "./agy-output";
@@ -90,7 +91,7 @@ export async function medic(problem: string, cfg: Cfg, opts: { auto?: boolean; k
     : ["codex", "exec", "--json", "--skip-git-repo-check", "--approve-for-me", "-c", "sandbox_workspace_write.network_access=true", "-"];
   console.error(`🩺 medic (${cli}) is looking at: ${problem.split("\n")[0].slice(0, 120)}`);
   const input = promptStdin(cli === "agy" ? agyUserMessage(prompt) : prompt);
-  const p = Bun.spawn(unshim(cmd), { cwd: CODE, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env, HUB_NO_MEDIC: "1" } });
+  const p = Bun.spawn(unshim(cmd), { cwd: CODE, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env, ...gateEnv(cfg), HUB_NO_MEDIC: "1" } });
   input.done();
   const timer = setTimeout(() => p.kill(), (cfg.medic?.timeout_minutes ?? 30) * 60_000);
   const [raw, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);

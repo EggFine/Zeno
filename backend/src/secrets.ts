@@ -48,6 +48,10 @@ const FRESH_MS = 60_000;
  *  drop every MCP server); nothing is ever written to disk on a Worker setup. */
 export async function sharedSecrets(cfg: Cfg, fetcher: typeof fetch = fetch, maxAgeMs = FRESH_MS): Promise<Record<string, string>> {
   if (Date.now() - cache.at < maxAgeMs) return cache.values;
+  return (asking ??= readShared(cfg, fetcher).finally(() => { asking = undefined; })); // tasks that start together ask once
+}
+let asking: Promise<Record<string, string>> | undefined;
+async function readShared(cfg: Cfg, fetcher: typeof fetch): Promise<Record<string, string>> {
   const token = String(cfg.server?.token ?? "");
   const url = String(cfg.cloud?.url ?? "").replace(/\/$/, "");
   if (url && token) {
@@ -68,4 +72,4 @@ export async function sharedSecrets(cfg: Cfg, fetcher: typeof fetch = fetch, max
 export const cachedSecrets = (): Record<string, string> => cache.values;
 /** False until this process has read the shared values once: an empty `cachedSecrets()` then means "not known yet". */
 export const secretsLoaded = (): boolean => cache.at > 0;
-export const _resetSecretCache = () => { cache = { at: 0, values: {} }; };
+export const _resetSecretCache = () => { cache = { at: 0, values: {} }; asking = undefined; };

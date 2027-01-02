@@ -6,30 +6,34 @@
 //   GET  /api/stream                      → WebSocket, pushes Event JSON as it happens
 //   POST /api/messages {text, reply_to?, attachments?}  → owner message: answers D-/P-/L- ids, otherwise becomes a task for `lead`
 //   POST /api/uploads (multipart file)    → { url }   (the owner's files for a message: any type, ≤ 25 MB)
+//   POST /api/uploads/part?n=&of= (bytes) → { url }   (the same in parts: &name=&type= with the first, &id= with the others)
 //   GET  /api/status                      → queue, decisions, hosts, accounts
 //   POST /api/slack/check                → Settings → Slack → Check: tokens, scopes and channels, asked of Slack
 //   POST /api/fleet/update               → every machine updates to the latest code; the designated host redeploys the cloud
 //   POST /api/media (multipart file)      → { url }   (workers upload screenshots/recordings here)
 //   GET  /media/<file>                    → attachment
 //   GET  /api/files/list?prefix=  · GET /api/files/read?path=   → read-only rules & memory (same shape as the Worker)
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import type { ServerWebSocket } from "bun";
 import { type AccountInfo, type AuthMode, AUTH_FILE, accountsInfo, validMode } from "./accounts";
 import { cliCommand, startModel } from "./runner";
-import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, turnsByKey, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
+import { AGENT_CLIS, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, modelLabel, type Cfg, CODE, DATA, JOURNAL_DAY, L, P, memberNames, _commitPush, _pull, track, turnsByKey, hm, isEnglish, allowedClis, hostName, hostPriority, ownerLogin, ownerTags, TAG_GLOSSARY, locked, list, loadConfig, onlineHosts, readDoc, UPDATE_REQUEST, watchClis } from "./core";
 import { type Ask, CLAUDE_MODELS, EFFORTS, assistantPatch, cliOrder, runWithPatch } from "../cloud/src/models";
 import { assistantView } from "./assistant";
-import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "../cloud/src/uploads";
+import { mediaResponse, ownerAttachments, safeName, sniffImage, UPLOAD_PART, uploadId, uploadPart, uploadProblem } from "../cloud/src/uploads";
 import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
 import { describeMember } from "../../src/state/roles";
 import { cleanSignature } from "../../src/state/signature";
-import { validEvery } from "../../src/state/schedule";
+import { utcOffset, validEvery } from "../../src/state/schedule";
+import { routineState, routineTimes } from "./routine-times";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
+import { isPick, loginReply, maybeCode } from "../../src/state/answers";
+import { pageAsked } from "../../src/state/task-pages";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
 import { ensureWebClient } from "./webclient";
@@ -64,6 +68,8 @@ export type Event = {
   brief?: Brief;
   /** Why the card `ref` was withdrawn: nothing is left to answer. */
   withdrawn?: string;
+  /** A Slack or Discord reply card: the draft is on the card only, so a notification cannot answer it. */
+  read_first?: true;
   /** Said by the chat assistant to the owner: a message like any other, not one of the hub's own grey lines. */
   assistant?: true;
   /** The task the assistant just made from the owner's message: the app draws it as a card that opens the task. */
@@ -72,17 +78,22 @@ export type Event = {
   ask?: Ask; now?: boolean;
   /** The owner's message this answers (its id). */
   re?: string;
+  /** On what the chat assistant says or makes in the main chat (or a channel): the owner's message it comes from, so that the app
+   *  stops waiting. Not `re`, which ends a discussion's "thinking" mark (src/state/discuss.ts). */
+  answers?: string;
   /** With an answer in a discussion: what the team could do about it, in the owner's words. Sent back with `act`, it is done. */
   proposal?: string;
   /** The owner's message is an order, already agreed: it starts work without being discussed again. */
   act?: boolean;
   /** An answer is being prepared; the event with the same `re` replaces it. */
   thinking?: boolean;
+  /** The message `re` could not be handled: the app offers to send it again. */
+  failed?: boolean;
 };
 
 export const MEDIA = join(DATA, "..", "media");
 const NSH_WEB = join(import.meta.dir, "../..", "dist", "web", "zeno"); // built NSH web client
-const FEED_DIR = join(DATA, "..", "feed"); // primary-local (next to the data repo), append-only JSONL per day
+export const FEED_DIR = join(DATA, "..", "feed"); // machine-local (next to the data repo), append-only JSONL per day
 /** `status`: the client asked for dashboard frames (?v=2), as the web client always does. */
 type Sock = ServerWebSocket<{ status?: boolean }>;
 const sockets = new Set<Sock>();
@@ -113,7 +124,9 @@ function pushStatus(force = false) {
   statusPushed = s;
   for (const ws of watching) try { ws.send(s); } catch { /* the socket is going away */ }
 }
-type Inbound = { id: string; answer: string; source: string };
+/** `message`, `channel`: given in the owner's own words in the chat (that event, and where), not with the card: what comes of it is
+ *  said there, as the answer to that message. */
+type Inbound = { id: string; answer: string; source: string; message?: string; channel?: string };
 /** Answers the daemon has yet to handle live on disk (primary-local, next to the feed): kept in memory, an answer
  * that came in just before a restart (self-update) was lost with no receipt, and its card stayed open. */
 const INBOUND = join(DATA, "..", "inbound.json");
@@ -125,56 +138,88 @@ const enqueue = (r: Inbound) => { queue([...pendingInbound(), r]); answerCame?.(
 /** A chat message goes to the chat brain (backend/src/brain.ts), which replies and acts through zeno's tools. `reply`: the task
  * whose message the owner replied to ("T-0125"), or whose page they wrote on; `answered`: the decision the owner answered
  * moments ago (the message may change that answer); `sentAt`: when the owner sent it (for latency). */
-type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string }) => Promise<void>;
+type OwnerTask = (text: string, o: { reply?: string; answered?: string; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; files?: boolean; id?: string; own?: string; settled?: readonly string[] }) => Promise<void>;
 let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
 
-let mirror: ((e: Event) => void) | null = null; // cloud bridge: copies primary events to the Cloudflare hub
+let mirror: ((e: Event) => void) | null = null; // this machine's outbox (cloud.ts): every event goes up to the owner's hub
 export const setMirror = (fn: (e: Event) => void) => { mirror = fn; };
 
 export function appendEvent(e: Omit<Event, "id" | "ts"> & Partial<Pick<Event, "id" | "ts">>, opts: { mirror?: boolean } = {}): Event {
-  mkdirSync(FEED_DIR, { recursive: true });
   const ev: Event = { id: crypto.randomUUID(), ts: new Date().toISOString(), ...e };
   // results and cards of work started in a channel are not tagged with it: they show in the main chat, and the
   // channel's digest picks them up through its task refs (the owner reads conclusions in the main chat, 2026-11-26)
-  if (opts.mirror !== false) mirror?.(ev);
-  appendFileSync(join(FEED_DIR, `${today()}.jsonl`), JSON.stringify(ev) + "\n");
+  const up = opts.mirror !== false && !!mirror;
+  if (up) mirror!(ev);
+  try {
+    mkdirSync(FEED_DIR, { recursive: true });
+    appendFileSync(join(FEED_DIR, `${today()}.jsonl`), JSON.stringify(ev) + "\n");
+  } catch (err) {
+    if (!up) throw err;
+    console.error(`feed: ${err}`); // the disk is full, or a sandbox from before this folder was: the owner gets it all the same
+  }
   for (const ws of sockets) ws.send(JSON.stringify(ev));
   return ev;
 }
 
+/** The feed's days, oldest first. Only its own files: a codex run may write here (`zeno notify`), and as long as it works its
+ *  sandbox keeps empty `.git`, `.agents`, `.codex` and `.aws` folders in every folder it may write to. Read as a day, one of
+ *  them failed every message the owner sent meanwhile (2027-01-01). */
+const feedDays = (): string[] => (existsSync(FEED_DIR) ? readdirSync(FEED_DIR).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort() : []);
+/** One day's events. A line cut short (a crash, a full disk) is one event lost, not a feed nobody can read. */
+const eventsOf = (day: string): Event[] => readFileSync(join(FEED_DIR, day), "utf8").split("\n").flatMap((l) => { try { return l ? [JSON.parse(l) as Event] : []; } catch { return []; } });
+
 export function feed(since?: string, limit = 300): Event[] {
-  if (!existsSync(FEED_DIR)) return [];
-  const files = readdirSync(FEED_DIR).sort().slice(-7);
-  const evs = files.flatMap((f) => readFileSync(join(FEED_DIR, f), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l) as Event));
-  return evs.filter((e) => !since || e.ts > since).slice(-limit);
+  return feedDays().slice(-7).flatMap(eventsOf).filter((e) => !since || e.ts > since).slice(-limit);
 }
 
 /** Every message the local feed still has, newest first. */
 function* said(before = ""): Generator<{ at: string; event: Event }> {
-  if (!existsSync(FEED_DIR)) return;
-  for (const f of readdirSync(FEED_DIR).filter((x) => x.endsWith(".jsonl")).sort().reverse()) {
+  for (const f of feedDays().reverse()) {
     if (before && f.slice(0, 10) > before.slice(0, 10) && f > `${before.slice(0, 10)}~`) continue;
-    for (const line of readFileSync(join(FEED_DIR, f), "utf8").split("\n").filter(Boolean).reverse()) {
-      const event = JSON.parse(line) as Event;
-      if (!before || event.ts < before) yield { at: event.ts, event };
-    }
+    for (const event of eventsOf(f).reverse()) if (!before || event.ts < before) yield { at: event.ts, event };
   }
 }
 
-/** The channel's last few hours as plain lines, oldest first: what a new chat message ("不行", "这个细节记下来") refers to.
- * The message being handled (the owner's last event, `text`) is left out. */
-export function recentChat(text = "", opts: { limit?: number; hours?: number; channel?: string; task?: string } = {}): string[] {
-  const since = new Date(Date.now() - (opts.hours ?? 6) * 3600_000).toISOString();
-  let evs = feed(since, 2000).filter((e) => e.kind !== "login" && e.text?.trim() && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? "")).slice(-200);
-  const last = evs.at(-1);
-  if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
-  return evs.slice(-(opts.limit ?? 12)).map((e) => {
-    const who = e.from === "owner" ? "owner" : e.from;
-    const t = e.text.length > 700 ? `${e.text.slice(0, 700)}…` : e.text;
-    return `[${hm(e.ts)}] ${who}${e.ref ? ` (${e.ref})` : ""}: ${t.replace(/\n+/g, " ⏎ ")}`;
-  });
+/** The newest of `lines` (oldest first) that fit into `max` characters; at least the last one. */
+export function newestLines(lines: string[], max: number): string[] {
+  let from = lines.length, size = 0;
+  while (from > 0 && (from === lines.length || size + lines[from - 1]!.length <= max)) size += lines[--from]!.length;
+  return lines.slice(from);
+}
+
+/** What the owner and Zeno said to each other is remembered for a day, up to `chars` in all. */
+const TALK = { hours: 24, chars: 16_000, line: 4000 };
+/** The team's own messages in between: a few, and short but for the newest, which "this" mostly means. The hub's lines
+ *  ("Got D-0001", the usage report) take none of their places. */
+const REPORTS = { hours: 6, count: 10, hub: 4, whole: 3, line: 700, short: 200 };
+const fileName = (path: string) => basename(path).replace(/^\d+-(?:[0-9a-f]{8}-)?/, ""); // stored with the time and a key before it
+/** The owner's files by their names: "this picture" means one of them. */
+const filesOf = (e: Event) => (e.from === "owner" && e.attachments?.length ? L(`[attached: ${e.attachments.map(fileName).join(", ")}]`, `[附件：${e.attachments.map(fileName).join("、")}]`) : "");
+
+/** The owner pasted the code of a sign-in, or something that may be one: no AI sees it. */
+function pastedCode(e: Event): boolean {
+  const id = e.text?.match(/^\s*L-[A-Z]?\d{4,}\b[\s:：,，-]*/)?.[0], said = (e.text ?? "").slice(id?.length ?? 0);
+  return e.from === "owner" && (!!id || !!e.ref?.startsWith("L-")) && (typeof loginReply(said) === "object" || maybeCode(said));
+}
+
+/** The conversation before an owner message as plain lines, oldest first: what "no", "that one", "as I said" in it refer to.
+ *  The message itself is left out, and so are those the owner wrote after it (`id`: its event; each has a turn of its own). */
+export function recentChat(text = "", opts: { channel?: string; task?: string; id?: string } = {}): string[] {
+  const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString(), talk = (e: Event) => e.from === "owner" || !!e.assistant || !!e.re || !!e.answers;
+  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && !pastedCode(e) && (e.text?.trim() || filesOf(e)) && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
+  const at = opts.id ? evs.findIndex((e) => e.id === opts.id) : -1, last = evs.at(-1);
+  if (at >= 0) evs = evs.filter((e, i) => i < at || e.from !== "owner");
+  else if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
+  const rest = evs.filter((e) => !talk(e) && e.ts > ago(REPORTS.hours)), ofHub = (e: Event) => /^hub\b/.test(e.from);
+  const team = rest.filter((e) => !ofHub(e)).slice(-REPORTS.count), whole = new Set(team.slice(-REPORTS.whole));
+  const line = (e: Event) => {
+    const most = talk(e) ? TALK.line : whole.has(e) || ofHub(e) ? REPORTS.line : REPORTS.short, text = e.text ?? "", t = text.length > most ? `${text.slice(0, most)}…` : text;
+    return `[${hm(e.ts)}] ${e.from}${e.ref ? ` (${e.ref})` : ""}: ${[t.trim().replace(/\n+/g, " ⏎ "), filesOf(e)].filter(Boolean).join(" ")}`;
+  };
+  const said = evs.filter(talk), kept = new Set([...said.slice(said.length - newestLines(said.map(line), TALK.chars).length), ...team, ...rest.filter(ofHub).slice(-REPORTS.hub)]);
+  return evs.filter((e) => kept.has(e)).map(line);
 }
 
 
@@ -185,8 +230,8 @@ export function pendingInbound(): Inbound[] {
 }
 export const ackInbound = (n: number) => queue(pendingInbound().slice(n));
 /** A decision answer from the chat brain: an open card is answered; one answered minutes ago is amended. */
-export function answerFromChat(id: string, answer: string, amend: boolean) {
-  enqueue({ id, answer, source: amend ? "chat-amend" : "chat" });
+export function answerFromChat(id: string, answer: string, amend: boolean, said: Pick<Inbound, "message" | "channel"> = {}) {
+  enqueue({ id, answer, source: amend ? "chat-amend" : "chat", ...said });
   if (!amend) lastAnswer = { id, at: Date.now() };
 }
 
@@ -196,38 +241,6 @@ export function storeMedia(path: string): string {
   const name = `${Date.now()}-${safeName(basename(path)) || "file"}`;
   writeFileSync(join(MEDIA, name), readFileSync(path));
   return `/media/${name}`;
-}
-
-/** Workers (not primary) upload media to the primary server. */
-export async function uploadMedia(path: string, cfg: Cfg): Promise<string | null> {
-  const url = cfg.server?.url;
-  if (!url) return null;
-  const fd = new FormData();
-  fd.append("file", Bun.file(path), basename(path));
-  try {
-    const r = await fetch(`${url.replace(/\/$/, "")}/api/media`, { method: "POST", body: fd, headers: { Authorization: `Bearer ${cfg.server?.token}` } });
-    if (!r.ok) { console.error(`uploadMedia ${url}: HTTP ${r.status}`); return null; }
-    return ((await r.json()) as any).url;
-  } catch (e) {
-    console.error(`uploadMedia ${url}: ${e}`);
-    return null;
-  }
-}
-
-/** Workers forward events to the primary so the chat timeline is complete. */
-export async function forwardEvent(e: Omit<Event, "id" | "ts">, cfg: Cfg) {
-  const url = cfg.server?.url;
-  if (!url) return false;
-  try {
-    const r = await fetch(`${url.replace(/\/$/, "")}/api/events`, {
-      method: "POST", body: JSON.stringify(e), headers: { Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" },
-    });
-    if (!r.ok) { console.error(`forwardEvent ${url}: HTTP ${r.status}`); return false; }
-    return true;
-  } catch (e) {
-    console.error(`forwardEvent ${url}: ${e}`);
-    return false;
-  }
 }
 
 /** The last journal lines, for each task's timeline. */
@@ -364,10 +377,10 @@ const ROUTINE_INFO: Record<string, [en: string, zh: string, descEn: string, desc
 /** A routine as the app lists and edits it. `prompt` only where there is one to edit (the usage report is code, learning is fixed).
  *  Never without `agent` or `every`: the 1.0.0 apps show an error instead of the list. A task without a member goes to the lead
  *  (core.ts newTask); learning and the usage report have none to pick, which "" says. */
-function routineView(r: any) {
+function routineView(r: any, times: ReturnType<typeof routineTimes>) {
   const info = ROUTINE_INFO[r.name], en = isEnglish();
   const desc = r.desc || (info ? info[en ? 2 : 3] : String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120));
-  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: String(r.every ?? ""), agent: r.agent || (r.kind ? "" : "lead"), enabled: r.enabled !== false,
+  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: String(r.every ?? ""), agent: r.agent || (r.kind ? "" : "lead"), enabled: r.enabled !== false, ...times,
     ...(r.kind ? { kind: r.kind } : {}), ...(r.custom ? { custom: true } : {}), ...(!r.kind && r.prompt ? { prompt: String(r.prompt) } : {}) };
 }
 /** The changes to routines the app may save (core.ts ROUTINE_FIELDS), and new ones (`custom`), each cleaned. "" gives a field back
@@ -413,6 +426,7 @@ export function settingsView() {
   const current = existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {};
   // a member back on the order for all keeps an empty list of its own: an app from before that order would show no AI at all
   if (current.clis?.agents) current.clis.agents = Object.fromEntries(Object.entries(current.clis.agents).filter(([, v]) => !Array.isArray(v) || v.length));
+  const me = hostName(cfg), turns = (() => { try { return routineState(); } catch { return {}; } })(); // half written: the next push has it
   const agents = readdirSync(P("agents"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(P("agents", d.name, "profile.md"))).map((d) => d.name);
   return {
     current,
@@ -426,7 +440,8 @@ export function settingsView() {
       use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
       assistant: assistantView(cfg),
       autonomy: cfg.autonomy?.level ?? "onboarding",
-      routines: (cfg.routine ?? []).map(routineView),
+      // `every` is by this computer's clock, which another device may not share
+      routines: (cfg.routine ?? []).map((r: any) => routineView(r, routineTimes(cfg, me, r, turns))), utc_offset: utcOffset(),
       language: isEnglish() ? "en" : "zh",
       // the owner's own text under what Zeno posts ("" = Zeno's), and the name it stands for there
       signature: { text: cleanSignature(cfg.owner?.signature), owner: ownerLogin(cfg) },
@@ -554,7 +569,32 @@ export const cancelTask = async (tid: string, done = false) => (cancelHook ? can
 let opHook: ((op: any) => Promise<unknown>) | null = null;
 export const setApplyOp = (fn: (op: any) => Promise<unknown>) => { opHook = fn; };
 /** A write the cloud MCP server handed over (create/amend/cancel a task, remember, …): performed here, where the data lives. */
-export const applyOp = async (op: any) => (opHook ? opHook(op) : null);
+export const applyOp = async (op: any) => {
+  const { tool, id, action } = op ?? {};
+  if (typeof id === "string") {
+    if (tool === "cancel_task") ownerPressed(...closedWith(id));
+    else if (tool === "answer_decision" || action === "pause") ownerPressed(id);
+    else if (TASK_ACTS.includes(tool)) ownerPressed(`${tool} ${id}`);
+  }
+  return opHook ? opHook(op) : null;
+};
+/** The owner cancels a task, or marks it done, in the app. */
+export const ownerCancels = (id: string, done = false) => { ownerPressed(...closedWith(id)); return cancelTask(id, done); };
+/** The file of a task that is not over. */
+export const openTaskFile = (id: string) => ["inbox", "waiting", "blocked", "proposed", "active"].map((d) => P("tasks", d, `${id}.md`)).find(existsSync);
+/** A task with the parts it was split into, and theirs. */
+export function withParts(id: string, all: string[] = []): string[] {
+  if (all.includes(id)) return all;
+  all.push(id);
+  const file = openTaskFile(id);
+  for (const part of file ? String(readDoc(file).meta.children ?? "").split(",").filter(Boolean) : []) withParts(part, all);
+  return all;
+}
+/** What is closed with a task (cli.ts `closeTask`): itself, its sub-tasks, and the open cards of them all. */
+function closedWith(id: string): string[] {
+  const tasks = withParts(id);
+  return [...tasks, ...list(P("decisions", "open")).map((f) => readDoc(f).meta).filter((m) => tasks.includes(String(m.task))).map((m) => String(m.id))];
+}
 let updateHook: (() => Promise<number>) | null = null;
 export const setUpdateFleet = (fn: () => Promise<number>) => { updateHook = fn; };
 /** The owner asks every machine to update to the latest code (the designated cloud host also redeploys the Worker and the web app). */
@@ -705,35 +745,90 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 /** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
 const arriving = turnsByKey();
 
+/** What a message says to a card, named in it or replied to. `answers`: it is that card's answer, and not words for the chat.
+ *  `typed`: the owner's words without the paths of their files, which a sign-in goes by. */
+function toCard(text: string, reply_to?: string, typed = text) {
+  const m = text.match(ID);
+  const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
+  const said = (typed.match(ID)?.[2] ?? typed).trim(), toLogin = !!id?.startsWith("L-") && (!ownerTask || !!loginReply(said) || maybeCode(said));
+  const answer = toLogin ? said : (m ? m[2]! : text).trim();
+  // a proposals card takes the numbers of its items, all or none; words ("just the docs one", "all but 2") go to the brain, which sees the items
+  const batch = id?.startsWith("P-") ? P("decisions", "open", `${id}.md`) : "";
+  // a sign-in takes the code, "done" or "cancel"; a question about it is for the chat, and the sign-in goes on. What may be a code goes to
+  // no AI: the sign-in says what it waits for
+  const words = !!ownerTask && (id?.startsWith("L-") ? !toLogin : !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined));
+  return { id, answer, words, answers: id && !words && !wordsToAnsweredCard(id, answer) ? id : null };
+}
+
+/** Whether the owner typed a message in the app: the main chat gives it a `client_id`, a task's or a PR's page says `thread`. An MCP
+ *  client can give neither: `send_message` takes a text and what it replies to (cloud/src/mcp.ts `act`). */
+export const typedInApp = (e: { client_id?: string; thread?: boolean }): boolean => !!e.client_id || e.thread === true;
+
+/** `typed`: the owner wrote it in the app. An outside program says things in their name too (MCP `send_message`), and its words fetch
+ *  nothing (public-code.ts). */
 export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
-  att: { paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean } = {},
+  att: { settled?: string[]; paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; typed?: boolean } = {},
 ) {
+  const typed = text, own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
   const paths = att.paths ?? [], page = reply_to ?? "";
   if (paths.length || arriving.busy(page)) {
     const files = await arriving(page, async () => (paths.length ? saveAttachments(att.key ?? crypto.randomUUID(), paths, att.fetch) : []));
     if (paths.length) text = withAttachments(text, files, paths.length - files.length);
   }
-  const m = text.match(ID);
-  const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
+  const { id, answer, words, answers } = toCard(text, reply_to, typed);
   // a reply to an agent's message about a task (or a message on its page): it goes to that task, whatever came just before
-  const replyTask = !id && reply_to && /^T-\d{4,}$/.test(reply_to) ? reply_to : undefined;
-  const answer = (m ? m[2] : text).trim();
-  // a proposals card takes item numbers, all or none; words ("just the docs one", "1 no 2 yes") go to the brain, which sees the items
-  const words = !!ownerTask && !!id?.startsWith("P-") && !/^(all|none)\b|^[\d\s,，]+$/i.test(answer);
-  if (id && !words && !wordsToAnsweredCard(id, answer)) {
-    enqueue({ id, answer, source: "chat" });
-    if (id.startsWith("D-")) lastAnswer = { id, at: Date.now() };
+  const replyTask = !id && reply_to && /^T-[A-Z]?\d{4,}$/.test(reply_to) ? reply_to : undefined;
+  const settled = att.settled ? { settled: att.settled } : {};
+  if (answers) {
+    enqueue({ id: answers, answer, source: "chat" });
+    if (answers.startsWith("D-")) lastAnswer = { id: answers, at: Date.now() };
   } else if (ownerTask && id?.startsWith("D-") && !words) {
     // words to a card that is already answered (a reply on an old card, or "D-0001 <sentence>"): not an answer, a new
     // message about that card's work. As an answer it was dropped ("already answered"), and the owner's request with it.
-    await ownerTask(answer, { reply: id, sentAt: att.sentAt, ...(att.channel ? { channel: att.channel } : {}) });
+    await ownerTask(answer, { reply: id, sentAt: att.sentAt, ...settled, ...(att.channel ? { channel: att.channel } : {}), ...(att.key ? { id: att.key } : {}) });
   } else if (ownerTask) {
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;
-    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
-      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}) });
+    await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, ...settled, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
+      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}), ...own });
   }
+}
+
+/** Nothing came of an owner's message: they are told where they wrote it, and its wait ends there (`re`, its event). */
+export function sayUnhandled(err: unknown, m: { ref?: string; thread?: boolean; channel?: string; re?: string }) {
+  console.error(`owner message${m.ref ? ` (${m.ref})` : ""}: ${err}`);
+  appendEvent({ from: "hub", kind: "notice", assistant: true, failed: true, ...m,
+    text: L("Something went wrong while handling this message, so it may not have taken effect. Send it again if it is still needed.", "处理这条消息时出了错，可能没有生效。需要的话请再发一次。") });
+}
+
+/** The chat takes one message at a time, in the order they came. */
+const inTurn = turnsByKey();
+let leaving = false;
+/** The daemon is about to exit: the chat begins no other message (the next daemon does, see cloud.ts). */
+export const holdChat = (hold = true) => { leaving = hold; };
+/** For each message the chat is not done with: what the owner has pressed since (tools.ts `ToolStore.settled`). */
+const since = new Set<string[]>();
+function ownerPressed(...what: string[]) { for (const settled of since) settled.push(...what); }
+/** Where an owner message was written, for what is said about it. */
+export const placeOf = (reply_to: string | undefined, { thread, channel, key }: { thread?: boolean; channel?: string; key?: string }) => ({
+  ...(/^T-/.test(reply_to ?? "") ? { ref: reply_to, ...(thread ? { thread: true } : {}) } : {}), ...(channel ? { channel } : {}), ...(key ? { re: key } : {}) });
+
+/** `handleOwnerMessage` for a message that just came in: it ends in something the owner sees, whatever fails on the way. Until
+ *  then a failure was only in the daemon's log, and the page went on waiting for an answer that would never come.
+ *  A message to the chat waits for its turn; the answer to a card and a message on a task's page do not. `begins`: it is taken up. */
+export function ownerSaid(text: string, reply_to?: string, { begins, settled = [], ...att }: Parameters<typeof handleOwnerMessage>[3] & { begins?: () => void } = {}): Promise<void> {
+  let card: string | null = null;
+  try { card = toCard(text, reply_to).answers; } catch {} // a card nobody can read: handling the message fails on it too, and says so
+  const handle = async () => {
+    if (leaving && !card) return; // the answer to a card is on disk at once
+    begins?.();
+    await track(handleOwnerMessage(text, reply_to, false, { ...att, settled }).catch((err) => sayUnhandled(err, placeOf(reply_to, att))));
+  };
+  if (card) ownerPressed(card);
+  if (card) return handle();
+  since.add(settled);
+  return (att.thread ? handle() : inTurn("chat", handle)).finally(() => { if (!leaving) since.delete(settled); }); // one left for the next daemon still hears of a cancel
 }
 
 /** The card was answered already and `text` is more than that answer again (a bare letter, the same words, 忽略):
@@ -785,6 +880,8 @@ export function readDataFile(path: string, root = DATA) {
   } catch { return undefined; }
 }
 
+/** What the owner wrote about a pull request lately, by the message's id. */
+const prSaid = new Map<string, ReturnType<typeof dispatchPrAction>>();
 export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
   if (process.env.NODE_ENV !== "test") void ensureWebClient(); // served as soon as it lands
   const s = cfg.server ?? {};
@@ -859,8 +956,12 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       }
       if (url.pathname === "/api/prs/action" && req.method === "POST") {
         const b = (await req.json().catch(() => ({}))) as any;
-        const r = await dispatchPrAction(loadConfig(), b);
-        if (r.ok) pushStatus(true);
+        // what the owner writes there has an id, as a message has: sent once more after a lost reply, it is the same one
+        const id = b.action === "custom" && typeof b.client_id === "string" ? b.client_id : "";
+        const going = prSaid.get(id) ?? dispatchPrAction(loadConfig(), b);
+        if (id) { prSaid.set(id, going); if (prSaid.size > 20) prSaid.delete(prSaid.keys().next().value!); }
+        const r = await going.catch((e: unknown) => { prSaid.delete(id); throw e; });
+        if (r.ok) pushStatus(true); else prSaid.delete(id);
         return r.ok ? json(r) : json(r, 400);
       }
       if (url.pathname === "/api/files/list" && req.method === "GET") {
@@ -888,7 +989,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/settings" && req.method === "GET") return json(settingsView());
       if (url.pathname === "/api/settings" && req.method === "PUT") return json(await saveSettings((await req.json()) as Record<string, unknown>));
       if (url.pathname === "/api/tasks" && req.method === "GET") {
-        return json(taskHistory(taskStore(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+        return json(taskHistory(taskStore(), pageAsked(url.searchParams)));
       }
       if (url.pathname === "/api/tasks/get" && req.method === "GET") {
         const t = taskInfo(taskStore(), url.searchParams.get("id") ?? "");
@@ -899,7 +1000,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/tasks/cancel" && req.method === "POST") {
         const { id, done } = (await req.json().catch(() => ({}))) as { id?: string; done?: boolean };
         if (!id || !/^T-[\w]*\d{4}$/.test(id)) return json({ error: "id required" }, 400);
-        return json({ ok: true, result: await cancelTask(id, done === true) });
+        return json({ ok: true, result: await ownerCancels(id, done === true) });
       }
       if (url.pathname === "/api/tasks/act" && req.method === "POST") { // pause, resume, retry, reassign, reprioritise
         const { tool, ...args } = (await req.json().catch(() => ({}))) as { tool?: unknown };
@@ -950,7 +1051,22 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         await Bun.write(join(MEDIA, name), bytes);
         return json({ url: `/media/${name}` });
       }
-      if (url.pathname === "/api/events" && req.method === "POST") return json(appendEvent(await req.json() as Event));
+      if (url.pathname === "/api/uploads/part" && req.method === "POST") { // the same in parts, in order; one may come again when its answer got lost
+        const bytes = new Uint8Array(await req.arrayBuffer());
+        const part = uploadPart(url.searchParams, bytes.length);
+        if ("error" in part) return json({ error: part.error }, part.status);
+        mkdirSync(MEDIA, { recursive: true });
+        const file = join(MEDIA, part.id), at = part.n * UPLOAD_PART;
+        if (at && (!existsSync(file) || statSync(file).size < at)) return json({ error: "upload not found" }, 409);
+        const fd = openSync(file, at ? "r+" : "w");
+        try { for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done, at + done); } finally { closeSync(fd); }
+        return json({ url: `/media/${part.id}` });
+      }
+      if (url.pathname === "/api/events" && req.method === "POST") {
+        const e = await req.json() as Event;
+        // sent again by a machine that never saw the answer, as in the Worker
+        return json(e.id && feed("", 5000).some((x) => x.id === e.id) ? { duplicate: true } : appendEvent(e));
+      }
       if (url.pathname === "/api/messages" && req.method === "POST") {
         const { text = "", reply_to, attachments, thread: inThread, client_id, channel: inChannel, act: inAct } = (await req.json()) as { act?: unknown; text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
         const channel = typeof inChannel === "string" && inChannel ? channels().find((c) => c.slug === inChannel)?.slug : undefined;
@@ -967,9 +1083,9 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         if (!text.trim() && !files.length) return json({ error: "text required" }, 400);
         const thread = inThread === true && /^T-/.test(reply_to ?? "");
         const ev = appendEvent({ from: "owner", kind: "owner", text, ref: reply_to, ...(client_id ? { client_id: client_id as string } : {}), ...(files.length ? { attachments: files } : {}), ...(thread ? { thread } : {}), ...(thread && inAct === true ? { act: true } : {}), ...(channel ? { channel } : {}) });
-        const handled = handleOwnerMessage(text, reply_to, false, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act });
+        const handled = ownerSaid(text, reply_to, { paths: files, key: ev.id, thread, channel: ev.channel, act: ev.act, typed: typedInApp(ev) });
         // a discussion answers in its own time: the message itself is in at once
-        if (thread) void handled.catch((e) => console.error(`discussion: ${e}`)); else await handled;
+        if (!thread) await handled;
         return json(ev);
       }
       return json({ error: "not found" }, 404);

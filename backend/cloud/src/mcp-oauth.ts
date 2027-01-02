@@ -14,8 +14,8 @@
 export type OAuthMeta = { authorization_endpoint: string; token_endpoint: string; registration_endpoint?: string; scopes_supported?: string[] };
 export type OAuthClient = { client_id: string; client_secret?: string };
 export type OAuthTokens = { access_token: string; refresh_token?: string; expires_at?: number; scope?: string };
-/** Everything kept per server (sealed). */
-export type OAuthState = { meta: OAuthMeta; client: OAuthClient; resource: string; tokens?: OAuthTokens };
+/** Everything kept per server (sealed). `refused`: the service refused to renew for good, maybe because it forgot this client. */
+export type OAuthState = { meta: OAuthMeta; client: OAuthClient; resource: string; tokens?: OAuthTokens; refused?: true };
 
 /** A token that ends within this is refreshed before it is handed out (agent runs last up to an hour). */
 export const REFRESH_EARLY_MS = 15 * 60_000;
@@ -98,13 +98,20 @@ export function authorizeUrl(s: OAuthState, redirectUri: string, state: string, 
   return u.toString();
 }
 
+/** Answers that are final: this refresh token, or the client it was given to, is not taken any more (RFC 6749, 5.2). */
+const REFUSED = new Set(["invalid_grant", "invalid_client", "unauthorized_client"]);
 /** POST to the token endpoint; null on any failure. Keeps the old refresh token when the server does not rotate it. */
 export async function tokenRequest(f: F, s: OAuthState, params: Record<string, string>, now = Date.now()): Promise<OAuthTokens | null> {
+  const t = await askTokens(f, s, params, now);
+  return t === "refused" ? null : t;
+}
+async function askTokens(f: F, s: OAuthState, params: Record<string, string>, now: number): Promise<OAuthTokens | "refused" | null> {
   const body = new URLSearchParams({ ...params, client_id: s.client.client_id, resource: s.resource });
   if (s.client.client_secret) body.set("client_secret", s.client.client_secret);
   const r = await f(s.meta.token_endpoint, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body, signal: AbortSignal.timeout(15_000) }).catch(() => null);
-  const j = r?.ok ? ((await r.json().catch(() => null)) as Record<string, unknown> | null) : null;
-  if (!j || typeof j.access_token !== "string") return null;
+  const j = r ? ((await r.json().catch(() => null)) as Record<string, unknown> | null) : null;
+  if (r && r.status < 500 && typeof j?.access_token !== "string" && REFUSED.has(String(j?.error))) return "refused"; // some say it with a 200
+  if (!r?.ok || typeof j?.access_token !== "string") return null;
   return {
     access_token: j.access_token,
     ...(typeof j.refresh_token === "string" ? { refresh_token: j.refresh_token } : s.tokens?.refresh_token ? { refresh_token: s.tokens.refresh_token } : {}),
@@ -113,13 +120,15 @@ export async function tokenRequest(f: F, s: OAuthState, params: Record<string, s
   };
 }
 
-/** The tokens to hand out now: as they are, refreshed when they end soon, or null when they ended and cannot be renewed. */
-export async function freshTokens(f: F, s: OAuthState, now = Date.now()): Promise<{ tokens: OAuthTokens | null; changed: boolean }> {
+/** The tokens to hand out now: as they are, refreshed when they end soon, or null when they ended and cannot be renewed.
+ *  `changed`: these are to be kept instead. A refused refresh token is dropped; one that got no answer stays for the next try. */
+export async function freshTokens(f: F, s: OAuthState, now = Date.now()): Promise<{ tokens: OAuthTokens | null; changed: boolean; refused?: true }> {
   const t = s.tokens;
   if (!t) return { tokens: null, changed: false };
   if (!t.expires_at || t.expires_at - now > REFRESH_EARLY_MS) return { tokens: t, changed: false };
   if (t.refresh_token) {
-    const n = await tokenRequest(f, s, { grant_type: "refresh_token", refresh_token: t.refresh_token }, now);
+    const n = await askTokens(f, s, { grant_type: "refresh_token", refresh_token: t.refresh_token }, now);
+    if (n === "refused") return { tokens: t.expires_at > now ? { ...t, refresh_token: undefined } : null, changed: true, refused: true };
     if (n) return { tokens: n, changed: true };
   }
   return { tokens: t.expires_at > now ? t : null, changed: false };

@@ -1,5 +1,5 @@
 import type { JSX, ViewStyle } from "nsh";
-import { effect, Text, token, View } from "nsh";
+import { cleanup, effect, signal, Text, token, View } from "nsh";
 import { reduceMotion } from "nsh";
 import { type AnimatedValue, createAnimatedValue } from "nsh";
 import { platform } from "nsh";
@@ -7,12 +7,13 @@ import { keymap } from "nsh";
 import { Button as BaseButton, Sheet as BaseSheet, Switch } from "nsh/base";
 import { safeArea } from "nsh";
 import { L } from "../state/i18n";
+import { Button } from "./controls";
 import { Icon, type IconName } from "./icons";
-import { createPresence, type PopupSide } from "./popup";
 import { alpha, colors, finish, focusRing, hovered, isDark, mono, motion, radius, tints, toneColor, toneTint, type Tone } from "./theme";
+import { corner, textSize } from "./tokens";
 
 export * from "./theme";
-export { Segmented } from "./segmented";
+export { Segmented, SegmentGroove } from "./segmented";
 export * from "./popup";
 export * from "./data-table";
 export * from "./slider";
@@ -20,16 +21,9 @@ export * from "./scrollbar-theme";
 export * from "./avatar";
 export * from "./menu";
 export * from "./list-row";
+export * from "./load-state";
+export * from "./task-row";
 export * from "./settings";
-
-/**
- * The thumb of a resize handle (`handleThumbClass`), as gpui-component
- * draws it: none at rest, so the hairlines stay quiet; a faint pill
- * grows in under the pointer, and a long solid one while pressed or
- * dragged.
- */
-export const handleThumb =
-  "h-11 w-[3px] rounded-full bg-muted-foreground opacity-0 scale-y-0 transition duration-150 ease-out group-hover:opacity-40 group-hover:scale-y-[0.45] group-active:opacity-90 group-active:scale-y-100";
 
 /**
  * Instructions for the device's input: `touch` on phones and tablets,
@@ -48,71 +42,6 @@ export function bindRefresh(refresh: () => void): string | null {
   if (!(platform.idiom === "desktop" || platform.idiom === "mac") || platform.os === "web") return null;
   keymap.bind("mod+r", refresh);
   return keymap.label("mod+r");
-}
-
-/**
- * A pressable that sinks a little under the finger and springs back (the
- * spring runs natively; only press in / out reach JS).
- */
-export function Press(props: {
-  onPress?: () => void;
-  onLongPress?: () => void;
-  disabled?: boolean;
-  /** How far it shrinks (default 0.97). */
-  scale?: number;
-  style?: ViewStyle;
-  role?: "button" | "tab" | "switch" | "link";
-  accessibilityLabel?: string;
-  accessibilityState?: { selected?: boolean; checked?: boolean; disabled?: boolean };
-  hitSlop?: number;
-  /** Under the pointer (default: a slight dim, whatever its children
-   * draw; when the look is on `style`, pass the look's own hover). */
-  hoverStyle?: ViewStyle;
-  children: JSX.Element;
-}) {
-  const s = createAnimatedValue(1);
-  return (
-    <View
-      onPress={props.onPress}
-      onLongPress={props.onLongPress}
-      disabled={props.disabled}
-      hoverStyle={props.disabled ? undefined : (props.hoverStyle ?? { opacity: 0.86 })}
-      onPressDown={() => s.spring(props.scale ?? 0.97, motion.press)}
-      onPressUp={() => s.spring(1, motion.press)}
-      role={props.role ?? "button"}
-      accessibilityLabel={props.accessibilityLabel}
-      accessibilityState={props.accessibilityState}
-      hitSlop={props.hitSlop}
-      style={[props.style ?? null, { transform: [{ scale: s }], opacity: props.disabled ? 0.4 : 1 }]}
-    >
-      {props.children}
-    </View>
-  );
-}
-
-/**
- * `Press`'s feedback for a `Tab` of `nsh/base`, which reports no press down
- * to spring with: it sinks a little while pressed and eases back, and takes
- * presses 4 pt around it without taking more room (a hit slop). Spread
- * `style` and `activeStyle` into the tab's.
- */
-export const tabPress = {
-  style: { margin: -4, padding: 4, transitionProperty: "transform", transitionDuration: 150, transitionTimingFunction: "ease-out" },
-  activeStyle: { transform: [{ scale: 0.97 }] },
-} satisfies { style: ViewStyle; activeStyle: ViewStyle };
-
-/**
- * Fades and lifts its content in once mounted; `index` staggers siblings
- * (40 ms apart). `flex` lets it wrap a page that fills its parent.
- */
-export function Appear(props: { index?: number; flex?: boolean; children: JSX.Element }) {
-  const t = createAnimatedValue(0);
-  t.timing(1, { ...motion.enter, delay: Math.min(8, props.index ?? 0) * 40 });
-  return (
-    <View style={{ flex: props.flex ? 1 : undefined, opacity: t, transform: [{ translateY: t.interpolate({ inputRange: [0, 1], outputRange: [14, 0] }) }] }}>
-      {props.children}
-    </View>
-  );
 }
 
 /**
@@ -168,8 +97,8 @@ const pointer = (platform.idiom === "desktop" || platform.idiom === "mac");
  * demo's sections read the same on every page.
  */
 export const density = pointer
-  ? { title: 13, note: 12, body: 13, row: 36, pad: 14, gap: 12, surface: 10 }
-  : { title: 13, note: 13, body: 15, row: 48, pad: 16, gap: 12, surface: 16 };
+  ? { title: textSize.note, note: textSize.small, body: textSize.note, row: 36, pad: 14, gap: 12, surface: corner.control }
+  : { title: textSize.note, note: textSize.small, body: textSize.body, row: 48, pad: 16, gap: 12, surface: corner.item };
 
 /**
  * A section's title and what it shows, above its surface: 13 pt semibold on
@@ -184,7 +113,7 @@ function SectionHead(props: { title: string; subtitle?: JSX.Element; right?: JSX
           style={
             pointer
               ? { fontSize: density.title, fontWeight: "600", color: colors.text }
-              : { fontSize: 15, fontWeight: "600", color: colors.text }
+              : { fontSize: textSize.body, fontWeight: "600", color: colors.text }
           }
         >
           {props.title}
@@ -260,13 +189,13 @@ export function Caption(props: { label: JSX.Element; note?: JSX.Element }) {
 /** A large figure with a tinted note after it ("38 / 1k  would pass"). */
 export function Figure(props: { value: string; unit?: string; note?: string; tone?: Tone }) {
   return (
-    <Text style={{ fontSize: 32, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], letterSpacing: -0.5 }}>
+    <Text style={{ fontSize: textSize.display, fontWeight: "600", color: colors.text, fontVariant: ["tabular-nums"], letterSpacing: -0.5 }}>
       {props.value}
       <If when={props.unit}>
-        <Text style={{ fontSize: 17, fontWeight: "400", color: colors.muted }}> {props.unit}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "400", color: colors.muted }}> {props.unit}</Text>
       </If>
       <If when={props.note}>
-        <Text style={{ fontSize: 15, fontWeight: "500", color: toneColor(props.tone ?? "accent") }}> {props.note}</Text>
+        <Text style={{ fontSize: textSize.body, fontWeight: "500", color: toneColor(props.tone ?? "accent") }}> {props.note}</Text>
       </If>
     </Text>
   );
@@ -275,8 +204,8 @@ export function Figure(props: { value: string; unit?: string; note?: string; ton
 export function Stat(props: { label: string; value: string; tone?: Tone; width?: `${number}%` }) {
   return (
     <View style={{ width: props.width, gap: 3, paddingVertical: 4 }}>
-      <Text style={{ fontSize: 12, color: colors.muted }}>{props.label}</Text>
-      <Text style={{ fontSize: 15, color: props.tone ? toneColor(props.tone) : colors.text, fontVariant: ["tabular-nums"] }}>
+      <Text style={{ fontSize: textSize.small, color: colors.muted }}>{props.label}</Text>
+      <Text style={{ fontSize: textSize.body, color: props.tone ? toneColor(props.tone) : colors.text, fontVariant: ["tabular-nums"] }}>
         {props.value}
       </Text>
     </View>
@@ -288,7 +217,7 @@ export function Legend(props: { color: string; label: string; value?: string }) 
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
       <View style={{ width: 9, height: 9, borderRadius: 2.5, backgroundColor: props.color }} />
-      <Text style={{ fontSize: 13, color: colors.muted }}>
+      <Text style={{ fontSize: textSize.note, color: colors.muted }}>
         {props.label}
         <If when={props.value}>
           <Text style={{ color: colors.text, fontVariant: ["tabular-nums"] }}> {props.value}</Text>
@@ -359,6 +288,29 @@ export function ThinkingDots(props: { size?: number; testID?: string }) {
   );
 }
 
+/** Beside the dots once an answer takes longer: how long it has been, so that a slow one is not taken for a lost one. */
+export function WaitedFor(props: { since: string }) {
+  const now = signal(Date.now());
+  const clock = setInterval(() => now.set(Date.now()), 1000);
+  cleanup(() => clearInterval(clock));
+  const s = () => Math.floor((now() - Date.parse(props.since)) / 1000);
+  return (
+    <If when={s() >= 10}>
+      <Text testID="waited" style={{ fontSize: textSize.note, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+        {s() < 60 ? L(`Still working on it, ${s()} s`, `还在处理，已等 ${s()} 秒`) : L(`Still working on it, ${Math.floor(s() / 60)} min ${s() % 60} s`, `还在处理，已等 ${Math.floor(s() / 60)} 分 ${s() % 60} 秒`)}
+      </Text>
+    </If>
+  );
+}
+
+/** In the place of the dots when no answer came so far: why, where the hub said it (`why`), else only that. */
+export function Unanswered(props: { why?: string }) {
+  return <Text testID="unanswered" style={{ paddingVertical: 6, fontSize: textSize.body, lineHeight: 23, color: colors.muted }}>{props.why ?? L("No answer after 5 minutes. It may still be in the queue.", "过了 5 分钟还没有回复，可能还在排队。")}</Text>;
+}
+
+/** Sends the same words once more: nothing came of them. */
+export const SendAgain = (props: { onPress: () => void }) => <Button testID="send-again" size="sm" variant="secondary" label={L("Send again", "再发一次")} onPress={props.onPress} />;
+
 /** A titled section of controls (the demos' sections): `Card`'s look, `note` at its trailing edge. */
 export function Section(props: { title: string; note?: string; style?: ViewStyle; children: JSX.Element }) {
   return (
@@ -409,8 +361,8 @@ export function Sheet(props: { open: boolean; onClose: () => void; children: JSX
         paddingTop: 8,
         paddingHorizontal: 16,
         paddingBottom: safeArea().bottom + 16,
-        borderTopLeftRadius: 16,
-        borderTopRightRadius: 16,
+        borderTopLeftRadius: corner.item,
+        borderTopRightRadius: corner.item,
         backgroundColor: colors.surface,
       }}
     >
@@ -428,3 +380,6 @@ export * from "./glass";
 export * from "./controls";
 export * from "./form-sheet";
 export * from "./page";
+export * from "./skeleton";
+export { FormDialog } from "./form-dialog";
+export * from "./motion";

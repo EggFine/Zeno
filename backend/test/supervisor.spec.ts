@@ -100,6 +100,8 @@ test("parked on the owner: human waits and blocked waits naming an open card are
   expect(classify(task({ id: "T-2", ...late, wait_kind: "human" }, "blocked"), ctx())).toBeNull();
   expect(classify(task({ id: "T-3", ...late, waiting_on: "等待主人答复 decisions/open/D-9.md" }, "blocked"),
     ctx({ decision: (d) => (d === "D-9" ? "open" : undefined) }))).toBeNull();
+  expect(classify(task({ id: "T-J0003", ...late, waiting_on: "等待主人答复 decisions/open/D-J0009.md" }, "blocked"),
+    ctx({ decision: (d) => (d === "D-J0009" ? "open" : undefined) }))).toBeNull(); // a card asked on another computer
   // an answered card still resumes first (the refresh path), even when parked on the owner
   const r = classify(task({ id: "T-4", ...late, wait_kind: "human", decision: "D-7" }, "blocked"),
     ctx({ decision: (d) => (d === "D-7" ? "closed" : undefined) }))!;
@@ -230,6 +232,9 @@ test("refreshCardFace: a card that absorbed tasks states the full count, not the
   expect(out.body).toContain("8"); // "the other 8 stay parked"
   expect(out.body).toContain("## Options");
   expect(out.body).not.toContain("old face");
+  // tasks of another computer have its letter before the number
+  const mixed = refreshCardFace(card, [...tasks, { id: "T-H0030", title: "theirs" }], body).body;
+  expect(mixed.match(/^- T-.*/m)?.[0]).toBe("- T-H0030 theirs");
   // a hand-written body (no generated Context/Options shape) and a question without a count are left alone
   const plain = refreshCardFace(card, tasks, "ctx");
   expect(plain.body).toBe("ctx");

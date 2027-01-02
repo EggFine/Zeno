@@ -7,8 +7,8 @@ legible. When a change here and the code disagree, fix one of them in the same c
 ## The layout
 
 - What waits for the owner comes first. The Today page takes one thing at a time (`FocusCard`): the question as a title, its
-  choices as rows the width of the card, the recommended one filled. "Next one first" goes round; nothing else on the page
-  is as loud. Under it: what the team is at, what is queued and why, what it finished, its computers.
+  choices as rows the width of the card, each its short name with all of what it does under it in a quieter line
+  (`src/state/options.ts`), the recommended one filled. "Next one first" goes round; nothing else on the page is as loud. Under it: what the team is at, what is queued and why, what it finished, its computers.
 - There is one place to decide. In a conversation an open question is one black line that leads to Today; an answered one
   keeps the question and the choice, and opens to the whole record.
 - Left, a narrow column of pages (`Rail`, `size.rail`): an icon over a word, the number that waits on Today. Right, the
@@ -118,6 +118,11 @@ legible. When a change here and the code disagree, fix one of them in the same c
   smudge). Shadows belong to surfaces that float: menus, popovers, dialogs.
 - A trigger that opens a choice (`Dropdown`) looks like a secondary `Button`: the field's fill, a 1 pt edge at
   `edge.rest`, a firmer edge under the pointer.
+- What is picked looks one way. Among a few side by side (a filter, the sections of a page, a short setting) it is the white
+  thumb of `Segmented`, which moves to the next one. In a list (a row, a card, a page of the rail, a command) it is one
+  wash of the text color, `pickedFill`. In a menu it is a check at the end. Solid black is never "picked": it is the one
+  button that matters, what waits for the owner, and the owner's own messages (a checkbox and a switch are marks, not fills).
+- Picking moves nothing: a label keeps its width as it turns bold, and a title over two lines keeps its weight.
 - A picked option (`Button` `checked`) takes a wash of the text color and a check mark: the mark says that it is picked, as a wash
   alone reads as pressed.
 - A text field's focus strengthens its edge (`fieldFocus`) and draws no ring. Buttons, switches and chips keep the

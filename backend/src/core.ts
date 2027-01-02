@@ -4,14 +4,15 @@ import { OFFLINE_AFTER_MINUTES } from "../cloud/src/budget";
 import { AGENT_CLIS, CLAUDE_MODELS, cliOf, cliOrder, type RunWith, validEffort, validModel } from "../cloud/src/models";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync, appendFileSync } from "node:fs";
 import { homedir, networkInterfaces } from "node:os";
-import { machineName } from "./machine";
+import { machineId, machineName } from "./machine";
 import { simulatorFault, simulatorFaultSince } from "./simulator";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
-import { isDamaged, recoverMemory, snapshotMemory } from "./integrity";
+import { docText } from "./task-copies";
+import { damagedMemory, isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
-import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
+import { describeMember, memberId, memberLabel, ROLES } from "../../src/state/roles";
 import { SIGNATURE_ICON, type SignedBy, signatureLine, withoutIcon } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
@@ -125,6 +126,10 @@ export function turnsByKey() {
   return Object.assign(inTurn, { busy: (key: string) => turns.has(key) });
 }
 
+/** Work that a planned stop or restart waits for, beside the running tasks (cli.ts `drainAndExit`). */
+export const inflight = new Set<Promise<unknown>>();
+export const track = <T,>(p: Promise<T>) => { inflight.add(p); void p.finally(() => inflight.delete(p)).catch(() => {}); return p; };
+
 export const hasRemote = async () => (await sync.syncMode()) === "remote";
 
 export const pull = (opts?: Parameters<typeof sync.pull>[0]) => locked(() => _pull(opts));
@@ -161,7 +166,7 @@ export function collectNotes() {
 
 /** Commit every local change via the Worker's compare-and-swap; false if we lost a race (or are offline). */
 export const commitPush = (msg: string, opts?: { force?: boolean }) => locked(() => _commitPush(msg, opts));
-export const _commitPush = (msg: string, opts?: { force?: boolean }): Promise<boolean> => {
+export const _commitPush = (msg: string, opts?: Parameters<typeof sync.commitPush>[1]): Promise<boolean> => {
   collectNotes(); // a conflict pulls inside the commit
   return sync.commitPush(msg, opts);
 };
@@ -191,9 +196,7 @@ export const asText = (v: unknown): string =>
 
 export function writeDoc(path: string, meta: Record<string, string | undefined>, body: string) {
   mkdirSync(dirname(path), { recursive: true });
-  const head = Object.entries(meta).filter(([, v]) => v !== undefined)
-    .map(([k, v]) => `${k}: ${String(v).replace(/\n/g, " ")}`).join("\n");
-  writeFileSync(path, `---\n${head}\n---\n${asText(body).trimEnd()}\n`);
+  writeFileSync(path, docText(meta, asText(body)));
 }
 
 export const list = (dir: string, re = /\.md$/) =>
@@ -251,6 +254,8 @@ export function idTagFor(cfg: Cfg, host: string): string {
 export type TaskOpts = {
   agent?: string; cli?: string; host?: string; requires?: string; soft_pins?: string; prefer?: string; weight?: string; repo?: string; priority?: string; source?: string;
   extra?: Record<string, string>;
+  /** Whether it waits for the owner's approval, where the caller has judged that; else `approvalGate` does. */
+  waits?: boolean;
 };
 
 /** Plain-word capability tags every host and planner shares. Detected ones are found on the machine; the rest only the owner
@@ -395,7 +400,7 @@ export function newTask(title: string, body = "", o: TaskOpts = {}): string {
   const requires = normalizeRequires(optText(o.requires)), repo = optText(o.repo);
   const id = nextId("T", P("tasks"));
   // work the owner asked for (directly or via a delegated parent) never needs re-approval
-  const folder = o.extra?.origin !== "owner" && approvalGate(o.source ?? "owner") ? "proposed" : "inbox";
+  const folder = o.extra?.origin !== "owner" && (o.waits ?? approvalGate(o.source ?? "owner")) ? "proposed" : "inbox";
   writeDoc(P("tasks", folder, `${id}.md`), {
     id, title, agent: optText(o.agent) ?? "lead", cli: o.cli ?? "auto", host: optText(o.host) ?? "any",
     // stored at creation so hosts without the repo checked out still know what it needs
@@ -513,6 +518,9 @@ export function chooseCli(meta: Record<string, string>, cfg: Cfg): string | null
 /** A coordinator can keep scheduling and judging without claiming any work. */
 export const workerDisabled = (cfg: Cfg): boolean =>
   (cfg.host?.max_parallel ?? 1) <= 0;
+/** Where a task goes that needs files only this machine has: here. One that only coordinates starts nothing, so there any
+ *  other may take it, or the one it was given (`now`). */
+export const hostForOwnFiles = (cfg: Cfg, host: string, now = "any"): string => !workerDisabled(cfg) ? host : now === host ? "any" : now;
 
 export type HostBeat = { host: string; caps: string[]; seen: string; busy: number; version: string; stats?: any;
   /** Tags this machine should have but leaves out of `caps` for now, each with the reason. */ paused?: Record<string, string>;
@@ -521,6 +529,7 @@ export type HostBeat = { host: string; caps: string[]; seen: string; busy: numbe
   /** Why it starts none of the work that is queued; omitted while it does. */ stall?: Stall;
   /** The zeno code this host runs: its commit and that commit's page. */ rev?: string; rev_url?: string;
   /** Its private IPv4 address on the local network; absent when none can be found. */ lan?: string;
+  /** Which computer this is, whatever its name (machine.ts machineId); older heartbeats omit it. */ machine?: string;
   /** How this host is doing with the owner's latest "update every machine". */ update?: UpdateState;
   /** Per running task: when its agent last showed a sign of life and what it was doing. */ activity?: Record<string, Activity>;
   /** Its AI accounts: how each signs in, as whom, its state, and which one runs next (backend/src/accounts.ts accountsInfo). */ accounts?: unknown[] };
@@ -614,7 +623,7 @@ export function heartbeat(cfg: Cfg, busy: number, stats?: unknown) {
   const host = hostName(cfg);
   const f = P("fleet", "hosts", `${host}.json`);
   mkdirSync(dirname(f), { recursive: true });
-  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stall: stalled, stats, ...runningRev(), lan: lanAddress(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
+  writeFileSync(f, JSON.stringify({ host, caps: hostCaps(cfg), paused: pausedTags(), paused_since: pausedSince(), seen: new Date(Date.now() + sync.clockSkewMs()).toISOString().replace(/\.\d+Z$/, "Z"), busy, version: "1", worker_disabled: workerDisabled(cfg) || undefined, stall: stalled, stats, ...runningRev(), lan: lanAddress(), machine: machineId(), update: updateState(), activity: agentActivity.size ? Object.fromEntries(agentActivity) : undefined, accounts } satisfies HostBeat, null, 2));
 }
 
 /** Caps of every machine that has ever written a heartbeat, paused ones included. Offline hosts stay listed, so a routine
@@ -629,6 +638,28 @@ export function onlineHosts(cfg: Cfg): HostBeat[] {
   const staleMs = Math.max(cfg.fleet?.offline_after_minutes ?? 0, OFFLINE_AFTER_MINUTES) * 60_000;
   return list(P("fleet", "hosts"), /\.json$/).map((p) => JSON.parse(readFileSync(p, "utf8")) as HostBeat)
     .filter((h) => Date.now() - Date.parse(h.seen) < staleMs);
+}
+
+/** Whether the machine that reported this is the computer we are on. */
+function sameComputer(h: HostBeat, cfg: Cfg, joinedBefore: boolean): boolean {
+  const online = onlineHosts(cfg).some((x) => x.host === h.host), lan = lanAddress();
+  // copies of one disk image have one id: at work right now and elsewhere, it is a copy
+  if (h.machine && h.machine === machineId()) return joinedBefore || !online || h.lan === lan;
+  if (joinedBefore && !online) return true; // moved to this computer with all of Zeno
+  const os = (caps: string[]) => caps.find((c) => c.startsWith("os:"));
+  if (os(h.caps) !== os(hostCaps(cfg))) return false; // Windows and the WSL in it
+  const here = !!lan && h.lan === lan;
+  if (h.machine && machineId()) return here && !online; // the same place, for one whose system was installed again
+  return here || joinedBefore || !online; // it reported before machines sent an id
+}
+/** The name this computer gets in the team: its own, or with a number when another computer there has that one. A machine is
+ *  known by its name alone, so two of one name would take each other's tasks, and both be the primary if one is. */
+export function nameInTeam(own: string, cfg: Cfg, joinedBefore = false): string {
+  const beats = knownHosts();
+  for (let n = 1; ; n++) {
+    const name = n === 1 ? own : `${own}-${n}`, beat = beats.find((h) => h.host === name);
+    if (beat ? sameComputer(beat, cfg, joinedBefore) : joinedBefore || cfg.fleet?.primary !== name) return name;
+  }
 }
 
 /** When each host last sent a heartbeat, online or not (ms). */
@@ -758,24 +789,26 @@ async function _claim(path: string, host: string): Promise<string | null> {
   const raw = readFileSync(path);
   const { meta, body } = readDoc(path);
   const dest = P("tasks", "active", `${meta.id}.md`);
-  writeDoc(dest, { ...meta, parked: undefined, parked_noted: undefined, unservable_since: undefined, claimed_by: host, started: now(), host_caps: hostCaps(loadConfig()).join(",") }, body);
+  const started = now();
+  writeDoc(dest, { ...meta, parked: undefined, parked_noted: undefined, unservable_since: undefined, claimed_by: host, started, host_caps: hostCaps(loadConfig()).join(",") }, body);
   unlinkSync(path);
-  if (await _commitPush(`[${host}] claim ${meta.id}: ${meta.title}`)) {
+  const claimed = [dest, path].map((p) => relative(DATA, p).replaceAll("\\", "/"));
+  if (await _commitPush(`[${host}] claim ${meta.id}: ${meta.title}`, { takenBack: claimed })) {
     // The winner may have claimed the task and already moved it on (waiting, done). The commit then conflicts only on the
     // queued copy we both deleted, the pull drops our claim, and the retry has nothing left to send: true without a claim.
     // The task is the winner's: starting it crashed the worker, and putting it back would run it twice.
     return existsSync(dest) && readDoc(dest).meta.claimed_by === host ? dest : null;
   }
-  // undo only our claim (other pending local results stay queued); after a lost race the pull already applied the winner
-  sync.revertLocal([relative(DATA, dest), relative(DATA, path)]);
-  // A claim of ours restored from the sync base is a stale copy: its delete never reached the Worker, so the base still
-  // holds it. Keeping it makes the reaper fire on every tick and rewrite the requeued copy from it, resetting the
-  // attempt and stall counters. A lost race restores the winner's claim instead, which names another host (one daemon
-  // per host: a claim naming this host that no run owns is stale by definition).
-  const back = existsSync(dest) ? readDoc(dest).meta : null;
-  if (back?.claimed_by === host) rmSync(dest, { force: true });
-  // a task queued here and not pushed yet has no synced copy to revert to: put it back rather than delete it
-  if (!readdirSync(P("tasks")).some((d) => existsSync(P("tasks", d, `${meta.id}.md`)))) writeFileSync(path, raw);
+  // Undo only our claim (other pending local results stay queued); after a lost race the pull already applied the winner, whose
+  // claim names another host. One daemon per host: a claim naming this host that no run owns is stale by definition, and kept
+  // it would make the reaper rewrite the queued copy from it on every tick.
+  // Nothing to wait for from here on: the task is in no folder until the last line.
+  const back = existsSync(dest) ? readDoc(dest) : null;
+  if (back?.meta.claimed_by === host) rmSync(dest, { force: true });
+  // As it was here, with what the owner wrote on it since the last sync. An earlier claim of ours that the Worker had stored
+  // without our knowing has their words of both sides.
+  if (!readdirSync(P("tasks")).some((d) => existsSync(P("tasks", d, `${meta.id}.md`))))
+    back && back.meta.started !== started ? writeDoc(path, meta, back.body) : writeFileSync(path, raw);
   return null;
 }
 
@@ -791,11 +824,14 @@ export function journal(host: string, line: string) {
  *  restore is journaled; any other damaged file sync skipped is journaled once; one snapshot of the memory files per day goes to
  *  <home>/memory-snapshots (outside the data folder, never synced). `full` checks every memory file (daemon start); otherwise only
  *  the files sync reported since the last call. Never throws: this must not take the daemon down. Call it inside `locked`. */
-export function guardMemory(host: string, opts: { full?: boolean } = {}) {
+export async function guardMemory(host: string, opts: { full?: boolean } = {}) {
   try {
     const alerts = sync.takeDamageAlerts();
     const only = opts.full ? undefined : [...new Set(alerts.map((a) => a.path))];
-    const { restored, unrecovered } = recoverMemory(DATA, sync.syncBaseDir(), sync.snapshotDir(), only);
+    const damaged = damagedMemory(DATA, only);
+    // the cloud may hold a newer version, sent from here just before the crash
+    if (damaged.length) await sync.forgetSent(damaged).catch((e) => console.error("memory guard:", e));
+    const { restored, unrecovered } = recoverMemory(DATA, sync.syncBaseDir(), sync.snapshotDir(), damaged);
     for (const r of restored) journal(host, L(`🩹 ${r.path} was zero-filled by a crash; restored ${r.bytes} bytes from ${r.from} (edits after that copy are lost)`, `🩹 ${r.path} 被崩溃写成全零；已从 ${r.from} 恢复 ${r.bytes} 字节（该副本之后的改动已丢失）`));
     for (const u of unrecovered) journal(host, L(`⚠️ ${u.path} is damaged (${u.nul} of ${u.bytes} bytes are NUL) and no good copy exists; it is not synced`, `⚠️ ${u.path} 已损坏（${u.bytes} 字节里有 ${u.nul} 个 NUL）且没有可用的好副本；不会同步它`));
     const handled = new Set([...restored.map((r) => r.path), ...unrecovered.map((u) => u.path)]);
@@ -1019,7 +1055,9 @@ export function ownerLogin(cfg: Cfg): string {
  *  owner's text for everywhere (`[owner] signature`, Settings → How it works) counts, and without that Zeno's own. */
 export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
   const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
-  return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
+  // a member of the owner's own may have an id a built-in one had before: its name is in its file
+  const agent = by.agent && (memberId(by.agent) !== by.agent && existsSync(P("agents", by.agent, "profile.md")) ? agentName(by.agent) : memberLabel(by.agent, zh));
+  return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent, model: by.model && modelLabel(by.model) }, zh);
 }
 /** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30).
  *  Zeno's own has the icon; `icon: false` leaves it out, for mail and other places that would show the tag. */

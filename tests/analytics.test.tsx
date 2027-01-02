@@ -1,5 +1,6 @@
 /** Analytics headless: off by default, so opening pages and leaving the app sends nothing and makes no install id. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 

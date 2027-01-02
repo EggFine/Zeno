@@ -2,11 +2,14 @@
 // in-memory hub instead of a Worker: a small simulated team with a fleet, tasks, cards, channels and files. Nothing leaves
 // the device, so it serves App Store review, screenshots and UI work without anyone's real server.
 // `scripts/demo-server.ts` serves the same hub over HTTP and WebSocket for local development of the real network path.
+import { picksOf } from "./answers";
 import { L } from "./i18n";
 import { searchStep } from "./chat-search";
 import { withMemberFile } from "./roles";
 import type { Ask, HubEvent, Status, TaskInfo, SettingsView } from "./hub";
 import type { Channel } from "./channels";
+import { nextRun } from "./schedule";
+import { pageAsked, taskPage } from "./task-pages";
 import { sortPrs, type PrActionKind, type PrItem, type PrSnapshot } from "./prs";
 
 /** normalizeUrl("demo"): the address that selects the demo. */
@@ -90,7 +93,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
     channels.push({ slug: "website", name: L("Website", "网站改版"), goal: L("Launch the new website by Friday", "周五前上线新网站"), created: iso(60 * 50), archived: false });
     cards.push(
       { id: "D-0041", kind: "decision", question: L("Merge PR #42 (flaky login test fix)?", "合并 PR #42（登录测试修复）吗？"), held: true, task: "T-0116", open: true,
-        options: [L("A: Merge it", "A: 合并"), L("B: Wait for another review", "B: 等再审一次"), L("C: Close it", "C: 关闭")] },
+        options: [L("A: Merge it — squash and merge #42; the next release has it", "A: 合并 — 把 #42 合并进 main，随下一版发布"), L("B: Review again — a second reviewer reads it first, about 20 minutes", "B: 再审一次 — 换一位评审再看一遍，约 20 分钟"), L("C: Close it — close #42 without merging; the login test stays flaky", "C: 关闭 — 不合并，关掉 #42，登录测试仍会时好时坏")] },
       { id: "P-0007", kind: "proposals", question: L("Routine suggestions", "例行任务建议"), held: false, open: true,
         options: [L("1 Check broken links on the website every day", "1 每天检查网站死链"), L("2 Post a Friday summary of finished work", "2 每周五总结完成的工作"), "all", "none"] },
     );
@@ -505,7 +508,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           headSha: "cc66dd77e",
           verdict: "approve",
           round: 1,
-          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟无新增请求，符合 Cloudflare Free 额度约束。"),
+          summary: L("The scheduler's tests are green, and the budget simulation shows no new request: within Cloudflare's free plan.", "调度单测全绿，预算模拟没有多出请求，符合 Cloudflare Free 额度约束。"),
           matchesHead: true,
         },
         latestReview: { author: "acme-owner", state: "APPROVED", body: "Looks clean.", at: iso(62) },
@@ -628,7 +631,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         ci: { state: "pending", total: 12, passed: 8, failed: 0, pending: 4, checks: [{ name: "macos tests", status: "pending" }] },
         activeTask: {
           id: "T-0124",
-          title: L("Review macOS secondary window vibrancy #8640", "审查 macOS 次窗口毛玻璃 #8640"),
+          title: L("Review macOS secondary window vibrancy #8640", "评审 macOS 次窗口毛玻璃 #8640"),
           state: "active",
           agent: "reviewer",
           action: "review",
@@ -655,8 +658,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         use: { claude: {}, codex: {}, agy: {} },
         assistant: { clis: ["claude", "codex"], use: { claude: {}, codex: {}, agy: {} } },
         routines: [
-          { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true },
-          { name: "triage", custom: true, title: L("Triage new issues", "整理新 issue"), desc: L("Labels new issues and asks for what is missing", "给新 issue 打标签，缺信息就追问"), prompt: L("Label the new issues, ask for missing details, and tell me about urgent ones.", "给新 issue 打标签，缺信息的追问，紧急的告诉我。"), every: "2h", agent: "lead", enabled: true },
+          { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true, next: nextRun("weekly MON 09:00", iso())?.toISOString() },
+          { name: "triage", custom: true, title: L("Triage new issues", "整理新 issue"), desc: L("Labels new issues and asks for what is missing", "给新 issue 打标签，缺信息就追问"), prompt: L("Label the new issues, ask for missing details, and tell me about urgent ones.", "给新 issue 打标签，缺信息的追问，紧急的告诉我。"), every: "2h", agent: "lead", enabled: true, last: iso(50), next: iso(-70) },
         ],
         max_parallel: 3,
         media_days: 30,
@@ -699,13 +702,14 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
 
   // ---------------------------------------------------------------- views
   const count = (s: string) => tasks.filter((t) => t.state === s).length;
-  function status(): Status & { hub: { online: boolean; seen: string } } {
+  function status(): Status & { hub: { online: boolean; seen: number } } {
     const active = tasks.filter((t) => t.state === "active");
     const host = (name: string, os: string, arch: string, clis: string[], primary: boolean) => ({
       host: name, caps: [`os:${os}`, `arch:${arch}`, ...clis.map((c) => `cli:${c}`)], primary, seen: iso(0),
       busy: active.filter((t) => t.host === name).length, os, arch, clis, lan: primary ? "192.168.1.10" : "192.168.1.23",
       stats: { loadRatio: primary ? 0.31 : 0.58, cores: primary ? 12 : 16, memFreePct: 46, diskFreeGB: primary ? 412 : 180, diskFreePct: 58 },
-      accounts: clis.map((cli) => ({ cli, name: "default", state: "ok" as const })),
+      accounts: clis.map((cli) => ({ cli, name: "default", state: "ok" as const, auth: "oauth" as const, identity: "demo@example.com", active: true,
+        quota: cli === "claude" ? [{ mins: 300, used: 38, resets: iso(-130) }, { mins: 10080, used: 76, resets: iso(-2900) }] : [{ mins: 10080, used: 12, resets: iso(-7300) }] })),
       running: active.filter((t) => t.host === name).map((t) => ({ id: t.id, title: t.title, agent: t.agent, started: t.started, activity: t.activity })),
       recent: tasks.filter((t) => t.host === name && t.state === "done").slice(0, 3).map((t) => ({ id: t.id, title: t.title, state: "done", finished: t.finished })),
       rev: "e2ddc14b7f0c3d9a8e6f5b4c3d2e1f0a9b8c7d6e", rev_url: "https://github.com/EggFine/Zeno",
@@ -716,7 +720,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       recent: tasks.filter((t) => t.state === "done" || t.state === "paused" || t.state === "discussion").sort((a, b) => String(b.updated).localeCompare(String(a.updated))),
       decisions: cards.filter((c) => c.open).map(({ id, kind, question, held, task }) => ({ id, kind, question, held, ...(task ? { task } : {}) })),
       hosts: [host("studio", "macos", "arm64", ["claude", "codex"], true), host("linux-box", "linux", "x64", ["claude", "codex"], false)],
-      hub: { online: true, seen: iso(0) },
+      hub: { online: true, seen: now() },
       names: Object.fromEntries((settingsView?.effective.agents ?? []).filter((a) => a.custom || !["lead"].includes(a.id)).map((a) => [a.id, a.name ?? a.id])),
     };
   }
@@ -744,10 +748,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
   function answer(id: string, choice: string, ref: string | undefined) {
     const card = cards.find((c) => c.id === id);
     if (!card || !card.open) return say({ from: "hub", kind: "system", text: L(`${id} was already answered.`, `${id} 已经处理过了。`) });
+    const picked = card.kind === "proposals" ? picksOf(choice, 2) : undefined;
+    if (card.kind === "proposals" && !picked) return later(900, () => say({ from: "hub", kind: "notice", ref, text: L("Both are small and can be stopped at any time. Reply with the numbers to approve, all or none.", "这两项都不大，随时可以停。要批准哪几项，回复编号、all 或 none。") }));
     card.open = false;
     pushStatus();
-    if (card.kind === "proposals") {
-      const n = choice.toLowerCase() === "all" ? 2 : choice.toLowerCase() === "none" ? 0 : choice.split(/[\s,，]+/).filter((x) => /^\d+$/.test(x)).length;
+    if (picked) {
+      const n = picked.size;
       return later(900, () => say({ from: "hub", kind: "notice", ref, text: n ? L(`Approved ${n} routine${n > 1 ? "s" : ""}. They start on their next schedule.`, `已批准 ${n} 个例行任务，到点就会开始。`) : L("Noted, none of them.", "好的，都不要。") }));
     }
     later(900, () => say({ from: "hub", kind: "notice", ref: card.task ?? ref, text: L(`Got ${id}: ${choice}.`, `收到 ${id}：${choice}。`) }));
@@ -811,12 +817,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       });
     }
     if (/^(hi|hello|hey|你好|嗨|在吗)/i.test(text)) {
-      return later(900, () => say({ from: "hub", kind: "notice", ...(owner.channel ? { channel: owner.channel } : {}), text: L("Hi! This is the Zeno demo. Ask the team for anything, for example \"check the website for broken links\", and watch it work.", "你好！这是 Zeno 演示。随便交代一件事，比如「检查一下网站有没有死链」，看看团队怎么干活。") }));
+      return later(900, () => say({ from: "hub", kind: "notice", answers: owner.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L("Hi! This is the Zeno demo. Ask the team for anything, for example \"check the website for broken links\", and watch it work.", "你好！这是 Zeno 演示。随便交代一件事，比如「检查一下网站有没有死链」，看看团队怎么干活。") }));
     }
     const title = text.split("\n")[0].replace(/[。.!！?？]+$/, "").slice(0, 60);
     later(1000, () => {
       const t = Object.assign(newTask(title, text, owner.channel), owner.ask ? { agent: owner.ask.agent ?? "lead", host: owner.ask.host ?? "studio", ...(owner.ask.model ? { model: owner.ask.model } : {}), ...(owner.ask.effort ? { effort: owner.ask.effort } : {}) } : {});
-      say({ from: "hub", kind: "system", assistant: true, ref: t.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
+      say({ from: "hub", kind: "system", assistant: true, ref: t.id, answers: owner.id, ...(owner.channel ? { channel: owner.channel } : {}), text: L(`New task ${t.id}: ${title}`, `新任务 ${t.id}：${title}`), task: { id: t.id, title, agent: t.agent } });
       pushStatus();
       later(3500, () => { if (t.state !== "active") return; t.activity = { at: iso(), step: "Bash: rg TODO", steps: 7 }; pushStatus(); });
       later(8000, () => {
@@ -896,7 +902,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         const hit = demoPrs.find((x) => x.id === prId);
         if (!hit) return { status: 400, data: { error: "PR not found" } };
         if (hit.mergeable === "CONFLICTING") {
-          const note = L("An agent is resolving the conflicts", "Agent 正在解决冲突");
+          const note = L("A member is resolving the conflicts", "成员正在解决冲突");
           demoPrs = demoPrs.map((x) => (x.id === prId ? { ...x, merge: { state: "resolving", note, at: iso(0) } } : x));
           push({ $prs: { items: demoPrs, repos: demoRepos, updatedAt: iso(0), defaultMergeMethod: "squash", ops: demoPrOps } });
           return ok({ ok: true, waiting: true, message: `${prId}: ${note}` });
@@ -968,10 +974,10 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
           ? L(`Resolve conflicts on ${prId}`, `解决 ${prId} 代码冲突`)
           : action === "followup_stale"
             ? L(`Follow up stale RC ${prId}`, `跟进滞留 RC ${prId}`)
-            : L(`Review ${prId}`, `审查 ${prId}`);
+            : L(`Review ${prId}`, `评审 ${prId}`);
         tasks.unshift({ id, title, agent: "dev", state: "active", host: "linux-box", created: iso(0), started: iso(0), updated: iso(0), cli: "claude", activity: { at: iso(0), step: "git merge origin/main", steps: 1 } });
         demoPrs = demoPrs.map((x) => x.id !== prId ? x : { ...x, activeTask: { id, title, state: "active", agent: "dev", action: action as PrActionKind, step: "git merge origin/main" },
-          ...(action === "resolve_conflict_and_merge" ? { merge: { state: "resolving" as const, note: L("An agent is resolving the conflicts", "Agent 正在解决冲突"), at: iso(0), taskId: id } } : {}) });
+          ...(action === "resolve_conflict_and_merge" ? { merge: { state: "resolving" as const, note: L("A member is resolving the conflicts", "成员正在解决冲突"), at: iso(0), taskId: id } } : {}) });
         const msg = L(`Dispatched ${id}`, `已派发任务 ${id}`);
         demoPrOps = [{ id: `action:${prId}:${Date.now()}`, prId, kind: "action" as const, state: "done" as const, message: msg, taskId: id, at: iso(0) }, ...demoPrOps].slice(0, 10);
         push({ $prs: { items: demoPrs, repos: demoRepos, updatedAt: iso(0), defaultMergeMethod: "squash", ops: demoPrOps } });
@@ -1017,12 +1023,12 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         return ok(settingsView);
       }
       case "GET /api/tasks": {
-        const needle = q("q").toLowerCase(), offset = Number(q("offset")) || 0, limit = Number(q("limit")) || 30;
+        const needle = q("q").toLowerCase();
         const states = ({ active: ["active"], waiting: ["inbox", "waiting", "nohost", "parked"], blocked: ["blocked"], done: ["done"], failed: ["failed", "cancelled"] } as Record<string, string[]>)[q("state")];
         const all = tasks.filter((t) => !needle || `${t.id} ${t.title} ${t.agent}`.toLowerCase().includes(needle))
           .filter((t) => !states || states.includes(String(t.state ?? "")))
-          .sort((a, c) => { const k = q("sort") === "created" ? "created" : "updated"; return String(c[k] ?? c.updated ?? "").localeCompare(String(a[k] ?? a.updated ?? "")); });
-        return ok({ tasks: all.slice(offset, offset + limit).map((t) => ({ ...t, summary: t.runs?.at(-1)?.summary })), total: all.length });
+          .map((t) => ({ ...t, summary: t.runs?.at(-1)?.summary }));
+        return ok(taskPage(all, pageAsked(params)));
       }
       case "GET /api/tasks/get": {
         const t = tasks.find((x) => x.id === q("id"));
@@ -1063,7 +1069,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         return ok();
       }
       case "POST /api/fleet/update":
-        later(800, () => say({ from: "hub", kind: "system", text: L("Every machine is already on the latest version.", "所有机器都已经是最新版本。") }));
+        later(800, () => say({ from: "hub", kind: "system", text: L("Every computer is already on the latest version.", "所有电脑都已经是最新版本。") }));
         return ok();
       case "GET /api/files/list": {
         const prefix = q("prefix");

@@ -15,7 +15,7 @@ prefer_wait_minutes = 10              # soft 'prefer' waits at most this long fo
 # host_priority = { "my-linux-pc" = 10, "my-laptop" = -5 }  # higher-priority machines take tasks first while online with free CPU/memory; unlisted = 0
 
 [update]
-auto = true                           # false: a machine updates only when you ask (Settings → Version → Update all machines)
+auto = true                           # false: a machine updates only when you ask (Settings → Version → Update all computers)
 check_minutes = 30                    # self-update framework code (git ff + bun test, auto-rollback)
 busy_hours = 6                        # a machine that is never idle checks after this long, then restarts once its running tasks finish
 
@@ -153,7 +153,11 @@ extra = []                            # more Claude Code tool patterns to hard-b
 
 # ------------------------------------------------------------------ routines (signal → task generators)
 # All off: the owner turns on what they want (Settings → Routines), where they can also change these and write their own.
-# every: "15m" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM"
+# These run without asking once they are on, here or in the app, also with another title, desc or schedule of at most once a day.
+# Any other one that is turned on only in this file asks before every run while [autonomy] level = "onboarding", except those with
+# readonly = true or by_owner = true or named in auto_routines; daily-report, evolve, evolve-deep, triage-inbound and learning
+# never ask, whatever they say.
+# every: "15m" | "hourly" | "daily HH:MM" | "weekdays HH:MM" | "weekly MON HH:MM", by the clock of the primary computer
 # skip_while_decision_open = true: while a previous copy of this routine waits on an unanswered decision, do not start
 # new copies (each would only repeat the same report); the parked copy resumes when the owner answers.
 # More examples (PR review, CI, uptime, nightly builds): backend/presets/routines.toml in the Zeno code.

@@ -3,10 +3,10 @@
 // Covers what the owner checks in a real workspace: the status turns connected, DMs and @mentions go to one standing task,
 // a fact reply goes out once per thread, and nothing is posted where the owner already answered.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { P } from "../src/core";
-import { postCmd, readState, updateState, replyCmd, sendCmd, slackDir, slackStatus, superviseSlack } from "../src/slack";
+import { matches, P, readDoc, writeDoc } from "../src/core";
+import { flush, postCmd, readState, updateState, replyCmd, sendCmd, slackDir, slackStatus, spool, superviseSlack } from "../src/slack";
 
 const OWNER = "U1", PEER = "U2";
 const threads: Record<string, { ts: string; user: string; text: string }[]> = {};
@@ -21,6 +21,7 @@ let n = 100;
 const images: { id: string; bytes: number; filename: string }[] = [];
 let uploads: "ok" | "missing_scope" | "http500" = "ok"; // what happens to an image upload
 let share: "ok" | "invalid_blocks" | "internal_error" | "cut" = "ok"; // and to sharing it
+let since = ""; // from where on a DM was last read
 let down = false; // posts to D8 fail without an answer from Slack
 
 const until = async (cond: () => boolean, ms = 10_000) => {
@@ -70,6 +71,7 @@ beforeAll(async () => {
       setTimeout(() => (history[p.channel_id!] ??= []).unshift({ ts, user: OWNER, text, files: JSON.parse(p.files!) }), 30); // shared a moment later
       return ok({ files: JSON.parse(p.files!) });
     }
+    if (method === "conversations.history") since = p.oldest ?? "";
     if (method === "conversations.history") return ok({ messages: history[p.channel!] ?? [] });
     if (method === "conversations.replies") return ok({ messages: threads[`${p.channel}:${p.ts}`] ?? [] });
     if (method === "chat.postMessage") {
@@ -144,6 +146,33 @@ test("the owner answering after the watch saw the thread is caught right before 
   threads[`C1:${at}`]!.push({ ts: `${++n}.0`, user: OWNER, text: "yes" }); // only visible to conversations.replies
   await expect(replyCmd({ slack: { channels: ["C1"], daily_limit: 5 } }, { channel: "C1", thread: at, kind: "fact", evidence: "#13", text: "CI on #13 is green." }, "test-host")).rejects.toThrow("owner already replied");
   expect(posted).toHaveLength(1);
+});
+
+test("a DM the owner answered with a new line, not in the message's thread, gets no second answer from Zeno", async () => {
+  const cfg = { slack: { channels: ["C1"], daily_limit: 50 } }, before = posted.length;
+  const ask = (text: string) => push({ channel: "D4", channel_type: "im", user: PEER, text });
+  const reply = (thread: string, o: object = {}) => replyCmd(cfg, { channel: "D4", thread, kind: "fact", evidence: "#31", text: "#31 is merged.", ...o }, "test-host");
+  const at = ask("Is #31 merged?");
+  await until(() => !!readState().threads[`D4:${at}`]?.task); // the Slack task has it
+  const line = push({ channel: "D4", channel_type: "im", user: OWNER, text: "Yes, this morning" });
+  await until(() => readState().said?.D4 === line);
+  await expect(reply(at)).rejects.toThrow("owner already replied");
+  // a newer question is open again
+  const next = ask("And #32?");
+  await until(() => !!readState().threads[`D4:${next}`]?.task);
+  await reply(next, { evidence: "#32", text: "#32 is merged too." });
+  expect(posted).toHaveLength(before + 1);
+  // the listener was away while the owner wrote: only Slack itself knows
+  const last = ask("And #33?");
+  await until(() => !!readState().threads[`D4:${last}`]?.task);
+  history.D4 = [{ ts: `${++n}.0`, user: OWNER, text: "Not yet", files: [] }, { ts: last, user: PEER, text: "And #33?", files: [] }];
+  await expect(reply(last, { evidence: "#33", text: "#33 is open." })).rejects.toThrow("owner already replied");
+  expect(posted).toHaveLength(before + 1);
+  // asked again in an old thread: read from there, as all that was written since the thread began may be more than a page
+  const more = push({ channel: "D4", channel_type: "im", thread_ts: at, user: PEER, text: "Sure?" });
+  await until(() => readState().threads[`D4:${at}`]?.asked === more);
+  await reply(at).catch(() => {});
+  expect(since).toBe(more);
 });
 
 test("a card that showed the exact reply sends it where the owner already answered, once (D-J0382)", async () => {
@@ -222,6 +251,33 @@ test("later messages go to the same Slack task instead of a new one each time", 
   const body = readFileSync(batchTask(), "utf8");
   expect(body).not.toContain("look at #14");
   expect(body).toContain("title: Slack：1 条消息待看");
+});
+
+test("the Slack task runs only on the machine that has the record of its threads, also one made before that was so", async () => {
+  const cfg = { slack: { enabled: true, channels: ["C1"], daily_limit: 5 } };
+  const unpin = () => { const { meta, body } = readDoc(batchTask()); writeDoc(batchTask(), { ...meta, host: "any" }, body); };
+  const more = (text: string) => { const ts = `${++n}.0`; updateState((s) => spool({ channel: "D3", ts, thread: ts, user: PEER, dm: true, mention: false, self: false, text }, s)); flush(cfg, "test-host"); };
+  const mayTake = (host: string) => matches(readDoc(batchTask()).meta, [`host:${host}`, "os:linux", "cli:claude"]);
+  // still queued, then reopened after it was done
+  for (const folder of ["inbox", "done"]) {
+    unpin();
+    expect(mayTake("laptop")).toBe(true);
+    if (folder === "done") renameSync(batchTask(), P("tasks", "done", `${readState().task}.md`));
+    more(`a question while it is in ${folder}`);
+    expect([mayTake("laptop"), mayTake("test-host")]).toEqual([false, true]);
+  }
+  // a new one
+  rmSync(batchTask());
+  more("the first question");
+  expect([mayTake("laptop"), mayTake("test-host")]).toEqual([false, true]);
+  // a primary that only coordinates starts nothing: it goes to another machine, or stays where it was put
+  Object.assign(cfg, { host: { max_parallel: 0 } });
+  const host = () => readDoc(batchTask()).meta.host;
+  more("one more"); expect(host()).toBe("any");
+  writeDoc(batchTask(), { ...readDoc(batchTask()).meta, host: "laptop" }, "");
+  more("and one more"); expect(host()).toBe("laptop");
+  rmSync(batchTask());
+  more("a new first question"); expect(host()).toBe("any");
 });
 
 test("zeno slack send opens a DM with a listed contact and posts once, signed; anyone else is refused", async () => {

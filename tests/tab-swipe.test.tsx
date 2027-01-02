@@ -1,5 +1,6 @@
 // A phone's tabs stand side by side: a swipe turns to the next one, one picked in the bar comes from its own side.
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const STORAGE = { "hub.lang": "en", "hub.url": "http://demo", "hub.token": "demo" };
 const PHONE = { width: 390, height: 844 } as const;

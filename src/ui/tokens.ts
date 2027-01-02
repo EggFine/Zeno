@@ -2,9 +2,9 @@
  * Zeno's design tokens: the one place for sizes, the corner-radius ladder, spacing, type and the floating glass.
  * Colors live in `theme.ts` (from `theme.json`); components in `controls.tsx` read only these.
  */
-import type { TextStyle, ViewStyle } from "nsh";
-import { platform, safeArea } from "nsh";
-import { alpha, colors } from "./theme";
+import type { AnimatedValue, TextStyle, ViewStyle } from "nsh";
+import { LayoutAnimation, platform, reduceMotion, safeArea, untracked } from "nsh";
+import { alpha, colors, isDark } from "./theme";
 import { clearComposerGlass } from "./glass";
 
 /** A touch screen: 44-point targets. */
@@ -19,9 +19,9 @@ export const footRoom = (least: number) => (safeArea().bottom > 0 ? Math.max(lea
  * square of its size's height.
  */
 export const size = {
-  text: touch ? 17 : 15.5,
+  text: touch ? 17 : 15,
   line: touch ? 26 : 24,
-  small: touch ? 15 : 14.5,
+  small: touch ? 15 : 14,
   tiny: 13,
   field: touch ? 44 : 38,
   control: touch ? 44 : 36,
@@ -38,15 +38,25 @@ export const size = {
 };
 
 /**
- * Type steps (points), each with its line height: a label never sets its own. On a touch screen they follow iOS's
- * Dynamic Type defaults: xs Footnote 13, sm Subheadline 15, md Body 17.
+ * The sizes of type (points), and the only ones in the interface: a title, a page's text, what is said about it, and the
+ * smallest (times, counts, badges). `display` is a page's one large line. What is read at length (the conversation) has
+ * its own, `size.text`. `backend/test/look.spec.ts` keeps numbers out of the pages.
  */
-export const font = touch
-  ? ({ key: 12, badge: 12, xs: 13, sm: 15, md: 17, lg: 20 } as const)
-  : ({ key: 11.5, badge: 11.5, xs: 12, sm: 13.5, md: 15, lg: 17 } as const);
+export const textSize = touch
+  ? ({ small: 13, note: 14, body: 16, title: 20, display: 26 } as const)
+  : ({ small: 12, note: 13.5, body: 15, title: 20, display: 26 } as const);
+
+/**
+ * The text of every control at the `md` size (a field, a number input, a search field, a button, a dropdown, a row of
+ * settings): one size on the desktops. Phones keep fields at 16 pt, under which iOS zooms a focused field.
+ */
+export const controlFont = touch ? textSize.body : textSize.note;
+
+/** The type of the controls themselves, each with its line height: a label never sets its own. */
+export const font = { key: textSize.small, badge: textSize.small, xs: textSize.small, sm: controlFont, md: textSize.body, lg: textSize.title } as const;
 export const leading = touch
-  ? ({ key: 16, badge: 16, xs: 18, sm: 20, md: 22, lg: 25 } as const)
-  : ({ key: 16, badge: 16, xs: 16, sm: 19, md: 22, lg: 24 } as const);
+  ? ({ key: 16, badge: 16, xs: 18, sm: 21, md: 22, lg: 25 } as const)
+  : ({ key: 16, badge: 16, xs: 16, sm: 19, md: 22, lg: 25 } as const);
 
 /** What moves with a control's size: its height, side padding, gaps, glyph and type. Shared by every control. */
 export const controlMetrics = (sm: boolean) =>
@@ -55,8 +65,8 @@ export const controlMetrics = (sm: boolean) =>
     : { height: size.control, padX: 16, gap: 7, icon: 16, font: font.sm, line: leading.sm };
 
 /**
- * The corner-radius ladder, largest first: the composer, then fields, then buttons and rows, then icon buttons, then
- * badges and keys. Large and soft throughout, as in the website's picture of the app.
+ * The corner-radius ladder, largest first: 24 for what floats or leads a page, 20 for a card, 14 for a row, 12 for a
+ * control, 8 for a badge, and round. Large and soft throughout, as in the website's picture of the app.
  */
 export const corner = {
   composer: 24,
@@ -69,22 +79,18 @@ export const corner = {
   /** A settings card: a group of rows on one surface. */
   group: 20,
   /** A menu's popup. */
-  popup: 16,
+  popup: 14,
   /** Controls stay tight: a field (an input, a number input, a search field), then a button, then an icon button. */
   field: 12,
   control: 12,
   /** A list row. */
   item: 14,
-  icon: 11,
+  icon: 12,
   badge: 8,
-  key: 6,
+  key: 8,
+  /** A dot, a round button, a capsule. */
+  round: 999,
 } as const;
-
-/**
- * The text of every control at the `md` size (a field, a number input, a search field, a button, a dropdown): one size
- * on the desktops. Phones keep fields at 16 pt, under which iOS zooms a focused field.
- */
-export const controlFont = touch ? 16 : font.sm;
 
 /** Spacing steps (points). */
 export const space = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 } as const;
@@ -97,17 +103,62 @@ export const space = { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, xxl: 24 } as const;
  */
 export const fill = { rest: 0.07, hover: 0.12, press: 0.16, ghostHover: 0.1, ghostPress: 0.15, selected: 0.12, menuOpen: 0.06 } as const;
 
+/**
+ * What is picked in a list (a row, a card, a page of the rail): one wash of the text color everywhere, as strong on the
+ * page as on a card. Solid black is for the one button that matters, what waits for the owner and the owner's own messages.
+ */
+export const pickedFill = (): string => alpha(colors.text, isDark() ? 0.1 : 0.07);
+
 /** A control's edge: a neutral hairline of the text color, so it reads as part of the surface rather than a grey line. */
 export const edge = { rest: 0.11, hover: 0.18 } as const;
 
-/** Durations shared by hover / state transitions (milliseconds). */
-export const duration = { quick: 120, settle: 180, enter: 420 } as const;
+/**
+ * How long things take (milliseconds), one of three everywhere: `quick` for a color and for what goes, `settle` for what
+ * comes and for a press, `move` for what moves or opens.
+ */
+export const duration = { quick: 120, settle: 180, move: 240 } as const;
+
+/** The two curves: what comes or moves starts fast and lands slowly (`in`), what goes starts slowly (`out`). */
+export const curve: Record<"in" | "out", [number, number, number, number]> = { in: [0.33, 1, 0.68, 1], out: [0.4, 0, 1, 1] };
+const css = (way: keyof typeof curve) => `cubic-bezier(${curve[way].join(", ")})` as const;
+/** The same for a style's `transitionTimingFunction`. */
+export const easing = { in: css("in"), out: css("out") };
+
+/** The same as classes, for the parts that are styled by class: `transition-colors ${motionClass.quick}`. */
+export const motionClass = {
+  quick: `duration-[${duration.quick}ms] ease-[cubic-bezier(${curve.in.join(",")})] motion-reduce:transition-none`,
+  settle: `duration-[${duration.settle}ms] ease-[cubic-bezier(${curve.in.join(",")})] motion-reduce:transition-none`,
+  /** Over one of the others, as it goes. */
+  leave: `duration-[${duration.quick}ms] ease-[cubic-bezier(${curve.out.join(",")})]`,
+};
 
 /**
- * Press feedback, kept small: a control gives a little under the finger and settles back (`duration.settle`). Rows
- * barely move.
+ * A style's transition. With the system's reduced motion only colors still change over time. NSH sees to that by itself on
+ * Android, macOS, Windows and Linux, but on iOS and in a browser a style's transition runs whatever the system says.
  */
+export const eases = (properties: string, ms: number = duration.quick, way: keyof typeof curve = "in"): ViewStyle => {
+  const moving = reduceMotion() ? properties.split(", ").filter((p) => p.endsWith("color")).join(", ") : properties;
+  return moving ? { transitionProperty: moving, transitionDuration: ms, transitionTimingFunction: easing[way] } : { transitionProperty: "none" };
+};
+
+/** Runs `value` to `to`; with reduced motion it is there at once, which an `AnimatedValue` does not see to on any platform. */
+export const glide = (value: AnimatedValue, to: number, ms: number = duration.settle, way: keyof typeof curve = "in") => {
+  if (untracked(reduceMotion)) value.set(to);
+  else void value.timing(to, { duration: ms, easing: curve[way] });
+};
+
+/** What the next change moves goes to its new place, and what it adds fades in. NSH leaves it out with reduced motion. */
+export const relayout = (ms: number = duration.move) => {
+  if (untracked(reduceMotion)) return;
+  const phase = { type: "bezier", bezier: curve.in } as const;
+  LayoutAnimation.configureNext({ duration: ms, create: { ...phase, property: "opacity" }, update: phase, delete: { ...phase, bezier: curve.out, duration: duration.quick, property: "opacity" } });
+};
+
+/** Press feedback, kept small: a control gives a little under the finger and settles back (`duration.settle`). Cards, choices and rows barely move. */
 export const press = { control: 0.96, row: 0.985 } as const;
+
+/** What is pressed, as its `activeStyle`; its style `eases("transform", duration.settle)`. With reduced motion it dims instead. */
+export const sink = (scale: number = press.row): ViewStyle => (reduceMotion() ? { opacity: 0.8 } : { transform: [{ scale }] });
 
 /**
  * A floating surface, for the composer: Apple's Liquid Glass where it is drawn (iOS 26, macOS 26), a
@@ -148,8 +199,7 @@ export const menuGlass = (tint: string, cornerRadius: number): ViewStyle => ({
  */
 export const composerGlass = (active = false): ViewStyle => ({
   ...clearComposerGlass(corner.composer, active),
-  transitionProperty: "background-color, border-color",
-  transitionDuration: duration.quick,
+  ...eases("background-color, border-color"),
 });
 
 /**

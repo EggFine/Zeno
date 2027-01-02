@@ -1,6 +1,7 @@
 import type { TextStyle, ViewStyle } from "nsh";
 import { platform } from "nsh";
 import { alpha, colors, finish } from "./theme";
+import { motionClass } from "./tokens";
 
 /** Options of `sliderLook`. */
 export interface SliderLookOptions {
@@ -42,7 +43,7 @@ export function sliderLook(o: SliderLookOptions = {}) {
     ? `${pointer ? "w-5" : "w-8"} ${pointer ? "h-32" : "h-36"} items-center ${pointer ? "py-[7px]" : "py-[10px]"}`
     : `${pointer ? "h-5" : "h-8"} justify-center ${pointer ? "px-[7px]" : "px-[10px]"}`;
   const focus = "focus-within:ring-2 focus-within:ring-ring/50 focus-within:ring-offset-2 focus-within:ring-offset-card";
-  const fade = "transition duration-150 motion-reduce:transition-none";
+  const fade = `transition ${motionClass.quick}`;
   return {
     class: o.value ? "flex-row items-center gap-2" : undefined,
     trackClass: `${band} ${o.value ? "flex-1" : ""} cursor-pointer ${fade} disabled:opacity-35 disabled:cursor-not-allowed`,

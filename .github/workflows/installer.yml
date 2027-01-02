@@ -1,0 +1,82 @@
+# Makes the installer for Windows from a package that is published already: nothing is built again. It tries a change of
+# installer/ on the latest release. Run by hand, it can also put the installer into the release that it was made from.
+name: installer
+on:
+  pull_request:
+    paths: ["installer/**", "install-client.ps1", ".github/workflows/installer.yml"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The release, such as v1.2.3 (the latest if empty)
+      upload:
+        description: Put the installer into that release, which everyone can download
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  GH_TOKEN: ${{ github.token }}
+  GH_REPO: ${{ github.repository }}
+
+jobs:
+  installer:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    outputs:
+      tag: ${{ steps.build.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: build
+        shell: pwsh
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = if ($env:TAG) { $env:TAG } else { gh release view --json tagName --jq .tagName }
+          gh release download $tag --pattern zeno-windows-x86_64.zip --pattern sha256sums --dir package
+          if ($LASTEXITCODE -ne 0) { throw "$tag has no package for Windows." }
+          $sum = (Get-FileHash package/zeno-windows-x86_64.zip).Hash.ToLower()
+          if ((Get-Content package/sha256sums) -notcontains "$sum  zeno-windows-x86_64.zip") { throw 'The checksum of the package does not match.' }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          installer/build.ps1 -Zip package/zeno-windows-x86_64.zip -Output dist/zeno-windows-x86_64-setup.exe
+      - shell: pwsh
+        timeout-minutes: 8 # it presses a button again and again when an unexpected question comes
+        run: installer/test.ps1 -Setup dist/zeno-windows-x86_64-setup.exe -Zip package/zeno-windows-x86_64.zip -Shots shots
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zeno-windows-x86_64-setup.exe
+          path: dist
+          if-no-files-found: error
+          compression-level: 0
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: shots
+          path: shots
+
+  upload:
+    if: github.event_name == 'workflow_dispatch' && inputs.upload
+    needs: installer
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      TAG: ${{ needs.installer.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: zeno-windows-x86_64-setup.exe
+          path: dist
+      - run: |
+          cd dist
+          # The checksums of the release get that of the installer.
+          gh release download "$TAG" --pattern sha256sums --output sums
+          grep -v ' zeno-windows-x86_64-setup\.exe$' sums > sha256sums
+          rm sums
+          sha256sum zeno-windows-x86_64-setup.exe >> sha256sums
+          cat sha256sums
+          # --clobber deletes the old file first, and every installation reads sha256sums: last, and again if it fails.
+          gh release upload "$TAG" zeno-windows-x86_64-setup.exe --clobber
+          gh release upload "$TAG" sha256sums --clobber || { sleep 10; gh release upload "$TAG" sha256sums --clobber; }

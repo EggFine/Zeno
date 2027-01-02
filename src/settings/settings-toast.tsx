@@ -1,6 +1,7 @@
 import { cleanup, Overlay, platform, reduceMotion, safeArea, signal, Text, View } from "nsh";
 import { Toast, ToastManager, ToastStack, type ToastEntry } from "nsh/base";
-import { colors, Icon, IconButton, toastGlassSurface } from "../ui";
+import { L } from "../state/i18n";
+import { Button, colors, duration, Icon, IconButton, motionClass, toastGlassSurface, textSize } from "../ui";
 
 /** A phone shows it as a banner under the status bar; a desktop or the web at the bottom right, as Nex's notices do. */
 const mobile = platform.os === "ios" || platform.os === "android";
@@ -8,6 +9,8 @@ const mobile = platform.os === "ios" || platform.os === "android";
 /** What a toast reports. A failure stays long enough to be read, and never looks like a success. */
 export type ToastTone = "success" | "danger";
 export const TOAST_MS: Record<ToastTone, number> = { success: 2200, danger: 10_000 };
+/** With an Undo it waits as long as an answer can be taken back. */
+const UNDO_MS = 5000;
 
 /** One retained result, shared by all settings pages and PR actions. */
 export function createSettingsToast() {
@@ -15,6 +18,7 @@ export function createSettingsToast() {
   const entries = signal<ToastEntry[]>([]);
   const expanded = signal(false);
   const tone = signal<ToastTone>("success");
+  const undo = signal<(() => void) | undefined>(undefined);
   let timer: ReturnType<typeof setInterval> | undefined;
   let disposed = false;
   const sync = () => entries.set(manager.visible(1));
@@ -33,11 +37,13 @@ export function createSettingsToast() {
   }
   cleanup(() => { disposed = true; clearInterval(timer); manager.dispose(); });
   return {
-    entries, expanded, tone, dismiss,
-    show(message: string, as: ToastTone = "success") {
+    entries, expanded, tone, undo, dismiss,
+    /** `back` takes what was just done back: the toast offers it as Undo. */
+    show(message: string, as: ToastTone = "success", back?: () => void) {
       if (disposed) return;
       tone.set(as);
-      manager.push("settings-saved", message, { timeout: TOAST_MS[as] });
+      undo.set(back);
+      manager.push("settings-saved", message, { timeout: back ? UNDO_MS : TOAST_MS[as] });
       run();
     },
   };
@@ -59,7 +65,7 @@ export function SettingsToast(props: { state: ReturnType<typeof createSettingsTo
           alignItems: mobile ? "center" : "flex-end",
           maxWidth: mobile ? 380 : 360,
         }}
-        motion={reduceMotion() ? { duration: 0 } : undefined}
+        motion={{ duration: reduceMotion() ? 0 : duration.move }}
         onExpandedChange={({ expanded }) => props.state.expanded.set(expanded)}
         onCancel={props.state.dismiss}
       >
@@ -72,9 +78,9 @@ export function SettingsToast(props: { state: ReturnType<typeof createSettingsTo
               swipeDirection={mobile ? "up" : "right"}
               swipeThreshold={mobile ? 24 : 50}
               onDismissRequest={props.state.dismiss}
-              class="transition-all duration-200 motion-reduce:transition-none"
-              startingClass={reduceMotion() ? "" : mobile ? "opacity-0 -translate-y-3" : "opacity-0 translate-y-2"}
-              endingClass={mobile ? "opacity-0 -translate-y-3" : "opacity-0"}
+              class={`transition-all ${motionClass.settle}`}
+              startingClass={reduceMotion() ? "" : mobile ? "opacity-0 -translate-y-2" : "opacity-0 translate-y-2"}
+              endingClass={`opacity-0 ${motionClass.leave}`}
               swipingClass="transition-none"
               style={{
                 ...toastGlassSurface(mobile ? 20 : 18),
@@ -91,9 +97,12 @@ export function SettingsToast(props: { state: ReturnType<typeof createSettingsTo
               <View testID={failed() ? "settings-toast-failed" : "settings-toast-ok"}>
                 <Icon name={failed() ? "alert-triangle" : "check-circle"} size={15} tint={failed() ? colors.danger : colors.up} />
               </View>
-              <Text style={{ flexShrink: 1, minWidth: 0, fontSize: mobile ? 14 : 13, lineHeight: mobile ? 19 : 18, fontWeight: "500", color: colors.text, numberOfLines: failed() ? 4 : 2 }}>
+              <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, lineHeight: mobile ? 19 : 18, fontWeight: "500", color: colors.text, numberOfLines: failed() ? 4 : 2 }}>
                 {String(entry().value)}
               </Text>
+              <If when={props.state.undo()}>
+                <Button size="sm" variant="ghost" tone="accent" label={L("Undo", "撤回")} onPress={() => { const back = props.state.undo(); props.state.dismiss(); back?.(); }} testID="settings-toast-undo" />
+              </If>
               <If when={!mobile}>
                 <IconButton icon="close" size="sm" tooltip={false} label="Dismiss" onPress={props.state.dismiss} />
               </If>

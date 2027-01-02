@@ -91,6 +91,8 @@ export type PrDiscussionItem = {
   author: string;
   avatarUrl?: string;
   state?: string;
+  /** GitHub does not count this person's reviews (they cannot push), so their ✅ or ❌ is only an opinion. Absent when that is not known. */
+  opinion?: true;
   path?: string;
   body: string;
   at: string;
@@ -138,6 +140,8 @@ export type PrItem = {
   /** True when the PR carries an "Approved" label without authoritative approval (never promotes status). */
   labelUnverified?: boolean;
   reviewedAt?: string;
+  /** Logins (lower case) of everybody whose review GitHub counts here. Absent when GitHub did not name them all. */
+  countedReviewers?: string[];
   /** Whole days since Request Changes was given; >= 7 marks it as Stale RC. */
   staleRcDays: number;
   risks: PrRiskFlags;
@@ -226,6 +230,26 @@ export function isPrReadyToMerge(pr: PrItem): boolean {
   return pr.reviewStatus === "approved" && !pr.isDraft && pr.mergeable !== "CONFLICTING";
 }
 
+/** Approved, with its tests still running: it may be merged, but nobody should read that they passed. */
+export function isPrTesting(pr: PrItem): boolean {
+  return isPrReadyToMerge(pr) && pr.ci.state === "pending";
+}
+
+export type PrStanding = "held" | "conflicts" | "ci_failed" | "draft" | "changes" | "decision" | "pushed" | "testing" | "ready" | "review";
+/** The one thing to know about a PR, the most pressing first: one rule for its list, its page, the merge dialog and the rows in
+ *  conversations (`prStandingLabel` has the words). What an agent is doing to it right now comes before this. */
+export function prStanding(pr: PrItem): PrStanding {
+  if (pr.merge?.state === "held") return "held";
+  if (pr.mergeable === "CONFLICTING") return "conflicts";
+  if (pr.ci.state === "failed") return "ci_failed";
+  if (pr.isDraft) return "draft";
+  if (pr.reviewStale) return "pushed";
+  if (pr.reviewStatus === "changes_requested") return "changes";
+  if (pr.reviewStatus === "needs_decision") return "decision";
+  if (isPrTesting(pr)) return "testing";
+  return pr.reviewStatus === "approved" ? "ready" : "review";
+}
+
 /** Has an API change or performance regression flag that warrants an extra glance before merging. */
 export function hasPrRisk(pr: PrItem): boolean {
   return pr.risks.apiChange || pr.risks.perfRegression;
@@ -309,8 +333,9 @@ export function filterPrs(
   );
 }
 
+/** `ready` and `testing` together are the "ready" filter's list: a PR whose tests still run can be merged, but is not ready yet. */
 export function prCounts(items: PrItem[]) {
-  let ready = 0, conflicts = 0, changes = 0, pending = 0, attention = 0, approved = 0, rc = 0, merging = 0;
+  let testing = 0, ready = 0, conflicts = 0, changes = 0, pending = 0, attention = 0, approved = 0, rc = 0, merging = 0;
   for (const pr of items) {
     if (pr.reviewStatus === "approved") approved++;
     if (pr.reviewStatus === "changes_requested") rc++;
@@ -318,13 +343,19 @@ export function prCounts(items: PrItem[]) {
     const isReady = isPrReadyToMerge(pr);
     const isConflict = pr.mergeable === "CONFLICTING";
     const isChanges = isPrChangesRequested(pr);
-    if (isReady) ready++;
+    if (isPrTesting(pr)) testing++;
+    else if (isReady) ready++;
     if (isConflict) conflicts++;
     if (isChanges) changes++;
     if (!isReady && !isConflict && !isChanges) pending++;
     if (needsPrAttention(pr)) attention++;
   }
-  return { total: items.length, ready, approved, rc, conflicts, changes, pending, attention, merging };
+  return { total: items.length, ready, testing, approved, rc, conflicts, changes, pending, attention, merging };
+}
+
+/** Clean display copy: strip markdown inline backticks so the UI stays refined and editorial. */
+export function cleanTitle(raw: string): string {
+  return raw.replace(/`([^`]+)`/g, "$1").trim();
 }
 
 /** Clean short excerpt from a GitHub PR markdown body (2–3 readable lines, skipping HTML comments & boilerplate headers). */

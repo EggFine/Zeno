@@ -32,7 +32,7 @@ export function usageWindow(from: number, to: number): Window {
       if (inside(m.created)) {
         w.created++;
         if (/^owner/.test(m.source ?? "")) w.fromOwner++;
-        else if (/^routine:/.test(m.source ?? "")) w.fromRoutines++;
+        else if (/^(approved:)?routine:/.test(m.source ?? "")) w.fromRoutines++; // approved: it waited for the owner's yes
       }
       if (!FINISHED.has(folder) || !inside(m.finished)) continue;
       w.finished++;

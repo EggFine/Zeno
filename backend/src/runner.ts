@@ -8,18 +8,20 @@ import { FLAGS_PER_DAY } from "./briefing";
 import type { WaitReason } from "./waits";
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { AGY_ANSWER_ONLY, AGY_PROGRESS, AGY_STREAM, agyEffortInstead, agyError, agyInitModel, agyMessages, agyModelArgs, agyPlan, agyResult, agySettingsJson, agyTextDelta, agyToolStep, agyUserMessage } from "./agy-output";
-import { codexMessage, codexTodos, codexTurnError } from "./codex-output";
+import { codexMessage, codexStep, codexTodos, codexTurnError } from "./codex-output";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
   type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readIf, unshim, readTail, recentJournal, signature,
   promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL, cliOrder, teamClis,
 } from "./core";
+import { codexGateArgs, gateEnv } from "./gate";
 import { agyDenied, approvalPrompt, claudeDisallowed } from "./gates";
 import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
 import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
+import { claudeModel } from "../cloud/src/models";
 import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
@@ -92,7 +94,7 @@ const RESULT_SPEC = () => `Finish the work, then end your final reply with EXACT
   "wait_check": "waiting only: a quick read-only shell command whose exit code changes when the wait is over, e.g. gh pr checks 123 -R o/r (exits 8 while pending); the daemon runs it every few minutes and wakes you as soon as it changes",
   "summary": "1-3 sentences: what you did / found (links to PRs, commits, files). For needs_decision this is all the owner reads before choosing: say what the PR / change does and what is at stake, the facts they need to choose (not why it needs them, they know)",
   "question": "needs_decision only: one short sentence (under 30 characters) naming what the PR or change does and what to decide, e.g. ${L("web-app #97 (faster scrolling): take the new API?", "web-app #97 滚动提速：收新接口吗？")}; the owner sees several cards in a row, so never a wording that would fit another card with only the number changed; name PRs/issues with their full URL in summary and options",
-  "options": ["A: <recommended> — consequence", "B: ... — consequence"],
+  "options": ["A: <name of the recommended one> — <exactly what you will do, and its consequence>", "B: <name> — ..."],   // the name is all a phone notification's button shows, and a press there answers: at most 7 Chinese characters or 14 letters, no two alike, and it says the act itself (each merge, release, deletion, closing, cancelling, push or payment the rest speaks of) or a clear no (${L('"Not yet", "Keep it"', "「先不合并」「保留」")}), or there are no buttons, e.g. ${L('"Merge, publish"', "「合并并发版」")}, never just ${L('"Yes"', "「同意」")}. After the dash everything the choice covers, in full
   "recommendation": "A",
   "about": ["slower", "visible"],   // needs_decision only, leave out what does not apply. "slower": the card asks to accept a case that is slower or uses more memory; the summary then gives the peak memory and what main against main varies. "visible": the owner would see the difference on screen; attach the same scene before and after. A card that lacks these comes back to you once
   "prs": ["https://github.com/o/r/pull/12"],   // every pull request this task opened, pushed to, reviewed, merged or closed, not ones only mentioned: the PR's page shows this task's conversation; [] when none
@@ -217,6 +219,8 @@ export type Launch = {
   prompt: string; args?: string[]; settings?: Record<string, unknown>; fresh?: Launch;
   /** The conversation to remember for the task's next run, and the numbers of this one once it ended. */
   session?: Omit<Session, "context" | "at" | "keepMs">; usage?: Usage;
+  /** The run ended on the agent's own report: no step and no error came after it, so it is neither an example nor interim. */
+  reported?: boolean;
 };
 
 /** The same start under another conversation id: Claude refuses one that it has used. */
@@ -277,13 +281,13 @@ function rosterLine(): string {
 }
 
 /** workspace-write only covers the cwd and /tmp; agents also need project checkouts, scratch, the hub, its feed
- *  (where `zeno notify` appends) and cargo's caches.
+ *  (where `zeno notify` appends) and outbox (from where it goes up to the app), and cargo's caches.
  *  `workDirs` is the owner's `[resources].work_dirs`: wherever they keep their repos, not only the default `~/work`. */
 export function codexWritableDirs(home = homedir(), workDirs: string[] = [], root = ROOT): string[] {
   const configured = workDirs.map((d) => d.replace(/^~/, home));
-  // created here: a machine that never listened has neither, and a sandboxed run cannot create them itself
-  for (const d of [slackDir(), discordDir()]) try { mkdirSync(d, { recursive: true }); } catch {}
-  const dirs = [join(home, "work"), join(home, ".zeno", "work"), join(home, ".agent-hub", "work"), root, join(root, "..", "feed"), join(home, ".cargo"),
+  // created here: a machine that never listened, or never said a word, has none of them, and a sandboxed run cannot create them itself
+  for (const d of [slackDir(), discordDir(), join(root, "..", "feed"), join(root, "..", "outbox")]) try { mkdirSync(d, { recursive: true }); } catch {}
+  const dirs = [join(home, "work"), join(home, ".zeno", "work"), join(home, ".agent-hub", "work"), root, join(root, "..", "feed"), join(root, "..", "outbox"), join(home, ".cargo"),
     slackDir(), discordDir(), // `zeno slack|discord reply` records what it sent there
     ...configured];
   const real = dirs.filter((d) => existsSync(d)).map((d) => realpathSync(d));
@@ -470,7 +474,11 @@ export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, 
   const env = { ...process.env, ...(secrets ?? await sharedSecrets(cfg)) };
   const list = sharedMcp(cfg, env);
   if (!list.length) return { args: [], env: {} };
-  if (cli === "codex") return codexMcpLaunch(list, env);
+  if (cli === "codex") {
+    const { clash, ...launch } = codexMcpLaunch(list, env, process.platform !== "win32");
+    if (clash.length) console.warn(`[mcp] not started for Codex: ${clash.join(", ")}. Another server has a different key under the same variable name.`);
+    return launch;
+  }
   const dir = join(HOME_DIR, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   sweepRun(dir);
@@ -490,7 +498,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   extraEnv: Record<string, string> = {}, retryEmpty = true): Promise<string> {
   const launch: Launch = typeof start === "string" ? { prompt: start } : start;
   const mcp = await mcpLaunch(cli, cfg).catch(() => ({ args: [] as string[], env: {} as Record<string, string>, file: undefined }));
-  const plan = cli === "codex" && !Array.isArray(cfg.clis?.codex?.command) ? await codexPlanArgs({ ...mcp.env, ...extraEnv }) : [];
+  const gate = gateEnv(cfg, gateOverride, { ...process.env, ...extraEnv });
+  const plan = cli === "codex" && !Array.isArray(cfg.clis?.codex?.command) ? [...codexGateArgs(gate), ...await codexPlanArgs({ ...mcp.env, ...extraEnv })] : [];
   const cmd = cliCommand(cli, cfg, gateOverride, [...mcp.args, ...plan, ...(launch.args ?? [])],
     { ...launch.settings, ...(cli === "claude" ? claudeAuthSettings(extraEnv) : {}) });
   const timeoutMs = (cfg.clis?.timeout_minutes ?? 60) * 60_000;
@@ -505,7 +514,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     cwd: existsSync(dir) ? dir : ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe",
     // Claude -p stops background subagents 10 min after the last turn; our own run limit bounds the run instead
     // ZENO_MODEL: the run's model, for signatures the agent's commands add (`zeno slack reply`)
-    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...(cli === "claude" ? TODO_ENV : {}), ...mcp.env, ...extraEnv, HUB_DATA: ROOT },
+    env: { ...process.env, CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: "0", ZENO_MODEL: startModel(cli, cmd, extraEnv.CODEX_HOME) ?? "", ...(cli === "claude" ? TODO_ENV : {}), ...mcp.env, ...extraEnv, ...gate, HUB_DATA: ROOT },
   });
   input.done();
   if (mcp.file) void proc.exited.finally(() => { try { rmSync(mcp.file!, { force: true, recursive: true }); } catch {} });
@@ -526,8 +535,16 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   let spent = false; // stopped here because the account hit its limit while a background command kept Claude open
   let resultText: string | undefined, assistantText = "", turnErrors = "", seenTurnError = "";
   let promptBlocked = false;
-  // Claude's result is its last message alone: a result block is kept here while only ticks of the to-do list follow it
-  let reported = "";
+  // what the agent said since its last step (ticks of the to-do list are none) or error: a result block in it is its report
+  let said = "";
+  let worked = false; // it took a step, or ended a turn: a block before that only shows what one looks like
+  const stepped = () => { said = ""; worked = true; };
+  /** A turn is over. Without a report in it an earlier turn's still stands: "that notification changes nothing". */
+  const turnEnds = (text: string) => {
+    resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+    if (resultIn(text) || !resultIn(said)) said = resultText;
+    worked = true;
+  };
   const usage = launch.usage = newUsage();
   const touch = () => {
     act.at = Date.now();
@@ -563,11 +580,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     }
     if (codexJson) {
       const text = codexMessage(e);
-      if (text !== undefined) assistantText += text + "\n\n";
+      if (text !== undefined) { assistantText += text + "\n\n"; said += text + "\n\n"; }
       act.plan = planOf(codexTodos(e)) ?? act.plan;
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);
+      if (failure || codexStep(e)) stepped();
+      if (e.type === "turn.completed") worked = true;
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -575,6 +594,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       act.model = agyInitModel(e) ?? act.model;
       const step = agyToolStep(e);
       if (step) {
+        if (!inFlight.has(step.id) && !agyPlan(step)) stepped();
         if (step.state === "ACTIVE") {
           if (!inFlight.has(step.id)) act.steps++;
           inFlight.set(step.id, step.isSubagent ? "Agent" : step.name);
@@ -586,10 +606,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         act.plan = agyPlan(step) ?? act.plan;
         return line;
       }
-      assistantText += agyTextDelta(e) ?? "";
+      const delta = agyTextDelta(e) ?? "";
+      assistantText += delta;
+      said += delta;
       const text = agyResult(e);
-      if (text) resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      if (text) turnEnds(text);
       const failure = agyError(e); // kept apart from the text for the same reasons as Codex's
+      if (failure) said = "";
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -601,21 +624,19 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         if (c.type === "tool_use") {
           inFlight.set(c.id, c.name); act.step = toolStep(c.name, c.input); act.steps++;
           if (c.name === "TodoWrite" && !e.parent_tool_use_id) act.plan = planOf(c.input) ?? act.plan;
-          else reported = "";
+          else if (!e.parent_tool_use_id) stepped();
         }
         else if (c.type === "text" && !e.parent_tool_use_id) {
           assistantText += c.text;
-          if (c.text.includes("```json") && resultIn(c.text)) reported = c.text;
+          said += c.text + "\n\n";
         }
       }
     } else if (e.type === "user") {
       for (const c of e.message?.content ?? []) if (c.type === "tool_result") inFlight.delete(c.tool_use_id);
     } else if (e.type === "result") {
-      if (e.is_error) reported = "";
-      // a background task finishing starts another turn with its own result, so keep every turn's text: the real report
-      // may be followed by "that notification changes nothing"
-      const text = typeof e.result === "string" ? e.result : "";
-      resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
+      // a background task finishing starts another turn with its own result, so every turn's text is kept
+      turnEnds(typeof e.result === "string" ? e.result : "");
+      if (e.is_error) said = "";
       // do not sit out the background command: the caller moves the task to the next account
       if (background > 0 && accountSpent(e)) { spent = true; stop(); }
     }
@@ -702,8 +723,14 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     if (ended && !stalled && !promptBlocked && usage.at) saveSession(tid, { ...launch.session, context: usage.context, at: usage.at, keepMs: usage.keepMs });
     else dropSession(tid);
   }
-  // without the block the last message leaves out, finished work counts as failed and runs again
-  const response = resultText !== undefined && reported && !resultIn(resultText) ? reported : resultText ?? assistantText;
+  // a custom command names no steps: its report is what its output ends on
+  if (!json && /\}\s*(```\s*)?$/.test(raw)) said = raw;
+  const report = !!resultIn(said);
+  // one that broke off by itself may say why on stderr only, and one that was stopped before it did anything has only shown an example
+  launch.reported = report && (!code || ((timedOut || stalled > 0) && (worked || !json)));
+  // Claude's result is its last message alone, which leaves out a report that only a tick of the list followed: finished
+  // work would count as failed and run again. Of a run refused in the middle of its work an example is no result either.
+  const response = report ? said : resultText ?? (turnErrors && code ? said : assistantText);
   const blockedResult: Result = { status: "failed", summary: CLAUDE_PROMPT_BLOCKED };
   const text = promptBlocked && !response.trim()
     ? `\`\`\`json\n${JSON.stringify(blockedResult)}\n\`\`\``
@@ -725,6 +752,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
     const first = readFileSync(logFile, "utf8");
     const again = await runAgent(cli, launch.fresh, cwd, cfg, logFile, gateOverride, extraEnv, retryEmpty);
     launch.usage = launch.fresh.usage;
+    launch.reported = launch.fresh.reported;
     writeFileSync(logFile, `${first}\n\n[started afresh: the earlier conversation could not be opened]\n${readFileSync(logFile, "utf8")}`);
     return again;
   }
@@ -738,7 +766,9 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   const unreachable = nothingRan && !!code && UNREACHABLE.test(`${out}\n${err}`);
   if (retryEmpty && nothingRan && !(tid && stopped.has(tid)) && (unreachable || (!out.trim() && !code))) {
     const first = readFileSync(logFile, "utf8");
-    const again = await runAgent(cli, launch.fresh ? launch : newConversation(launch), cwd, cfg, logFile, gateOverride, extraEnv, false);
+    const retry = launch.fresh ? launch : newConversation(launch);
+    const again = await runAgent(cli, retry, cwd, cfg, logFile, gateOverride, extraEnv, false);
+    launch.reported = retry.reported;
     const why = unreachable ? "an unreachable API" : "an empty response";
     writeFileSync(logFile, `${first}\n\n[retried after ${why}]\n${readFileSync(logFile, "utf8")}`); // keep both attempts
     return again;
@@ -749,16 +779,57 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
 
 /** The last result in a text; undefined when it has none. */
 function resultIn(out: string): Result | undefined {
-  const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]).reverse();
+  if (!HAS_RESULT.test(out)) return undefined;
+  const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]!).reverse();
   for (const b of blocks) {
-    for (const text of [b, repairJson(b)]) {
-      const r = parsed(text);
-      if (r) return r;
-    }
+    const r = parsed(b) ?? parsed(repairJson(b));
+    if (r) return r;
   }
-  // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
-  const bare = out.match(/\{[\s\S]*\}/);
-  return (bare && (parsed(bare[0]) ?? parsed(repairJson(bare[0])))) || undefined;
+  return bareResult(out);
+}
+const HAS_RESULT = /"status"\s*:\s*"(?:done|needs_decision|failed|delegated|waiting)"/;
+
+/** codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block. It begins a line of its own, or
+ *  stands on one between marks alone (a list, a quote, "Result:"), or the whole reply ends on it. Inside of a sentence that goes on
+ *  it is another tool's, which the agent quotes. */
+function bareResult(out: string): Result | undefined {
+  let best: Result | undefined, rank = -1, past = 0;
+  const take = (r: Result, value: number) => { if (value >= rank) { best = r; rank = value; } }; // of two alike the later one
+  for (const m of [...out.matchAll(/^([ \t]*(?:(?:[-+>`*_"'(]|\d+[.)]|(?:result|结果)[ \t]*[:：])[ \t]*)*)\{(?=\s*")/gim)].slice(-200)) { // the last ones, as each may be read to the end
+    const at = m.index! + m[1]!.length, own = m[1]!.trim() ? 0 : 1;
+    if (at < past) continue;
+    const alone = (to: number) => own || new RegExp(`^${CLOSING}*(?:\\n|$)`).test(out.slice(to, to + 200));
+    const end = objectEnd(out, at);
+    let value: any;
+    try { value = JSON.parse(out.slice(at, end)); } catch {}
+    if (end > 0 && value) {
+      past = end;
+      const r = alone(end) && parsed(out.slice(at, end));
+      if (r) take(r, own + (typeof value.summary === "string" && value.summary.trim() ? 2 : 0)); // the JSON of some service has no summary
+      continue;
+    }
+    const to = out.lastIndexOf("}") + 1, r = alone(to) && parsed(repairJson(out.slice(at, to)));
+    if (r) { take(r, own + 2); break; }
+    if (end < 0 && /^\{\s*"status"/.test(out.slice(at, at + 200))) break; // cut off: a result that it quotes is not its own
+  }
+  if (best) return best;
+  const tail = new RegExp(`\\}${CLOSING}*$`).test(out.slice(-200)) ? out.slice(out.search(/\{\s*"/), out.lastIndexOf("}") + 1) : "";
+  return parsed(tail) ?? parsed(repairJson(tail)) ?? undefined;
+}
+/** What may follow an object that ends a line or the reply. */
+const CLOSING = "[\\s`*_.\"')。”’）]";
+
+/** The end of the JSON object that begins at `at`; -1 when it does not close. */
+function objectEnd(text: string, at: number): number {
+  let depth = 0, inString = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text[i];
+    if (inString) { if (c === "\\") i++; else if (c === '"') inString = false; }
+    else if (c === '"') inString = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && !--depth) return i + 1;
+  }
+  return -1;
 }
 
 export const parseResult = (out: string): Result =>
@@ -818,6 +889,10 @@ function repairJson(json: string): string {
   return out;
 }
 
+/** What a one-shot call answered: its last ```json block, else from the first brace that a name follows (`{ id }` in its words is
+ *  none) to the last one. Throws when that is no JSON. */
+const answerIn = (out: string): any => JSON.parse(([...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{\s*"[\s\S]*\})/))![1]!);
+
 /** The models that route each owner message: a choice made within seconds, not a judgement. They are tried in the order
  * for every member; `[router] cli/model` in config.toml puts one first, unless that order leaves it out. */
 const ROUTERS: Record<string, string> = { claude: "claude-haiku-5-5", codex: "gpt-6-luna" };
@@ -853,8 +928,7 @@ export async function quickAsk(prompt: string, cfg: Cfg, logFile: string, onFail
       await proc.exited;
       clearTimeout(timer);
       log += `${r.cli}/${a.name} ${model}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;
-      const m = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{[\s\S]*\})/);
-      try { return { result: JSON.parse(m![1]), output: out }; } catch { onFail?.(`${out}\n${err}`); return { result: null, output: `${out}\n${err}` }; }
+      try { return { result: answerIn(out), output: out }; } catch { onFail?.(`${out}\n${err}`); return { result: null, output: `${out}\n${err}` }; }
     }, { tryParked: false }); // The inbox retries every tick. Leave parked accounts alone until they recover.
     if (result) break;
   }
@@ -887,7 +961,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       const agy = cli === "agy" ? agyAsk(text, cli === set ? String(cfg.judge?.model ?? "") : "") : undefined;
       const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
-        : ["codex", "exec", "--skip-git-repo-check", "-"];
+        : ["codex", "exec", "--skip-git-repo-check", ...(cli === set && cfg.judge?.model && !claudeModel(String(cfg.judge.model)) ? ["-m", String(cfg.judge.model)] : []), "-"]; // a Claude model stayed there from before
       const input = promptStdin(agy?.input ?? text);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();
@@ -897,8 +971,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       await proc.exited;
       clearTimeout(timer);
       log += `${cli}/${a.name}\n${out}${err ? `\n[stderr] ${err.slice(-1000)}` : ""}\n`;
-      const m = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{[\s\S]*\})/);
-      try { return { result: JSON.parse(m![1]), output: out }; } catch { return { result: null, output: `${out}\n${err}` }; }
+      try { return { result: answerIn(out), output: out }; } catch { return { result: null, output: `${out}\n${err}` }; }
     });
     if (result) break;
   }

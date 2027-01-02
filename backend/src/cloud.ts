@@ -3,32 +3,36 @@
 //   workers: forward events/media straight to the Worker (cfg.server.url points there).
 // `hub cloud deploy` deploys the Worker into the owner's Cloudflare account (wrangler login once) and records the URL.
 import { $ } from "bun";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Jwk, newVapidKeys } from "../cloud/src/push";
 import { isMediaPath } from "../cloud/src/uploads";
 import { askOf } from "../cloud/src/models";
 import { ipAllowed, normalizeAllowList, parseAllowList } from "../cloud/src/ipallow";
-import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, loadConfig, locked, HOME_DIR } from "./core";
+import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, isPrimary, loadConfig, locked, HOME_DIR } from "./core";
 import { updateChannel } from "./channels";
 import { briefFeedback } from "./briefing";
-import { writeHubToml } from "./sync";
+import { type Answer, OUTBOX_DIR, sharedOutbox, uploadMs } from "./outbox";
+import { fingerprint } from "./prompt-cache";
+import { clockSkewMs, writeHubToml } from "./sync";
 import { build as telemetryBuild, telemetryUrl } from "./telemetry";
-import { ensureWebClient } from "./webclient";
+import { clientRelease, ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
-import { type Event, MEDIA, appendEvent, applyOp, handleOwnerMessage, saveSettings, setMirror, settingsView, status, cancelTask, setHostAuth, updateFleet } from "./server";
+import { type Event, FEED_DIR, MEDIA, appendEvent, applyOp, ownerCancels, ownerSaid, placeOf, saveSettings, sayUnhandled, setMirror, settingsView, status, typedInApp, setHostAuth, updateFleet } from "./server";
 import { dispatchPrAction, getPrSnapshot, hydratePrDetail, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
 
 const base = (cfg: Cfg) => String(cfg.cloud?.url ?? "").replace(/\/$/, "");
-const headers = (cfg: Cfg) => ({ Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" });
 
-async function call(cfg: Cfg, path: string, init: RequestInit = {}, timeoutMs = 15_000) {
-  const r = await fetch(base(cfg) + path, { ...init, headers: headers(cfg), signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
-  if (!r?.ok) return null;
-  return r.json() as Promise<any>;
+async function ask(cfg: Cfg, path: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<Answer> {
+  const headers = { Authorization: `Bearer ${cfg.server?.token}`, ...(init.body instanceof FormData ? {} : { "Content-Type": "application/json" }) };
+  const r = await fetch(base(cfg) + path, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
+  const data = r?.ok ? await r.json().catch(() => undefined) : undefined;
+  return { ok: data !== undefined, status: r?.status ?? 0, data };
 }
+/** The Worker's answer, or null when it gave none. */
+const call = async (cfg: Cfg, path: string, init: RequestInit = {}): Promise<any> => (await ask(cfg, path, init)).data ?? null;
 
 /** One of the Worker's media files ("/media/<id>": the owner's uploaded images), as bytes. */
 export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | null> {
@@ -37,43 +41,49 @@ export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | n
   return r?.ok ? new Uint8Array(await r.arrayBuffer()) : null;
 }
 
+let outbox: ReturnType<typeof sharedOutbox> | undefined;
+let outboxLoop: ReturnType<typeof setInterval> | undefined;
+/** From here on, what this process says goes up to `url` by this computer's outbox. `stays`: it is the daemon, which sends for the others too. */
+function openOutbox(cfg: Cfg, url: string, stays: boolean, stamp = (e: Event) => e) {
+  const to: Cfg = { cloud: { url }, server: { token: cfg.server.token } };
+  outbox?.close();
+  outbox = sharedOutbox({
+    // an agent's sandbox may write to `drop` only (runner.ts codexWritableDirs)
+    file: join(HOME_DIR, "cloud-outbox.json"), lock: join(HOME_DIR, "cloud-outbox.lock"), drop: OUTBOX_DIR, stays,
+    hub: [url, fingerprint(cfg.server.token)], host: hostName(cfg), media: MEDIA, feed: FEED_DIR,
+    post: (e) => ask(to, "/api/events", { method: "POST", body: JSON.stringify(stamp(e)) }),
+    upload: (file) => {
+      const f = Bun.file(file), body = new FormData();
+      body.append("file", f, basename(file));
+      return ask(to, "/api/media", { method: "POST", body }, uploadMs(f.size));
+    },
+  });
+  setMirror(outbox.push);
+  return outbox;
+}
+/** A computer that is not the primary, or a command: nobody else tells the hub what it says. A message that goes up at once gets the
+ *  hub's time, as this clock may be hours off. */
+function openOwn(cfg: Cfg, stays: boolean) {
+  const url = isPrimary(cfg) ? base(cfg) : String(cfg.server?.url ?? "").replace(/\/$/, "");
+  return url && cfg.server?.token ? openOutbox(cfg, url, stays, (e) => {
+    const at = Date.parse(e.ts);
+    return Date.now() - at < 60_000 ? { ...e, ts: undefined as unknown as string } : { ...e, ts: new Date(at + clockSkewMs()).toISOString() };
+  }) : undefined;
+}
+/** The daemon of a computer that is not the primary, and again when the hub has moved: a look at the folder every few seconds, and a request only for a message. */
+export function startOutbox(cfg: Cfg) {
+  if (!openOwn(cfg, true)) return;
+  void outbox?.flush();
+  outboxLoop ??= setInterval(() => void outbox?.flush(), 3_000);
+}
+/** A `zeno` command, and its end: what it said has gone up, or waits on disk for the daemon. */
+export const commandOutbox = (cfg: Cfg) => void openOwn(cfg, false);
+export const closeOutbox = async (): Promise<boolean> => (await outbox?.finish()) ?? true;
+
 /** Primary: run the bridge loop. */
 export function startCloudBridge(cfg: Cfg) {
   if (!base(cfg) || !cfg.server?.token) return;
-  const pending: Event[] = [];
-  // an event's images live in this machine's media folder ("/media/<name>"): upload them first, then point the event at the copies
-  const upload = async (url: string): Promise<string | null> => {
-    const f = join(MEDIA, basename(url));
-    if (!url.startsWith("/media/") || !existsSync(f)) return url;
-    const fd = new FormData();
-    fd.append("file", Bun.file(f), basename(f));
-    const r = await fetch(base(cfg) + "/api/media", { method: "POST", body: fd, headers: { Authorization: `Bearer ${cfg.server?.token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
-    return r?.ok ? ((await r.json()) as { url: string }).url : null;
-  };
-  // One flush at a time: the mirror hook and the 3s loop both call this, and two overlapping runs post the same
-  // pending[0] twice (the same message shows up twice in the chat) and shift() past an event that never went up.
-  // The reset hangs off .finally (a microtask), never off the body: an empty queue drains synchronously, so a
-  // try/finally inside would clear the flag before the assignment below stores it and the queue would stall — and an
-  // event appended in that same tick would then wait for the next 3s poll. A failed upload sets `stalled` so the
-  // re-kick below does not spin on a dead Worker; the poll retries it, as before.
-  let flushing: Promise<void> | null = null, stalled = false;
-  const flush = (): Promise<void> => {
-    if (flushing) return flushing;
-    return (flushing = (async () => {
-      stalled = false;
-      while (pending.length) {
-        const e = pending[0];
-        if (e.attachments?.length) {
-          const urls = await Promise.all(e.attachments.map(upload));
-          if (urls.some((u) => !u)) { stalled = true; return; } // retry on the next poll
-          pending[0] = { ...e, attachments: urls as string[] };
-        }
-        if (!(await call(cfg, "/api/events", { method: "POST", body: JSON.stringify(pending[0]) }))) { stalled = true; return; }
-        pending.shift();
-      }
-    })().finally(() => { flushing = null; if (!stalled && pending.length) void flush(); }));
-  };
-  setMirror((e) => { pending.push(e); void flush(); });
+  const outbox = openOutbox(cfg, base(cfg), true);
 
   // the inbox cursor and the ids already handled survive restarts: the Worker only drops a message once a later poll
   // acks it, so a daemon restarting mid-batch got the same owner messages again and made duplicate tasks (T-0641)
@@ -81,7 +91,13 @@ export function startCloudBridge(cfg: Cfg) {
   const saved = (() => { try { return JSON.parse(readFileSync(cursorFile, "utf8")); } catch { return {}; } })();
   const sameHub = saved.url === base(cfg);
   const seen: string[] = Array.isArray(saved.seen) ? saved.seen : [];
-  const saveCursor = () => { try { writeFileSync(cursorFile, JSON.stringify({ url: base(cfg), after, seen: seen.slice(-500) })); } catch {} };
+  // messages that are not done with: the Worker has dropped them by then, so a restart finds them here
+  const waiting: { event: Event; settled: string[]; begun?: boolean }[] = Array.isArray(saved.waiting) ? saved.waiting : [];
+  const left = [...waiting];
+  const saveCursor = () => { try {
+    writeFileSync(`${cursorFile}.tmp`, JSON.stringify({ url: base(cfg), after, seen: seen.slice(-500), waiting }));
+    renameSync(`${cursorFile}.tmp`, cursorFile); // whole, whenever the process ends
+  } catch {} };
   let after = sameHub ? Number(saved.after) || 0 : 0, n = 0, busy = false, lastStatus = "", lastShape = "", lastPush = 0, lastSlack = "", lastPrs = "";
   let watchers = 1; // owner clients connected (the Worker reports it); until it says otherwise, assume someone looks
   let prsPushing = false, prsAgain = false, prsForce = false;
@@ -128,7 +144,7 @@ export function startCloudBridge(cfg: Cfg) {
   const loop = async () => {
     if (busy) return; busy = true;
     try {
-      await flush();
+      void outbox.flush(); // a large file takes minutes: the dashboard does not wait for it
       // the Slack connection's state is in the settings view: push it when it changes (connect/disconnect, a batch)
       const sk = JSON.stringify([slackStatus(), discordStatus()]);
       await pushStatus(n++ % 300 === 0 || sk !== lastSlack); // a forced re-push every ~15 min; the Worker skips unchanged writes
@@ -143,21 +159,31 @@ export function startCloudBridge(cfg: Cfg) {
   // pings are answered without waking it), then the items come over plain GETs, so the chat brain here gets an owner
   // message within milliseconds (the owner's model login never leaves this machine; only the message and the reply travel)
   let live = false, lastDrain = 0, draining = false, again = false;
+  const done = (m: (typeof waiting)[number]) => { waiting.splice(waiting.indexOf(m), 1); saveCursor(); };
+  const hear = (m: (typeof waiting)[number]) => {
+    const e = m.event;
+    void ownerSaid(e.text, e.ref, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true, act: e.act === true, typed: typedInApp(e),
+      settled: m.settled, begins: () => { m.begun = true; saveCursor(); } }).finally(() => { if (m.begun) done(m); });
+  };
+  /** What the daemon before this one left. One it had begun may be half done: it is not done again, the owner decides. */
+  const takeOver = (m: (typeof waiting)[number]) => {
+    if (!m.begun) return hear(m);
+    done(m);
+    sayUnhandled("the daemon ended during its turn", placeOf(m.event.ref, { ...m.event, key: m.event.id }));
+  };
   const handle = async (it: any) => {
     if (it.type === "message") {
       const e = it.event as Event;
-      const fresh = claimInboxMessage(seen, e.id); // redelivered (restart, Worker switch): already handled
+      const fresh = claimInboxMessage(seen, e.id), m = { event: e, settled: [] }; // not fresh: redelivered (restart, Worker switch)
+      if (fresh) waiting.push(m);
       after = it.seq; saveCursor(); // before handling, so a restart mid-message doesn't replay it
       if (!fresh) return;
       appendEvent(e, { mirror: false }); // keep the local record (learning reads it); the cloud already has it
-      const handled = handleOwnerMessage(e.text, e.ref, false, { paths: e.attachments, key: e.id, fetch: (p) => cloudMedia(cfg, p), sentAt: e.ts, thread: e.thread, channel: e.channel, ask: askOf(e.ask), now: e.now === true, act: e.act === true });
-      // a discussion thinks for a while: the main chat, cards and merges behind it do not wait for it
-      if (!e.thread) await handled;
-      else return void handled.catch((err) => console.error(`discussion: ${err}`));
+      return hear(m); // the chat and a discussion think for a while: what comes behind the message does not wait for them
     } else if (it.type === "op" && it.op) {
       await applyOp(it.op);
     } else if (it.type === "cancel" && typeof it.id === "string") {
-      await cancelTask(it.id, it.done === true);
+      await ownerCancels(it.id, it.done === true);
     } else if (it.type === "channel" && typeof it.slug === "string") {
       await locked(async () => { if (typeof updateChannel(it.slug, it) !== "string") await _commitPush(`channel ${it.slug}`); });
     } else if (it.type === "allow_ips" && typeof it.value === "string") {
@@ -172,8 +198,11 @@ export function startCloudBridge(cfg: Cfg) {
     } else if (it.type === "slack_check") { // Settings → Slack → Check: the result rides on the Slack status, pushed when it changes
       await checkSlack(loadConfig()).catch((e) => console.error(`slack check: ${e}`));
     } else if (it.type === "pr_refresh") {
-      await refreshPrSnapshot(loadConfig(), { force: it.force === true, repo: typeof it.repo === "string" ? it.repo : undefined }).catch((e) => console.error(`pr refresh: ${e}`));
-      await pushPrs(true);
+      after = it.seq; saveCursor(); // it may wait for another read to end: what the owner says next does not
+      void refreshPrSnapshot(loadConfig(), { force: it.force === true, repo: typeof it.repo === "string" ? it.repo : undefined })
+        .catch((e) => console.error(`pr refresh: ${e}`))
+        .finally(() => { void pushPrs(true); });
+      return;
     } else if (it.type === "pr_detail") {
       after = it.seq; saveCursor();
       void hydratePrDetail(loadConfig(), String(it.repo ?? ""), Number(it.number))
@@ -223,7 +252,9 @@ export function startCloudBridge(cfg: Cfg) {
         again = false;
         for (let page = 0; page < 20; page++) {
           const r = await call(cfg, `/api/host/inbox?after=${after}`);
+          if (r) for (const m of left.splice(0)) takeOver(m); // these came first
           const items = r?.items ?? [];
+          if (r?.items) outbox.wake(); // the Worker is there: what waits for it need not
           for (const it of items) await handle(it);
           if (!items.length) break;
           await pushStatus();
@@ -240,6 +271,7 @@ export function startCloudBridge(cfg: Cfg) {
       live = true; backoff = 5_000; pong = Date.now();
       // keep NAT paths open and notice a dead link; the Worker answers "ping" without waking up
       ping = setInterval(() => { if (Date.now() - pong > 150_000) ws.close(); else try { ws.send("ping"); } catch {} }, 60_000);
+      outbox.wake();
       void drain(); // whatever arrived while disconnected
     };
     ws.onmessage = (m) => {
@@ -279,19 +311,45 @@ export function allowIps(cfg: Cfg): string | undefined {
   return (Array.isArray(v) ? v.map(String) : String(v ?? "").split(/[\s,]+/)).map((x) => x.trim()).filter(Boolean).join(",");
 }
 
-/** config.toml text with `[cloud] allow_ips` set to `value` (the line replaced in place, else added to the block). */
-export function withAllowIps(toml: string, value: string): string {
-  const line = `allow_ips = ${JSON.stringify(value)}`;
-  const m = /^\[cloud\][ \t]*\r?\n?/m.exec(toml);
-  if (!m) return `${toml.trimEnd()}\n\n[cloud]\n${line}\n`;
-  const start = m.index + m[0].length;
-  const next = toml.slice(start).search(/^\s*\[/m);
-  const end = next < 0 ? toml.length : start + next;
-  const block = toml.slice(start, end);
-  if (/^allow_ips\s*=.*$/m.test(block)) return toml.slice(0, start) + block.replace(/^allow_ips\s*=.*$/m, line) + toml.slice(end);
-  const body = block.replace(/\s*$/, "");
-  return toml.slice(0, start) + (body ? `${body}\n` : "") + `${line}\n` + (end < toml.length ? "\n" : "") + toml.slice(end).replace(/^\s*\n/, "");
+/** A TOML text cut after each statement: a header, a `key = value` whose list or string may hold brackets, # and line breaks, or a line
+ *  with a comment or nothing. */
+function statements(toml: string): string[] {
+  const out: string[] = [];
+  let from = 0, depth = 0;
+  for (const { 0: t, index } of toml.matchAll(/"""(?:\\[^]|[^\\])*?"""|'''[^]*?'''|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|[[\]{}\n]/g)) {
+    if (t === "[" || t === "{") depth++;
+    else if (t === "]" || t === "}") depth--;
+    else if (t === "\n" && depth <= 0) { out.push(toml.slice(from, index + 1)); from = index + 1; depth = 0; }
+  }
+  return from < toml.length ? [...out, toml.slice(from)] : out;
 }
+
+/** config.toml text with these keys of [cloud] set (null: taken out). What already says so, every other key, comment and table stays.
+ *  Throws, with what to write instead, where the result could not be read: `cloud = { … }` and `cloud.url = …` cannot have a section too. */
+export function withCloud(toml: string, values: Record<string, string | null | undefined>): string {
+  const wanted = Object.entries(values).filter(([, v]) => v !== undefined);
+  const says = (text: string) => { try { const c = (Bun.TOML.parse(text) as Cfg).cloud ?? {}; return wanted.every(([k, v]) => (v === null ? !(k in c) : c[k] === v)); } catch { return false; } };
+  if (says(toml)) return toml;
+  const eol = toml.includes("\r\n") ? "\r\n" : "\n", all = statements(toml);
+  let at = all.findIndex((s) => /^\s*\[\s*(["']?)cloud\1\s*\]/.test(s));
+  if (at < 0) { all.splice(0, all.length, ...(toml.trim() ? [toml.trimEnd() + eol, eol] : []), `[cloud]${eol}`); at = all.length - 1; }
+  const next = all.findIndex((s, i) => i > at && /^\s*\[/.test(s)), section = all.splice(at + 1, (next < 0 ? all.length : next) - at - 1);
+  for (const [key, value] of wanted) {
+    const i = section.findIndex((s) => new RegExp(`^\\s*(["']?)${key}\\1\\s*=`).test(s));
+    if (i >= 0 && (Bun.TOML.parse(section[i]!) as Cfg)[key] === value) continue;
+    const line = value === null ? [] : [`${key} = ${JSON.stringify(value)}${eol}`];
+    if (i >= 0) section.splice(i, 1, ...line);
+    else section.splice(section.findLastIndex((s) => !/^\s*(#|$)/.test(s)) + 1, 0, ...line); // after the last key, before the blank line
+  }
+  const whole = [...all.slice(0, at + 1), ...section, ...all.slice(at + 1)];
+  const result = whole.map((s, i) => (i < whole.length - 1 && !s.endsWith("\n") ? s + eol : s)).join("");
+  if (says(result)) return result;
+  const lines = wanted.filter(([, v]) => v !== null).map(([k, v]) => `${k} = ${JSON.stringify(v)}`).join(", ");
+  throw new Error(L(`Zeno cannot change cloud in config.toml the way it is written there. Make it a section of its own, [cloud], with these lines: ${lines}`, `config.toml 里 cloud 现在的写法，Zeno 改不了。请把它改成单独一节 [cloud]，下面写这几行：${lines}`));
+}
+
+/** config.toml text with `[cloud] allow_ips` set to `value`. */
+export const withAllowIps = (toml: string, value: string): string => withCloud(toml, { allow_ips: value });
 
 /** The owner edited the allow-list in the app (the Worker already checked it): set the Worker's HUB_ALLOW_IPS secret,
  *  then record it in the shared config.toml so the next deploy keeps it. Returns "" when done, else why not. */
@@ -305,6 +363,8 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
     const mine = (await fetch(`${base(cfg)}/cdn-cgi/trace`, { signal: AbortSignal.timeout(15_000) }).then((r) => r.text()).catch(() => "")).match(/^ip=(.+)$/m)?.[1]?.trim();
     if (mine && !ipAllowed(mine, nets)) return fail(L(`The primary's public IP ${mine} is not in the new list: it could not reach the Worker any more.`, `主机 ${host} 的出口 IP ${mine} 不在新名单里，保存后它会连不上 Worker。`));
   }
+  const toml = () => (existsSync(P("config.toml")) ? readFileSync(P("config.toml"), "utf8") : "");
+  try { withAllowIps(toml(), value); } catch (e) { return fail((e as Error).message); } // else the next deploy would bring the old list back
   const dir = join(CODE, "backend", "cloud");
   const account = process.env.CLOUDFLARE_ACCOUNT_ID || cfg.cloud?.account;
   const env = { ...process.env, ...(account ? { CLOUDFLARE_ACCOUNT_ID: account } : {}) };
@@ -317,8 +377,7 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
   }
   await locked(async () => {
     await _pull();
-    const f = P("config.toml");
-    writeFileSync(f, withAllowIps(existsSync(f) ? readFileSync(f, "utf8") : "", value));
+    writeFileSync(P("config.toml"), withAllowIps(toml(), value));
     journal(host, `🛡️ IP allow-list set from the app: ${value ? `${value.split(",").length} entries` : "off"}`);
     await _commitPush("cloud allow_ips from the app");
   });
@@ -328,8 +387,21 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
 /** Why the last cloudDeploy returned false (for the journal: a daemon's console is out of the owner's sight). */
 export let lastDeployError = "";
 
-/** Deploy the Worker into the owner's Cloudflare account; set the token secret; record the URL (zeno.toml + shared config). */
-export async function cloudDeploy(cfg: Cfg) {
+/** This machine's last deploy that worked: the commit and the web client's release. And since then: how many failed, and when to try again. */
+export type Deployed = { rev?: string; client?: string; failed?: number; next?: number };
+const DEPLOYED = () => join(HOME_DIR, "worker-deployed.json");
+export const lastDeploy = (): Deployed => { try { return JSON.parse(readFileSync(DEPLOYED(), "utf8")); } catch { return {}; } };
+export const saveDeploy = (d: Deployed) => { try { writeFileSync(DEPLOYED(), JSON.stringify(d)); } catch (e) { console.error("worker-deployed.json", e); } };
+
+/** Deploy the Worker into the owner's Cloudflare account; set the token secret; record the URL (zeno.toml + shared config).
+ *  `hasClient`: the caller has just looked for a newer web client. */
+export async function cloudDeploy(cfg: Cfg, hasClient = false): Promise<string | false> {
+  const { onSteadyCode } = await import("./setup"), url = await onSteadyCode(() => deployHere(cfg, hasClient));
+  if (url !== null) return url;
+  console.log(lastDeployError = L("An update on this machine was interrupted before its tests were over, and it could not be taken back. Run zeno update, then again: zeno cloud deploy", "这台机器上的更新还没测完就被打断了，也没能退回去。先运行 zeno update，再运行：zeno cloud deploy"));
+  return false;
+}
+async function deployHere(cfg: Cfg, hasClient: boolean) {
   lastDeployError = "";
   const fail = (why: string) => { lastDeployError = why; console.log(why); return false as const; };
   const dir = join(CODE, "backend", "cloud");
@@ -342,7 +414,9 @@ export async function cloudDeploy(cfg: Cfg) {
     return fail(L("Log in to your own Cloudflare account first (the free plan is enough):\n  bunx wrangler login\nThen run again: hub cloud deploy", "先登录你自己的 Cloudflare 账号（免费版即可）：\n  bunx wrangler login\n然后重新运行：hub cloud deploy"));
   }
   if (!cfg.server?.token) return fail(L("[server] token is missing, run hub init first", "缺少 [server] token，先运行 hub init"));
-  if (!(await ensureWebClient())) return fail(L("Downloading the web client failed, the Worker was not deployed. Check the network and run again: zeno cloud deploy", "客户端网页下载失败，Worker 没有部署。请检查网络后重新运行：zeno cloud deploy"));
+  const rev = (await $`git rev-parse HEAD`.cwd(CODE).quiet().nothrow()).stdout.toString().trim();
+  if (!hasClient && !(await ensureWebClient())) return fail(L("Downloading the web client failed, the Worker was not deployed. Check the network and run again: zeno cloud deploy", "客户端网页下载失败，Worker 没有部署。请检查网络后重新运行：zeno cloud deploy"));
+  const client = clientRelease();
   const name = cfg.cloud?.name ?? "zeno";
   // IP allow-list: refuse a list that doesn't parse, or that would shut out the very machine deploying it
   const allow = allowIps(cfg);
@@ -407,15 +481,14 @@ export async function cloudDeploy(cfg: Cfg) {
   await locked(async () => {
     await _pull();
     const f = P("config.toml");
-    let s = readFileSync(f, "utf8");
-    // keep the account too: without it the primary's next redeploy (on every update) may land in another account
-    const block = `[cloud]\n${cfg.cloud?.deploy_host ? `deploy_host = ${JSON.stringify(cfg.cloud.deploy_host)}\n` : ""}url = "${url}"\nname = "${name}"\n${account ? `account = "${account}"\n` : ""}${domain ? `domain = "${domain}"\n` : ""}${allow !== undefined ? `allow_ips = "${allow}"\n` : ""}`;
-    s = /^\[cloud\]/m.test(s) ? s.replace(/^\[cloud\][^\[]*/m, `${block}\n`) : `${s.trimEnd()}\n\n${block}`;
-    writeFileSync(f, s);
+    // the account too: without it the primary's next redeploy (on every update) may land in another account
+    try { writeFileSync(f, withCloud(readFileSync(f, "utf8"), { url, name, account, domain: domain || undefined })); }
+    catch (e) { console.log((e as Error).message); journal(hostName(cfg), `⚠️ ${(e as Error).message}`); } // deployed all the same
     writeFileSync(P("README.md"), L(`# zeno data\n\nPrivate data (kept in your own Cloudflare Worker): tasks, decisions, memory, logs.\n\n## Client\n\nAddress: **${url}**\n\nOpen it and paste the token to connect (or log in with an email code; the machine token is in ~/.zeno/zeno.toml on the host). This address is deployed in your own Cloudflare account and does not change.\n`, `# zeno data\n\n私有数据（保存在你自己的 Cloudflare Worker 里）：任务、决策、记忆、日志。\n\n## 客户端\n\n地址：**${url}**\n\n打开后粘贴 token 连接（或用邮箱验证码登录；机器 token 在主机的 ~/.zeno/zeno.toml 里）。这个地址部署在你自己的 Cloudflare 账号里，固定不变。\n`));
     journal(hostName(cfg), `☁️ cloud hub deployed: ${url}`);
     await _commitPush(`cloud hub ${url}`);
   });
+  saveDeploy({ rev, client });
   console.log(L(`✓ Deployed: ${url}`, `✓ 已部署：${url}`));
   return url;
 }

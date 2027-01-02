@@ -1,7 +1,7 @@
 // Data sync: host mirror (backend/src/sync.ts) against the real Worker files module (backend/cloud/src/files.ts) over bun:sqlite.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync, unlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, appendFileSync, unlinkSync, utimesSync } from "node:fs";
+import { tmpdir, uptime } from "node:os";
 import { join } from "node:path";
 import * as sync from "../src/sync";
 
@@ -52,7 +52,7 @@ test("task claim race: exactly one host wins, loser gets the winner's state", as
   as("b"); claim("b");
   as("a"); expect(await sync.commitPush("[a] claim T-0001")).toBe(true);
   as("b"); expect(await sync.commitPush("[b] claim T-0001")).toBe(false);
-  sync.revertLocal(["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"]); // what core.claim does on false
+  sync.revertLocal(["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"]); // the caller puts them back
   expect(get("b", "tasks/active/T-0001.md")).toContain("claimed_by: a");
   expect(existsSync(join(hosts.b, "tasks/inbox/T-0001.md"))).toBe(false);
   expect(await sync.commitPush("b: after loss")).toBe(true); // nothing left to push
@@ -302,4 +302,50 @@ test("an oversized file is skipped by its stat size and reported once across sca
   const skips = seen.filter((l) => l.includes("sync: skipping reports/big.bin"));
   expect(skips).toHaveLength(1);
   expect(skips[0]).toContain(`(${sync.MAX_FILE + 1} bytes > ${sync.MAX_FILE})`);
+});
+
+test("a lock created before this boot is cleared at once instead of waiting a minute", async () => {
+  // unit: 50s old, booted 10s ago → the holder cannot be a live process on this machine
+  expect(sync.lockStale(150_000, 200_000, 190_000)).toBe(true);
+  expect(sync.lockStale(188_000, 200_000, 190_000)).toBe(false); // created after boot, young: still held
+  expect(sync.lockStale(10_000, 200_000, 190_000)).toBe(true);  // old enough on its own
+  as("a");
+  const lock = join(hosts.a, "..", "sync.lock");
+  mkdirSync(lock, { recursive: true });
+  const beforeBoot = new Date(Date.now() - (uptime() + 60) * 1000);
+  utimesSync(lock, beforeBoot, beforeBoot);
+  expect(sync.lockStale(beforeBoot.getTime())).toBe(true);
+  expect(sync.lockStale(Date.now())).toBe(false);
+  const t0 = Date.now();
+  expect(await sync.commitPush("a: after reboot")).toBe(true);
+  expect(Date.now() - t0).toBeLessThan(5_000);
+  expect(existsSync(lock)).toBe(false);
+});
+
+test("a lock that cannot be made is an error at once, and the next try works when there is room again", async () => {
+  // in a process of its own: asking for the lock over and over, without a pause, left no turn for anything else in it
+  const dir = join(W, "full"), script = join(dir, "run.ts");
+  mkdirSync(join(dir, "data"), { recursive: true });
+  writeFileSync(script, `
+import { mock } from "bun:test";
+const fs = { ...(await import("node:fs")) };
+let full = true;
+mock.module("node:fs", () => ({ ...fs, mkdirSync: (p: string, o?: any) => {
+  if (full && String(p).endsWith("sync.lock")) throw Object.assign(new Error("ENOSPC: no space left on device, mkdir"), { code: "ENOSPC" });
+  return fs.mkdirSync(p, o);
+} }));
+(globalThis as any)[Symbol.for("zeno.test.isolated")] = true;
+const sync = await import(${JSON.stringify(join(import.meta.dir, "../src/sync.ts"))});
+sync.setSyncData(${JSON.stringify(join(dir, "data"))});
+sync.setTransport(async () => ({ status: 200, json: { rev: 0, files: [] } }));
+console.log(await sync.pull({ force: true }).catch((e: any) => e.code));
+full = false;
+console.log(await sync.pull({ force: true }));
+process.exit(0);
+`);
+  const p = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" });
+  const timer = setTimeout(() => p.kill(9), 20_000);
+  const out = await new Response(p.stdout).text();
+  clearTimeout(timer);
+  expect(out).toBe("ENOSPC\ntrue\n");
 });

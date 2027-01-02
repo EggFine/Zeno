@@ -63,7 +63,8 @@ page. You enter your email and the same login code the app uses (mail, or `zeno 
 isn't set up). The page names the app and the site it returns to; close it if you didn't start it.
 
 The access token is an owner session, so revoking all sessions (`POST /api/host/revoke-sessions` with the machine
-key) cuts the connectors off too. Refresh tokens rotate on every use.
+key) cuts the connectors off too, with the streams they have open. Clients that use the machine key stay connected.
+Refresh tokens rotate on every use.
 
 Local clients can skip OAuth and send `Authorization: Bearer <session or HUB_TOKEN>`.
 

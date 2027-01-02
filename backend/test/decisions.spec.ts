@@ -7,9 +7,9 @@ import { join } from "node:path";
 const W = mkdtempSync(join(tmpdir(), "hub-decisions-"));
 let judgeReply: any = null;
 const sent: string[] = [];
-const realRunner = await import("../src/runner");
+const realRunner = { ...await import("../src/runner") }; // copies: the mock changes the module itself
 mock.module("../src/runner", () => ({ ...realRunner, ask: async () => judgeReply }));
-const realNotify = await import("../src/notify");
+const realNotify = { ...await import("../src/notify") };
 mock.module("../src/notify", () => ({ ...realNotify, openDecisionIds: () => new Set<string>(), pollReplies: async () => [], notify: async (t: string) => { sent.push(t); return ["test"]; } }));
 
 let core: typeof import("../src/core"), dec: typeof import("../src/decisions"), auto: typeof import("../src/autonomy");
@@ -28,6 +28,8 @@ beforeAll(async () => {
 afterAll(() => { // the data dir is shared with every other test file: leave the clean slate beforeAll took
   for (const d of ["decisions/open", "decisions/closed"]) rmSync(core.P(d), { recursive: true, force: true });
   rmSync(W, { recursive: true, force: true });
+  mock.module("../src/runner", () => realRunner); // a mock outlives its file, and the files run in any order
+  mock.module("../src/notify", () => realNotify);
 });
 
 const cfg = { judge: { enabled: true } } as any; // autonomy level defaults to onboarding → shadow mode
@@ -129,6 +131,18 @@ test("D: the judge never answers a merge card, even when allowed to decide", asy
   await dec.routeDecision(id, { judge: { enabled: true }, autonomy: { level: "trusted" } } as any, "h");
   expect(existsSync(core.P("decisions", "open", `${id}.md`))).toBe(true);
   expect(sent.at(-1)!.split("\n")[0]).toBe("https://github.com/huacnlee/omamail/pull/457 需要你点合并");
+});
+
+test("a merge notice targets the proposed PR even when the summary starts with earlier work", async () => {
+  const old = "https://github.com/example/paper/pull/102", next = "https://github.com/example/paper/pull/115";
+  const id = dec.openDecision({ id: "T-6789", agent: "reviewer" }, {
+    status: "needs_decision", summary: `Already shipped: ${old}\nPending: ${next}`,
+    question: "Merge the print fix?", recommendation: "A", options: [`A: Merge ${next}`, "B: Wait"],
+  }, "h");
+  await dec.routeDecision(id, { judge: { enabled: false } } as any, "h");
+  const notice = sent.at(-1)!;
+  expect(notice.split("\n")[0]).toBe(`${next} 需要你点合并`);
+  expect(notice).toContain(old);
 });
 
 test("D: the judge does not answer a neutral question with an option that merges a PR (D-1774)", async () => {

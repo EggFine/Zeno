@@ -16,6 +16,8 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 - One set of states everywhere: hover and press are the text color's `fill` steps (`tokens.ts`), keyboard focus on a button,
   switch or chip is `focusRing`, a text field's focus only strengthens its edge (`fieldFocus`, no ring), disabled is
   half strength with no hover or press.
+- A text field the app itself writes into (emptied on Send, a clear button, dictation) uses `endsComposing`
+  (`composing.ts`), or a word the keyboard still composes stays in it on Android.
 - API follows gpui-component: an enum `variant` and `size`, positive flags (`loading`, `selected`, `checked`,
   `tooltip`), never negative switches like `hideX` / `noX`.
 - Look follows ReUI / shadcn: flat fills, no decorative borders, no left-border accents. Icons are Lucide (`icons.tsx`).
@@ -30,10 +32,11 @@ The window's materials, transparency, fades and other cross-cutting look rules a
 | `CloseButton` | Closes a dialog or the settings, at the end of the header: a filled circle, 28 points (32 on a touch screen). |
 | `Input` | One-line text field, as tall as a `md` button. |
 | `Switch` | On / off. |
-| `Segmented` | One of a few short options, all in view (the appearance). `fill` spans the row; `glass` on a glass sheet. |
+| `Segmented` | One of a few, all in view (a filter, a page's sections, the appearance): a groove with a thumb that moves. `fill` spans the row; `glass` on a glass sheet; `bleed` scrolls sideways where the labels may not fit. `SegmentGroove` is the same around a menu's own radio items. |
 | `Badge` | Short tag. `variant`: neutral / accent / info / warn / danger. |
 | `Count` | A number that asks to be seen (unread). `variant`: accent / neutral. |
 | `Indicator` | Status mark, told apart by its shape. `status`: running / waiting / done / online / queued / idle / error. |
+| `LoadError` | In place of what could not be read: one sentence and Retry; retries once by itself when the connection is back. |
 | `Kbd` | A key or shortcut. |
 | `Separator` | Hairline; `top` lays it on a row's top edge, `vertical` for columns. |
 | `Tooltip` | Hover bubble with an optional shortcut, for an element's `tooltip`; `TooltipContent` is its bubble. |

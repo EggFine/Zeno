@@ -1,5 +1,6 @@
 /** The line under what Zeno posts for its owner: it reads in the team's language, and can be changed after a word about it. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { cleanSignature, signatureLine, signatureTemplate } from "../src/state/signature";
 
 const URL = "http://hub.test:8787";
@@ -31,7 +32,7 @@ async function start(o: { lang?: "en" | "zh"; text?: string; old?: boolean; size
   return { app, puts, said, press: (label: string) => { answer = label; } };
 }
 
-for (const [lang, line, keep, change, title] of [["en", EN, "Not now", "Continue", "Change the default line?"], ["zh", ZH, "先不换", "继续修改", "要换掉默认标注吗？"]] as const) {
+for (const [lang, line, keep, change, title] of [["en", EN, "Cancel", "Continue", "Change the default line?"], ["zh", ZH, "取消", "继续修改", "要换掉默认标注吗？"]] as const) {
   test(`${lang}: Zeno's line shows as it goes out; a change is asked about once, and starts from that line`, async () => {
     const { app, puts, said, press } = await start({ lang });
     expect([app.texts("id:signature-line")[0], app.count("id:signature-mark")]).toEqual([line, 1]);

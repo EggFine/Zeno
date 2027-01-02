@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { hubMarkdown, parseHubMarkdown } from "../src/state/markdown";
 import { pictureFor, SIGNATURE_ICON } from "../src/state/signature";
 

@@ -497,7 +497,7 @@ export async function routeDecision(id: string, cfg: Cfg, host: string, judged: 
   ].join("\n") : [
     // the card already shows the id, the agent and the options as buttons: the question, then the agent's account of
     // what is at stake (what the PR changes, what each choice means). The judge's reason for asking is not news to the owner.
-    isMergeCard(meta) ? mergeHeadline([meta.question ?? "", context, ...opts].join("\n")) : "",
+    isMergeCard(meta) ? mergeHeadline(meta.question ?? "", context, opts) : "",
     linkRefs(meta.question ?? "", meta.task, [context, ...opts].join("\n")),
     context ? `\n${linkRefs(context, meta.task, [meta.question ?? "", ...opts].join("\n"))}` : "",
     // the app marks this option 推荐 (and drops the line); chat channels show it as written
@@ -505,7 +505,7 @@ export async function routeDecision(id: string, cfg: Cfg, host: string, judged: 
   ].filter(Boolean).join("\n");
   const ids = await notify(text, cfg, { kind: menu ? "menu" : "decision", ref: id, options: opts,
     attachments: (meta.attachments ?? "").split(" | ").filter(Boolean), from: `${meta.agent || "lead"}@${meta.host}`,
-    ...(menu ? {} : { brief: { tag: "decide" as const } }) });
+    ...(menu ? {} : { brief: { tag: "decide" as const } }), read_first: isReplyCard(meta) });
   if (!existsSync(f)) return; // answered or withdrawn while the notice went out: do not bring the card back
   writeDoc(f, { ...meta, held: now(), notified: ids.join(",") }, body);
   journal(host, `📨 ${id} held for owner: ${meta.question}`);

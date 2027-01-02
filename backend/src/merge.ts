@@ -2,7 +2,9 @@
 // `gh pr merge` stays hard-gated for every repo (gates.ts). The owner lists the repos whose green PRs agents may merge
 // in config.toml `[gates] agent_merge = ["owner/repo", …]`; this command checks the repo and the PR in code, then
 // merges pinned to the head SHA it checked. Repos not listed (e.g. longbridge/nsh) still need an owner decision.
+import type { PrLedgerEntry } from "../../src/state/prs";
 import type { Cfg } from "./core";
+import { onlyQueued } from "./merge-queue";
 
 export type PrState = {
   state: string;
@@ -56,8 +58,9 @@ function replacedRuns(runs: WorkflowRun[]): { old: Map<string, string>; by: Work
   return { old, by };
 }
 
-/** Every reason the PR may not be merged by an agent; empty = allowed. Pure, so it is tested without GitHub. */
-export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null): string[] {
+/** Every reason the PR may not be merged by an agent; empty = allowed. `sentBack` is the Request Changes that stands in the
+ *  review ledger. Pure, so it is tested without GitHub. */
+export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null, sentBack?: PrLedgerEntry): string[] {
   const allowed = agentMergeRepos(cfg);
   if (!allowed.includes(repo.toLowerCase()))
     return [`${repo} is not in [gates] agent_merge (${allowed.join(", ") || "empty"}): the owner merges it, ask with needs_decision`];
@@ -67,6 +70,8 @@ export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null): strin
   if (pr.isDraft) why.push("PR is a draft");
   if (pr.mergeable === "CONFLICTING") why.push("PR has merge conflicts");
   if (pr.reviewDecision === "CHANGES_REQUESTED") why.push("a review requested changes");
+  if (sentBack?.ownerOverride && sentBack.matchesHead) why.push(`the owner sent this commit back with Request Changes (${sentBack.date}): only the owner can approve it, a fixed one needs a new review`);
+  else if (sentBack) why.push(`the review ledger says Request Changes (${sentBack.date}): it needs a new review that approves`);
   if (pr.mergeStateStatus === "BLOCKED") why.push("branch protection blocks it (a required check or review is missing)");
   const checks = pr.statusCheckRollup ?? [];
   // direct_push repos have no CI by design: a PR there is merged as soon as it is conflict-free
@@ -114,11 +119,13 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
     const runs = await gh(["api", `repos/${target.repo}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`, "--jq", "[.workflow_runs[] | {id, name, workflow_id, event, status, conclusion, run_started_at}]"]);
     if (runs.code === 0) pr.runs = JSON.parse(runs.out) as WorkflowRun[];
   }
-  const why = mergeRefusals(cfg, target.repo, pr);
+  const { ledgerSentBack } = await import("./prs"); // prs.ts imports this file
+  const why = mergeRefusals(cfg, target.repo, pr, ledgerSentBack(target.repo, target.number, pr?.headRefOid ?? ""));
   if (why.length) throw new Error(`refused to merge ${label}:\n- ${why.join("\n- ")}`);
   if (o.dryRun) return `would merge ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method}): allowed`;
   const r = await gh(["pr", "merge", String(target.number), "-R", target.repo, `--${method}`, "--match-head-commit", pr!.headRefOid]);
   if (r.code !== 0) throw new Error(`gh pr merge ${label} failed: ${(r.err || r.out).trim()}`);
+  if (onlyQueued(r)) return `put ${label} in GitHub's merge queue at ${pr!.headRefOid.slice(0, 9)}: not merged yet, GitHub does it once the checks there pass`;
   return `merged ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method})`;
 }
 
@@ -166,7 +173,7 @@ export function mergePrompt(cfg: Cfg): string {
     : "";
   if (!repos.length) return `# Merging PRs\n${directText}`;
   return `# Merging PRs
-\`gh pr merge\` is denied to you unless an owner decision approved it. In ${repos.join(", ")} the owner lets agents merge green PRs: run \`zeno pr merge <PR url>\` (add \`--method merge|rebase\` if the repo disallows squash). It merges only an open, non-draft PR without conflicts or requested changes whose CI checks all passed, pinned to the head it checked. If it refuses, do not work around it: wait for CI or ask the owner. Every other repo still needs the owner's decision.
+\`gh pr merge\` is denied to you unless an owner decision approved it. In ${repos.join(", ")} the owner lets agents merge green PRs: run \`zeno pr merge <PR url>\` (add \`--method merge|rebase\` if the repo disallows squash). It merges only an open, non-draft PR without conflicts or requested changes whose CI checks all passed, pinned to the head it checked. If it refuses, do not work around it: wait for CI, have a PR that was sent back reviewed again once it is fixed, or ask the owner. Every other repo still needs the owner's decision.
 
 ${directText}`;
 }

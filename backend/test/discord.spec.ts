@@ -3,12 +3,12 @@
 // protocol (Hello, Identify, READY, GUILD_CREATE, MESSAGE_CREATE, heartbeats). Covers spool → standing task →
 // digest → a gated reply.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { P } from "../src/core";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { P, readDoc, writeDoc } from "../src/core";
 import { BUILTIN_ROUTINES } from "../src/builtin-routines";
 import {
-  checkReply, classify, digest, discordRules, discordStatus, DISCORD_PERMISSIONS, INTENTS, inviteUrl, readState, replyCmd,
-  replyContent, signature, superviseDiscord, type DiscordState,
+  checkReply, classify, digest, discordRules, discordStatus, DISCORD_PERMISSIONS, flush, INTENTS, inviteUrl, readState, replyCmd,
+  replyContent, signature, spool, superviseDiscord, writeState, type DiscordState,
 } from "../src/discord";
 
 const G = "100000000000000001", CH = "200000000000000001", FORUM = "200000000000000002", OTHER = "200000000000000009", BOT = "900000000000000001";
@@ -223,3 +223,107 @@ test("Discord end to end: connected, watched messages → one standing task → 
   await until(() => heartbeats > 0);
   expect(digest(false)).toContain("No new"); // the reply itself is not spooled (bot's own message)
 }, 30_000);
+
+test("a ping of a role made or renamed after Zeno connected reaches it", async () => {
+  const ping = (role: string) => { const id = String(++nid); dispatch("MESSAGE_CREATE", { id, channel_id: CH, guild_id: G, type: 0, author: { id: "u7", username: "dev7" }, content: `<@&${role}> how do I build it?`, mentions: [], mention_roles: [role], timestamp: "2026-12-16T02:00:00Z" }); return id; };
+  dispatch("GUILD_ROLE_CREATE", { guild_id: G, role: { id: "7701", name: "NSH Helpers" } });
+  dispatch("GUILD_ROLE_CREATE", { guild_id: G, role: { id: "7702", name: "new role" } });
+  dispatch("GUILD_ROLE_UPDATE", { guild_id: G, role: { id: "7702", name: "NSH" } });
+  const asked = [ping("7701"), ping("7702")];
+  await until(() => asked.every((id) => !!readState().seen[id]), 3000);
+});
+
+test("a reply Discord did not confirm is not posted twice, and is sent after all when it never arrived", async () => {
+  const live = { discord: { ...cfg.discord, daily_limit: 50 } }, text = "Run the build script: https://nsh.dev/docs/build", evidence = "https://nsh.dev/docs/build";
+  let channel: any[] = [], how: "late" | "lost" | "refused" | "ok" = "ok"; // what happens to a post
+  let last = 0n;
+  const later = () => String(last = last + 1n > now() ? last + 1n : now()), now = () => BigInt(Date.now() - 1420070400000) << 22n;
+  const others = (n: number) => { for (let i = 0; i < n; i++) channel.push({ id: later(), author: { id: "u8" }, content: "hi" }); };
+  const fake = (async (u: string, init: any) => {
+    if (init.method === "GET") { // as Discord: the next ones after that id, the newest of them first
+      const q = new URL(u).searchParams, after = BigInt(q.get("after")!);
+      return Response.json(channel.filter((m) => BigInt(m.id) > after).slice(0, Number(q.get("limit"))).reverse());
+    }
+    const b = JSON.parse(init.body), m = { id: later(), author: { id: BOT }, content: b.content, message_reference: b.message_reference };
+    if (how === "refused") return Response.json({ message: "You are being rate limited." }, { status: 429 });
+    if (how !== "lost") channel.push(m);
+    if (how !== "ok") throw new DOMException("The operation timed out.", "TimeoutError");
+    return Response.json(m);
+  }) as unknown as typeof fetch;
+  const ask = (id: string) => { const s = readState(); s.self = BOT; spool({ guild: G, channel: CH, parent: CH, id, author: "u7", name: "dev7", bot: false, text: "@NSH how do I build?", at: "2026-12-16T02:00:00Z" }, s); writeState(s); channel = []; };
+  const reply = (id: string, o: object = {}) => replyCmd(live, { channel: CH, message: id, text, evidence, ...o }, "test-host", fake);
+  const wait = (id: string, minutes = 3) => { const s = readState(); s.seen[id]!.replied = s.seen[id]!.replied!.replace(/\d+/, (at) => String(Number(at) - minutes * 60_000)); writeState(s); };
+  const sent = () => Object.values(readState().sent).reduce((a, b) => a + b, 0), before = sent();
+
+  ask("8001"); how = "late"; // it is there, only the answer was slow
+  await expect(reply("8001")).rejects.toThrow("timed out");
+  how = "ok";
+  await expect(reply("8001")).rejects.toThrow("may be on its way");
+  wait("8001");
+  await expect(reply("8001")).rejects.toThrow(`already answered this message (${channel[0].id})`);
+  expect(channel).toHaveLength(1);
+
+  ask("8002"); how = "lost"; // it never got there; the owner's card for it is free again too
+  mkdirSync(P("decisions", "closed"), { recursive: true });
+  writeFileSync(P("decisions", "closed", "D-8.md"), `---\nid: D-8\nanswer: A\nanswered_by: owner(chat)\n---\n`);
+  await expect(reply("8002", { decision: "D-8" })).rejects.toThrow("timed out");
+  how = "ok"; wait("8002");
+  await reply("8002", { decision: "D-8" });
+  expect(channel).toHaveLength(1);
+
+  ask("8003"); how = "refused"; // turned down: at once again
+  await expect(reply("8003")).rejects.toThrow("rate limited");
+  how = "ok";
+  await reply("8003");
+  expect(channel).toHaveLength(1);
+  expect(sent()).toBe(before + 2);
+
+  ask("8004"); how = "late"; // it is there, behind more than one page of what others wrote
+  others(250);
+  await expect(reply("8004")).rejects.toThrow("timed out");
+  others(50); how = "ok"; wait("8004");
+  await expect(reply("8004")).rejects.toThrow("already answered this message");
+
+  ask("8005"); how = "lost"; // it is not there, after all of them were read
+  await expect(reply("8005")).rejects.toThrow("timed out");
+  others(200); how = "ok"; wait("8005");
+  await reply("8005");
+  expect(channel).toHaveLength(201);
+
+  ask("8006"); how = "lost"; // nor here, and it was noticed only after many more had been written
+  writeFileSync(P("decisions", "closed", "D-8006.md"), `---\nid: D-8006\nanswer: A\nanswered_by: owner(chat)\n---\n`);
+  await expect(reply("8006", { decision: "D-8006" })).rejects.toThrow("timed out");
+  wait("8006", 11); others(600); how = "ok";
+  await reply("8006", { decision: "D-8006" });
+  expect(channel).toHaveLength(601);
+
+  ask("8007"); how = "late"; // too many to read in the minutes it was sent: rather no reply than two
+  others(600);
+  await expect(reply("8007")).rejects.toThrow("timed out");
+  how = "ok"; wait("8007");
+  await expect(reply("8007")).rejects.toThrow("may be on its way");
+  expect(channel).toHaveLength(601);
+});
+
+test("the Discord task stays with the machine that keeps its messages, also after that machine was renamed", () => {
+  const more = (id: string) => { const s = readState(); spool({ guild: G, channel: CH, parent: CH, id, author: "u7", name: "dev7", bot: false, text: "@NSH hi", at: "2026-12-16T02:00:00Z" }, s); writeState(s); flush("test-host"); };
+  more("9001"); // (queued, if the test above left nothing)
+  mkdirSync(P("tasks", "done"), { recursive: true });
+  for (const folder of ["inbox", "done"]) {
+    const { meta, body } = readDoc(batchTask());
+    writeDoc(batchTask(), { ...meta, host: "old-name" }, body);
+    if (folder === "done") renameSync(batchTask(), P("tasks", "done", `${meta.id}.md`));
+    more(`9002${folder.length}`);
+    expect(readDoc(batchTask()).meta.host).toBe("test-host");
+  }
+  // one that only coordinates starts nothing: another machine takes it, and where somebody put it, it stays
+  const settings = P("settings.json"), was = readFileSync(settings, "utf8");
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(was), host: { max_parallel: 0 } }));
+  try {
+    more("9100"); expect(readDoc(batchTask()).meta.host).toBe("any");
+    writeDoc(batchTask(), { ...readDoc(batchTask()).meta, host: "laptop" }, "");
+    more("9101"); expect(readDoc(batchTask()).meta.host).toBe("laptop");
+    rmSync(batchTask());
+    more("9102"); expect(readDoc(batchTask()).meta.host).toBe("any");
+  } finally { writeFileSync(settings, was); }
+});

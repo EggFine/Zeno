@@ -35,7 +35,7 @@ Changes made in the app (turning it off, new tokens, rules) reach the primary wi
 Settings → Slack → **Automatic replies** sets how many replies Zeno may send by itself per day (or none), the channels it may answer in (DMs are always allowed), and the signature under its replies (muted text: Zeno's own line, or the one you wrote in Settings → How it works; a text of its own here replaces either). `zeno slack reply --kind fact|precedent --evidence <link> --text …` is refused unless all of these hold:
 
 - the thread came in through the listener, and Zeno has not replied there yet;
-- you have not replied in the thread (re-read right before sending);
+- you have not replied since, in the thread or, for a DM, anywhere in that conversation (re-read right before sending);
 - the reply is a fact or a decided precedent, with evidence (a link, `D-`/`T-` id or `#number`);
 - the channel is a DM or one of the allowed channels;
 - the text makes no commitment: no agreeing or promising, no dates or deadlines, no amounts of money;

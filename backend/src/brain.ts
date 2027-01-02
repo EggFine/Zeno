@@ -8,15 +8,16 @@
 // owner messages reach this daemon over the existing owner→fleet inbox (long-polled, so within milliseconds), and the
 // reply goes back as a normal feed event.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, unlinkSync, writeFileSync } from "node:fs";
-import { type Account, accountEnv, accounts, claudeAuthArgs, classify, classifyFor, gatewayRefused, reportFailure, sharedKeyId, usable } from "./accounts";
+import { type Account, accountEnv, accounts, claudeAuthArgs, classify, classifyFor, gatewayRefused, loginOf, reportFailure, usable } from "./accounts";
 import { sharedSecrets } from "./secrets";
 import { channelPrompt } from "./channels";
 import { homedir } from "node:os";
 import { basename, dirname, join, relative } from "node:path";
 import { type Cfg, DATA, HOME_DIR, L, P, loadConfig, _commitPush, _pull, journal, knownWorkers, localTimeZone, locked, matches, now, readDoc, today, writeDoc } from "./core";
 import { cliOf } from "../cloud/src/models";
+import { OPINION, isOpinion } from "./prs";
 import { stopRun } from "./runner";
-import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, runTool, toolsFor, writeOp } from "../cloud/src/tools";
+import { type Ev, type FileRow, type ToolStore, type WriteOp, ONLY_DISCUSSED, isWrite, listDecisions, parseDoc, listRoutines, listTasks, similarOpenTasks, editMemoryEntry, clip, runTool, toolsFor, undoes, writeOp } from "../cloud/src/tools";
 
 // ---------------------------------------------------------------- the local tool store (the data repo on this machine)
 
@@ -57,7 +58,7 @@ export async function githubItem(repo: string, number: number, run = ghJson): Pr
       kind: "pr", repo, number, title: pr.title, state: pr.state, draft: pr.isDraft, merged_at: pr.mergedAt, closed_at: pr.closedAt,
       author: pr.author?.login, review_decision: pr.reviewDecision, mergeable: pr.mergeable, head: String(pr.headRefOid ?? "").slice(0, 7), updated_at: pr.updatedAt,
       checks: { total: checks.length, failed: count((c) => /FAILURE|ERROR|TIMED_OUT/.test(c.conclusion ?? c.state ?? "")), pending: count((c) => !c.conclusion && c.status && c.status !== "COMPLETED") },
-      reviews: (pr.latestReviews ?? []).map((r: any) => ({ by: r.author?.login, state: r.state, at: r.submittedAt })),
+      reviews: (pr.latestReviews ?? []).map((r: any) => ({ by: r.author?.login, state: r.state, at: r.submittedAt, ...(isOpinion(`${repo}#${number}`, r) ? { note: OPINION } : {}) })),
       last_commit_at: (pr.commits ?? []).at(-1)?.committedDate,
       last_comments: (pr.comments ?? []).slice(-2).map((c: any) => ({ by: c.author?.login, at: c.createdAt, text: String(c.body ?? "").slice(0, 400) })),
     };
@@ -235,9 +236,9 @@ export const BRAIN_DIR = join(HOME_DIR, "brain"); // empty cwd: no project CLAUD
 
 /** `claude -p` in stream-json mode, spawned ahead of time so a message only pays for the model call (~1.5 s), not the
  * CLI start (~2 s). One process per conversation (no history carries over); the next one is spawned as this one is used. */
-/** What a session may use beyond talking: `tools` (read-only ones), what of it stays refused (`deny`), where it runs, and folders
- *  it may also read. */
-export type Session = { tools?: string; deny?: string[]; cwd?: string; dirs?: string[] };
+/** What a session may use beyond talking: `tools` (read-only ones), those that need no permission (`allow`), what of it stays
+ *  refused (`deny`), where it runs, and folders it may also read. */
+export type Session = { tools?: string; allow?: string; deny?: string[]; cwd?: string; dirs?: string[] };
 
 class ClaudeProcessModel implements Model {
   private next: { proc: ReturnType<typeof Bun.spawn>; system: string } | null = null;
@@ -246,7 +247,7 @@ class ClaudeProcessModel implements Model {
     mkdirSync(BRAIN_DIR, { recursive: true });
     const authEnv = this.account ? accountEnv(this.account) : {};
     const proc = Bun.spawn([this.cli, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
-      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", this.session.tools ?? "", ...(this.session.deny?.length ? ["--disallowedTools", this.session.deny.join(",")] : []), ...(this.session.dirs ?? []).flatMap((d) => ["--add-dir", d]), "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
+      "--model", this.model, ...(this.effort ? ["--effort", this.effort] : []), "--tools", this.session.tools ?? "", ...(this.session.allow ? ["--allowedTools", this.session.allow] : []), ...(this.session.deny?.length ? ["--disallowedTools", this.session.deny.join(",")] : []), ...(this.session.dirs ?? []).flatMap((d) => ["--add-dir", d]), "--strict-mcp-config", "--setting-sources", "", "--disable-slash-commands",
       "--no-session-persistence", "--system-prompt", system, ...claudeAuthArgs(authEnv)], { cwd: this.session.cwd ?? BRAIN_DIR, stdin: "pipe", stdout: "pipe", stderr: "ignore", env: { ...process.env, ...userSettingsEnv(), ...authEnv } });
     return { proc, system };
   }
@@ -301,10 +302,11 @@ export class ClaudeModel implements Model {
     return accounts(loadConfig(), "claude").filter(usable);
   }
   private process(a: Account) {
-    // The shared token is part of the key: a process spawned with an old (or no) token keeps that env for good.
-    const key = `${a.name}:${a.auth ?? "default"}:${sharedKeyId(a)}`;
+    // The login is part of the key: a process spawned with an old (or no) token keeps that env for good.
+    const same = `${a.name}:${a.auth ?? "default"}:`, key = same + loginOf(a);
     let model = this.processes.get(key);
     if (!model) {
+      for (const [k, old] of this.processes) if (k.startsWith(same)) { old.cool(); this.processes.delete(k); }
       model = new ClaudeProcessModel(this.model, this.cli, this.timeoutMs, a, this.effort, this.session);
       this.processes.set(key, model);
     }
@@ -325,14 +327,14 @@ export function onAccount(list: (cfg: Cfg) => Account[], open: (a: Account, syst
     const cfg = loadConfig();
     await sharedSecrets(cfg).catch(() => {});
     const models: Model[] = list(cfg).filter(usable).map((a) => ({ open: async (prompt: string) => {
-      const session = await open(a, prompt);
+      const login = loginOf(a), session = await open(a, prompt);
       return {
         close: () => session.close(),
         send: async (text: string, pictures?: Picture[]) => {
           try { return await session.send(text, pictures); }
           catch (error) {
             const kind = classifyFor(a, String(error));
-            if (kind) await reportFailure(a, kind, String(error), cfg);
+            if (kind) await reportFailure(a, kind, String(error), cfg, login);
             throw error;
           }
         },
@@ -435,7 +437,7 @@ export type BrainIn = {
   replyTo?: string;
   /** The decision the owner answered minutes ago (the message may change that answer). */
   answered?: string;
-  /** The channel just before this message, oldest first ("owner: …", "lead: …"). */
+  /** The conversation before this message, oldest first ("owner: …", "lead: …"): recentChat (server.ts). */
   chat?: string[];
   /** When the owner sent it (feed ts), for latency. */
   sentAt?: string;
@@ -456,7 +458,7 @@ export function context(st: ToolStore, m: BrainIn): string {
   const open = listTasks(st, "open", "", 40);
   const done = listTasks(st, "done", "", 8);
   const dec = listDecisions(st, "open", 15);
-  const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-\d{4}\b/g)].map((x) => x[0]))];
+  const ids = [...new Set([...(m.chat ?? []).join("\n").matchAll(/\bT-[A-Z]?\d{4,}\b/g)].map((x) => x[0]))].slice(-20);
   // relevant memory: lines of memory/*.md that share a word with the message (latin words ≥ 4 letters, CJK bigrams)
   const words = [...new Set([...(m.text.toLowerCase().match(/[a-z][a-z0-9-]{3,}/g) ?? []),
     ...[...m.text.matchAll(/[一-鿿]{2,}/g)].flatMap((x) => [...x[0]].slice(0, -1).map((c, i) => c + x[0][i + 1]))])].slice(0, 30);
@@ -466,7 +468,7 @@ export function context(st: ToolStore, m: BrainIn): string {
     `Now: ${localStamp()}`,
     channelPrompt(),
     "When calling create_task, set channels by these goals. Existing slugs or {name, goal} for a new work topic; [] for none.",
-    `Routines: ${listRoutines(st).map((r) => `${r.name} (${r.every ?? r.at ?? "?"}, ${r.agent}${r.enabled ? "" : ", off"})`).join("; ") || "(none)"}`,
+    `Routines: ${listRoutines(st).map((r) => `${r.name}${r.title ? ` "${r.title}"` : ""} (${[r.every ?? r.at ?? "?", r.agent, r.enabled ? "" : "off"].filter(Boolean).join(", ")})`).join("; ") || "(none)"}`,
     `Machines online: ${(s.hosts ?? []).filter((h: any) => h.online !== false).map((h: any) => h.host).join(", ") || "unknown"}`,
     `Open tasks:\n${open.map((t) => `- ${t.id} [${t.state}${t.agent ? `, ${t.agent}` : ""}${t.host ? ` on ${t.host}` : ""}${t.priority ? `, ${t.priority}` : ""}] ${t.title}${liveness(s, t.id)}`).join("\n") || "(none)"}`,
     `Recently finished:\n${done.map((t) => `- ${t.id} ${t.title}`).join("\n") || "(none)"}`,
@@ -474,7 +476,7 @@ export function context(st: ToolStore, m: BrainIn): string {
     m.answered ? `The owner answered ${m.answered} a few minutes ago; this message may change that answer.` : "",
     mem.length ? `Memory lines that may be relevant (read_memory for more):\n${mem.join("\n")}` : "",
     ids.length ? `Tasks mentioned in the channel: ${ids.join(", ")}` : "",
-    `The channel just before (oldest first):\n${(m.chat ?? []).join("\n") || "(empty)"}`,
+    `The conversation before this message (oldest first: what the owner and you said in the last day, and the team's newest messages). Short words like "this" or "no" mostly mean what stands last; what is further up may be settled by now:\n${(m.chat ?? []).join("\n") || "(empty)"}`,
     m.channel ? `The owner wrote this inside the channel #${m.channel.name} (\`${m.channel.slug}\`), goal: ${m.channel.goal || "(none)"}. Read it in that context; the conversation above is this channel's. Your reply and any task you create belong to this channel (it is added to the task's channels automatically).` : "",
     m.replyTo ? replyNote(st, m.replyTo) : "",
     m.pictures?.length ? `You see the ${m.pictures.length === 1 ? "picture" : `${m.pictures.length} pictures`} the owner sent with this message. Use what is in them: answer a question about them yourself; for work, put what matters (the error text, the screen, the app) into the task's title and details, as the agent opens the files itself.` : "",
@@ -522,6 +524,28 @@ export function parseTurn(out: string): { calls: { tool: string; args: any }[]; 
   return null;
 }
 
+/** A read's result as the model gets it, in about `max` characters. A task, a file and the feed have their newest at the end, so
+ *  a long text loses its middle and the events the oldest; any other list is newest first and loses its end. */
+function shown(data: any, max = 6000): string {
+  const all = JSON.stringify(data);
+  if (all.length <= max) return all;
+  const key = ["body", "text"].find((k) => typeof data[k] === "string"), d = { ...data };
+  if (Array.isArray(data.events)) {
+    d.events = [];
+    for (let room = key ? max / 3 : max - 100, i = data.events.length - 1; i >= 0; i--) {
+      const e = { ...data.events[i], text: clip(String(data.events[i].text ?? ""), 600) };
+      if ((room -= JSON.stringify(e).length + 1) < 0) { d.older_events_left_out = i + 1; break; }
+      d.events.unshift(e);
+    }
+  }
+  if (key) { // line breaks and quotes take two characters in JSON
+    const room = Math.max(max / 3, max - 100 - JSON.stringify({ ...d, [key]: "" }).length), text: string = data[key];
+    d[key] = clip(text, Math.floor((room * text.length) / JSON.stringify(text).length));
+  }
+  const out = JSON.stringify(d);
+  return out.length <= max * 1.1 ? out : `${out.slice(0, max)}…(${out.length - max} characters left out)`;
+}
+
 /** One owner message → reply + tool calls. `post` puts the reply in the channel (as soon as it is final, before the
  * writes run, so the owner sees it within seconds even when a write syncs the data repo; about a new task, once it exists). */
 export async function think(m: BrainIn, st: ToolStore, model: Model, post: (reply: string, ref?: string) => void): Promise<BrainOut> {
@@ -549,7 +573,7 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
         for (const c of reads) {
           const r = await runTool(st, c.tool, c.args);
           res.calls.push({ ...c, ok: r.ok, ...(r.ok ? { result: r.data } : { error: r.error }) });
-          results.push(`${c.tool}(${JSON.stringify(c.args)}) → ${r.ok ? JSON.stringify(r.data).slice(0, 6000) : `ERROR ${r.error}`}`);
+          results.push(`${c.tool}(${JSON.stringify(c.args)}) → ${r.ok ? shown(r.data) : `ERROR ${r.error}`}`);
         }
         for (const c of unknown) results.push(`${c.tool}: ERROR no such tool`);
         for (const x of invalid) { res.calls.push({ ...x.c, ok: false, error: x.op as string }); results.push(`${x.c.tool}(${JSON.stringify(x.c.args)}) → ERROR ${x.op}`); }
@@ -593,10 +617,7 @@ export function duplicate(st: ToolStore, op: WriteOp): string | undefined {
     `Only if it is clearly separate work, call create_task again with new_work: true.`;
 }
 
-/** A bare acknowledgement the brain may leave without a reply or a task. Anything else that ends with neither is a
- *  lost request (T-12417), so the daemon hands it to the lead instead. */
-export const isAck = (text: string) =>
-  /^(ok|okay|k|thx|thanks|thank you|got it|cool|nice|好|好的|好滴|嗯|嗯嗯|哦|行|可以|收到|知道了|谢谢|多谢|辛苦了?|👍|🙏)?[\s!！。.~～,，]*$/i.test(text.trim());
+export { isAck } from "../../src/state/ack";
 
 /** Latency log (one JSON line per message): ~/.zeno/brain.jsonl, local to this machine. */
 /** The chat model cannot answer (CLI missing or logged out, quota, timeout), so nothing can tell what a message is about.
@@ -606,6 +627,8 @@ export const isAck = (text: string) =>
  *  saying where it went (`note`), and `why` is the one-line reason for the journal. */
 export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?: string; why: unknown }): Promise<{ ok: boolean; id?: string; amended: boolean; note: string; why: string }> {
   const why = String(o.why).split("\n")[0].slice(0, 160);
+  if (o.reply && undoes(st.settled, "amend_task", o.reply))
+    return { ok: false, id: o.reply, amended: false, why, note: L(`The chat assistant is unavailable right now. You have changed ${o.reply} since this message, so it stays as it is.`, `聊天助手暂时不可用。发出这条消息后你已经处理了 ${o.reply}，所以它保持原样。`) };
   if (o.reply) {
     const r = await st.act({ tool: "amend_task", id: o.reply, text: o.text });
     if (r.ok) return { ok: true, id: o.reply, amended: true, why, note: L(`The chat assistant is unavailable right now, so I added this to ${o.reply}.`, `聊天助手暂时不可用，已把这句话追加到 ${o.reply}。`) };

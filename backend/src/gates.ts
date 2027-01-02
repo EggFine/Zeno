@@ -1,10 +1,12 @@
 // Dumb, hard-coded gates for irreversible / outward-facing actions.
-// These are enforced mechanically (Claude Code --disallowedTools, Antigravity `permissions.deny`), not left to model judgment.
+// These are enforced mechanically, not left to model judgment: by the programs in front of a run's commands (gate.ts), and
+// before that by what the CLI itself refuses (Claude Code --disallowedTools, Antigravity `permissions.deny`).
 // To run a gated action, an agent must go through `needs_decision`; after owner approval the
 // follow-up task is created with `gate_override: <decision id>` and the approvable gates (APPROVABLE_GATES) are
 // relaxed until the task ends, including runs after it parks on "waiting" (D-0075); a new needs_decision or a
 // finished run clears it. A decision card does not record which action it approves, so everything else stays denied.
 import type { Cfg } from "./core";
+import type { Rules } from "./gate-check";
 import { GH_REST_GATES } from "./github";
 
 const PROTECTED_PUSH_BRANCHES = ["main", "master"];
@@ -55,7 +57,7 @@ export const APPROVABLE_GATES = [
  *  two more machines (T-H0099, T-J0213), or left it half done (T-J1225).
  *  `gh pr review --approve` is left out: reviewers do submit their verdict as an Approve review (policies/autonomy.md). */
 export function approvalPrompt(approval?: string): string {
-  const commands = `${OTHER_APPROVABLE_GATES.filter((g) => !g.includes("--approve")).map((g) => `\`${g.slice("Bash(".length, -":*)".length)}\``).join(", ")}, a force push, and \`git push\` to main or master`;
+  const commands = `${OTHER_APPROVABLE_GATES.filter((g) => !g.includes("--approve")).map((g) => `\`${g.slice("Bash(".length, -":*)".length)}\``).join(", ")}, a force push, and \`git push\` to main or master or of a tag`;
   if (!approval) return `# Owner approval
 This task holds no owner approval, so these commands are refused before they run, on every machine: ${commands}. An approval the task text quotes from another task does not count: it stays with the task that asked. A refusal is this gate, not a fault of the machine or its login: do not retry it, work around it or hand the step to another task. When a step needs one of them and nothing above gives you another command for it, do everything else first, then return "needs_decision" with an option that says you run it ("A: I publish foo 1.2.0 to crates.io now"): the owner's answer opens the gate for this task. A pull request that only waits to be merged needs no card.`;
   return `# Owner approval
@@ -87,6 +89,15 @@ function denied(cfg: Cfg, override: boolean, defaults = DEFAULT_GATES): string[]
 export function claudeDisallowed(cfg: Cfg, override = false): string[] {
   return denied(cfg, override);
 }
+
+/** The same list for the programs in front of every CLI's commands (gate.ts), which see more than the typed rules do. So two
+ *  things stay out of it: GH_REST_GATES, etiquette that would stop a project's own scripts, and `gh pr review --approve`,
+ *  as the review that the owner asks for in the app is told to end in one. */
+export const gateRules = (cfg: Cfg, override = false): Rules => ({
+  ask: override ? [] : OTHER_APPROVABLE_GATES.filter((g) => !g.includes("--approve")),
+  never: [...ALWAYS_GATES, ...(cfg.gates?.extra ?? [])],
+  branches: override ? [] : PROTECTED_PUSH_BRANCHES,
+});
 
 const AGY_ACTION = /^(?:command|write_file|read_file|read_url|execute_url|download_url|mcp|unsandboxed)\(/;
 const escRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
