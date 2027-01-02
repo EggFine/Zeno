@@ -74,6 +74,10 @@ const cases: Case[] = [
     end: "waiting", check: (t) => expect(t.meta.stop).toBe("cancel") }, // the primary closes it with its next tick
   { name: "the owner stops a running task, finished there", start: running, a: { to: "active", meta: { stop: "cancel" } }, b: { to: "done", ...ran("done") },
     end: "done", check: (t) => expect(t.meta.stop).toBeUndefined() },
+  { name: "the owner writes, then cancels, and the run fails meanwhile", start: running, a: { to: "active", add: words, meta: { stop: "cancel" } }, b: { to: "failed", ...ran("failed") },
+    end: "failed", check: (t) => expect(t.body).toContain("> only the small ones") }, // kept, and not started again
+  { name: "the owner cancels while the run takes up their words", start: { dir: "active", meta: { ...claimed, stop: "steer" } }, a: { to: "active", meta: { stop: "cancel" } }, b: { to: "active", meta: { stop: undefined, input_tokens: "1200" } },
+    end: "active", check: (t) => expect(t.meta.stop).toBe("cancel") },
   { name: "the owner pauses a running task, which asks him", start: running, a: { to: "active", meta: { stop: "pause" } }, b: { to: "blocked", ...ran("needs_decision") },
     end: "blocked", check: (t) => expect(t.meta.stop).toBeUndefined() },
   { name: "the owner writes on it, a run notes its progress", start: running, a: { to: "active", add: words, meta: { stop: "steer" } }, b: { to: "active", meta: { input_tokens: "1200" } },
@@ -112,6 +116,15 @@ test("a Worker restored from an older copy does not bring a task back to the fol
   expect(where()).toEqual(["done"]);
   sync.setSyncData(homes.b); sync.setTransport(older); home = homes.b; await sync.pull();
   expect(where()).toEqual(["done"]);
+});
+
+test("the owner's words are one section, whatever line for the agent follows them", () => {
+  const doc = (body: string, meta = {}) => docText({ id: "T-0001", ...meta }, body), said = `Every Friday.\n\n${words}`;
+  const noted = { dir: "inbox", text: doc(`${said}\n\nReopened by the owner's message above: act on it now.`) };
+  expect(joinCopies({ dir: "active", text: doc("Every Friday.") }, { dir: "active", text: doc(said) }, noted)).toBe(noted);
+  // a cancel that both know of does not count as news, and the task stays ended all the same
+  const ended = { dir: "done", text: doc("Every Friday.") };
+  expect(joinCopies({ dir: "active", text: doc("Every Friday.", { stop: "cancel" }) }, { dir: "active", text: doc(said, { stop: "cancel" }) }, ended)).toMatchObject({ dir: "done" });
 });
 
 test("two tasks that got the same number, and files that are no task, are not made one", () => {
