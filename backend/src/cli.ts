@@ -379,6 +379,8 @@ async function processTask(path: string, cfg: Cfg, host: string) {
       break;
     }
     if (out.includes(STALLED)) { // went quiet and was stopped: run it again from where it got to, up to twice
+      const given = parseResult(out.slice(0, out.indexOf(STALLED)));
+      if (given.status !== "failed") { res = given; break; } // it had reported: only a command it left running kept it open
       const why = out.slice(out.indexOf(STALLED) + STALLED.length).trim();
       const stalls = Number(meta.stalls ?? 0) + 1;
       if (stalls <= 2) {
