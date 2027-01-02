@@ -28,7 +28,7 @@ import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { catchUpWorker, dropOldRequest, init, install, killTree, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
+import { catchUpWorker, codeWaits, dropOldRequest, init, install, killTree, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeBackUntested, takeStop } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
 import { computeMetrics, evolutionMetrics } from "./metrics";
@@ -41,7 +41,7 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, openTaskFile, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, withParts } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
@@ -940,14 +940,21 @@ async function drainAndExit(why: string, host: string) {
 }
 
 const UPDATE_DONE = () => P("..", "update-handled");
+/** The owner's request to update that this machine has not taken up yet. */
+function ownerUpdateDue(): string {
+  let at = "", done = "";
+  try { at = JSON.parse(readFileSync(UPDATE_REQUEST(), "utf8")).at ?? ""; } catch { return ""; }
+  try { done = readFileSync(UPDATE_DONE(), "utf8").trim(); } catch {}
+  return at > done ? at : "";
+}
+const codeOnDisk = () => Bun.spawnSync(["git", "-C", CODE, "rev-parse", "HEAD"], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+const updateRefused = () => L("The new version failed its tests here or git could not switch to it. Still running the old one", "新版本在这台电脑上测试没通过，或 git 切换不过去，仍在运行旧版本");
+/** What the owner is told when a newer version was not taken; "" when there was none. */
+const updateProblem = () => lastUpdateError === "unreachable" ? L("Couldn't reach GitHub to look for a newer version", "连不上 GitHub，没能检查有没有新版本")
+  : lastUpdateError === "refused" ? updateRefused() : "";
 /** The owner's "update every machine": once per request, now (not at the hourly check), running work finishing
  *  first. The cloud deployment host redeploys the Worker and the web app even when its code was already current. */
-async function ownerUpdate(c: Cfg, host: string) {
-  let at = "";
-  try { at = JSON.parse(readFileSync(UPDATE_REQUEST(), "utf8")).at ?? ""; } catch { return; }
-  let done = "";
-  try { done = readFileSync(UPDATE_DONE(), "utf8").trim(); } catch {}
-  if (!at || at <= done) return;
+async function ownerUpdate(c: Cfg, host: string, at: string) {
   writeFileSync(UPDATE_DONE(), at);
   const from = runningRev().rev;
   const before = from?.slice(0, 7) ?? "?";
@@ -958,27 +965,34 @@ async function ownerUpdate(c: Cfg, host: string) {
   };
   await report("updating", L("Pulling and testing the new code", "拉取并测试新代码"));
   const updated = await selfUpdate({ force: true, deploy: true }).catch(() => false);
-  if (updated) {
-    journal(host, `⬆️ updated on the owner's request (was ${before}); restarting${running ? ` after ${running} running task(s)` : ""}`);
+  const redeploy = async () => {
+    await report("deploying", L("Redeploying", "重新发布线上"));
+    const cloud = await import("./cloud");
+    return cloud.cloudDeploy(c).then((u) => (u ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
+  };
+  const deploys = isCloudDeployHost(c, host) && !!c.cloud?.url;
+  const waits = !updated && lastUpdateError !== "refused" && await codeWaits(); // `zeno update` or the installer put it there
+  if (updated || waits) {
+    const err = waits && deploys ? await redeploy() : "";
+    if (err) journal(host, `⬆️ redeploying the Worker failed: ${err.replace(/\s+/g, " ").slice(-300)}`);
+    journal(host, `⬆️ ${updated ? "updated" : `${codeOnDisk().slice(0, 7)} was here already, taken up`} on the owner's request (was ${before}); restarting${running ? ` after ${running} running task(s)` : ""}`);
     await report(running ? "waiting" : "restarting", running ? L(`Restarting after ${running} running task(s) finish`, `等 ${running} 个任务跑完后重启`) : undefined);
     void drainAndExit("self-update", host);
     return;
   }
   const refused = lastUpdateError === "refused";
-  const now7 = Bun.spawnSync(["git", "-C", CODE, "rev-parse", "HEAD"], { stdout: "pipe" }).stdout.toString().trim().slice(0, 7) || before;
+  const now7 = codeOnDisk().slice(0, 7) || before;
   const stale = refused || now7 !== before;
   if (lastUpdateError === "unreachable") {
     journal(host, `⬆️ not updated: could not reach GitHub to look for a newer version (still running ${before})`);
-    await report("failed", L("Couldn't reach GitHub to look for a newer version", "连不上 GitHub，没能检查有没有新版本"));
-  } else if (!refused && isCloudDeployHost(c, host) && c.cloud?.url) {
-    await report("deploying", L("Redeploying", "重新发布线上"));
-    const cloud = await import("./cloud");
-    const err = await cloud.cloudDeploy(c).then((u) => (u ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
+    await report("failed", updateProblem());
+  } else if (!refused && deploys) {
+    const err = await redeploy();
     journal(host, `⬆️ already at ${now7}; ${err ? `redeploying the Worker failed: ${err.replace(/\s+/g, " ").slice(-300)}` : "redeployed the Worker and the web app"}`);
     await report(err ? "failed" : "current", err ? L(`Code is current, redeploy failed: ${err.replace(/\s+/g, " ").slice(0, 120)}`, `代码已是最新，重新发布线上失败：${err.replace(/\s+/g, " ").slice(0, 120)}`) : L("Redeployed", "已重新发布线上"));
   } else {
     journal(host, stale ? `⬆️ not updated (still running ${before}; failing tests or a git error)` : `⬆️ already at ${now7}`);
-    await report(stale ? "failed" : "current", stale ? L("The new version failed its tests here or git could not switch to it. Still running the old one", "新版本在这台电脑上测试没通过，或 git 切换不过去，仍在运行旧版本") : undefined);
+    await report(stale ? "failed" : "current", stale ? updateRefused() : undefined);
   }
 }
 
@@ -1623,41 +1637,41 @@ async function noticeStops(host: string) {
   }
 }
 
-/** The owner cancelled a task or marked it done: stop its run here, close it with its sub-tasks and open cards. */
+/** The owner cancelled a task or marked it done: stop its run, close it with its sub-tasks and the open cards of them all.
+ *  A sub-task that is over stays as it is. */
 export const closeTask = (host: string, tid: string, done = false) => locked(async () => {
   await _pull();
-  const where = ["inbox", "waiting", "blocked", "proposed", "active"].find((d) => existsSync(P("tasks", d, `${tid}.md`)));
-  if (!where) return "not found";
-  const f = P("tasks", where, `${tid}.md`);
-  const { meta, body } = readDoc(f);
-  if (where === "active" && meta.claimed_by && meta.claimed_by !== host && onlineHosts(loadConfig()).some((h) => h.host === meta.claimed_by)) {
-    // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
-    writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
-    journal(host, L(`🛑 ${tid} is stopping on ${meta.claimed_by}`, `🛑 ${tid} 正在 ${meta.claimed_by} 上停下`));
+  if (!openTaskFile(tid)) return "not found";
+  const tasks = withParts(tid), stopping = new Set<string>();
+  const online = new Set(onlineHosts(loadConfig()).map((h) => h.host));
+  for (const id of tasks) {
+    const f = openTaskFile(id);
+    if (!f) continue;
+    const { meta, body } = readDoc(f);
+    if (basename(dirname(f)) === "active" && meta.claimed_by && meta.claimed_by !== host && online.has(meta.claimed_by)) {
+      // that machine stops it with its next pull; one that is gone cannot, and its late result is dropped (holdsClaim)
+      writeDoc(f, { ...meta, stop: done ? "finish" : "cancel" }, body);
+      journal(host, L(`🛑 ${id} is stopping on ${meta.claimed_by}`, `🛑 ${id} 正在 ${meta.claimed_by} 上停下`));
+      stopping.add(id);
+      continue;
+    }
+    if (runningIds.has(id)) { cancelled.add(id); stopRun(id); } // with no run alive the mark would drop the next one after a reopen
+    const own = id === tid;
+    writeDoc(P("tasks", done ? "done" : "rejected", `${id}.md`), { ...meta, claimed_by: undefined, [done ? "finished" : "cancelled"]: now(), wake_at: undefined, stop: undefined, paused: undefined },
+      done ? `${body}\n\n## Done ${now()}\n${own ? "The owner marked this task done (finished it himself)." : `Parent ${tid} was marked done by the owner.`}\n`
+        : `${body}\n\n## Cancelled ${now()}\n${own ? "The owner cancelled this task." : `Parent ${tid} was cancelled.`}\n`);
+    unlinkSync(f);
+  }
+  for (const d of list(P("decisions", "open"))) { // the open cards go too: nothing is left to answer
+    const { meta, body } = readDoc(d);
+    if (!tasks.includes(meta.task ?? "") || stopping.has(meta.task!)) continue; // the machine that stops it closes its cards
+    writeDoc(P("decisions", "closed", basename(d)), { ...meta, answer: done ? L("Done", "已完成") : L("Cancelled", "已取消"), answered_by: "owner(app)", answered: now() },
+      `${body}\n## Closed (owner)\nTask ${meta.task} was ${done ? "marked done" : "cancelled"} by the owner.\n`);
+    unlinkSync(d);
+  }
+  if (stopping.has(tid)) {
     await _commitPush(`[${host}] stop ${tid}`);
     return done ? "done" : "cancelled";
-  }
-  if (runningIds.has(tid)) cancelled.add(tid); // with no run alive the mark would drop the next one after a reopen
-  stopRun(tid);
-  if (done) writeDoc(P("tasks", "done", `${tid}.md`), { ...meta, claimed_by: undefined, finished: now(), wake_at: undefined, stop: undefined, paused: undefined },
-    `${body}\n\n## Done ${now()}\nThe owner marked this task done (finished it himself).\n`);
-  else writeDoc(P("tasks", "rejected", `${tid}.md`), { ...meta, claimed_by: undefined, cancelled: now(), wake_at: undefined, stop: undefined, paused: undefined },
-    `${body}\n\n## Cancelled ${now()}\nThe owner cancelled this task.\n`);
-  unlinkSync(f);
-  for (const kid of (meta.children ?? "").split(",").filter(Boolean)) { // its sub-tasks go with it
-    const k = ["inbox", "waiting", "blocked", "proposed"].find((d) => existsSync(P("tasks", d, `${kid}.md`)));
-    if (!k) continue;
-    const kd = readDoc(P("tasks", k, `${kid}.md`));
-    if (done) writeDoc(P("tasks", "done", `${kid}.md`), { ...kd.meta, finished: now() }, `${kd.body}\n\n## Done ${now()}\nParent ${tid} was marked done by the owner.\n`);
-    else writeDoc(P("tasks", "rejected", `${kid}.md`), { ...kd.meta, cancelled: now() }, `${kd.body}\n\n## Cancelled ${now()}\nParent ${tid} was cancelled.\n`);
-    unlinkSync(P("tasks", k, `${kid}.md`));
-  }
-  for (const d of list(P("decisions", "open"))) { // its open cards go too: nothing is left to answer
-    const dd = readDoc(d);
-    if (dd.meta.task !== tid) continue;
-    writeDoc(P("decisions", "closed", basename(d)), { ...dd.meta, answer: done ? L("Done", "已完成") : L("Cancelled", "已取消"), answered_by: "owner(app)", answered: now() },
-      `${dd.body}\n## Closed (owner)\nTask ${tid} was ${done ? "marked done" : "cancelled"} by the owner.\n`);
-    unlinkSync(d);
   }
   journal(host, done ? L(`✅ ${tid} marked done by you`, `✅ ${tid} 你已标记为完成`) : L(`🛑 ${tid} cancelled as you asked`, `🛑 ${tid} 已按你的要求取消`));
   await _commitPush(`[${host}] ${done ? "finish" : "cancel"} ${tid}`);
@@ -1898,6 +1912,10 @@ async function daemon(cfg: Cfg) {
   const host = hostName(cfg);
   const every = (cfg.host?.tick_seconds ?? 60) * 1000;
   try { resetAgents(); } catch {} // the previous daemon's agents are gone; their pids may be anything now
+  runningRev(); // read now: the code in place can change under this process
+  const cut = updateState();
+  if (cut?.state === "updating" || cut?.state === "deploying") // by the daemon before this one, which went down amid it
+    setUpdateState({ at: cut.at, state: "failed", detail: L("It was interrupted halfway. Update again to retry", "更新到一半被打断了，再更新一次就好"), from: cut.from });
   console.log(`hub daemon on ${host} caps=${hostCaps(cfg).join(",")} tick=${every / 1000}s parallel≤${cfg.host?.max_parallel ?? "cores/3"}`);
   onSettingsSaved((summary) => locked(async () => {
     await _pull();
@@ -1961,7 +1979,14 @@ async function daemon(cfg: Cfg) {
       if (takeStop()) void drainAndExit("stop", host);
       else if (restartAllowed(force)) { unlinkSync(RESTART_FLAG()); void drainAndExit("restart", host); }
     }
-    if (!draining && !updating) await ownerUpdate(c, host);
+    // a release whose tests were cut short goes; where this process was started on it, it has to go back with it
+    if (!draining && !updating && await takeBackUntested() && codeOnDisk() !== runningRev().rev) void drainAndExit("update taken back", host);
+    const asked = !draining && !updating && ownerUpdateDue();
+    if (asked) { // as the check below: a stop waits for its end, and with tasks running the loop goes on
+      updating = true;
+      const update = track(ownerUpdate(c, host, asked).catch((e) => console.error("update failed", e)).finally(() => { updating = false; }));
+      if (!running) await update;
+    }
     await locked(() => guardMemory(host)); // damage sync reported since the last tick; the daily memory snapshot
     if (!draining) void usageHeartbeat(c).catch(() => null);
     if (!draining) void refreshQuotas(c).catch((e) => console.error("AI quota", e)); // goes out with a later heartbeat
@@ -1976,11 +2001,12 @@ async function daemon(cfg: Cfg) {
       lastUpdate = Date.now();
       noteUpdateCheck();
       updating = true;
-      const update = track(selfUpdate().catch(() => false).then((updated) => { // tracked: a stop waits, so untested code never stays
+      const update = track(selfUpdate().catch(() => false).then(async (updated) => { // tracked: a stop waits, so untested code never stays
+        const waits = !updated && await codeWaits(); // no news, but this process is older than what is here
         updating = false;
-        if (!updated && !draining) void track(catchUpWorker().catch((e) => console.error("the Worker's update", e)));
-        if (!updated || draining) return;
-        journal(host, `⬆️ framework self-updated; restarting ${running ? `after ${running} running task(s)` : "now"}`);
+        if (!updated && !waits && !draining) void track(catchUpWorker().catch((e) => console.error("the Worker's update", e)));
+        if (!(updated || waits) || draining) return;
+        journal(host, `⬆️ framework ${updated ? "self-updated" : "was updated by hand"}; restarting ${running ? `after ${running} running task(s)` : "now"}`);
         void drainAndExit("self-update", host); // service manager restarts us on the new code
       }));
       // Testing the new code can take half an hour. With tasks running the loop goes on, or the missing heartbeat makes
@@ -2199,7 +2225,14 @@ async function main() {
       return void console.log(force ? "zeno restarts as soon as its running tasks finish"
         : "zeno restarts once its running tasks finish (at most once per hour; --force to skip the limit)");
     }
-    case "update": return void console.log((await selfUpdate({ force: true })) ? "updated" : "up to date"); // asked by a person: retry even a release this host rejected
+    case "update": { // asked by a person: retry even a release this host rejected
+      if (await selfUpdate({ force: true })) {
+        writeFileSync(RESTART_FLAG(), new Date().toISOString()); // as `zeno restart`: the running Zeno is still the old one
+        return void console.log(L("updated; a running Zeno restarts on it once its running tasks finish", "已更新；正在运行的 Zeno 等手头的任务做完就会重启到新版本"));
+      }
+      if (lastUpdateError) process.exitCode = 1;
+      return void console.log(updateProblem() || L("up to date", "已是最新"));
+    }
     case "start": {
       if (!rest.includes("--foreground") && !rest.includes("-f")) { if (!(await startService())) process.exitCode = 1; return; }
       return foreground(cfg);
