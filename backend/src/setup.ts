@@ -279,6 +279,8 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   return { ok: true, note: notes.join("; "), from };
 }
 
+/** Why the last selfUpdate returned false: "" when the code was already the newest. */
+export let lastUpdateError: "" | "unreachable" | "refused" = "";
 /** Move framework code to origin's new commits if they pass tests, overriding local changes. Returns true if updated. */
 export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?: boolean } = {}): Promise<boolean> {
   // Never restart under running work. A caller that says how busy the host is waits until it is idle; the daemon (a host
@@ -286,7 +288,9 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   if ((opts.busy ?? 0) > 0 && !opts.force) return false;
   const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
   if (!existsSync(join(CODE, ".git"))) return false;
-  await g("fetch", "-q", "origin");
+  lastUpdateError = "";
+  // a full fetch also fails on a stale branch name that is in the way of a new one, with main fetched all the same
+  if ((await g("fetch", "-q", "origin")).exitCode !== 0 && (await g("fetch", "-q", "origin", "main")).exitCode !== 0) lastUpdateError = "unreachable";
   // The install must track main. A task that branched inside it (e.g. an evolve PR) leaves it following that
   // branch, which reads as "already current" forever. Go back to main; the branch keeps its commits.
   const branch = (await g("rev-parse", "--abbrev-ref", "HEAD")).stdout.toString().trim();
@@ -300,6 +304,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   // froze a host for days ("self-update blocked — local edits"). Save them first, then follow origin.
   const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, join(HOME_DIR, "update-discarded"));
   if (!forced.ok) { // never test, report and restart on code that was not actually switched
+    lastUpdateError ||= "refused";
     if (updateBlocked(`git could not move to ${up.slice(0, 7)}: ${forced.error}`)) {
       try {
         const { loadConfig, hostName, journal } = await import("./core");
@@ -328,6 +333,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   const test = await runWithDeadline(testCmd, CODE, SUITE_DEADLINE_MS, (pid) => { suite = pid; try { registerAgent("self-update", pid); } catch {} }, () => !!leaseHeld());
   try { unregisterAgent("self-update", suite); } catch {}
   if (deps.exitCode !== 0 || test.exitCode !== 0) {
+    lastUpdateError ||= "refused";
     await g("reset", "--hard", "-q", head); // roll back a bad release
     await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
     // A suite that outlived its deadline counts as a timeout: it is retried later rather than refused for good
