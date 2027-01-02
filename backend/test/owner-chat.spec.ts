@@ -23,7 +23,7 @@ test("a question no model could discuss becomes work whole, with its own words, 
   const no = held(), other = held();
   let busy = false;
   const chat = ownerChat({}, "pc", { startSoon: () => {}, discuss: async () => { await no.wait; throw new Error("quota"); },
-    model: brain(async (t) => { if (t.includes("nightly import")) return turn("start_discussion", { question: "why?" }); busy = true; await other.wait; return '{"calls":[],"reply":"Hi"}'; }) });
+    model: brain(async (t) => { if (t.split("message:\n").at(-1)!.includes("nightly import")) return turn("start_discussion", { question: "why?" }); busy = true; await other.wait; return '{"calls":[],"reply":"Hi"}'; }) });
   await chat.onMessage(LONG, { id: "q1" });
   const second = chat.onMessage("Say hi to the team", { id: "q2" });
   await until(() => busy);
@@ -115,7 +115,7 @@ test("a card answered in words: one line says what came of it, as the answer to 
   const turns: Record<string, string> = {
     "the first one is fine": turn("answer_decision", { id: "D-9801", answer: "A" }),
     "let it be": turn("answer_decision", { id: "D-9802", answer: "忽略" }),
-    "use the other port": turn("amend_task", { id: "T-9813", text: "use the other port" }), // it waits on a card: these words answer it
+    "use the other port": turn("answer_decision", { id: "D-9803", answer: "use the other port" }),
     "the first one, as I said": turn("answer_decision", { id: "D-9804", answer: "A" }),
   };
   const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => Object.entries(turns).find(([k]) => t.endsWith(`message:\n${k}`))![1]) });
@@ -196,8 +196,10 @@ test("words about a settled card whose task takes no more changes go on whole, o
     expect(seen.length).toBe(2);
     expect(seen[1]).toStartWith(both);
     expect(seen[1]).toContain('do not do it again: amend_task T-9824 "skip empty rows".)');
-    expect(readDoc(P("tasks", "active", "T-9824.md")).body.split("skip empty rows").length).toBe(2);
+    const { body } = readDoc(P("tasks", "active", "T-9824.md")); // the message whole, once, and what the assistant made of it below
+    expect([body.split(`> ${both}`).length, body.split("\n  skip empty rows").length]).toEqual([2, 2]);
     expect(inbox().map((t) => t.meta.title)).toEqual(["Use the first port"]);
+    expect(inbox()[0]!.body).toMatch(new RegExp(`> ${both}\\n\\nZeno's own note on it: .*do not do it again: amend_task T-9824`, "s")); // and its member leaves that half alone
     expect(answersTo(id)).toEqual([expect.stringMatching(/^(On it\.|收到，这就处理。)$/), "card Use the first port"]);
   }
 });
@@ -289,4 +291,102 @@ test("another letter over MCP changes the answer, or the owner hears that it is 
   expect(feed("", 1)[0]!.text).toMatch(/D-9843/);
   expect(readDoc(P("decisions", "closed", "D-9843.md")).meta.answer).toBe("B");
   rmSync(P("decisions", "closed", "D-9843.md"));
+});
+
+test("a task gets the owner's message word for word, and what the assistant makes of it apart", async () => {
+  for (const id of ["T-9851", "T-9852"]) writeDoc(P("tasks", "active", `${id}.md`), { id, title: "Import", agent: "dev", claimed_by: "other" }, "> Import the rows\n");
+  const text = "the import skips rows, and the export is slow";
+  const calls = [["T-9851", "Only look into the skipped rows, change nothing."], ["T-9852", ""]].map(([id, t]) => ({ tool: "amend_task", args: { id, text: t } }));
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain((t) => (t.endsWith(text) ? JSON.stringify({ calls, reply: "" }) : turn("create_task", { title: "Faster export", details: "The export of cities." }))) });
+  await chat.onMessage(text, { id: "w1" });
+  const [a, b] = ["T-9851", "T-9852"].map((id) => readDoc(P("tasks", "active", `${id}.md`)).body);
+  expect(a).toMatch(new RegExp(`> ${text}\\n\\nThe chat assistant's reading of it [^\\n]*:\\n  Only look into the skipped rows, change nothing\\.\\n$`));
+  expect(b).toEndWith(`> ${text}\n`); // nothing to add
+  await chat.onMessage("make the export faster", { id: "w2" });
+  expect(inbox()[0]!.body).toContain("> make the export faster\n\n## What the chat understood\n(The chat assistant's words, not the owner's;");
+});
+
+test("a remark about a task that waits on a card does not answer the card", async () => {
+  for (const d of ["decisions/open", "tasks/blocked"]) mkdirSync(P(d), { recursive: true });
+  writeDoc(P("decisions", "open", "D-9861.md"), { id: "D-9861", task: "T-9861", question: "Merge it?", options: "A: Merge | B: Leave it", held: "yes" }, "ctx");
+  writeDoc(P("tasks", "blocked", "T-9861.md"), { id: "T-9861", title: "Import", agent: "dev", decision: "D-9861" }, "> Import the rows\n");
+  const seen: string[] = [], text = "A question on this one: does it cover the empty rows as well?";
+  const model: Model = { open: async () => ({ close: () => {}, send: async (t) => { seen.push(t); return seen.length === 1 ? turn("amend_task", { id: "T-9861", text: "" }) : '{"calls":[],"reply":"Yes, those too."}'; } }) };
+  await ownerChat({}, "pc", { startSoon: () => {}, model }).onMessage(text, { id: "c1" });
+  await handleReplies({}, "pc");
+  expect(seen[1]).toContain("T-9861 waits on the owner's answer to D-9861");
+  expect(readDoc(P("decisions", "open", "D-9861.md")).meta.answer).toBeUndefined();
+  expect(answersTo("c1")).toEqual(["Yes, those too."]);
+  rmSync(P("decisions", "open", "D-9861.md")); rmSync(P("tasks", "blocked", "T-9861.md"));
+});
+
+test("a message sent to the wrong task is taken back there without this one's order, and only the last message counts", async () => {
+  for (const id of ["T-9871", "T-9872"]) writeDoc(P("tasks", "active", `${id}.md`), { id, title: id === "T-9871" ? "Import" : "Review", agent: "dev", claimed_by: "other" }, "> Go\n");
+  const seen: string[] = [], body = (id: string) => readDoc(P("tasks", "active", `${id}.md`)).body;
+  const replies: string[] = [], model: Model = { open: async () => ({ close: () => {}, send: async (t) => { seen.push(t); return replies.shift()!; } }) };
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model, discuss: async () => ({ mode: "work", text: "" }) }), to = (id: string, text: string, more = {}) => ({ tool: "amend_task", args: { id, text, ...more } });
+  const answer = (...calls: object[]) => JSON.stringify({ calls, reply: "ok" });
+  replies.push(answer(to("T-9871", "the test PR")));
+  await chat.onMessage("why is this still open", { id: "m1" });
+  const right = to("T-9872", "close the test PR");
+  replies.push(answer(right), answer(right, to("T-9871", "The question about the test PR was not for you.", { mistake: true })));
+  await chat.onMessage("wrong one, close the test PR and delete its branch", { id: "m2" });
+  expect(seen.at(-1)).toContain("amend_task T-9871 with mistake: true");
+  expect(body("T-9872")).toContain("> wrong one, close the test PR");
+  expect(body("T-9871")).not.toContain("delete its branch");
+  expect(body("T-9871")).toContain("> (From the chat assistant, not the owner's words: an earlier message was sent here by mistake.) The question about");
+  // the message before led to nothing, so "wrong" is not about what an older one did; nor is it in another conversation
+  replies.push(answer()); await chat.onMessage("how many PRs are open?", { id: "m3" });
+  for (const [id, said] of [["m4", {}], ["m5", { reply: "T-9872", thread: true }]] as const) {
+    seen.length = 0; replies.push(answer(right));
+    await chat.onMessage("that is wrong, check the other repository too", { id, ...said });
+    expect(seen.length).toBe(1);
+  }
+});
+
+test("words on a page, or to an assistant that fails, leave the card open; a letter still answers it", async () => {
+  for (const d of ["decisions/open", "tasks/blocked"]) mkdirSync(P(d), { recursive: true });
+  const ask = () => { writeDoc(P("decisions", "open", "D-9891.md"), { id: "D-9891", task: "T-9891", question: "Merge it?", options: "A: Merge | B: Leave it", held: "yes" }, "ctx"); writeDoc(P("tasks", "blocked", "T-9891.md"), { id: "T-9891", title: "Import", agent: "dev", decision: "D-9891" }, "> Import the rows\n"); };
+  const chat = (answer: () => string) => ownerChat({}, "pc", { startSoon: () => {}, model: brain(answer), discuss: async () => ({ mode: "work", text: "" }) });
+  const open = () => readDoc(P("decisions", "open", "D-9891.md")).meta.answer === undefined;
+  ask();
+  await chat(() => turn("create_task", { title: "Fix the typos in the docs" })).onMessage("also fix the typos in the docs, apart from this", { id: "o1", reply: "T-9891", thread: true });
+  await handleReplies({}, "pc");
+  expect([open(), inbox().map((t) => t.meta.title)]).toEqual([true, ["Fix the typos in the docs"]]);
+  const down = chat(() => { throw new Error("quota"); });
+  await down.onMessage("does this cover the empty rows as well?", { id: "o2", reply: "T-9891", thread: true });
+  await handleReplies({}, "pc");
+  expect([open(), inbox().length]).toEqual([true, 2]); // the lead has it
+  await down.onMessage("B", { id: "o3", reply: "T-9891", thread: true });
+  await handleReplies({}, "pc");
+  expect(readDoc(P("decisions", "closed", "D-9891.md")).meta.answer).toBe("B");
+  rmSync(P("decisions", "closed", "D-9891.md"));
+});
+
+test("what a correction is about: the whole of a message that came twice, a page's own task, and no message from before one that was answered there", async () => {
+  for (const id of ["T-9895", "T-9896"]) writeDoc(P("tasks", "active", `${id}.md`), { id, title: id === "T-9895" ? "Footer" : "Review", agent: "dev", claimed_by: "other" }, "> Go\n");
+  const seen: string[] = [], replies: string[] = [], model: Model = { open: async () => ({ close: () => {}, send: async (t) => { seen.push(t); return replies.shift()!; } }) };
+  let talk: Talk = { mode: "work", text: "" };
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model, discuss: async () => talk }), page = { reply: "T-9895", thread: true };
+  const amend = turn("amend_task", { id: "T-9896", text: "x" }), none = '{"calls":[],"reply":"ok"}';
+  replies.push(amend, none);
+  for (let i = 0; i < 2; i++) await chat.onMessage("close the test PR", { id: "w1" });
+  replies.push(turn("create_task", { title: "Close it" }), none);
+  await chat.onMessage("wrong one, the import should close it", { id: "w2" });
+  expect(seen.at(-1)).toContain('you told T-9896: "x"');
+  replies.push(turn("create_task", { title: "Blue footer" }));
+  await chat.onMessage("make the footer blue", { id: "w3", ...page });
+  replies.push(turn("create_task", { title: "Blue header" }), turn("create_task", { title: "Blue header" }));
+  await chat.onMessage("no, not the footer, the header", { id: "w4", ...page });
+  expect(seen.at(-1)).toContain("amend_task T-9895 with mistake: true");
+  expect(seen.join("\n")).not.toContain("cancel_task T-9895"); // it is not a task this message made
+  // one that comes back after the next message is the last one again, when it did something then
+  for (const [id, t] of [["v1", "T-9895"], ["v2", "T-9896"], ["v1", "T-9895"]] as const) { replies.push(turn("amend_task", { id: t, text: `for ${id}` })); await chat.onMessage(`do ${id}`, { id }); }
+  replies.push(turn("create_task", { title: "Third" }), none); await chat.onMessage("wrong one, make a new task", { id: "v3" });
+  expect(seen.at(-1)).toContain('message "do v1" you told T-9895: "for v1"');
+  talk = { mode: "reply", text: "Port 80." }; await chat.onMessage("which port is it?", { id: "w5", ...page });
+  await until(() => feed("", 50).some((e) => e.re === "w5"));
+  talk = { mode: "work", text: "" }; seen.length = 0; replies.push(amend);
+  await chat.onMessage("that is wrong, check the review", { id: "w6", ...page });
+  expect(seen.length).toBe(1);
 });

@@ -19,7 +19,7 @@ export type WriteOp =
   | { tool: "send_message"; text: string; reply_to?: string }
   | { tool: "create_task"; title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; new_work?: boolean; model?: string; effort?: string }
   | { tool: "start_discussion"; question: string; task?: string; repo?: string }
-  | { tool: "amend_task"; id: string; text: string; now?: boolean }
+  | { tool: "amend_task"; id: string; text: string; now?: boolean; mistake?: boolean }
   | { tool: "control_task"; id: string; action: TaskControl }
   | { tool: "cancel_task"; id: string }
   | { tool: "set_priority"; id: string; priority: Priority }
@@ -43,6 +43,8 @@ export interface ToolStore {
   /** What the owner pressed after the message this is done for, which stands: the id of a task or card that is to be left alone
    *  (cancelled, done, paused, answered), or "set_priority T-0184" when only that write would undo it. */
   settled?: readonly string[];
+  /** The owner's message this is done for, word for word (the chat brain only). */
+  words?: string;
   /** Live state of a GitHub PR or issue (only where `gh` runs: the daemon). */
   github?(repo: string, number: number): Promise<Record<string, unknown>>;
 }
@@ -392,7 +394,7 @@ export const TOOLS: Tool[] = [
     inputSchema: obj({ title: str("Short imperative title"), details: str("Goal, context and acceptance criteria — everything the agent needs, in the owner's words"),
       repo: str("Optional repo, as owner/name"), agent: str("Optional agent name from list_agents (default: lead, who plans and delegates)"),
       channels: { type: "array", description: "Work topics matched by goal: existing slugs, or {name, goal} for a new channel; empty for none", items: { anyOf: [{ type: "string" }, { type: "object", properties: { name: { type: "string" }, goal: { type: "string" } }, required: ["name", "goal"], additionalProperties: false }] }, maxItems: 3 },
-      follows: str("Optional: the task (T-…) this continues or corrects; the new task reads its result"),
+      follows: str("Optional: the task (T-…) this continues or corrects; the new task reads its result, but is a session of its own"),
       model: str(`Only when the owner names the model for this work: ${CLAUDE_MODELS.join(", ")}, or a full model id`),
       effort: str("Only when the owner says how hard to think about this work", { enum: [...new Set(Object.values(EFFORTS).flat())] }),
       new_work: { type: "boolean", description: "Set only when an open task about the same project/PR exists and this is clearly separate work, not a step of it" } }, ["title"]),
@@ -402,7 +404,8 @@ export const TOOLS: Tool[] = [
     description: "Have the owner's question thought through now: a stronger model reads the code, the PR or the task and answers in this chat within about a minute. Changes nothing and queues nothing." },
   { name: "amend_task", title: "Add to a task", annotations: RW, write: true,
     inputSchema: obj({ id: str("A task, open or finished, e.g. T-0184"), text: str("What to add or change, in the owner's words"),
-      now: { type: "boolean", description: "For a running task: stop its current step and go on at once with the owner's words. Set it when they correct the direction, say something is wrong, or want it taken in right away; leave it out for an extra that can wait until the run ends" } }, ["id", "text"]),
+      now: { type: "boolean", description: "For a running task: stop its current step and go on at once with the owner's words. Set it when they correct the direction, say something is wrong, or want it taken in right away; leave it out for an extra that can wait until the run ends" },
+      mistake: { type: "boolean", description: "Set to take back what an earlier message wrongly sent to this task: it then gets only your text, not the message you are answering" } }, ["id", "text"]),
     description: "Add the owner's follow-up to a task: an extra requirement, a correction, more context. A running task gets it when its current run ends (it then reruns with it), or at once with `now`; a waiting task is woken; a finished task reopens under the same id; a task waiting on a decision card takes it as the answer." },
   { name: "cancel_task", title: "Cancel a task", annotations: DESTRUCTIVE, write: true,
     inputSchema: obj({ id: str("Task id, e.g. T-0184") }, ["id"]),
@@ -465,10 +468,14 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
     }
     case "amend_task": {
       const id = s(a.id);
-      if (!TASK_ID.test(id) || !s(a.text)) return "id (T-…) and text required";
+      const text = s(a.text) || (a.mistake === true ? "" : s(st.words)); // the owner's message goes along by itself: the assistant may have nothing to add
+      if (!TASK_ID.test(id) || !text) return "id (T-…) and text required";
       if (isGeneralDiscussion(st.read(`tasks/done/${id}.md`)?.text ?? "")) return `${id} only holds discussions; create a task for the work`;
       if (!open(id, ["inbox", "active", "waiting", "blocked", "done", "failed"])) return `${id} cannot be continued (unknown or cancelled); create a task instead`;
-      return { tool: name, id, text: s(a.text).slice(0, 20_000), ...(a.now === true ? { now: true } : {}) };
+      // in the chat, what closes a card is always said as its answer: a remark about the work used to choose an option
+      const card = st.words === undefined ? undefined : st.read(`tasks/blocked/${id}.md`)?.text.match(/^decision: *"?([A-Z]-[A-Z]?\d{4,})/m)?.[1];
+      if (card && st.read(`decisions/open/${card}.md`)) return `${id} waits on the owner's answer to ${card}. If this message answers it, call answer_decision ${card} with the option's letter or the owner's own words; if it only asks or remarks something, leave the card open and answer it yourself or with start_discussion`;
+      return { tool: name, id, text: text.slice(0, 20_000), ...(a.mistake === true ? { mistake: true } : {}), ...(a.now === true ? { now: true } : {}) };
     }
     case "control_task": {
       const id = s(a.id), action = s(a.action) as TaskControl;

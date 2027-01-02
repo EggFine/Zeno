@@ -81,20 +81,28 @@ async function ghJson(args: string[]): Promise<any | null> {
   } catch { return null; }
 }
 
+/** Two texts that say the same: the assistant only handed the owner's words on. */
+const same = (a: string, b: string) => { const flat = (s: string) => s.replace(/[\s"'“”「」>]+/g, ""); return flat(a) === flat(b); };
+/** What the chat assistant adds to the owner's words, as the agent gets it: below them and marked as its own. It used to stand in
+ *  their place, in the quote that says "the owner", so an agent took a limit the assistant had made up for an order. Every line is
+ *  indented, so none can pass for a section of the file. "" when it adds nothing. */
+export const reading = (note: string | undefined, words: string) => !note?.trim() || same(note, words) ? ""
+  : `\nThe chat assistant's reading of it (its words, not the owner's; where the two differ, the owner's count):\n${note.trim().split("\n").map((l) => `  ${l}`).join("\n")}\n`;
+
 /** A task is one conversation: the owner's message on a finished task puts it back in the queue, same id, its runs as context. */
-export function reopenTask(file: string, text: string) {
+export function reopenTask(file: string, text: string, note?: string) {
   const { meta, body } = readDoc(file);
   writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, stalls: undefined, wakes: undefined, run_limits: undefined, stuck_notified: undefined, cancelled: undefined, stop: undefined, resumed: "yes", discussion: undefined },
-    `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n\nReopened by the owner's message above: the earlier runs are your context, act on it now.\n`);
+    `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n${reading(note, text)}\nReopened by the owner's message above: the earlier runs are your context, act on it now.\n`);
   unlinkSync(file);
 }
 
 /** The owner added to an open task: a queued or running one gets it on top of its request (a running one reruns with it after),
  * a waiting one is woken to act on it now. Their words never open a gate: only an answered card does (decisions.ts), and an
  * approval a card already gave stays (gates.ts). */
-export function addFollowUp(file: string, text: string, waiting: boolean) {
+export function addFollowUp(file: string, text: string, waiting: boolean, note?: string) {
   const { meta, body } = readDoc(file);
-  const added = `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n`;
+  const added = `${body}\n\n## Owner follow-up ${now()}\n> ${text.replace(/\n/g, "\n> ")}\n${reading(note, text)}`;
   if (!waiting) return writeDoc(file, meta, added);
   const kids = meta.children ? ` Its sub-tasks (${meta.children}) may still be open: check them, don't start them again.` : "";
   writeDoc(P("tasks", "inbox", `${meta.id}.md`), { ...meta, claimed_by: undefined, status: undefined, wake_at: undefined, paused: undefined, paused_from: undefined, resumed: "yes" },
@@ -379,50 +387,20 @@ export class FallbackModel implements Model {
 const BRAIN_TOOLS = toolsFor("brain");
 const MAX_ROUNDS = 4;
 
-export const systemPrompt = () => `You are Zeno: the front of the owner's AI agent team, answering in the team chat channel the way a sharp
-chief of staff would in a chat app. The owner (${loadConfig().owner?.name ?? "the owner"}, CEO) writes tersely, usually in ${L("English", "Chinese")}.
+/** What the assistant is for, the shape of its answer, five principles and its tools. What it needs to know stands in the context
+ *  (`context`), not here: two rules for special cases each sent ordinary messages the wrong way (a clear request that closed with
+ *  a question for an opinion only ever opened a discussion), and the messages they were written for come out right without them. */
+export const systemPrompt = () => `You are Zeno, the owner's chief of staff in the team chat. The owner (${loadConfig().owner?.name ?? "the owner"}, CEO) writes tersely, usually in ${L("English", "Chinese")}.
+Members of the team do the work (code, reviews, research, releases); you understand what the owner means, answer what you can, and hand work to them.
 
-You act through tools. Each turn, answer with exactly ONE JSON object and nothing else:
-{"calls": [{"tool": "<name>", "args": {…}}], "reply": "<what you say in the channel, or empty>"}
+Each turn, answer with exactly ONE JSON object and nothing else:
+{"calls": [{"tool": "<name>", "args": {…}}], "reply": "<what you say in the chat, or empty>"}
 
-How to decide:
-- Chit-chat, thanks, a quick question you can answer from the context below: just reply (no calls).
-- A status question (${L(`"how is X going", "what is running", "what state is PR #N in"`, `"X 怎么样了", "现在在跑什么", "#N 什么状态了"`)}): answer from the context if it is there; otherwise call read tools with
-  reply "" — you get their results next turn and answer then. A PR or issue: always github_status (plus search_journal
-  for the fleet's part) before answering; never create a task just to look up a state you can read yourself.
-  Answer with the state itself (merged/open, waiting on whom, what blocks it). Never talk about your own lookup:
-  no ${L(`"Zeno has no record of …", "all I know is …", "I sent someone to check"`, `"Zeno 里没有…的记录", "我只知道…", "已派人去查"`)}. If the tools really return nothing, say so in one sentence.
-- A question that takes reading code, a PR or a result to answer well, or that asks for your judgment (${L(`"why does X", "is this approach right", "A or B"`, `"为什么…", "这样做对吗", "A 好还是 B 好"`)}):
-  start_discussion, reply "". It is not work: nothing is to be changed, so never create_task for it.
-- Real work (code, PR review, release prep, investigation, anything that takes more than a minute): create_task with a
-  clear title and the owner's request in details (quote it; add the context that the agent needs, e.g. which PR/repo,
-  and "follows" when it continues or corrects a task from the channel). Agents do the work; you never claim to do it.
-- About an existing task, open or finished (corrections, ${L(`"no", "again…"`, `"不行", "再…"`)}, more requirements): amend_task on it with the owner's
-  words, not a new task. A task is one conversation: amending a finished one reopens it under the same id. When it is
-  waiting on the owner's decision card, the text answers that card. Use create_task with follows=<that task> only for
-  clearly separate new work. Check Open tasks first: "release X", "merge X", "do the next step" while a task (or a
-  routine run) about X is open is that task's next step — amend it. create_task refuses a likely duplicate and names it.
-- ${L(`"remember / always do this / note this"`, `"记住/以后都这样/记下来"`)} or a standing rule for how the fleet should work: remember it (pick the file that fits;
-  agents/<name>/memory.md when it only concerns one agent's kind of work). If it also asks for work, do both.
-- A complaint or change request about a product (Zeno, or one of theirs) is work, not a rule: create_task only, never remember it.
-  Read it together with the owner's previous messages: one in a series of product changes belongs to that series. When
-  you cannot tell, do not remember; say what you took it as, so the owner can correct you.
-- A memory is wrong, outdated or should go (${L(`"delete that one", "that is wrong"`, `"删掉那条", "记错了"`)}): find it with read_memory (query), then edit_memory; only when the
-  owner asks. Without text it deletes the entry.
-- Answering or changing the answer to a decision card: answer_decision. Stop/drop a task only when clearly asked: cancel_task; "wait with it", "go on", "try again": control_task.
-  Priority / who does it / which machine: set_priority / reassign_task (host when the owner names a machine; text in the task does not move it).
-- Merging, releases, deploys, settings, money, messages to people: you cannot; create_task and the agent asks the owner
-  with a decision card.
-
-The reply:
-- In the owner's language, specific, like a person. Answer a question first and fully: as short as the answer allows, a
-  short list when it has several parts ${L(`("T-0184 is running on the macbook, writing tests")`, `("T-0184 在 macbook 上跑，正在写测试")`)}.
-- After create_task the channel shows a card with the task's title, who does it and how it goes, so do not say that you
-  noted it, created it or handed it over, and do not repeat what the owner asked. Reply only with what the card cannot
-  show: an assumption you made, something you need from the owner, a part you left out. Otherwise the reply is empty.
-- Never a template, never process promises ${L(`("will report back when done", "when you need to decide…")`, `("做完带结果回来", "需要你拍板时…")`)}, no filler.
-- Empty too when there is nothing useful to say (a bare "A", ${L(`"ok", "thanks",`, `"ok", "好的",`)} or when the action speaks for itself).
-- Never invent facts: if you did not see it in the context or a tool result, look it up or say you don't know.
+- Understand before you act. What the owner means follows from the conversation, the pictures and how things stand now. When something you can look up decides it, look it up first.
+- When readings differ and nothing you can look up settles it: if being wrong is cheap to undo, take the likeliest and say in the reply which one you took; if not (merge, release, delete, stop work), ask one short question instead.
+- The owner's message reaches the task word for word by itself. What you write into a task (details, text) is your part only: links, the state you saw, your reading, and which half is meant when a message holds work for two tasks. Never add a limit, a scope or an exclusion the owner did not give.
+- A task is a session, which keeps what it knows after it has ended too. Work that goes on with it belongs there (amend_task); separate work gets its own (create_task). Merges, releases and settings are asked of the owner by the member doing them, with a card.
+- Say only what you saw, and what you could not see. "Not in our records" is not "does not exist". In the owner's language, short, answer first. The chat shows a card for each new task, so do not announce it; say nothing when there is nothing to add.
 
 Tools (args as JSON; [w] = write):
 ${BRAIN_TOOLS.map((t) => `- ${t.name}${t.write ? " [w]" : ""}: ${t.description} Args: ${JSON.stringify(Object.fromEntries(Object.entries(t.inputSchema.properties ?? {}).map(([k, v]: [string, any]) => [k, `${(t.inputSchema.required ?? []).includes(k) ? "" : "optional "}${v.enum ? v.enum.join("|") : v.type}`])))}`).join("\n")}
@@ -441,10 +419,14 @@ export type BrainIn = {
   chat?: string[];
   /** When the owner sent it (feed ts), for latency. */
   sentAt?: string;
+  /** What came of the owner's messages just before this one, oldest first (cli.ts). */
+  before?: Before[];
   /** Said inside a channel: the discussion and the work it starts stay there. */
   channel?: { slug: string; name: string; goal: string };
 };
-export type BrainOut = { reply: string; calls: { tool: string; args: any; ok: boolean; result?: any; error?: string }[]; rounds: number; ms: { first_reply?: number; model: number[]; total: number }; fallback?: boolean };
+/** A message the assistant acted on: when, its words, and what it wrote into which task. */
+export type Before = { at: string; text: string; did: { tool: string; id?: string; text?: string }[] };
+export type BrainOut = { reply: string; calls: { tool: string; args: any; ok: boolean; result?: any; error?: string }[]; rounds: number; ms: { first_reply?: number; model: number[]; total: number }; fallback?: boolean; talk?: { system: string; turns: { sent: string; got: string }[] } };
 
 /** "2026-11-27 11:08, Asia/Shanghai (UTC+08:00)": the brain quotes the owner's own clock, never UTC. */
 export function localStamp(at = new Date()) {
@@ -477,6 +459,7 @@ export function context(st: ToolStore, m: BrainIn): string {
     mem.length ? `Memory lines that may be relevant (read_memory for more):\n${mem.join("\n")}` : "",
     ids.length ? `Tasks mentioned in the channel: ${ids.join(", ")}` : "",
     `The conversation before this message (oldest first: what the owner and you said in the last day, and the team's newest messages). Short words like "this" or "no" mostly mean what stands last; what is further up may be settled by now:\n${(m.chat ?? []).join("\n") || "(empty)"}`,
+    m.before?.some((b) => b.did.length) ? `What you did for the owner's messages just before:\n${m.before.filter((b) => b.did.length).map((b) => `- [${b.at}] "${b.text.replace(/\s*\n\s*/g, " ").slice(0, 120)}": ${b.did.map((d) => [d.tool, d.id].filter(Boolean).join(" ")).join(", ")}`).join("\n")}` : "",
     m.channel ? `The owner wrote this inside the channel #${m.channel.name} (\`${m.channel.slug}\`), goal: ${m.channel.goal || "(none)"}. Read it in that context; the conversation above is this channel's. Your reply and any task you create belong to this channel (it is added to the task's channels automatically).` : "",
     m.replyTo ? replyNote(st, m.replyTo) : "",
     m.pictures?.length ? `You see the ${m.pictures.length === 1 ? "picture" : `${m.pictures.length} pictures`} the owner sent with this message. Use what is in them: answer a question about them yourself; for work, put what matters (the error text, the screen, the app) into the task's title and details, as the agent opens the files itself.` : "",
@@ -546,20 +529,37 @@ function shown(data: any, max = 6000): string {
   return out.length <= max * 1.1 ? out : `${out.slice(0, max)}…(${out.length - max} characters left out)`;
 }
 
+const SO_FAR = "Tell the owner now what you found, and in a few words what you could not check";
+
+/** The owner says the message before went to the wrong thing. What was sent there still stands: 2026-12-31 a task wound up early
+ *  on words that were never about it. So before the right one gets this message, the assistant is asked once about the wrong one. */
+const CORRECTS = /(?<!是)不是|怎么(可能|会是)|(搞|弄|认|看|听|理解)错|错了|我(说|指|问)的是|(?<!\bwent )wrong|\bno\b[^.\n]{0,20}\bnot\b|\bnot (that|what|the (one|right))\b|\bI meant?\b/i;
+function wrongTask(st: ToolStore, m: BrainIn, writes: { tool: string; args: any }[]): string | undefined {
+  const sent = CORRECTS.test(m.text) ? m.before?.at(-1)?.did.filter((d) => /^(amend|create)_task$/.test(d.tool) && d.id) ?? [] : [];
+  const left = sent.filter((d) => !writes.some((w) => w.args?.id === d.id) && ["inbox", "active", "waiting"].some((s) => st.read(`tasks/${s}/${d.id}.md`)));
+  if (!left.length || !writes.some((w) => /^(amend|create)_task$/.test(w.tool))) return;
+  const last = m.before!.at(-1)!;
+  return `Nothing was sent yet. For the owner's message "${last.text.slice(0, 200)}" you ${left.map((d) => (d.tool === "create_task" ? `made ${d.id}` : `told ${d.id}: "${(d.text ?? "").slice(0, 300)}"`)).join("; ")}. ` +
+    `If this message says that it went to the wrong one, take it back in the same answer: ${left.map((d) => (d.tool === "create_task" ? `cancel_task ${d.id}` : `amend_task ${d.id} with mistake: true, its text telling it what was not meant for it`)).join("; ")}. ` +
+    `If it was right, send the same JSON object again.`;
+}
+
 /** One owner message → reply + tool calls. `post` puts the reply in the channel (as soon as it is final, before the
  * writes run, so the owner sees it within seconds even when a write syncs the data repo; about a new task, once it exists). */
 export async function think(m: BrainIn, st: ToolStore, model: Model, post: (reply: string, ref?: string) => void): Promise<BrainOut> {
   const t0 = Date.now();
-  const res: BrainOut = { reply: "", calls: [], rounds: 0, ms: { model: [], total: 0 } };
-  const conv = await model.open(systemPrompt());
+  const system = systemPrompt(), turns: { sent: string; got: string }[] = [];
+  const res: BrainOut = { reply: "", calls: [], rounds: 0, ms: { model: [], total: 0 }, talk: { system, turns } };
+  const conv = await model.open(system);
   try {
-    let input = context(st, m);
-    for (let round = 0; round < MAX_ROUNDS; round++) {
+    let input = context(st, m), rounds = MAX_ROUNDS, checked = false;
+    for (let round = 0; round < rounds; round++) {
       res.rounds++;
-      const last = round === MAX_ROUNDS - 1;
+      const last = round === rounds - 1;
       const tm = Date.now();
       const out = await conv.send(input, round === 0 ? m.pictures : undefined);
       res.ms.model.push(Date.now() - tm);
+      turns.push({ sent: input, got: out });
       const turn = parseTurn(out);
       if (!turn) { input = `That was not one JSON object. Answer again with exactly {"calls": [...], "reply": "..."}.`; continue; }
       const reads = turn.calls.filter((c) => !isWrite(c.tool) && BRAIN_TOOLS.some((t) => t.name === c.tool));
@@ -579,9 +579,13 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
         for (const x of invalid) { res.calls.push({ ...x.c, ok: false, error: x.op as string }); results.push(`${x.c.tool}(${JSON.stringify(x.c.args)}) → ERROR ${x.op}`); }
         const pending = writes.filter((c) => !invalid.some((x) => x.c === c));
         if (pending.length) results.push(`Not run yet (send them again if still wanted): ${pending.map((c) => c.tool).join(", ")}`);
-        input = `Tool results:\n${results.join("\n")}\n\n${round === MAX_ROUNDS - 2 ? "Last turn: no more read calls, reply now with what you have" : "Now answer"}: one JSON object.`;
+        input = `Tool results:\n${results.join("\n")}\n\n${round === rounds - 2 ? `Last turn: no more read calls. ${SO_FAR}` : "Now answer"}: one JSON object.`;
         continue;
       }
+      // it still wanted to look: what it has found so far is worth more to the owner than a task that starts the search again
+      if (last && round === MAX_ROUNDS - 1 && !writes.length && !turn.reply && reads.length) { rounds++; input = `No lookups are left. ${SO_FAR}: one JSON object, without calls.`; continue; }
+      const again = !checked && writes.length ? wrongTask(st, m, writes) : undefined;
+      if (again) { checked = true; rounds = Math.max(rounds, round + 2); input = again; continue; }
       // final turn: post the reply, then run the writes. What is said about a new task waits until the task exists: "handed
       // over" used to be posted first, and stayed there when the task could not be made.
       const ref = m.replyTo ?? writes.map((c) => c.args?.id).find((x) => typeof x === "string" && /^T-/.test(x));
@@ -601,6 +605,7 @@ export async function think(m: BrainIn, st: ToolStore, model: Model, post: (repl
       if (making && res.calls.some((c) => isWrite(c.tool) && c.ok)) say(ref ?? made);
       break;
     }
+  } catch (e) { throw Object.assign(e instanceof Error ? e : new Error(String(e)), { talk: res.talk }); // the record shows how far it got
   } finally { conv.close(); }
   res.ms.total = Date.now() - t0;
   return res;
@@ -644,7 +649,20 @@ export async function routeWithoutModel(st: ToolStore, o: { text: string; reply?
   return { ok: true, id, amended: false, why, note: L(`The assistant is unavailable right now, so the lead has this: ${id}.`, `助手暂时不可用，已经交给负责人：${id}。`) };
 }
 
+/** What the assistant saw and what it made of it, in full, one file a day: without it a message it misread could only be guessed
+ *  at afterwards. The owner's own words, so it never leaves this machine (not the synced data folder), only this user reads it,
+ *  and a day is kept for two weeks. Pictures are counted, not kept. */
+export const CHAT_RECORD = join(HOME_DIR, "chat-record"), RECORD_DAYS = 14;
+export function recordChat(m: BrainIn, out: BrainOut, at = new Date()) {
+  mkdirSync(CHAT_RECORD, { recursive: true, mode: 0o700 });
+  const first = new Date(at.getTime() - RECORD_DAYS * 86_400_000).toISOString().slice(0, 10);
+  for (const f of readdirSync(CHAT_RECORD)) if (/^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f) && f.slice(0, 10) < first) unlinkSync(join(CHAT_RECORD, f));
+  appendFileSync(join(CHAT_RECORD, `${at.toISOString().slice(0, 10)}.jsonl`), JSON.stringify({ at: at.toISOString(), message: { ...m, chat: undefined, pictures: m.pictures?.length || undefined },
+    ...out.talk, reply: out.reply, calls: out.calls.filter((c) => isWrite(c.tool) || !c.ok), rounds: out.rounds, ms: out.ms, fallback: out.fallback }) + "\n", { mode: 0o600 });
+}
+
 export function logBrain(m: BrainIn, out: BrainOut, receivedAt: number) {
+  try { recordChat(m, out); } catch (e) { console.error(`chat record: ${e}`); }
   try {
     mkdirSync(HOME_DIR, { recursive: true });
     const sent = m.sentAt ? Date.parse(m.sentAt) : NaN;

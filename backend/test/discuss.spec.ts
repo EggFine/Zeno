@@ -147,7 +147,7 @@ describe("the daemon's turns", () => {
   const daemon = (answer: (text: string) => Talk | Promise<Talk>, followUp = "title", undecided = 5000, chatMs = 0) => {
     const did: string[] = [], jobs: Promise<unknown>[] = [];
     const turns = turnsByKey(), inOrder = <T,>(work: () => Promise<T>) => turns("chat", work); // one at a time, as in the daemon
-    const d = createDiscussions({ host: "pc", inOrder, chat: (t, said) => inOrder(async () => { await Bun.sleep(chatMs); did.push(`chat ${said.reply}: ${t}${said.now ? " now" : ""}`); }), followUp: async (id, t, now) => { did.push(`follow ${id}: ${t}${now ? " now" : ""}`); return followUp; },
+    const d = createDiscussions({ host: "pc", inOrder, chat: (t, said) => inOrder(async () => { await Bun.sleep(chatMs); did.push(`chat ${said.reply}: ${t}${said.now ? " now" : ""}${said.added ? ` + ${said.added}` : ""}`); }), followUp: async (id, t, now) => { did.push(`follow ${id}: ${t}${now ? " now" : ""}`); return followUp; },
       newTask: async (t, id) => { did.push(`new from ${id}: ${t}`); return "T-9999"; }, unanswered: async (t) => { did.push(`lead: ${t}`); return { note: "handed on" }; },
       track: (p) => { jobs.push(p); return p; }, think: async (_id, t) => answer(t), prFacts: async () => "facts", undecidedMs: () => undecided });
     return { d, did, settled: async () => { await Promise.all(jobs); } };
@@ -167,8 +167,7 @@ describe("the daemon's turns", () => {
     task("T-9711", "done");
     const { d, did } = daemon((t) => { if (t === "broken") throw new Error("quota"); return t === "why?" ? { mode: "reply", text: "Because.", proposal: "Drop the lock" } : { mode: "work", text: "" }; });
     for (const t of ["why?", "好", "broken"]) await d.onTask(t, { reply: "T-9711", thread: true, id: t });
-    expect(did[0]).toContain("chat T-9711: 好");
-    expect(did[0]).toContain("Drop the lock");
+    expect(did[0]).toBe("chat T-9711: 好 + (What was proposed just before, in case this agrees to it: Drop the lock)"); // apart from their word
     expect(did[1]).toContain("chat T-9711: broken");
   });
 

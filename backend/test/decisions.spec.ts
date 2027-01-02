@@ -386,3 +386,16 @@ test("amendDecision leaves closed card untouched when the task is missing", () =
   expect(closed(id).answer).toBe("A");
   expect(closed(id).amended).toBeUndefined();
 });
+
+test("a precedent says what the letter stood for", () => {
+  const card = (id: string, answer: string, at: string) => core.writeDoc(core.P("decisions", "closed", `${id}.md`), { id, agent: "lead", question: `Port ${id}?`, options: "A: Port 80 — needs root | B: Port 8080 | C: Ask later", answer, answered_by: "owner", answered: at }, "ctx");
+  card("D-9891", "B", "2099-01-01T00:00:01Z"); card("D-9892", "A, C", "2099-01-01T00:00:02Z"); card("D-9893", "Another port altogether", "2099-01-01T00:00:03Z");
+  card("D-9894", "B，A 不行", "2099-01-01T00:00:04Z"); card("D-9895", "A new port, neither of these", "2099-01-01T00:00:05Z");
+  const all = core.precedents();
+  expect(all).toContain("Port D-9891?\n  → **B**: B: Port 8080 (by owner)");
+  expect(all).toContain("→ **A, C**: A: Port 80 — needs root / C: Ask later (by owner)");
+  expect(all).toContain("→ **Another port altogether** (by owner)"); // said in words, not by letter
+  expect(all).toContain("→ **B，A 不行**: B: Port 8080 (by owner)"); // the first is the pick, the other one is turned down
+  expect(all).toContain("→ **A new port, neither of these** (by owner)");
+  for (const n of [1, 2, 3, 4, 5]) rmSync(core.P("decisions", "closed", `D-989${n}.md`));
+});

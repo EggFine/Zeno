@@ -768,7 +768,7 @@ export const typedInApp = (e: { client_id?: string; thread?: boolean }): boolean
  *  nothing (public-code.ts). */
 export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
-  att: { settled?: string[]; paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; typed?: boolean } = {},
+  att: { settled?: string[]; paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; typed?: boolean; added?: string } = {},
 ) {
   const typed = text, own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
   const paths = att.paths ?? [], page = reply_to ?? "";
@@ -791,7 +791,7 @@ export async function handleOwnerMessage(
     // everything else goes to the chat brain: it answers, looks things up, and creates or adjusts work through the tools
     const answered = !words && !noAmend && !replyTask && lastAnswer && Date.now() - lastAnswer.at < AMEND_MS ? lastAnswer.id : undefined;
     await ownerTask(words ? `${id} ${answer}` : text, { reply: replyTask, answered, sentAt: att.sentAt, ...settled, thread: !!(att.thread && replyTask), ...(att.channel ? { channel: att.channel } : {}), ...(att.ask && !id && !replyTask ? { ask: att.ask } : {}), ...(att.now && replyTask ? { now: true } : {}),
-      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}), ...own });
+      ...(att.act && replyTask ? { act: true } : {}), ...(att.paths?.length ? { files: true } : {}), ...(att.key ? { id: att.key } : {}), ...(att.added ? { added: att.added } : {}), ...own });
   }
 }
 

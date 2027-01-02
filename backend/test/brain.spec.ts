@@ -1,8 +1,8 @@
 // The shared tool layer (backend/cloud/src/tools.ts) over the local data repo, and the chat brain's loop with a scripted model.
 import { expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { systemPrompt, type Model, addFollowUp, context, dataActs, localStamp, localStore, reopenTask, parseTurn, think } from "../src/brain";
+import { CHAT_RECORD, recordChat, systemPrompt, type Model, addFollowUp, context, dataActs, localStamp, localStore, reopenTask, parseTurn, think } from "../src/brain";
 import { type Cfg, DATA, readDoc, writeDoc } from "../src/core";
 import { claudeDisallowed } from "../src/gates";
 import { runTool, taskInfo, toolsFor, TOOLS, type WriteOp, listRoutines } from "../cloud/src/tools";
@@ -192,10 +192,11 @@ test("brain: what is said about a new task waits until the task exists; a task t
   expect(await said(false)).toEqual({ order: ["made"], reply: "" }); // the daemon then gives the message to the lead
 });
 
-test("brain: the reply rules ask for an answer, not for a receipt", () => {
-  const p = systemPrompt();
-  expect(p).not.toMatch(/Noted:|记下了/);
-  expect(p).toContain("do not repeat what the owner asked");
+test("the assistant's prompt stays short: principles and tools, with no rule for a single case", () => {
+  const rules = systemPrompt().split("\nTools (args as JSON")[0]!;
+  expect(rules).not.toMatch(/Noted:|记下了/);
+  expect(rules.match(/^- /gm)!.length).toBe(5);
+  expect(rules.length).toBeLessThan(2600); // it was 5,500, and two of its rules sent ordinary messages the wrong way
 });
 
 test("brain: nothing to say → nothing posted; invalid writes go back to the model", async () => {
@@ -245,6 +246,57 @@ test("brain: a lookup that never ends still answers on the last round", async ()
   expect(out.rounds).toBe(4);
 });
 
+test("brain: one that would only look on is asked once more for what it has, and only once", async () => {
+  const { st } = store(), look = '{"calls":[{"tool":"get_task","args":{"id":"T-0184"}}],"reply":""}';
+  const m = scripted([look, look, look, look, '{"calls":[],"reply":"T-0184 is running; I could not check its PR."}']), posted: string[] = [];
+  expect((await think({ text: "where is T-0184 stuck" }, st, m, (r) => posted.push(r))).rounds).toBe(5);
+  expect(m.seen[4]).toContain("No lookups are left");
+  expect(posted).toEqual(["T-0184 is running; I could not check its PR."]);
+  const never = scripted([look, look, look, look, look, look]);
+  expect((await think({ text: "where is T-0184 stuck" }, st, never, () => {})).rounds).toBe(5); // the caller makes it work (cli.ts)
+});
+
+test("brain: told that it took the wrong task, it is asked to take back what it sent there", async () => {
+  const { st, did } = store(), before = [{ at: "10:00", text: "why is this still open", did: [{ tool: "amend_task", id: "T-0184", text: "wind up early" }] }];
+  const right = { tool: "amend_task", args: { id: "T-0190", text: "close the test PR" } }, back = { tool: "amend_task", args: { id: "T-0184", text: "the message before was not meant for this task" } };
+  const turn = (...calls: object[]) => JSON.stringify({ calls, reply: "" });
+  const m = scripted([turn(right), turn(right, back)]);
+  await think({ text: "How can that be T-0184? It is wrong, I mean the review", before }, st, m, () => {});
+  expect(m.seen[0]).toContain('"why is this still open": amend_task T-0184');
+  expect(m.seen[1]).toContain('you told T-0184: "wind up early"');
+  expect(did.map((d) => (d as { id: string }).id)).toEqual(["T-0190", "T-0184"]);
+  // no correction, a question whether something is so, or the right task again: nothing is asked
+  for (const [text, call] of [["and close the test PR", right], ["这个是不是也要关", right], ["that is wrong, do it again", { ...right, args: { ...right.args, id: "T-0184" } }]] as const) {
+    const n = scripted([turn(call)]);
+    await think({ text, before }, st, n, () => {});
+    expect(n.seen.length).toBe(1);
+  }
+});
+
+test("brain: a model that fails midway leaves what it was asked and said for the record", async () => {
+  let n = 0;
+  const m: Model = { open: async () => ({ close: () => {}, send: async () => { if (n++) throw new Error("quota"); return '{"calls":[{"tool":"list_tasks","args":{}}],"reply":""}'; } }) };
+  const err = await think({ text: "how many are open?" }, store().st, m, () => {}).then(() => null, (e) => e);
+  expect(String(err)).toBe("Error: quota");
+  expect(err.talk.turns.length).toBe(1);
+  expect(err.talk.turns[0].sent).toContain("how many are open?");
+});
+
+test("the record of a chat keeps what the assistant saw and said, for two weeks, for this user only", () => {
+  const out = { reply: "Three.", calls: [], rounds: 1, ms: { model: [5], total: 6 }, talk: { system: "SYS", turns: [{ sent: "CTX", got: "{}" }] } };
+  mkdirSync(CHAT_RECORD, { recursive: true });
+  for (const f of ["2026-11-01.jsonl", "2026-11-10.jsonl", "notes.txt"]) writeFileSync(join(CHAT_RECORD, f), "x\n");
+  recordChat({ text: "How many?", pictures: [{ type: "image/png", data: "AAAA" }] }, out, new Date("2026-11-20T10:00:00Z"));
+  expect(readdirSync(CHAT_RECORD).sort()).toEqual(expect.arrayContaining(["2026-11-10.jsonl", "2026-11-20.jsonl", "notes.txt"]));
+  expect(existsSync(join(CHAT_RECORD, "2026-11-01.jsonl"))).toBe(false);
+  const line = readFileSync(join(CHAT_RECORD, "2026-11-20.jsonl"), "utf8");
+  expect(JSON.parse(line)).toMatchObject({ message: { text: "How many?", pictures: 1 }, system: "SYS", turns: [{ sent: "CTX", got: "{}" }], reply: "Three." });
+  expect(line).not.toContain("AAAA");
+  if (process.platform !== "win32") expect(statSync(join(CHAT_RECORD, "2026-11-20.jsonl")).mode & 0o077).toBe(0);
+  expect(CHAT_RECORD.startsWith(DATA)).toBe(false); // the data folder goes to the cloud
+  rmSync(CHAT_RECORD, { recursive: true });
+});
+
 test("context: open work, decisions, relevant memory, channel and reply target", () => {
   const { st } = store();
   const c = context(st, { text: "dark mode 不平衡", replyTo: "T-0184", answered: "D-0099", chat: ["owner: hi", "dev: T-0042 and T-H0043 are done"] });
@@ -277,6 +329,18 @@ test("a finished task reopens under its own id, with its runs as context", () =>
   expect(t).toContain("**done** — shipped");
   expect(t).toContain("> 不行\n> 再改");
   expect(t).not.toMatch(/^(finished|status|claimed_by):/m);
+});
+
+test("what the assistant adds to the owner's words stands below them as its own, and never makes a section", () => {
+  put("tasks/inbox/T-0315.md", "---\nid: T-0315\ntitle: x\nagent: lead\n---\nAsked.\n");
+  const f = join(DATA, "tasks/inbox/T-0315.md");
+  addFollowUp(f, "make it\nsmaller", false, "The header.\n## Run 2026-11-01 · pc · claude\nonly look, change nothing");
+  addFollowUp(f, "and blue", false, "“and  blue”"); // the same words: nothing to add
+  const { body } = readDoc(f);
+  expect(body).toContain("\n> make it\n> smaller\n\nThe chat assistant's reading of it (its words, not the owner's; where the two differ, the owner's count):\n  The header.\n  ## Run");
+  expect(body.match(/^## .*/gm)!.map((h) => h.slice(0, 18))).toEqual(["## Owner follow-up", "## Owner follow-up"]);
+  expect(body).toEndWith("> and blue\n");
+  rmSync(f);
 });
 
 test("the owner's words on a task never open its gates; a card's approval stays", () => {
@@ -398,11 +462,11 @@ test("githubItem: trims gh pr view to a status summary, falls back to the issue"
   await expect(githubItem("o/r", 3, async () => null)).rejects.toThrow();
 });
 
-test("system prompt: status questions look things up instead of narrating missing records", async () => {
-  const { systemPrompt } = await import("../src/brain");
+test("system prompt: what can be looked up is looked up, and what was not seen is said", () => {
   const p = systemPrompt();
   expect(p).toContain("github_status");
-  expect(p).toMatch(/Never talk about your own lookup/);
+  expect(p).toContain("look it up first");
+  expect(p).toContain("Say only what you saw, and what you could not see.");
 });
 
 test("a running task's heartbeat activity reaches get_task and the chat context", async () => {
