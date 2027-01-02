@@ -49,4 +49,13 @@ test.skipIf(process.platform === "win32")("a release that failed its tests is re
   git(dev, "push", "-q", origin, "main");
   expect(await ask()).toEqual({ state: "failed", said: expect.stringContaining("failing tests") });
   expect(git(app, "rev-parse", "HEAD")).toBe(works); // taken back
+
+  // the install was left on another branch, and git cannot go back to main: another checkout holds it
+  git(app, "checkout", "-q", "-b", "wip"); git(app, "push", "-q", "-u", "origin", "wip");
+  git(app, "worktree", "add", "-q", join(dir, "other"), "main");
+  expect(await ask()).toEqual({ state: "failed", said: expect.stringContaining("not updated") });
+  expect(git(app, "rev-parse", "HEAD")).toBe(works);
+
+  git(app, "remote", "set-url", "origin", join(dir, "gone"));
+  expect(await ask()).toEqual({ state: "failed", said: expect.stringContaining("could not reach GitHub") });
 }, 150_000);

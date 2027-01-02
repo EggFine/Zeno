@@ -970,11 +970,17 @@ async function ownerUpdate(c: Cfg, host: string) {
     void drainAndExit("self-update", host);
     return;
   }
-  const rev = (at: string) => Bun.spawnSync(["git", "-C", CODE, "rev-parse", "-q", "--verify", at], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
-  const head = rev("HEAD"), newest = rev("@{u}") || rev("origin/main"), now7 = head.slice(0, 7) || before;
+  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", CODE, ...args], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
+  const reached = (await Bun.spawn(["git", "-C", CODE, "fetch", "-q", "origin"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).exited) === 0;
+  // what selfUpdate goes by: the main branch, also from another branch somebody left the install on
+  const main = git("rev-parse", "-q", "--verify", "origin/main"), onMain = !main || git("rev-parse", "--abbrev-ref", "HEAD") === "main";
+  const head = git("rev-parse", "-q", "--verify", "HEAD"), newest = onMain ? git("rev-parse", "-q", "--verify", "@{u}") : main, now7 = head.slice(0, 7) || before;
   const refused = !!newest && newest !== head; // it failed its tests and was taken back, or git could not move to it
   const stale = refused || now7 !== before;
-  if (!refused && isCloudDeployHost(c, host) && c.cloud?.url) {
+  if (!reached) {
+    journal(host, `⬆️ not updated: could not reach GitHub to look for a newer version (still running ${before})`);
+    await report("failed", L("Couldn't reach GitHub to look for a newer version", "连不上 GitHub，没能检查有没有新版本"));
+  } else if (!refused && isCloudDeployHost(c, host) && c.cloud?.url) {
     await report("deploying", L("Redeploying", "重新发布线上"));
     const cloud = await import("./cloud");
     const err = await cloud.cloudDeploy(c).then((u) => (u ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
@@ -982,7 +988,7 @@ async function ownerUpdate(c: Cfg, host: string) {
     await report(err ? "failed" : "current", err ? L(`Code is current, redeploy failed: ${err.replace(/\s+/g, " ").slice(0, 120)}`, `代码已是最新，重新发布线上失败：${err.replace(/\s+/g, " ").slice(0, 120)}`) : L("Redeployed", "已重新发布线上"));
   } else {
     journal(host, stale ? `⬆️ not updated (still running ${before}; failing tests or a git error)` : `⬆️ already at ${now7}`);
-    await report(stale ? "failed" : "current", stale ? L("Local changes or failing tests, still running the old code", "有本地改动或测试没通过，仍在运行旧代码") : undefined);
+    await report(stale ? "failed" : "current", stale ? L("The new version failed its tests here or git could not switch to it. Still running the old one", "新版本在这台电脑上测试没通过，或 git 切换不过去，仍在运行旧版本") : undefined);
   }
 }
 
