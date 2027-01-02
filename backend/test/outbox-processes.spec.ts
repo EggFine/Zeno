@@ -133,6 +133,20 @@ test("while the daemon sends, a command only leaves its message; the daemon take
   expect(got).toEqual(["one", "two", "three", "four"]);
 });
 
+test("one that was replaced does not take the sending back when its loop goes on", async () => {
+  const got: string[] = [];
+  const p = pair((e) => { got.push(e.text); return { ok: true, status: 200, data: {} }; });
+  const old = p.open(true); await old.flush();
+  old.close();
+  await old.flush();
+  const now = p.open(true); now.push(p.event("one")); await now.flush();
+  expect([got, p.left()]).toEqual([["one"], 0]);
+  old.push(p.event("two")); // said to the old one all the same: it waits for the new one
+  expect([got, p.left()]).toEqual([["one"], 1]);
+  await now.flush();
+  expect([got, p.left()]).toEqual([["one", "two"], 0]);
+});
+
 test("a command does not wait for ever, and what it could not send is there for the next one", async () => {
   quiet();
   let answer!: (a: Answer) => void, got: string[] = [], hangs = true;

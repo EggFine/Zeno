@@ -176,7 +176,7 @@ export function createOutbox(o: {
  *  runs (`stays`), else the command itself, which takes along what others left. The lock is SQLite's, as the system drops it with
  *  the process, however that ends. Nothing is asked of the Worker while nothing waits. */
 export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: string; lock: string; stays: boolean }) {
-  let box: ReturnType<typeof createOutbox> | undefined, held: Database | undefined, n = 0, said = false;
+  let box: ReturnType<typeof createOutbox> | undefined, held: Database | undefined, n = 0, said = false, closed = false;
   const taken = new Set<string>(); // one that could not be removed, or is the only copy on disk, is not taken again by this process
   const dropped = () => { try { return readdirSync(o.drop).filter((f) => /^\d{13}-.*\.json$/.test(f) && !taken.has(f)).sort(); } catch { return []; } };
   const leave = (event: Event): boolean => {
@@ -190,7 +190,7 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
   };
   const release = () => { box?.stop(); held?.close(); box = held = undefined; };
   const sender = () => {
-    if (box) return box;
+    if (box || closed) return box;
     let db: Database | undefined;
     try {
       mkdirSync(dirname(o.lock), { recursive: true });
@@ -251,7 +251,8 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { drop: str
       clearTimeout(t);
       return done;
     },
-    /** Another one in this process takes its place. */
-    close: release,
+    /** Another one in this process takes its place. A loop that still calls this one does not get the lock back: the new one would
+     *  send nothing any more. */
+    close() { closed = true; release(); },
   };
 }
