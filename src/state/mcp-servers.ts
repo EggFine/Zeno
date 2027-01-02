@@ -23,13 +23,13 @@ const VAR = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 /** Tokens with a well-known shape: never stored, reference a variable instead. So are long opaque strings. */
 const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|glpat-[\w-]{16,})\b|^(Bearer|Basic|token)\s+(?!\$\{)\S{12,}$/i;
 const OPAQUE = /^[A-Za-z0-9+/_=.-]{32,}$/;
-/** Long, but made of words (`--some-long-flag`), or the path of a file or folder, by itself or given to a flag. A key in base64 may
- *  have slashes too, even in front, but then none of `.`, `_` and `-`. */
+/** One piece of a name: short, a number, or letters as words have them, with a number after them. Not letters and digits mixed. */
+const word = (p: string) => p.length < 5 || /^\d{1,8}$/.test(p) || (/^[A-Za-z]{1,24}\d{0,8}$/.test(p) && !/(?<![a-z])[a-z](?![a-z])/.test(p));
+/** Long, but the path of a file or folder, by itself or as `--flag=…` or `NAME=…`, or a flag without a value; every piece of it reads as
+ *  a name does. When in doubt it is a key: a path refused can go under Keys, a key let through is in the settings for good. */
 const readable = (v: string) => {
-  const it = v.replace(/^--?[\w-]+=/, "");
-  if (/[/_.-]/.test(it) && !/\d/.test(it)) return true;
-  const path = /^\/([a-z]+|Users|Volumes|Applications|Library|System)\//.test(it) || (it.includes("/") && /[_.-]/.test(it));
-  return path && !it.split("/").some((part) => /^[\w+-]{32,}$/.test(part));
+  const it = v.replace(/^(?:--?[\w-]+=|[A-Za-z_]\w*=)+/, "");
+  return (it.includes("/") || /^--[a-z]/.test(it)) && it.split(/[/._-]+/).every(word);
 };
 
 export const looksSecret = (value: string) => {

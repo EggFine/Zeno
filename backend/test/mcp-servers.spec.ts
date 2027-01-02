@@ -21,9 +21,13 @@ describe("shared MCP servers", () => {
   test("a long path or flag is no secret, a key in one is", () => {
     const problem = (line: string) => { const [command = "", ...args] = splitCommand(line); return mcpProblem({ name: "files", type: "stdio", command, args, env: {} }); };
     for (const fine of ["npx -y @modelcontextprotocol/server-filesystem /Users/sam/Documents/Projects/site2", "node /home/sam/code/weather-mcp/build/index.js", "node packages/v2/weather-server/build/index.js",
-      "node ../weather-server/packages/v2/index.js", "uv --directory=/srv/mcp/weather2/server/current run main.py", "server --allow-reading-outside-of-the-folder"]) expect([fine, problem(fine)]).toEqual([fine, null]);
+      "node ../weather-server/packages/v2/index.js", "uv --directory=/srv/mcp/weather2/server/current run main.py", "server --allow-reading-outside-of-the-folder",
+      "/Users/sam/Developer/iOS/WeatherMCPServer/build2026/node-v20.11.0-linux-x64/bin/node", "x DATA_DIR=/home/sam/Documents/Work2026/ClientFolder"]) expect([fine, problem(fine)]).toEqual([fine, null]);
     const hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a0ffeeddcc", base64 = "/k9Xw/Ab3dEf7hIjKlMn0pQrStUvWxYz+12345678=";
-    for (const key of [hex, base64, `k9Xw/Ab3dEf7hIjKlMn0pQrStUvWxYz+12345678=`, `--api-key=${hex}`, `--api-key=${base64}`, `/home/sam/${hex}/x`, "abcdefghijklmnopqrstuvwxyzabcdefgh"])
+    for (const key of [hex, base64, `k9Xw/Ab3dEf7hIjKlMn0pQrStUvWxYz+12345678=`, `--api-key=${hex}`, `--api-key=${base64}`, `/home/sam/${hex}/x`, "abcdefghijklmnopqrstuvwxyzabcdefgh",
+      // given as NAME=value, in pieces between slashes, or at the end of a path: when in doubt it is a key
+      `API_KEY=${hex}`, `API_KEY=${base64}`, `--env=API_KEY=${base64}`, "API_KEY=zQwErTyUiOpAsDfGhJkLzXcVbNmQwErTy", "SECRET_KEY=tRfVbGtYhNuJm/K7QWERT/bNxRtiCYPLMOKNIJBUH", "SECRET_KEY=tRfVbGtYhNuJm/KaQWERT/bNxRtiCYPLMOKNIJBUH",
+      "/hooks/aaJhbGciOiJub25lIn0.aaJzdWIiOiJub2JvZHkifQ.c2lnbmF0dXJlLW9mLW5vYm9keQ", "/services/T00AAAAAA11/B00BBBBBB22/c9Yj3Mn8Ro5St6Uv2Xz7Ac4D", "API_PASSWORD=purple-monkey-window-candle-seven"])
       expect([key, problem(`node server.js ${key}`)]).toEqual([key, { code: "secret", field: "arg 2" }]);
   });
   test("a machine without a variable leaves the server out", () => {
