@@ -354,3 +354,18 @@ test.skipIf(win)("a Noop folder that is itself a link joins what Zeno's installe
   expect(run(home, true).code).toBe(0);
   expect([lstatSync(old, { throwIfNoEntry: false }), existsSync(join(zeno, "data", "config.toml")), existsSync(join(zeno, "moving-to-zeno"))]).toEqual([undefined, true, false]);
 });
+
+/** Another file system, where a rename from the temporary folder fails. */
+const otherDisk = ["/dev/shm"].find((d) => existsSync(d) && statSync(d).dev !== statSync(tmpdir()).dev);
+test.skipIf(!otherDisk)("Noop's code with work of its own is kept beside a work folder that is on another disk", () => {
+  const { home, old, zeno } = machine(), app = join(old, "app"), disk = mkdtempSync(join(otherDisk!, "zeno-migrate-")); homes.push(disk);
+  rmSync(join(old, "work"), { recursive: true }); symlinkSync(disk, join(old, "work"));
+  git(app, "init", "-q", "-b", "main"); git(app, "add", "."); git(app, "commit", "-qm", "mine");
+  git(app, "worktree", "add", "-q", "-b", "agent/evolve", join(old, "work", "evolve"));
+  const r = run(home, true);
+  expect(r.code).toBe(0);
+  expect(r.text).toContain(`kept as ${join(zeno, "noop-code")}`);
+  expect(git(join(zeno, "noop-code"), "log", "--format=%s")).toBe("mine");
+  expect(git(join(zeno, "work", "evolve"), "log", "--format=%s")).toBe("mine"); // its worktree still finds it
+  expect([existsSync(join(zeno, "app")), existsSync(join(zeno, "moving-to-zeno"))]).toEqual([false, false]);
+});

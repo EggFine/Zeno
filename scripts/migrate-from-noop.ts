@@ -275,10 +275,14 @@ function settle(from: string, to: string, apply: boolean, home: string, host: st
   // Noop's own code goes, unless it holds work of yours
   const app = [join(at, "noop-app"), join(at, "app")].find((p) => existsSync(p) && (existsSync(join(p, "bin", "noop")) || basename(p) === "noop-app"));
   if (app) {
-    const newer = git(app, "rev-list", "--count", `${FORK}..HEAD`), keep = unpublished(app), kept = join(at, "work", "noop-code");
+    const newer = git(app, "rev-list", "--count", `${FORK}..HEAD`), keep = unpublished(app);
+    let kept = join(at, "work", "noop-code");
     if (Number(newer.out) > 0) log(`  this Noop is ${newer.out} commits newer than the one Zeno started from: what Zeno does not know (starred tasks, the map of machines) stays in the data unused`);
+    if (apply && keep) try { mkdirSync(dirname(kept), { recursive: true }); renameSync(app, kept); } catch { // work/ may be a link to another disk
+      renameSync(app, kept = join(at, "noop-code"));
+    }
     log(keep ? `  Noop's code holds unpublished work: ${apply ? "kept" : "would be kept"} as ${kept}` : `  ${apply ? "removed" : "would remove"} Noop's code`);
-    if (apply && keep) { mkdirSync(dirname(kept), { recursive: true }); renameSync(app, kept); } else if (apply) rmSync(app, { recursive: true, force: true, maxRetries: 3 });
+    if (apply && !keep) rmSync(app, { recursive: true, force: true, maxRetries: 3 });
   }
   if (apply) {
     for (const name of DROP) rmSync(join(at, name), { force: true });
@@ -315,7 +319,7 @@ function settle(from: string, to: string, apply: boolean, home: string, host: st
   for (const f of count.failed.slice(0, 10)) log(`  ! not changed: ${f}`);
   if (count.failed.length > 10) log(`  ! and ${count.failed.length - 10} more`);
 
-  if (apply && existsSync(join(at, "work", "noop-code", ".git", "worktrees"))) git(join(at, "work", "noop-code"), "worktree", "repair");
+  if (apply) for (const kept of [join(at, "work", "noop-code"), join(at, "noop-code")]) if (existsSync(join(kept, ".git", "worktrees"))) git(kept, "worktree", "repair");
   // Claude Code files a folder's conversations under its path: without this a task could not go on in its own
   const projects = join(home, ".claude", "projects"), old = from.replace(/[^A-Za-z0-9]/g, "-");
   let talks = 0;
