@@ -3,32 +3,36 @@
 //   workers: forward events/media straight to the Worker (cfg.server.url points there).
 // `hub cloud deploy` deploys the Worker into the owner's Cloudflare account (wrangler login once) and records the URL.
 import { $ } from "bun";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { type Jwk, newVapidKeys } from "../cloud/src/push";
-import { isMediaPath, MAX_MEDIA } from "../cloud/src/uploads";
+import { isMediaPath } from "../cloud/src/uploads";
 import { askOf } from "../cloud/src/models";
 import { ipAllowed, normalizeAllowList, parseAllowList } from "../cloud/src/ipallow";
 import { type Cfg, CODE, L, P, _commitPush, _pull, pull, hostName, journal, loadConfig, locked, HOME_DIR } from "./core";
 import { updateChannel } from "./channels";
 import { briefFeedback } from "./briefing";
+import { type Answer, createOutbox, uploadMs } from "./outbox";
+import { fingerprint } from "./prompt-cache";
 import { writeHubToml } from "./sync";
 import { build as telemetryBuild, telemetryUrl } from "./telemetry";
 import { ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
-import { type Event, MEDIA, appendEvent, applyOp, handleOwnerMessage, saveSettings, setMirror, settingsView, status, cancelTask, setHostAuth, updateFleet } from "./server";
+import { type Event, FEED_DIR, MEDIA, appendEvent, applyOp, handleOwnerMessage, saveSettings, setMirror, settingsView, status, cancelTask, setHostAuth, updateFleet } from "./server";
 import { dispatchPrAction, getPrSnapshot, hydratePrDetail, onPrsChanged, ownerEditPrTitle, ownerMergePr, ownerOverridePr, refreshPrSnapshot, shouldAutoRefreshPrs } from "./prs";
 
 const base = (cfg: Cfg) => String(cfg.cloud?.url ?? "").replace(/\/$/, "");
-const headers = (cfg: Cfg) => ({ Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" });
 
-async function call(cfg: Cfg, path: string, init: RequestInit = {}, timeoutMs = 15_000) {
-  const r = await fetch(base(cfg) + path, { ...init, headers: headers(cfg), signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
-  if (!r?.ok) return null;
-  return r.json() as Promise<any>;
+async function ask(cfg: Cfg, path: string, init: RequestInit = {}, timeoutMs = 15_000): Promise<Answer> {
+  const headers = { Authorization: `Bearer ${cfg.server?.token}`, ...(init.body instanceof FormData ? {} : { "Content-Type": "application/json" }) };
+  const r = await fetch(base(cfg) + path, { ...init, headers, signal: AbortSignal.timeout(timeoutMs) }).catch(() => null);
+  const data = r?.ok ? await r.json().catch(() => undefined) : undefined;
+  return { ok: data !== undefined, status: r?.status ?? 0, data };
 }
+/** The Worker's answer, or null when it gave none. */
+const call = async (cfg: Cfg, path: string, init: RequestInit = {}): Promise<any> => (await ask(cfg, path, init)).data ?? null;
 
 /** One of the Worker's media files ("/media/<id>": the owner's uploaded images), as bytes. */
 export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | null> {
@@ -40,61 +44,16 @@ export async function cloudMedia(cfg: Cfg, path: string): Promise<Uint8Array | n
 /** Primary: run the bridge loop. */
 export function startCloudBridge(cfg: Cfg) {
   if (!base(cfg) || !cfg.server?.token) return;
-  // Events the Worker does not have yet live on disk (next to the inbox cursor): a restart (self-update) in the middle of an
-  // upload, or while the Worker could not be reached, lost the results and answers of that time. One that went up just before
-  // it stopped goes up again, and the Worker knows it by its id. They belong to this hub, never to another one.
-  const outboxFile = join(HOME_DIR, "cloud-outbox.json");
-  const pending: Event[] = (() => { try { const o = JSON.parse(readFileSync(outboxFile, "utf8")); return o.url === base(cfg) && Array.isArray(o.events) ? o.events : []; } catch { return []; } })();
-  const saveOutbox = () => {
-    try {
-      if (!pending.length) return rmSync(outboxFile, { force: true });
-      mkdirSync(HOME_DIR, { recursive: true });
-      writeFileSync(`${outboxFile}.tmp`, JSON.stringify({ url: base(cfg), events: pending }));
-      renameSync(`${outboxFile}.tmp`, outboxFile);
-    } catch (err) { console.error(`cloud outbox: ${err}`); }
-  };
-  // an event's images live in this machine's media folder ("/media/<name>"): upload them first, then point the event at the copies.
-  // null: not now, try again; undefined: the Worker never takes this one
-  const upload = async (url: string): Promise<string | null | undefined> => {
-    const f = join(MEDIA, basename(url));
-    if (!url.startsWith("/media/") || !existsSync(f)) return url;
-    if (Bun.file(f).size > MAX_MEDIA) return undefined;
-    const fd = new FormData();
-    fd.append("file", Bun.file(f), basename(f));
-    const r = await fetch(base(cfg) + "/api/media", { method: "POST", body: fd, headers: { Authorization: `Bearer ${cfg.server?.token}` }, signal: AbortSignal.timeout(60_000) }).catch(() => null);
-    return r?.ok ? ((await r.json()) as { url: string }).url : r?.status === 413 ? undefined : null;
-  };
-  const leftOut = (url: string) => {
-    const f = join(MEDIA, basename(url)), name = basename(url).replace(/^\d{13}-/, ""), mb = Math.ceil(Bun.file(f).size / 1e6);
-    return L(`Not attached: ${name} is ${mb} MB, and the app takes files of up to ${MAX_MEDIA / 1e6} MB. It is on ${hostName(cfg)}: ${f}`, `没能附上 ${name}：它有 ${mb} MB，App 最多收 ${MAX_MEDIA / 1e6} MB 的文件。文件在 ${hostName(cfg)} 上：${f}`);
-  };
-  // One flush at a time: the mirror hook and the 3s loop both call this, and two overlapping runs post the same
-  // pending[0] twice (the same message shows up twice in the chat) and shift() past an event that never went up.
-  // The reset hangs off .finally (a microtask), never off the body: an empty queue drains synchronously, so a
-  // try/finally inside would clear the flag before the assignment below stores it and the queue would stall — and an
-  // event appended in that same tick would then wait for the next 3s poll. A failed upload sets `stalled` so the
-  // re-kick below does not spin on a dead Worker; the poll retries it, as before.
-  let flushing: Promise<void> | null = null, stalled = false;
-  const flush = (): Promise<void> => {
-    if (flushing) return flushing;
-    return (flushing = (async () => {
-      stalled = false;
-      while (pending.length) {
-        const e = pending[0];
-        if (e.attachments?.length) {
-          const urls = await Promise.all(e.attachments.map(upload));
-          const refused = e.attachments.filter((_, i) => urls[i] === undefined);
-          // what is up stays up: the next poll tries only the rest
-          pending[0] = { ...e, text: [e.text, ...refused.map(leftOut)].join("\n\n"), attachments: e.attachments.map((a, i) => urls[i] ?? a).filter((a) => !refused.includes(a)) };
-          saveOutbox();
-          if (urls.includes(null)) { stalled = true; return; } // retry on the next poll
-        }
-        if (!(await call(cfg, "/api/events", { method: "POST", body: JSON.stringify(pending[0]) }))) { stalled = true; return; }
-        pending.shift(); saveOutbox();
-      }
-    })().finally(() => { flushing = null; if (!stalled && pending.length) void flush(); }));
-  };
-  setMirror((e) => { pending.push(e); saveOutbox(); void flush(); });
+  const outbox = createOutbox({
+    file: join(HOME_DIR, "cloud-outbox.json"), hub: [base(cfg), fingerprint(cfg.server.token)], host: hostName(cfg), media: MEDIA, feed: FEED_DIR,
+    post: (e) => ask(cfg, "/api/events", { method: "POST", body: JSON.stringify(e) }),
+    upload: (file) => {
+      const f = Bun.file(file), body = new FormData();
+      body.append("file", f, basename(file));
+      return ask(cfg, "/api/media", { method: "POST", body }, uploadMs(f.size));
+    },
+  });
+  setMirror(outbox.push);
 
   // the inbox cursor and the ids already handled survive restarts: the Worker only drops a message once a later poll
   // acks it, so a daemon restarting mid-batch got the same owner messages again and made duplicate tasks (T-0641)
@@ -149,7 +108,7 @@ export function startCloudBridge(cfg: Cfg) {
   const loop = async () => {
     if (busy) return; busy = true;
     try {
-      await flush();
+      void outbox.flush(); // a large file takes minutes: the dashboard does not wait for it
       // the Slack connection's state is in the settings view: push it when it changes (connect/disconnect, a batch)
       const sk = JSON.stringify([slackStatus(), discordStatus()]);
       await pushStatus(n++ % 300 === 0 || sk !== lastSlack); // a forced re-push every ~15 min; the Worker skips unchanged writes
@@ -245,6 +204,7 @@ export function startCloudBridge(cfg: Cfg) {
         for (let page = 0; page < 20; page++) {
           const r = await call(cfg, `/api/host/inbox?after=${after}`);
           const items = r?.items ?? [];
+          if (items.length) outbox.wake(); // the owner is there, and so is the Worker: the answer does not wait
           for (const it of items) await handle(it);
           if (!items.length) break;
           await pushStatus();
@@ -261,6 +221,7 @@ export function startCloudBridge(cfg: Cfg) {
       live = true; backoff = 5_000; pong = Date.now();
       // keep NAT paths open and notice a dead link; the Worker answers "ping" without waking up
       ping = setInterval(() => { if (Date.now() - pong > 150_000) ws.close(); else try { ws.send("ping"); } catch {} }, 60_000);
+      outbox.wake();
       void drain(); // whatever arrived while disconnected
     };
     ws.onmessage = (m) => {

@@ -82,7 +82,7 @@ export type Event = {
 
 export const MEDIA = join(DATA, "..", "media");
 const NSH_WEB = join(import.meta.dir, "../..", "dist", "web", "zeno"); // built NSH web client
-const FEED_DIR = join(DATA, "..", "feed"); // primary-local (next to the data repo), append-only JSONL per day
+export const FEED_DIR = join(DATA, "..", "feed"); // primary-local (next to the data repo), append-only JSONL per day
 /** `status`: the client asked for dashboard frames (?v=2), as the web client always does. */
 type Sock = ServerWebSocket<{ status?: boolean }>;
 const sockets = new Set<Sock>();
