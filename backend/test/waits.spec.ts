@@ -29,6 +29,33 @@ test("D: merge cards are recognised and lead with the PR link", () => {
   expect(mergeHeadline("见 https://github.com/huacnlee/omamail/pull/457 head 7c0b2a0")).toBe("https://github.com/huacnlee/omamail/pull/457 需要你点合并");
 });
 
+test("a merge headline only names a single unambiguous PR", () => {
+  const a = "https://github.com/example/paint/pull/12", b = "https://github.com/example/tools/pull/12";
+  expect(mergeHeadline(`Merge ${a} or ${b}?`)).toBe("需要你点合并");
+  expect(mergeHeadline(`Merge ${a}\nB: Wait on ${a}`)).toBe(`${a} 需要你点合并`);
+  expect(mergeHeadline("Merge?", `${a} and ${b}`)).toBe("需要你点合并");
+  expect(mergeHeadline("Merge?", a, [`A: 合并 ${b}`, `B: 等待 ${a}`])).toBe(`${b} 需要你点合并`);
+  expect(mergeHeadline("Merge?", "", [`A: Merge ${a}`, `B: Merge ${b}`])).toBe("需要你点合并");
+  expect(mergeHeadline("Merge?")).toBe("需要你点合并");
+});
+
+test("a PR number in the proposal rules out unrelated links", () => {
+  const old = "https://github.com/example/paint/pull/102", next = "https://github.com/example/paint/pull/115";
+  expect(mergeHeadline(`Merge __${next}__?`, old)).toBe(`${next} 需要你点合并`);
+  expect(mergeHeadline("Merge #115?", next)).toBe(`${next} 需要你点合并`);
+  expect(mergeHeadline("Merge #115?", next, [`A: 合并 #115 — prerequisite ${old} shipped`])).toBe("需要你点合并");
+  expect(mergeHeadline("Merge #115?", old)).toBe("需要你点合并");
+  expect(mergeHeadline("Merge example/other#115?", next)).toBe("需要你点合并");
+  expect(mergeHeadline("Merge #115?", `${old} then ${next}`)).toBe("需要你点合并");
+  expect(mergeHeadline("Merge #102 and #115?", next)).toBe("需要你点合并");
+});
+
+test("a short reference cannot select one of multiple PR links", () => {
+  const a = "https://github.com/example/ink/pull/115", b = "https://github.com/example/paint/pull/102";
+  expect(mergeHeadline(`Merge [#115](${a}) or ${b}?`)).toBe("需要你点合并");
+  expect(mergeHeadline("Merge the fix for issue #102?", `Shipped ${b}\nPending ${a}`)).toBe("需要你点合并");
+});
+
 test("D: an option that merges a PR is told from one that does not", () => {
   const pr = "https://github.com/o/r/pull/7";
   for (const o of [`A: 现在合并 ${pr} — x`, `A: 同意由我合并 ${pr} 并发布`, `A: 合并 [r#7](${pr})`, `A: Merge ${pr} now`, "A: 接受，等 CI 通过后合并 #2359", "A: 合并 https://github.com/native-shell/publisher/pull/21 并发布"]) expect(mergesPr(o)).toBe(true);
