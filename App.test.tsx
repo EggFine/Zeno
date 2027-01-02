@@ -675,6 +675,7 @@ describe("channel", () => {
       ...hub([], []),
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0007", title: "截图检查 gallery", agent: "dev", state: "active", created: ts(1), request: "只有一句话的任务", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("text:截图检查 gallery");
     await app.press("text:截图检查 gallery");
     await app.waitFor("text:只有一句话的任务");
     expect(app.layout("id:task-head")!.y).toBeLessThan(180);
@@ -805,6 +806,7 @@ describe("channel", () => {
       [`POST ${URL}/api/uploads/part?*`]: { body: { url: "/media/shot-1.png" } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { id: "T-0005", title: "修复登录页", agent: "dev", state: "active", created: ts(1), request: "请修复登录页", runs: [] } },
     }, width: 1200, height: 800, platform: "macos" });
+    await app.waitFor("text:截图检查 gallery");
     await app.press("text:截图检查 gallery");
     await app.waitFor("id:task-composer");
     await app.paste("id:task-composer", { files: [here("assets/icon/icon.png")] });
@@ -1097,6 +1099,7 @@ describe("channel", () => {
     });
     const told: string[] = [];
     app.onDialog((d) => { told.push(d.title ?? ""); return d.title === "Cancel this task?" ? "Cancel task" : "OK"; });
+    await app.waitFor("id:doing-T-0007");
     await app.press("id:doing-T-0007");
     await app.waitFor("id:cancel-task");
     await app.press("id:cancel-task");

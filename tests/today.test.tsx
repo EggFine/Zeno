@@ -58,7 +58,7 @@ test("number keys answer the card on the page, and only there", async () => {
 
 test("a card's task is a press away; another idea goes to the conversation as a reply", async () => {
   const posts: any[] = [], app = await start({ events: [first, second], decisions: open2, posts });
-  await app.press("id:ask-task-D-0002"); await app.waitFor("id:task-page");
+  await app.waitFor("id:ask-task-D-0002"); await app.press("id:ask-task-D-0002"); await app.waitFor("id:task-page");
   await app.press("label:Back to Today");
   await app.press("id:other-D-0002");
   await app.type("id:composer", "Ask the designer"); await app.submit("id:composer");
