@@ -36,6 +36,7 @@ test("an answer stamped before the question shows without starting the app again
   await app.type("id:composer", "Are the tests green?");
   await app.submit("id:composer");
   await app.waitFor("text:All tests are green", { timeout: 15_000 });
+  await app.waitUntil(() => JSON.parse(app.storage()[`hub.read:${URL}`] ?? "{}").ids?.includes("a1") === true); // on screen, so read, though above the question
   expect(app.count("text:Are the tests green?")).toBe(1);
 });
 

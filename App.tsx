@@ -17,6 +17,7 @@ import {
   createMotion,
   colorScheme,
   computed,
+  batch,
   effect,
   host,
   Image,
@@ -84,7 +85,7 @@ import { MarkdownImage, MarkdownVideo } from "./src/ui/markdown-media";
 import { MediaMenu, MediaViewer, openMedia } from "./src/ui/media-viewer";
 import { messageTags, taskTagId } from "./src/state/message-tags";
 import { type Channel, channelDigest, sortChannels } from "./src/state/channels";
-import { isRead, markRead, unreadEvents, toggleMessageRead, type MessageReadState as ReadState } from "./src/state/read";
+import { isRead, markRead, readElsewhere, unreadEvents, toggleMessageRead, type MessageReadState as ReadState } from "./src/state/read";
 import { keepMainWindow, setupTray, type TrayChat } from "./src/state/tray";
 import { setupAppMenu, type MenuChat } from "./src/state/app-menu";
 import { createTimelineWindow } from "./src/state/timeline";
@@ -429,6 +430,8 @@ const forgetServer = (url: string) => Promise.all([accountKeyOf(url), todayKeyOf
 /** A message the server answered with an error. */
 class SendError extends Error { constructor(text: string, readonly status: number) { super(text); } }
 const TODAY_SAVE_MS = 5_000;
+/** What comes in within this time makes one notification. */
+const TELL_MS = 1_000;
 
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
@@ -610,27 +613,66 @@ function createHub(cfg: Config) {
   /** The server's newest event at the last catch-up (`seq`). An event keeps the time of the computer that wrote it, whose clock may
    *  be slow or whose message late: asked for by time alone, it would never come. */
   let reached: number | undefined;
-  async function loadFeed() {
+  /** Told what came in since the feed was read: live, or fetched after a break. `above`: the newest time there was before. */
+  const arrivals = new Set<(fresh: HubEvent[], above: string) => void>();
+  const onArrival = (told: (fresh: HubEvent[], above: string) => void) => { arrivals.add(told); cleanup(() => arrivals.delete(told)); };
+  function take(incoming: HubEvent[], above: string) {
+    const have = new Set(untracked(events).map((e) => e.id)), fresh = incoming.filter((e) => !have.has(e.id));
+    if (!fresh.length) return;
+    batch(() => {
+      events.update((evs) => merge(evs, fresh));
+      for (const told of arrivals) told(fresh, above);
+    });
+  }
+  /** What came in between two looks is more than one answer holds: the server gives the newest, and says where the rest begins. */
+  const gaps: { after: number; before: number; above: string }[] = [];
+  let filling = false;
+  /** Fetches the rest, one answer after the other and only while the app is in use. A failure leaves it for the next look. */
+  async function fillGaps() {
+    if (filling) return;
+    filling = true;
+    try {
+      while (gaps.length && !disposed && untracked(lifecycle) === "active") {
+        const gap = gaps.at(-1)!, r = await hubFetch(`${cfg.url}/api/feed?after=${gap.after}&before=${gap.before}`, { headers });
+        const body = (await r.json()) as { events: HubEvent[]; more?: number };
+        if (!r.ok || !Array.isArray(body.events) || disposed) return;
+        take(body.events, gap.above);
+        if (body.more && body.more < gap.before) gap.before = body.more;
+        else gaps.splice(gaps.indexOf(gap), 1);
+      }
+    } catch {
+      /* the next look goes on */
+    } finally {
+      filling = false;
+    }
+  }
+  /** Whether the server answered. */
+  async function loadFeed(): Promise<boolean> {
     // until the feed was read once, all of it: a message sent or pushed before that is not where the history ends
-    const since = untracked(fed) ? last() : "", query = since ? `?since=${encodeURIComponent(since)}${reached === undefined ? "" : `&after=${reached}`}` : "";
+    const since = untracked(fed) ? last() : "", after = since ? reached : undefined, query = since ? `?since=${encodeURIComponent(since)}${after === undefined ? "" : `&after=${after}`}` : "";
     let status = 0;
     try {
       const r = await hubFetch(`${cfg.url}/api/feed${query}`, { headers });
       status = r.status;
-      if (r.status === 401) return conn.set("unauthorized");
-      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[]; seq?: number };
+      if (r.status === 401) { conn.set("unauthorized"); return false; }
+      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[]; seq?: number; more?: number };
       const ip = ipBlocked(r.status, body);
-      if (ip) { blockedIp.set(ip); return conn.set("blocked"); } // retried with the socket: the device may change networks
+      if (ip) { blockedIp.set(ip); conn.set("blocked"); return false; } // retried with the socket: the device may change networks
       if (untracked(conn) === "blocked") conn.set("connecting");
       if (!r.ok || !Array.isArray(body.events)) throw new Error(String(r.status));
-      events.update((evs) => merge(evs, body.events));
       reached = body.seq;
+      if (untracked(fed)) take(body.events, since);
+      else events.update((evs) => merge(evs, body.events));
+      if (after !== undefined && body.more && !gaps.some((g) => g.after === after)) gaps.push({ after, before: body.more, above: since });
       fed.set(true);
       kept.set([]);
+      void fillGaps();
+      return true;
     } catch {
       trouble.set(status >= 400 ? status : 0);
       const c = untracked(conn);
       if (!disposed && c !== "unauthorized" && c !== "blocked" && c !== "offline" && (!met || failures >= 2)) conn.set("offline");
+      return false;
     } finally {
       loaded.set(true);
     }
@@ -776,7 +818,7 @@ function createHub(cfg: Config) {
         const d = JSON.parse(String(m.data)) as HubEvent & { $status?: Status; $prs?: PrSnapshot };
         if (d.$status) status.set(d.$status);
         else if (d.$prs) applyPrs(d.$prs);
-        else events.update((evs) => merge(evs, [d]));
+        else take([d], last());
       } catch {
         /* not JSON */
       }
@@ -945,7 +987,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, send, settings, api, logout, dispose, cfg };
+  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, onArrival, reached: () => reached, /** More came in than was fetched so far. */ behind: () => gaps.length > 0, loadFeed, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -2500,25 +2542,55 @@ function createMessageReads(hub: Hub) {
   Promise.all([Storage.getItem(key), Storage.getItem(KEYS.seen), Storage.getItem("hub.markedUnread")]).then(([raw, old, marked]) => {
     let next: ReadState = { through: old ?? "", ids: [], marked: [] };
     try { const marks = JSON.parse(marked ?? "[]"); if (Array.isArray(marks)) next.marked = marks.filter((v: unknown) => typeof v === "string"); } catch {}
-    try { const j = JSON.parse(raw ?? "null"); if (j && typeof j.through === "string" && Array.isArray(j.ids)) next = { through: j.through, ids: j.ids.filter((id: unknown) => typeof id === "string"), marked: Array.isArray(j.marked) ? j.marked.filter((v: unknown) => typeof v === "string") : next.marked }; } catch {}
+    try { const j = JSON.parse(raw ?? "null"); if (j && typeof j.through === "string" && Array.isArray(j.ids)) next = { through: j.through, ids: j.ids.filter((id: unknown) => typeof id === "string"), marked: Array.isArray(j.marked) ? j.marked.filter((v: unknown) => typeof v === "string") : next.marked, ...(Array.isArray(j.late) ? { late: j.late.filter((v: unknown) => typeof v === "string") } : {}), ...(typeof j.seq === "number" ? { seq: j.seq } : {}) }; } catch {}
     state.set(next); loaded.set(true);
+    addLate(early);
   });
   const persist = (next: ReadState) => { state.set(next); saving = saving.then(async () => { await Storage.setItem(key, JSON.stringify(next)); await Storage.setItem("hub.markedUnread", JSON.stringify(next.marked ?? [])); }).catch(() => {}); };
+  const early: string[] = []; // came in late before the record was read
+  const addLate = (ids: string[]) => {
+    if (!untracked(loaded)) return void early.push(...ids);
+    const old = untracked(state), known = new Set([...old.ids, ...(old.late ?? [])]), add = ids.filter((id) => !known.has(id));
+    if (add.length) persist({ ...old, late: [...(old.late ?? []), ...add] });
+  };
+  const countable = (events: HubEvent[]) => unreadEvents(events, { through: "", ids: [] }).map((e) => e.id);
+  hub.onArrival((fresh, above) => addLate(countable(fresh.filter((e) => e.ts <= above))));
+  // What came in while the app was closed, with a time from before the owner marked everything as read.
+  let looked = false;
+  effect(() => {
+    if (looked || !loaded() || !hub.events().length) return;
+    const { through, seq } = untracked(state), now = hub.reached();
+    if (now === undefined) return;
+    looked = true;
+    if (!through || seq === undefined || now <= seq) return;
+    void hub.api("GET", `/api/feed?since=${encodeURIComponent(through)}&after=${seq}`).then((r) => {
+      if (!r.ok || !Array.isArray(r.data.events) || untracked(state).through !== through) return;
+      const late = (r.data.events as HubEvent[]).filter((e) => e.ts <= through);
+      batch(() => { hub.events.update((evs) => merge(evs, late)); addLate(countable(late)); });
+    });
+  });
   const read = (events: HubEvent[], explicit = false) => {
     if (!untracked(loaded)) return;
     const old = untracked(state);
     const marks = explicit ? (old.marked ?? []).filter((id) => !events.some((e) => e.id === id)) : old.marked;
     const base = marks?.length !== old.marked?.length ? { ...old, marked: marks } : old;
-    const next = markRead(base, events);
+    const next = markRead(base, events, explicit);
     if (next !== old) persist(next);
   };
+  /** These were on screen themselves. */
+  const seen = (events: HubEvent[]) => { const old = untracked(state), next = markRead(old, events, true); if (next !== old) persist(next); };
   const unread = computed(() => loaded() ? unreadEvents(hub.events(), state()) : []);
   // the main chat's own: what was said inside a channel is counted on that channel only
   const main = computed(() => unread().filter((e) => !e.channel));
-  return { loaded, state, read, unread, main,
+  return { loaded, state, read, seen, unread, main,
     ref: (id: string) => read(untracked(hub.events).filter((e) => e.ref === id), true),
     toggle: (e: HubEvent) => persist(toggleMessageRead(untracked(state), e)),
-    all: () => persist({ through: untracked(hub.events).reduce((ts, e) => e.ts > ts ? e.ts : ts, untracked(state).through), ids: [], marked: [] }),
+    all: () => {
+      const through = untracked(hub.events).reduce((ts, e) => e.ts > ts ? e.ts : ts, untracked(state).through);
+      persist({ through, ids: [], marked: [] });
+      // and how far the server had come, for what comes in late while the app is closed
+      void hub.loadFeed().then((ok) => { const seq = hub.reached(); if (ok && seq !== undefined && untracked(state).through === through) persist({ ...untracked(state), seq }); });
+    },
   };
 }
 type MessageReads = ReturnType<typeof createMessageReads>;
@@ -8918,7 +8990,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     return <DocPane mode="dialog" doc={d} wide={!touch} expanded={readerWide()} onExpand={toggleReaderWide} onClose={() => reading.set(null)} />;
   };
   /** The messages on screen, as the list last reported them, and the view they were in. */
-  const visibleMessages = signal<{ scope: string | null; events: HubEvent[] }>({ scope: null, events: [] });
+  const visibleMessages = signal<{ scope: string | null; events: HubEvent[]; rows: [number, number] }>({ scope: null, events: [], rows: [0, -1] });
   let readTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(readTimer));
   effect(() => {
@@ -8999,6 +9071,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (owing()) out.push(THINKING);
     built = next;
     return out;
+  });
+  // What came in late stands above what was read already: it is read once it was on screen itself. By the places on screen, as the
+  // list reports nothing new when another row has come to stand in one of them.
+  effect(() => {
+    if (!reads.loaded() || !reads.state().late?.length || lifecycle() !== "active" || !onChannel()) return;
+    const on = visibleMessages(), all = timeline();
+    if (on.scope !== scope()) return;
+    const t = setTimeout(() => reads.seen(all.slice(Math.max(0, on.rows[0]), on.rows[1] + 1).flatMap((r) => ("event" in r ? [r.event] : []))), 300);
+    cleanup(() => clearTimeout(t));
   });
   const pending = computed(() => hub.events().filter((e) => isAsk(e) && !answered().has(e.ref!)));
   /** The badge and the tray count the hub's open cards, as the Today page does (see badge.ts). */
@@ -9558,33 +9639,32 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     effect(() => {
       if (lifecycle() === "active") void push.refresh();
     });
-    // While the app is not in front, what would reach a browser as Web Push shows as a system notification.
-    let latest: string | null = null;
-    effect(() => {
-      const evs = hub.events();
-      if (!hub.loaded()) return;
-      const last = evs[evs.length - 1]?.ts ?? "";
-      if (latest === null) {
-        latest = last;
-        return;
-      }
-      const since: string = latest;
-      const fresh = evs.filter((e) => e.ts > since);
-      if (!fresh.length) return;
-      latest = last;
+    // While the app is not in front, what would reach a browser as Web Push shows as a system notification. What comes in together
+    // (the app was away, or a computer sends all it has) is told once, however much it is.
+    const MANY = "zeno:many";
+    let came: HubEvent[] = [], many = 0, telling: ReturnType<typeof setTimeout> | undefined;
+    hub.onArrival((fresh) => {
       if (untracked(lifecycle) === "active" || !untracked(push.info)?.subscribed) return;
-      void hub.api("GET", "/api/settings").then((r) => {
-        const prefs = (r.data.current as { notify_prefs?: NotifyRules } | undefined)?.notify_prefs ?? {};
-        // Waking from sleep can bring many: the latest few say enough, the badge counts the rest.
-        for (const e of fresh.slice(-5)) {
-          const note = notificationFor(e, { ...prefs, lang: lang() });
-          if (!note) continue;
-          const id = e.ref ?? `zeno:${e.kind}`;
-          showing.add(id);
-          void Notifications.show({ id, ...note, silent: true }); // Zeno is quiet: the notification alone, no sound
-        }
-      });
+      came.push(...fresh);
+      telling ??= setTimeout(() => void tell(), TELL_MS);
     });
+    cleanup(() => clearTimeout(telling));
+    effect(() => { if (lifecycle() === "active") { many = 0; closeNotification(MANY); } });
+    async function tell() {
+      const all = came, done = untracked(answered);
+      came = []; telling = undefined;
+      const left = all.filter((e, i) => notificationFor(e, {}) && !(isAsk(e) && done.has(e.ref!)) && !readElsewhere(e, all.slice(i + 1)));
+      if (!left.length) return;
+      const r = await hub.api("GET", "/api/settings"), prefs = (r.data.current as { notify_prefs?: NotifyRules } | undefined)?.notify_prefs ?? {};
+      if (untracked(lifecycle) === "active") return;
+      const notes = new Map(left.flatMap((e) => { const note = notificationFor(e, { ...prefs, lang: lang() }); return note ? [[e.ref ?? e.id, { ...note, id: e.ref ?? `zeno:${e.kind}`, card: isAsk(e) }] as const] : []; }));
+      const said = [...notes.values()], one = said.findLast((n) => n.card) ?? said.at(-1);
+      if (!one) return;
+      if (said.length > 1) many += said.length;
+      const { id, title, body } = said.length > 1 ? { id: MANY, title: hub.behind() ? L(`${many}+ new messages`, `${many}+ 条新消息`) : L(`${many} new messages`, `${many} 条新消息`), body: one.title === "Zeno" ? one.body : L(`${one.title}: ${one.body}`, `${one.title}：${one.body}`) } : one;
+      showing.add(id);
+      void Notifications.show({ id, title, body, silent: true }); // Zeno is quiet: the notification alone, no sound
+    }
     // Answered, here or on another device: the notification has done its job.
     effect(() => {
       const done = answered();
@@ -9766,7 +9846,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               onViewableItemsChange={({ viewableItems }) => {
                 firstVisibleRow = viewableItems.reduce((m, t) => Math.min(m, t.index ?? Infinity), Infinity);
                 lastVisibleRow = viewableItems.reduce((m, t) => Math.max(m, t.index ?? -1), -1);
-                visibleMessages.set({ scope: untracked(scope), events: viewableItems.flatMap((t) => "event" in t.item ? [t.item.event] : []) });
+                visibleMessages.set({ scope: untracked(scope), events: viewableItems.flatMap((t) => "event" in t.item ? [t.item.event] : []), rows: [firstVisibleRow, lastVisibleRow] });
               }}
               alignment="bottom"
               maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_END }}

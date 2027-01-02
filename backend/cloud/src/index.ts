@@ -3,7 +3,7 @@
 // The machines (which run Claude/Codex) only make outbound HTTPS calls here; nothing needs to reach them.
 //
 // Client API (same shape as the local hub server):
-//   GET /api/feed?since=&after=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
+//   GET /api/feed?since=&after=&before=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
 //   GET /api/status  · GET|PUT /api/settings  · POST /api/media (multipart) · GET /media/<id>
 //   POST /api/uploads (multipart `file`; the owner's files for a message: any type, ≤ 25 MB) → {url: "/media/<id>"}
 //   POST /api/uploads/part?n=&of= (the bytes; &name=&type= with the first, &id= with the others) → {url}: the same, in parts
@@ -959,13 +959,19 @@ export class Hub extends DurableObject<Env> {
       // `after`: the `seq` of the client's last answer. What came in since then, whatever time it carries; without it (the first
       // call, an older client) or past the end (another hub), by time. With `after` too the newest by time come along: by `seq`
       // alone, 300 old events a machine uploads at once push out a message in time that came in just before them, and the client
-      // would never ask for it again. At most the newest 300 of each, off an index.
-      const since = url.searchParams.get("since") ?? "", after = url.searchParams.get("after");
+      // would never ask for it again. At most the newest 300 of each, off an index. Where more came in, `more` is the number the
+      // rest stands before: the client asks for that with `before`, the newest 300 of it at a time, while the owner is there.
+      const since = url.searchParams.get("since") ?? "", after = url.searchParams.get("after"), before = Number(url.searchParams.get("before"));
+      if (after && before) {
+        const part = this.sql.exec("SELECT seq, json FROM events WHERE seq > ? AND seq < ? ORDER BY seq DESC LIMIT 300", Number(after), before).toArray().reverse();
+        const first = Number(part[0]?.seq);
+        return json({ events: part.map((r) => JSON.parse(r.json as string)), ...(part.length === 300 && first > Number(after) + 1 ? { more: first } : {}) });
+      }
       const seq = Number(this.sql.exec("SELECT MAX(seq) AS n FROM events").toArray()[0]?.n ?? 0);
       const rows = after && Number(after) <= seq
         ? this.sql.exec("SELECT json FROM (SELECT * FROM (SELECT seq, json FROM events WHERE seq > ? ORDER BY seq DESC LIMIT 300) UNION SELECT * FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300)) ORDER BY seq", Number(after), since).toArray()
         : this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
-      return json({ events: rows.map((r) => JSON.parse(r.json as string)), seq });
+      return json({ events: rows.map((r) => JSON.parse(r.json as string)), seq, ...(after && Number(after) <= seq && seq - Number(after) > 300 ? { more: seq - 299 } : {}) });
     }
 
     if (p === "/api/feed/search") { // the owner looks for something said: a bounded step back by key, read row by row until enough is found
