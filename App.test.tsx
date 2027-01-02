@@ -3741,6 +3741,7 @@ describe("commands", () => {
       [`GET ${URL}/api/status`]: { body: st },
       [`GET ${URL}/api/secrets`]: () => ({ body: { secrets: keys } }),
     } });
+    await app.waitFor("id:machine-linux-box");
     await app.press("id:machine-linux-box");
     await app.waitFor("id:auth-row-claude-gw");
     // the name from Settings, then how it signs in; no "Available" badge on every idle row
