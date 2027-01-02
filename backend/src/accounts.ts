@@ -6,7 +6,7 @@
 import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, setBeatAccounts, teamClis, unshim, HOME_DIR } from "./core";
+import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, list, readDoc, setBeatAccounts, teamClis, unshim, watchClis, HOME_DIR } from "./core";
 import type { QuotaWindow } from "../../src/state/quota";
 import { notify } from "./notify";
 import { askQuota, keepQuota, keptQuotas, quotaDue, quotaOf } from "./quota";
@@ -694,6 +694,16 @@ export async function reportNetworkBlock(cfg: Cfg, host: string) {
 const clisInUse = (cfg: Cfg): string[] => [...new Set([...teamClis(cfg),
   ...Object.entries(cfg.clis?.agents ?? {}).flatMap(([id, own]) => (existsSync(P("agents", id, "profile.md")) ? cliOrder(own) : []))])];
 
+/** Whether anything here still runs on a CLI: an order that some member has, the assistant's (without one of its own, the CLI it
+ *  tries first), Slack's or Discord's, the judge's and the router's own where the members have no order, or a task that waits. */
+async function inUse(cfg: Cfg, cli: string): Promise<boolean> {
+  const { assistantOrder } = await import("./assistant"); // which imports this
+  const chat = cliOrder(cfg.assistant?.clis).length ? assistantOrder(cfg) : assistantOrder(cfg).slice(0, 1);
+  const own = cliOrder(cfg.clis?.preference).length ? [] : [cfg.judge?.cli, cfg.router?.cli];
+  return [...clisInUse(cfg), ...chat, ...watchClis(cfg.slack?.cli), ...watchClis(cfg.discord?.cli), ...own].includes(cli)
+    || list(P("tasks", "inbox")).some((f) => { try { return allowedClis(readDoc(f).meta, cfg).includes(cli); } catch { return false; } });
+}
+
 async function alertIfAllExhausted(cfg: Cfg) {
   const installed = clisInUse(cfg).filter((c) => Bun.which(c));
   if (pickAccount(cfg, installed)) return;
@@ -854,7 +864,7 @@ function loginRetryDue(st: AState): boolean {
   return st.login_tried === undefined || Date.now() - st.login_tried >= loginBackoffMs(st.login_fails ?? 0);
 }
 
-/** Periodically retry logins for accounts still flagged (e.g. after an expired link). */
+/** Periodically retry logins for accounts still flagged (e.g. after an expired link), of the CLIs that are still used. */
 export async function retryLogins(cfg: Cfg) {
   const s = load();
   for (const cli of AGENT_CLIS) for (const a of accounts(cfg, cli)) {
@@ -872,7 +882,7 @@ export async function retryLogins(cfg: Cfg) {
       journal(hostName(cfg), `${key(a)} is gateway-authenticated; cleared the stale login flag instead of sending an OAuth link`);
       continue;
     }
-    if (loginRetryDue(st)) await startLogin(a, cfg);
+    if (loginRetryDue(st) && await inUse(cfg, cli)) await startLogin(a, cfg);
   }
 }
 
