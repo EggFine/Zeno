@@ -194,6 +194,7 @@ function PrVerdictPill(props: { pr: PrItem }) {
         alignItems: "center",
         gap: 5,
         height: 24,
+        maxWidth: "100%",
         paddingHorizontal: 10,
         borderRadius: corner.round,
         borderCurve: "circular",
@@ -203,7 +204,7 @@ function PrVerdictPill(props: { pr: PrItem }) {
       <If when={icon !== null}>
         <Icon name={icon!} size={13} tint={fg} />
       </If>
-      <Text style={{ fontSize: textSize.small, fontWeight: "600", color: fg }}>{label}</Text>
+      <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.small, fontWeight: "600", color: fg, numberOfLines: 1 }}>{label}</Text>
     </View>
   );
   return (
@@ -215,6 +216,9 @@ function PrVerdictPill(props: { pr: PrItem }) {
     </>
   );
 }
+
+/** What a control `height` high still lacks to a finger's 44 points, above and below it; nothing with a pointer. */
+const reach = (height: number) => (touch ? { top: (44 - height) / 2, bottom: (44 - height) / 2, left: 0, right: 0 } : undefined);
 
 /** Compact per-repo PR count helper for the project dropdown menu. */
 function repoPrCount(items: PrItem[], repo: string): number {
@@ -954,6 +958,10 @@ export function PrsPage(props: {
       if (p.reviewStatus === "needs_decision") return { fg: colors.warn, icon: "clock", weight: 2.35 };
       return { fg: colors.info, icon: "git-pr", weight: 2.3 };
     };
+    // No pointer explains a bare icon on a phone: there the sign is its word.
+    const sign = (icon: IconName, word: string, tint: string) => touch
+      ? <Text style={{ fontSize: textSize.small, fontWeight: "600", color: tint }}>{word}</Text>
+      : <Icon name={icon} size={12} weight={2} tint={tint} />;
     return (
       <View
         role="button"
@@ -969,7 +977,8 @@ export function PrsPage(props: {
           gap: 10,
           paddingHorizontal: 12,
           paddingVertical: touch ? 12 : 10,
-          marginHorizontal: 8,
+          // the page's side inset, 16, lies in the row's own room
+          marginHorizontal: 4,
           marginVertical: 2,
           borderRadius: corner.control,
           borderCurve: "continuous",
@@ -1040,16 +1049,11 @@ export function PrsPage(props: {
                     {L("New commits", "有新提交")}
                   </Text>
                 </If>
-                <If when={conflict() && !merging()}>
-                  <Icon name="alert-triangle" size={12} weight={2} tint={colors.warn} />
-                </If>
-                <If when={pr().risks.perfRegression}>
-                  <Icon name="gauge" size={12} weight={2} tint={colors.danger} />
-                </If>
-                <If when={pr().risks.apiChange}>
-                  <Icon name="shield-alert" size={12} weight={2} tint={colors.warn} />
-                </If>
-                <If when={isStaleRc(pr())}>
+                <If when={conflict() && !merging()}>{sign("alert-triangle", L("Conflicts", "有冲突"), colors.warn)}</If>
+                <If when={pr().risks.perfRegression}>{sign("gauge", L("Slower", "变慢"), colors.danger)}</If>
+                <If when={pr().risks.apiChange}>{sign("shield-alert", L("API change", "改了接口"), colors.warn)}</If>
+                {/* on a phone the row's own age says it */}
+                <If when={isStaleRc(pr()) && !touch}>
                   <Icon name="clock" size={12} weight={2} tint={colors.warn} />
                 </If>
               </View>
@@ -1215,6 +1219,7 @@ export function PrsPage(props: {
               role="button"
               testID="prs-repo-menu"
               accessibilityLabel={L("Switch repository", "切换仓库")}
+              hitSlop={reach(36)}
               hoverStyle={{ backgroundColor: colors.glassHover }}
               activeStyle={{ backgroundColor: colors.glassPressed }}
               focusVisibleStyle={focusRing()}
@@ -1222,10 +1227,10 @@ export function PrsPage(props: {
                 flexDirection: "row",
                 alignItems: "center",
                 gap: 5,
-                height: 26,
-                paddingLeft: 8,
-                paddingRight: 7,
-                borderRadius: corner.badge,
+                height: touch ? 36 : 26,
+                paddingLeft: touch ? 12 : 8,
+                paddingRight: touch ? 10 : 7,
+                borderRadius: touch ? corner.control : corner.badge,
                 borderCurve: "continuous",
                 backgroundColor: alpha(colors.text, isDark() ? 0.08 : 0.05),
                 maxWidth: "100%",
@@ -1234,7 +1239,7 @@ export function PrsPage(props: {
             >
               <Text
                 style={{
-                  fontSize: textSize.small,
+                  fontSize: touch ? textSize.note : textSize.small,
                   fontWeight: "600",
                   color: colors.text,
                   numberOfLines: 1,
@@ -1294,7 +1299,7 @@ export function PrsPage(props: {
       }}
     >
       {/* Compact filter + repo/search toolbar — zero redundant summary noise */}
-      <View style={{ paddingHorizontal: props.wide ? 32 : 12, paddingTop: props.wide ? 2 : 12, paddingBottom: props.wide ? 12 : 8, gap: 8 }}>
+      <View style={{ paddingHorizontal: props.wide ? 32 : 16, paddingTop: props.wide ? 2 : 12, paddingBottom: props.wide ? 12 : 8, gap: 8 }}>
         {/* wide, the filter, the repository and its buttons share one row, and leave the height to the PR below */}
         <If when={props.wide && !inBar()} else={filterBar()}>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 8 }}>
@@ -1340,7 +1345,7 @@ export function PrsPage(props: {
         {/* On-demand search field (auto-focuses when opened) */}
         <If when={searchOpen() || !!query()}>
           <SearchField
-            pill
+            pill={!touch}
             autoFocus
             inputRef={(r) => { searchRef = r; }}
             testID="prs-search"
@@ -1370,7 +1375,7 @@ export function PrsPage(props: {
         empty={() => {
           const initialSyncing = () => !!snap().refreshing && repoItems().length === 0 && !query();
           return (
-            <If when={initialSyncing()} else={
+            <If when={!!snap().error && !snap().items.length} else={<If when={initialSyncing()} else={
               <Empty icon="git-pr" testID="prs-empty"
                 text={repoItems().length || !!query() ? L("Nothing in this view", "当前筛选下没有 PR") : activeRepo() ? L(`No open pull requests in ${shortRepoName(activeRepo())}`, `${shortRepoName(activeRepo())} 没有待处理的 PR`) : L("No open pull requests", "没有待处理的 PR")}
                 detail={repoItems().length || !!query() || activeRepo() ? undefined : L("Which repositories are followed is set in Settings, GitHub.", "看哪些仓库在 设置 的 GitHub 里选。")}>
@@ -1380,6 +1385,9 @@ export function PrsPage(props: {
               </Empty>
             }>
               <View style={{ paddingHorizontal: 16, paddingTop: 12 }}><Skeleton testID="prs-reading" label={activeRepo() ? L(`Fetching PRs for ${shortRepoName(activeRepo())}…`, `正在同步 ${shortRepoName(activeRepo())} 的 PR…`) : L("Fetching open pull requests…", "正在同步 GitHub PR…")} rows={6} /></View>
+            </If>}>
+              {/* what could not be read is not "none": the error above says it */}
+              <></>
             </If>
           );
         }}
@@ -1543,9 +1551,13 @@ export function PrsPage(props: {
     );
 
     const mergeMethodLabel = (m: PrMergeMethod) =>
-      m === "squash" ? L("Squash and merge", "合并")
-        : m === "rebase" ? L("Rebase and merge", "Rebase 合并")
-          : L("Create a merge commit", "Merge commit");
+      m === "squash" ? L("Squash and merge", "Squash")
+        : m === "rebase" ? L("Rebase and merge", "Rebase")
+          : L("Create a merge commit", "Merge");
+    /** Its name as the settings write it. */
+    const mergeMethodName = (m: PrMergeMethod) => (m === "squash" ? "Squash" : m === "rebase" ? "Rebase" : "Merge");
+    const checkWord = (s: PrItem["ci"]["checks"][number]["status"]) =>
+      s === "passed" ? L("Passed", "通过") : s === "failed" ? L("Failed", "没通过") : s === "skipped" ? L("Skipped", "跳过") : L("Running", "在跑");
 
     type MoreAction = { id: string; icon: IconName; symbol: string; label: string; disabled?: boolean; run: () => void };
     /** What the menu leads with: taking a merge request back, or merging a PR nobody approved. */
@@ -1610,7 +1622,7 @@ export function PrsPage(props: {
                 >
                   <Icon name="git-merge" size={menuRow.icon} tint={colors.muted} />
                   <Text style={{ flex: 1, minWidth: 0, ...menuRow.label, color: colors.text, numberOfLines: 1 }}>{L("Merge method", "合并方式")}</Text>
-                  <Text style={{ fontSize: textSize.small, color: colors.muted }}>{mergeMethod()}</Text>
+                  <Text style={{ fontSize: textSize.small, color: colors.muted }}>{mergeMethodName(mergeMethod())}</Text>
                   <Icon name="chevron" size={12} tint={colors.faint} />
                 </View>
               }
@@ -1685,6 +1697,7 @@ export function PrsPage(props: {
       )),
     });
 
+    const caption = () => <Text style={{ fontSize: textSize.small, color: colors.faint }}>{verdictCaption()}</Text>;
     const prActionButtons = () => (
       <View testID="pr-action-bar" style={{ flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0 }}>
         {/* Primary action adapts strictly to PR state: only Approved PRs get the green Merge primary button */}
@@ -1715,6 +1728,7 @@ export function PrsPage(props: {
                 accessibilityState={{ disabled: merging() || held() }}
                 onPress={() => !merging() && !held() && merge.confirm(pr())}
                 activeStyle={merging() || held() ? undefined : { transform: [{ scale: 0.98 }], opacity: 0.88 }}
+                hitSlop={reach(34)}
                 focusVisibleStyle={focusRing()}
                 style={{
                   minWidth: 92,
@@ -1855,6 +1869,7 @@ export function PrsPage(props: {
               testID="pr-more-btn"
               accessibilityLabel={L("More actions", "更多操作")}
               activeStyle={{ transform: [{ scale: 0.96 }] }}
+              hitSlop={reach(34)}
               focusVisibleStyle={focusRing()}
               style={{
                 width: touch ? 34 : 30,
@@ -1967,14 +1982,17 @@ export function PrsPage(props: {
                             </View>
                           }
                         >
-                          <View style={{ alignItems: "flex-end", gap: 3 }}>
+                          <View style={{ alignItems: "flex-end", gap: 4 }}>
+                            {/* as the owner's messages in the team's conversation: the time over them, the same corners */}
+                            <Text style={{ fontSize: textSize.small, color: colors.faint, fontVariant: ["tabular-nums"] }}>{agoPhrase(m().ts)}</Text>
                             <If when={m().text.trim()}>
                               <View
                                 style={{
                                   maxWidth: "85%",
                                   paddingHorizontal: 14,
                                   paddingVertical: 9,
-                                  borderRadius: corner.item,
+                                  borderRadius: corner.group,
+                                  borderBottomRightRadius: corner.badge,
                                   borderCurve: "continuous",
                                   backgroundColor: colors.accentFill,
                                 }}
@@ -1985,9 +2003,6 @@ export function PrsPage(props: {
                               </View>
                             </If>
                             <If when={m().attachments?.length}>{b.files?.(m().attachments!, true)}</If>
-                            <Text style={{ fontSize: textSize.small, color: colors.faint, paddingRight: 4, fontVariant: ["tabular-nums"] }}>
-                              {agoPhrase(m().ts)}
-                            </Text>
                           </View>
                         </If>
                       );
@@ -2305,7 +2320,7 @@ export function PrsPage(props: {
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 0, minHeight: props.wide ? controlMetrics(true).height : undefined, paddingRight: props.wide ? (zoomed() && filtered().length > 1 ? 124 : 64) : 0 }}>
               <GithubAvatar login={pr().author} avatarUrl={pr().authorAvatar} size={18} />
               <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.muted, flexShrink: 0 }}>{pr().author}</Text>
-              <Text style={{ fontSize: textSize.note, color: colors.faint, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{inBar() ? pr().repo : `${pr().repo} #${pr().number}`}</Text>
+              <Text style={{ fontSize: textSize.note, color: colors.faint, flexShrink: 1, minWidth: 0, numberOfLines: 1 }}>{props.wide ? `${pr().repo} #${pr().number}` : pr().repo}</Text>
               <Text style={{ fontSize: textSize.note, color: colors.faint, flexShrink: 0 }}>{agoPhrase(pr().updatedAt)}</Text>
               <If when={!props.wide && !inBar()}>
                 <View style={{ marginLeft: "auto", flexShrink: 0 }}>
@@ -2324,14 +2339,15 @@ export function PrsPage(props: {
                 letterSpacing: -0.4,
                 color: colors.text,
                 userSelect: "text",
-                numberOfLines: 2,
+                numberOfLines: props.wide ? 2 : 3,
               }}
             >
               {cleanTitle(pr().title)}
             </Text>
 
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, flex: 1, minWidth: 0 }}>
+              {/* on a phone the signs have a line to themselves, so the longest never lies under the buttons */}
+              <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, minWidth: 0, ...(props.wide ? { flex: 1 } : { width: "100%" }) }}>
                 <PrVerdictPill pr={pr()} />
                 <If when={conflict()}>
                   <Badge label={L("Merge conflict", "存在代码冲突")} variant="warn" pill />
@@ -2342,8 +2358,9 @@ export function PrsPage(props: {
                 <If when={pr().labelUnverified}>
                   <Badge label={L("Unverified label", "未验证标签")} variant="warn" pill />
                 </If>
-                <Text style={{ fontSize: textSize.small, color: colors.faint }}>{verdictCaption()}</Text>
+                <If when={props.wide}>{caption()}</If>
               </View>
+              <If when={!props.wide}><View style={{ flex: 1, minWidth: 0 }}>{caption()}</View></If>
               {prActionButtons()}
             </View>
 
@@ -2773,7 +2790,7 @@ export function PrsPage(props: {
                               tint={c().status === "passed" ? colors.up : c().status === "failed" ? colors.danger : colors.pending}
                             />
                             <Text style={{ flex: 1, fontSize: textSize.small, color: c().status === "failed" ? colors.text : colors.muted, numberOfLines: 1 }}>{c().name}</Text>
-                            <Text style={{ fontSize: textSize.small, color: colors.faint }}>{c().status}</Text>
+                            <Text style={{ fontSize: textSize.small, color: colors.faint }}>{checkWord(c().status)}</Text>
                           </View>
                         )}
                       </Each>

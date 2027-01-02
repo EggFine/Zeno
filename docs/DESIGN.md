@@ -19,13 +19,16 @@ legible. When a change here and the code disagree, fix one of them in the same c
   message box, such as a lost connection, it says itself where that box is not on screen.
 - A run's plan is a bar with a part for each step (`StepBar`), with the step it is at in words; its list is on the task's page.
 - A page's sections in settings each carry a line that says what is in them. People have names, not pictures.
+- The parts of a white page (Today, Tasks, a computer) have one heading, `PartHead`: note size, medium, muted, flush with the
+  cards under it. A page whose first line is its name does not say the name in its header too: the header says what kind of page it is.
+- Under a day's heading a time has no date. A list that mixes cards and plain rows keeps one distance from text to text.
 
 ## Color
 
 - Black, white and greys, in both appearances. A main action is filled with ink (`accentFill`), one to a card.
 - State is a shape before it is a color (`Indicator`): a ring waits for the owner, a thin ring is queued, a full dot runs or
   is online, a grey dot is over. Red is for what failed, and for cancelling or deleting, and nothing else: changes a
-  reviewer asked for and a merge conflict are work to do, in ink.
+  reviewer asked for and a merge conflict are work to do, in ink, and so is the line where the new messages start.
 - Every color comes from `theme.json`; `tests/glass.test.tsx` holds the few that are mixed in code to their limits.
 
 ## The window
@@ -68,6 +71,11 @@ legible. When a change here and the code disagree, fix one of them in the same c
   unless they are the same kind of thing.
 - A phone's browser is a phone: what depends on fingers reads `touch` (`tokens.ts`), not `platform.os`, which is `web`
   there. Its sheets are nearly opaque, as Android's: the dimmed page behind turns a light glass sheet grey.
+- The header of a page opened from another has the arrow and the page's own title. Only iOS and a desktop's window write where the
+  arrow goes beside it; everywhere a screen reader hears it.
+- A finger gets 44 pt (`size.control`). A control drawn smaller reaches past its edge with `hitSlop` (`Button` and `IconButton` do
+  it themselves, up and down only, as they can stand close together), and the reach of one never covers the next.
+- The number on a tab stays clear of the line over the bar, with a ring in the page's color around it.
 
 ## Transparency is always frosted
 
@@ -118,6 +126,10 @@ legible. When a change here and the code disagree, fix one of them in the same c
   smudge). Shadows belong to surfaces that float: menus, popovers, dialogs.
 - A trigger that opens a choice (`Dropdown`) looks like a secondary `Button`: the field's fill, a 1 pt edge at
   `edge.rest`, a firmer edge under the pointer.
+  Among the fields of a form (`field`) it is as high as they are, starts where they start and ends in a plain chevron; at the
+  end of a settings row it is the bare value with a round chevron.
+- The fields of a form line up: the text of a field of several lines starts where a one-line field's does (`longFieldLook`),
+  and a form for something new opens in its first field.
 - What is picked looks one way. Among a few side by side (a filter, the sections of a page, a short setting) it is the white
   thumb of `Segmented`, which moves to the next one. In a list (a row, a card, a page of the rail, a command) it is one
   wash of the text color, `pickedFill`. In a menu it is a check at the end. Solid black is never "picked": it is the one
@@ -131,6 +143,15 @@ legible. When a change here and the code disagree, fix one of them in the same c
   dialog that opens draws none.
 - A dialog that is only for reading (a report, the shortcuts) opens with `autoFocus={false}`, so that no toolbar button
   takes the focus and Space presses none; Tab moves into it. Any other dialog focuses its first control, a field if it can.
+
+## Lists in a card
+
+- The hairline between two rows runs from where the rows' text starts to the card's trailing edge (`RowLine`), whatever
+  kind of row it is; rows with an icon in front pass where their text starts as `inset`.
+- What adds to a list is its last row and looks the same on every page (`AddRow`): a plus, what it adds in the accent
+  tone, and no chevron.
+- A row's value is short. What does not fit beside the title goes under it.
+- A page is called what the row that opens it is called, and no group on it repeats that name.
 
 ## Menus
 

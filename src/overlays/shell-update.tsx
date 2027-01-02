@@ -12,10 +12,10 @@ export function ShellUpdate(props: { state: ShellUpdateState | null; onUpdate: (
     const u = update();
     if (!u) return "";
     if (u.phase === "installing") return L("Restarting…", "正在重启…");
-    if (u.phase === "downloading") return u.progress == null ? L("Downloading shell…", "正在下载外壳…")
-      : L(`Downloading shell… ${Math.round(u.progress)}%`, `正在下载外壳… ${Math.round(u.progress)}%`);
-    if (u.phase === "failed") return L("Retry shell update", "重试外壳更新");
-    return L(`Update shell to ${u.version}`, `更新外壳至 ${u.version}`);
+    if (u.phase === "downloading") return u.progress == null ? L("Downloading the app…", "正在下载安装包…")
+      : L(`Downloading the app… ${Math.round(u.progress)}%`, `正在下载安装包… ${Math.round(u.progress)}%`);
+    if (u.phase === "failed") return L("Try the app update again", "重试更新安装包");
+    return L(`Update the app to ${u.version}`, `把安装包更新到 ${u.version}`);
   };
   return <If when={update()}>
     <View testID="shell-update" style={{ gap: space.xs, paddingTop: space.sm }}>

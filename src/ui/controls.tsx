@@ -29,6 +29,8 @@ const DISABLED = 0.45;
 
 /** The metrics of a button size: frame, padding, gap, icon and type move together (`controlMetrics`). */
 const metrics = controlMetrics;
+/** What a small control takes around itself on a touch screen, so that a finger has `size.control` to hit. */
+const reach = (height: number) => (touch ? Math.max(0, (size.control - height) / 2) : 0);
 
 /** A labelled button. `primary` is the one main action of an area; `outline` a quiet secondary choice. */
 export function Button(props: {
@@ -159,6 +161,7 @@ export function Button(props: {
       onMouseLeave={() => over.set(false)}
       hoverStyle={hover()}
       activeStyle={idle() || props.checked ? undefined : { ...press(), ...sink(give.control) }}
+      hitSlop={{ top: reach(m().height), bottom: reach(m().height), left: 0, right: 0 }} // buttons stand side by side
       // a primary button's fill is the ring's own tone, so its focus shows as the halo
       focusVisibleStyle={focusRing(0, variant() === "primary" && !props.checked)}
       style={{
@@ -251,7 +254,7 @@ export function IconButton(props: {
       onMouseEnter={() => over.set(true)}
       onMouseLeave={() => over.set(false)}
       tooltip={showTip() ? <Tooltip label={props.label} shortcut={props.shortcut} /> : undefined}
-      hitSlop={around()}
+      hitSlop={around() || { top: reach(box()), bottom: reach(box()), left: 0, right: 0 }}
       hoverStyle={props.disabled ? undefined : primary() ? (hasLiquidGlass ? undefined : { opacity: 0.88 }) : wash(fill.ghostHover)}
       activeStyle={props.disabled ? undefined : { ...(primary() ? (hasLiquidGlass ? {} : { opacity: 0.78 }) : wash(fill.ghostPress)), ...sink(give.control) }}
       focusVisibleStyle={focusRing(0, primary())}

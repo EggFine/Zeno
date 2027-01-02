@@ -45,7 +45,7 @@ export type TaskLineProps = {
 
 /**
  * One line: its mark, its title, what there is to say, and when. On a narrow screen what there is to say goes under the
- * title, so neither is cut to half. Without a surface of its own: it goes into a `ListRow` or a `SettingsItem`.
+ * title, which takes a second line before it is cut. Without a surface of its own: it goes into a `ListRow` or a `SettingsItem`.
  */
 export function TaskLine(props: TaskLineProps) {
   const narrow = () => props.stacked || windowSize().width < 700;
@@ -59,9 +59,9 @@ export function TaskLine(props: TaskLineProps) {
       {[says() && props.note ? L(", ", "，") : "", props.note ?? ""].join("")}
     </Text>
   );
-  const title = () => <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, color: colors.text, numberOfLines: 1 }}>{props.title}</Text>;
+  const title = () => <Text style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, color: colors.text, numberOfLines: narrow() ? 2 : 1 }}>{props.title}</Text>;
   return (
-    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: under() ? "flex-start" : "center", gap: 10, paddingVertical: under() ? 6 : 0 }}>
+    <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: narrow() ? "flex-start" : "center", gap: 10, paddingVertical: narrow() ? 6 : 0 }}>
       <View style={{ width: 16, height: 21, alignItems: "center", justifyContent: "center" }}><TaskMark state={props.state} /></View>
       <If when={narrow()} else={<View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "baseline", gap: 10 }}>{title()}{note()}</View>}>
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>{title()}<If when={under()}>{note()}</If></View>
@@ -75,10 +75,10 @@ export function TaskLine(props: TaskLineProps) {
 export function TaskCard(props: { title: string; time?: string; plan?: { state: "done" | "active" | "todo" }[]; note?: string; noteTestID?: string }) {
   return (
     <View style={{ flex: 1, minWidth: 0, gap: 10 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-        <Indicator status="running" />
-        <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{props.title}</Text>
-        <Text style={{ flexShrink: 0, fontSize: textSize.note, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.time ?? ""}</Text>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+        <View style={{ height: 21, justifyContent: "center" }}><Indicator status="running" /></View>
+        <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.body, lineHeight: 21, fontWeight: "600", color: colors.text, numberOfLines: windowSize().width < 700 ? 2 : 1 }}>{props.title}</Text>
+        <Text style={{ flexShrink: 0, fontSize: textSize.note, lineHeight: 21, color: colors.muted, fontVariant: ["tabular-nums"] }}>{props.time ?? ""}</Text>
       </View>
       <If when={props.plan?.length}><StepBar plan={props.plan!} /></If>
       <If when={props.note}><Text testID={props.noteTestID} style={{ fontSize: textSize.note, lineHeight: 19, color: colors.muted, numberOfLines: 1 }}>{props.note}</Text></If>

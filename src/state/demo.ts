@@ -663,6 +663,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         ],
         max_parallel: 3,
         media_days: 30,
+        github: { repos: demoRepos, default_merge_method: "squash" },
         slack: {
           state: "connected", team: "Acme", user: L("you", "你"), received: 6, replied: 2, waiting: 0,
           rules: { enabled: true, channels: ["C0123ABCD"], daily_limit: 10, signature: "", cli: [] },

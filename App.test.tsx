@@ -1164,7 +1164,7 @@ describe("channel", () => {
     const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:today");
     await app.press("id:machine-linux-box");
-    await app.waitFor("Computer linux-box");
+    await app.waitFor("id:machine-page >> text:linux-box");
     await app.waitFor("Running");
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
@@ -1365,13 +1365,13 @@ describe("channel", () => {
     await app.press("id:user-menu");
     await app.press("id:settings");
     await app.press("id:settings-tab-version");
-    await app.waitFor("Update shell to 0.3.19", { timeout: 15000 });
+    await app.waitFor("Update the app to 0.3.19", { timeout: 15000 });
     expect(calls).toEqual(["package-check", "package-download", "shell-check"]);
     expect(downloads).toBe(0);
     expect(app.shows("id:shell-update-dot")).toBe(true);
     // The OTA is not hidden behind the shell: the sidebar still restarts into it.
     expect(app.shows("id:app-update")).toBe(true);
-    await app.press("label:Update shell to 0.3.19");
+    await app.press("label:Update the app to 0.3.19");
     // NSH's window shows the notes, then downloads and installs; the button itself downloads nothing.
     await app.waitUntil(() => prompts.some((o) => (o as { quiet?: boolean }).quiet === false));
     expect(prompts.at(-1)).toEqual({ quiet: false, locale: "en" });
@@ -3329,14 +3329,14 @@ describe("rules and memory", () => {
     await app.press("id:user-menu");
     await app.press("id:menu-memory");
     await app.waitFor("id:rules-policies");
-    for (const t of ["Rules", "My preferences", "Members", "Precedents", "fleet", "projects/app", "About you", "dev’s profile", "dev’s memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
+    for (const t of ["Rules", "Memory", "Members", "Precedents", "fleet", "projects/app", "About you", "dev’s profile", "dev’s memory", "Nothing yet"]) expect(app.shows(`id:rules >> text:${t}`)).toBe(true);
     expect(app.shows("text:notes")).toBe(false);
     await app.press("id:rule-policies/fleet.md");
     await app.waitFor("全队规则");
     expect(app.shows("text:先写测试再改代码")).toBe(true);
     expect(app.shows("text:id: fleet")).toBe(false);
     expect(reads).toEqual(["policies/fleet.md"]);
-    await app.press("label:Back to Memory");
+    await app.press("label:Back to Rules & memory");
     await app.waitFor("id:rules");
   });
 
@@ -4244,7 +4244,7 @@ test("Menu can mark all unread main chat messages as read", async () => {
   } });
   await app.waitFor("id:today");
   await app.press("id:machine-linux-box");
-  await app.waitFor("Computer linux-box");
+  await app.waitFor("id:machine-page >> text:linux-box");
   later.push({ id: "main-new", ts: ts(59.5), from: "agent", kind: "notice", text: "Main chat result" });
   await app.press("id:user-menu");
   await app.waitUntil(() => app.enabled("id:mark-all-read"), { timeout: 10000 });

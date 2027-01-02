@@ -187,7 +187,7 @@ function PrRow(props: { host: PrRowsHost; pr: PrItem; ended: boolean }) {
           popupStyle={menuBox()}
           popupStartingStyle={menuEnter("bottom")} popupEndingStyle={menuLeave}
           trigger={
-            <View role="button" testID={`msg-pr-menu-${ref()}`} accessibilityLabel={L(`More actions for ${ref()}`, `${ref()} 的更多操作`)}
+            <View role="button" testID={`msg-pr-menu-${ref()}`} hitSlop={touch ? { top: 4, bottom: 4, left: 2, right: 6 } : 0} accessibilityLabel={L(`More actions for ${ref()}`, `${ref()} 的更多操作`)}
               hoverStyle={{ backgroundColor: alpha(colors.text, 0.07) }} activeStyle={{ backgroundColor: alpha(colors.text, 0.11) }} focusVisibleStyle={focusRing()}
               style={{ width: touch ? 36 : 26, height: touch ? 36 : 26, alignItems: "center", justifyContent: "center", borderRadius: corner.item, borderCurve: "continuous", cursor: "default" }}>
               <Icon name="ellipsis" size={15} tint={colors.muted} />

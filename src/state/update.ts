@@ -217,11 +217,14 @@ export type ShellInfo = { version: string | null; build: number | null; nshVersi
 
 /**
  * The shell's line in the version list. `info` undefined: the runtime predates `shellInfo`, which says nothing about
- * whether it takes packages (shells from 0.2.1 do), so there is no line.
+ * whether it takes packages (shells from 0.2.1 do), so there is no line. Nor is there one without a version: a browser
+ * has no installed app.
  */
-export function shellLine(info: ShellInfo | undefined, os: string): { text: string; tone: "ok" | "bad" } | null {
+export function shellLine(info: ShellInfo | undefined, os: string, zh = false): { text: string; tone: "ok" | "bad" } | null {
   const phone = os === "ios" || os === "android";
   if (!info) return null;
   if (phone && !info.packages) return { text: "no-packages", tone: "bad" };
-  return { text: `${info.version ?? "dev"}${info.build != null ? ` (${info.build})` : ""}, NSH ${info.nshVersion}`, tone: "ok" };
+  if (!info.version) return null;
+  const build = info.build == null ? "" : zh ? `（${info.build}）` : ` (${info.build})`;
+  return { text: `${info.version}${build}${zh ? "，" : ", "}NSH ${info.nshVersion}`, tone: "ok" };
 }

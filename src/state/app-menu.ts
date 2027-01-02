@@ -111,7 +111,7 @@ export function appMenu(chat: MenuChat | null, app: MenuApp): MenuItem[] {
       submenu: [
         { label: L("Channel", "主会话"), disabled: off, onSelect: () => chat?.channel() },
         { label: L("Tasks", "任务"), disabled: off, onSelect: () => chat?.tasks() },
-        { label: L("Memory", "记忆"), disabled: off, onSelect: () => chat?.memory() },
+        { label: L("Rules & memory", "规则与记忆"), disabled: off, onSelect: () => chat?.memory() },
         sep,
         { label: L("Next Decision", "下一件等你决定的事"), shortcut: "alt+j", disabled: noDecision, onSelect: () => chat?.next() },
         { label: L("Previous Decision", "上一件等你决定的事"), shortcut: "alt+k", disabled: noDecision, onSelect: () => chat?.previous() },
