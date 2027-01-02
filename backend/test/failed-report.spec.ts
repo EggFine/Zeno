@@ -37,6 +37,8 @@ tickCases({
       assert.deepEqual(await ends(cli, [says[cli](example), ...work, ...refusal[cli]("unexpected status 401 Unauthorized")], ""), auth, cli);
     }
     assert.deepEqual(await ends("agy", [says.agy(example)], "Error: authentication required"), auth);
+    for (const cli of ["claude", "codex", "agy"]) for (const status of ["done", "waiting", "needs_decision"])
+      assert.deepEqual(await ends(cli, [says[cli](block(status, "how it will end")), step[cli], ...refusal[cli]("You've hit your usage limit, resets 3pm")], ""), quota, cli + " " + status);
   `,
   "and after a turn of Claude's that ended on a failed result": `${cases}
     const first = block("failed", "the build is broken, its log is still to come");
