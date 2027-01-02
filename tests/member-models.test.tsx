@@ -1,5 +1,6 @@
 /** Settings → Members: which AI a member runs on, its model and how hard it thinks, for a member, for all and for the assistant. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { ASSISTANT, claudeModelOf, cliLabel, cliName, EVERYONE, knownClis, modelName, orderOf, runSummary, runWithOf, settingsShown, type SettingsView } from "../src/state/hub";
 
 const URL = "http://hub.test:8787";

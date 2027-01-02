@@ -1,13 +1,7 @@
 /** The fourth batch in the app: what a new team still needs, why work waits, what is wrong with the connection, searching
  *  what was said, ending a task in words, updates and repairs as switches, and letters for avatars. */
-import { expect, open as openApp, test } from "nsh/test";
-
-/** The page can come after `open` and the data after the page: every press waits for what it presses. */
-const open = async (...args: Parameters<typeof openApp>) => {
-  const app = await openApp(...args), press = app.press.bind(app);
-  app.press = async (...on: Parameters<typeof press>) => { await app.waitFor(on[0]).catch(() => {}); return press(...on); }; // then press says what is on screen
-  return app;
-};
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };

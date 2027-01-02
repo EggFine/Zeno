@@ -1,5 +1,6 @@
 /** Fewer steps, and the same ones on a phone and at a desk: search, appearance, a task's menu, where a page belongs, what a finger held finds. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const ts = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

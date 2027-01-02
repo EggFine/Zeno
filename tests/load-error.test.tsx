@@ -1,5 +1,6 @@
 /** What a page shows when a read failed: one sentence and Retry, and one try by itself once the connection is back. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };

@@ -17,6 +17,7 @@ import {
   createMotion,
   colorScheme,
   computed,
+  batch,
   effect,
   host,
   Image,
@@ -84,7 +85,7 @@ import { MarkdownImage, MarkdownVideo } from "./src/ui/markdown-media";
 import { MediaMenu, MediaViewer, openMedia } from "./src/ui/media-viewer";
 import { messageTags, taskTagId } from "./src/state/message-tags";
 import { type Channel, channelDigest, sortChannels } from "./src/state/channels";
-import { isRead, markRead, unreadEvents, toggleMessageRead, type MessageReadState as ReadState } from "./src/state/read";
+import { isRead, markRead, readElsewhere, unreadEvents, toggleMessageRead, type MessageReadState as ReadState } from "./src/state/read";
 import { keepMainWindow, setupTray, type TrayChat } from "./src/state/tray";
 import { setupAppMenu, type MenuChat } from "./src/state/app-menu";
 import { createTimelineWindow } from "./src/state/timeline";
@@ -303,6 +304,7 @@ import {
   type TaskInfo,
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
+import { listChange, type ListChange } from "./src/state/lists";
 import { columns, nameOf, unmarked } from "./src/state/options";
 import { type McpServer, mcpServers, mcpProblem, sameMcp, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
 import { pairOf } from "./src/state/pair";
@@ -428,6 +430,10 @@ const forgetServer = (url: string) => Promise.all([accountKeyOf(url), todayKeyOf
 /** A message the server answered with an error. */
 class SendError extends Error { constructor(text: string, readonly status: number) { super(text); } }
 const TODAY_SAVE_MS = 5_000;
+/** What comes in within this time makes one notification. */
+const TELL_MS = 1_000;
+/** How long a message of the conversation stands on screen before its list says so. */
+const VIEWED_MS = 300;
 
 function createHub(cfg: Config) {
   const events = signal<HubEvent[]>([]);
@@ -609,27 +615,68 @@ function createHub(cfg: Config) {
   /** The server's newest event at the last catch-up (`seq`). An event keeps the time of the computer that wrote it, whose clock may
    *  be slow or whose message late: asked for by time alone, it would never come. */
   let reached: number | undefined;
-  async function loadFeed() {
+  /** Told what came in since the feed was read: live, or fetched after a break. `above`: the newest time there was before. `rest`: part
+   *  of a gap, which was told of already as the newest of it came in. */
+  type Arrival = (fresh: HubEvent[], above: string, rest: boolean) => void;
+  const arrivals = new Set<Arrival>();
+  const onArrival = (told: Arrival) => { arrivals.add(told); cleanup(() => arrivals.delete(told)); };
+  function take(incoming: HubEvent[], above: string, rest = false) {
+    const have = new Set(untracked(events).map((e) => e.id)), fresh = incoming.filter((e) => !have.has(e.id));
+    if (!fresh.length) return;
+    batch(() => {
+      events.update((evs) => merge(evs, fresh));
+      for (const told of arrivals) told(fresh, above, rest);
+    });
+  }
+  /** What came in between two looks is more than one answer holds: the server gives the newest, and says where the rest begins. */
+  const gaps: { after: number; before: number; above: string }[] = [];
+  let filling = false;
+  /** Fetches the rest, one answer after the other and only while the app is in use. A failure leaves it for the next look. */
+  async function fillGaps() {
+    if (filling) return;
+    filling = true;
+    try {
+      while (gaps.length && !disposed && untracked(lifecycle) === "active") {
+        const gap = gaps.at(-1)!, r = await hubFetch(`${cfg.url}/api/feed?after=${gap.after}&before=${gap.before}`, { headers });
+        const body = (await r.json()) as { events: HubEvent[]; more?: number };
+        if (!r.ok || !Array.isArray(body.events) || disposed) return;
+        take(body.events, gap.above, true);
+        if (body.more && body.more < gap.before) gap.before = body.more;
+        else gaps.splice(gaps.indexOf(gap), 1);
+      }
+    } catch {
+      /* the next look goes on */
+    } finally {
+      filling = false;
+    }
+  }
+  /** Whether the server answered. */
+  async function loadFeed(): Promise<boolean> {
     // until the feed was read once, all of it: a message sent or pushed before that is not where the history ends
-    const since = untracked(fed) ? last() : "", query = since ? `?since=${encodeURIComponent(since)}${reached === undefined ? "" : `&after=${reached}`}` : "";
+    const since = untracked(fed) ? last() : "", after = since ? reached : undefined, query = since ? `?since=${encodeURIComponent(since)}${after === undefined ? "" : `&after=${after}`}` : "";
     let status = 0;
     try {
       const r = await hubFetch(`${cfg.url}/api/feed${query}`, { headers });
       status = r.status;
-      if (r.status === 401) return conn.set("unauthorized");
-      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[]; seq?: number };
+      if (r.status === 401) { conn.set("unauthorized"); return false; }
+      const body = (await r.json().catch(() => ({}))) as { events: HubEvent[]; seq?: number; more?: number };
       const ip = ipBlocked(r.status, body);
-      if (ip) { blockedIp.set(ip); return conn.set("blocked"); } // retried with the socket: the device may change networks
+      if (ip) { blockedIp.set(ip); conn.set("blocked"); return false; } // retried with the socket: the device may change networks
       if (untracked(conn) === "blocked") conn.set("connecting");
       if (!r.ok || !Array.isArray(body.events)) throw new Error(String(r.status));
-      events.update((evs) => merge(evs, body.events));
       reached = body.seq;
+      if (untracked(fed)) take(body.events, since);
+      else events.update((evs) => merge(evs, body.events));
+      if (after !== undefined && body.more && !gaps.some((g) => g.after === after)) gaps.push({ after, before: body.more, above: since });
       fed.set(true);
       kept.set([]);
+      void fillGaps();
+      return true;
     } catch {
       trouble.set(status >= 400 ? status : 0);
       const c = untracked(conn);
       if (!disposed && c !== "unauthorized" && c !== "blocked" && c !== "offline" && (!met || failures >= 2)) conn.set("offline");
+      return false;
     } finally {
       loaded.set(true);
     }
@@ -775,7 +822,7 @@ function createHub(cfg: Config) {
         const d = JSON.parse(String(m.data)) as HubEvent & { $status?: Status; $prs?: PrSnapshot };
         if (d.$status) status.set(d.$status);
         else if (d.$prs) applyPrs(d.$prs);
-        else events.update((evs) => merge(evs, [d]));
+        else take([d], last());
       } catch {
         /* not JSON */
       }
@@ -944,7 +991,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, send, settings, api, logout, dispose, cfg };
+  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, onArrival, reached: () => reached, /** More came in than was fetched so far. */ behind: () => gaps.length > 0, loadFeed, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -2499,25 +2546,60 @@ function createMessageReads(hub: Hub) {
   Promise.all([Storage.getItem(key), Storage.getItem(KEYS.seen), Storage.getItem("hub.markedUnread")]).then(([raw, old, marked]) => {
     let next: ReadState = { through: old ?? "", ids: [], marked: [] };
     try { const marks = JSON.parse(marked ?? "[]"); if (Array.isArray(marks)) next.marked = marks.filter((v: unknown) => typeof v === "string"); } catch {}
-    try { const j = JSON.parse(raw ?? "null"); if (j && typeof j.through === "string" && Array.isArray(j.ids)) next = { through: j.through, ids: j.ids.filter((id: unknown) => typeof id === "string"), marked: Array.isArray(j.marked) ? j.marked.filter((v: unknown) => typeof v === "string") : next.marked }; } catch {}
+    try { const j = JSON.parse(raw ?? "null"); if (j && typeof j.through === "string" && Array.isArray(j.ids)) next = { through: j.through, ids: j.ids.filter((id: unknown) => typeof id === "string"), marked: Array.isArray(j.marked) ? j.marked.filter((v: unknown) => typeof v === "string") : next.marked, ...(Array.isArray(j.late) ? { late: j.late.filter((v: unknown) => typeof v === "string") } : {}), ...(typeof j.seq === "number" ? { seq: j.seq } : {}) }; } catch {}
     state.set(next); loaded.set(true);
+    addLate(early);
   });
   const persist = (next: ReadState) => { state.set(next); saving = saving.then(async () => { await Storage.setItem(key, JSON.stringify(next)); await Storage.setItem("hub.markedUnread", JSON.stringify(next.marked ?? [])); }).catch(() => {}); };
+  const early: string[] = []; // came in late before the record was read
+  const addLate = (ids: string[]) => {
+    if (!untracked(loaded)) return void early.push(...ids);
+    const old = untracked(state), known = new Set([...old.ids, ...(old.late ?? [])]), add = ids.filter((id) => !known.has(id));
+    if (add.length) persist({ ...old, late: [...(old.late ?? []), ...add] });
+  };
+  const countable = (events: HubEvent[]) => unreadEvents(events, { through: "", ids: [] }).map((e) => e.id);
+  hub.onArrival((fresh, above) => addLate(countable(fresh.filter((e) => e.ts <= above))));
+  // What came in while the app was closed, with a time from before the owner marked everything as read.
+  let looked = false;
+  effect(() => {
+    if (looked || !loaded() || !hub.events().length) return;
+    const { through, seq } = untracked(state), now = hub.reached();
+    if (now === undefined) return;
+    looked = true;
+    if (!through || seq === undefined || now <= seq) return;
+    void hub.api("GET", `/api/feed?since=${encodeURIComponent(through)}&after=${seq}`).then((r) => {
+      if (!r.ok || !Array.isArray(r.data.events) || untracked(state).through !== through) return;
+      const late = (r.data.events as HubEvent[]).filter((e) => e.ts <= through);
+      batch(() => { hub.events.update((evs) => merge(evs, late)); addLate(countable(late)); });
+    });
+  });
   const read = (events: HubEvent[], explicit = false) => {
     if (!untracked(loaded)) return;
     const old = untracked(state);
     const marks = explicit ? (old.marked ?? []).filter((id) => !events.some((e) => e.id === id)) : old.marked;
     const base = marks?.length !== old.marked?.length ? { ...old, marked: marks } : old;
-    const next = markRead(base, events);
+    const next = markRead(base, events, explicit);
     if (next !== old) persist(next);
   };
+  /** These were on screen themselves. */
+  const seen = (events: HubEvent[]) => { const old = untracked(state), next = markRead(old, events, true); if (next !== old) persist(next); };
   const unread = computed(() => loaded() ? unreadEvents(hub.events(), state()) : []);
   // the main chat's own: what was said inside a channel is counted on that channel only
   const main = computed(() => unread().filter((e) => !e.channel));
-  return { loaded, state, read, unread, main,
+  return { loaded, state, read, seen, unread, main,
     ref: (id: string) => read(untracked(hub.events).filter((e) => e.ref === id), true),
     toggle: (e: HubEvent) => persist(toggleMessageRead(untracked(state), e)),
-    all: () => persist({ through: untracked(hub.events).reduce((ts, e) => e.ts > ts ? e.ts : ts, untracked(state).through), ids: [], marked: [] }),
+    all: () => {
+      const through = untracked(hub.events).reduce((ts, e) => e.ts > ts ? e.ts : ts, untracked(state).through);
+      // and how far the server had come, for what comes in late while the app is closed. Until it says so now, as far as it was known to
+      // have come; what was pushed since then is kept by name, or it would count as late.
+      const had = new Set(untracked(hub.events).map((e) => e.id)), then = hub.reached();
+      persist({ through, ids: then === undefined ? [] : [...had], marked: [], ...(then === undefined ? {} : { seq: then }) });
+      void hub.loadFeed().then((ok) => {
+        const seq = hub.reached(), now = untracked(state);
+        if (ok && seq !== undefined && now.through === through) persist({ ...now, ids: now.ids.filter((id) => !had.has(id)), seq });
+      });
+    },
   };
 }
 type MessageReads = ReturnType<typeof createMessageReads>;
@@ -4518,15 +4600,15 @@ const tagsList = (text: string) => [...new Set(text.split(/[\s,]+/).map((t) => t
  *  `requires`, so the scheduler only sends Android work to a machine tagged android. Edits stay a draft until Save, which
  *  sits in the row being edited: with several machines the end of the list is out of sight. */
 function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
-  const draft = props.settings.drafts.tags;
+  const draft = props.settings.drafts.tags, from = props.settings.drafts.tagsFrom;
   const saving = signal<string[]>([]);
   const changed = (h: HostRow) => draft()[h.host] !== undefined && tagsText(tagsList(draft()[h.host])) !== tagsText(h.tags);
   const commit = async (h: HostRow) => {
     const { host } = h;
     if (!changed(h) || saving().includes(host)) return;
-    const text = draft()[host];
+    const text = draft()[host], to = tagsList(text), change = listChange(from[host] ?? h.tags ?? [], to);
     saving.update((s) => [...s, host]);
-    if (await props.settings.save({ fleet: { host_tags: { [host]: tagsList(text) } } })) dropSaved(draft, { [host]: text });
+    if (await props.settings.save((now) => ({ fleet: { host_tags: { [host]: change(now.effective.hosts?.find((x) => x.host === host)?.tags ?? []) } } }))) { from[host] = to; dropSaved(draft, { [host]: text }); }
     saving.update((s) => s.filter((x) => x !== host));
   };
   return (
@@ -4549,7 +4631,7 @@ function HostTagRows(props: { hosts: HostRow[]; settings: Settings }) {
               testID={`tags-${h().host}`}
               accessibilityLabel={L(`Tags of ${h().host}`, `${h().host} 的标签`)}
               value={shown()}
-              onChange={({ value }) => { typed(value); setDraft(draft, h().host, value, tagsText(h().tags)); }}
+              onChange={({ value }) => { typed(value); if (untracked(draft)[h().host] === undefined) from[h().host] = h().tags ?? []; setDraft(draft, h().host, value, tagsText(h().tags)); }}
               submitBehavior="submit"
               onSubmit={() => void commit(h())}
               placeholder={L("e.g. android, bench, windows-vm", "例如：android, bench, windows-vm")}
@@ -4650,11 +4732,11 @@ function CliSettings(props: { settings: Settings; who: string; cli: string }) {
 }
 
 /** Which AIs do the work and in what order: whatever is on the list is used, top first, and nothing else. */
-function AiOrder(props: { id: string; order: string[]; known: string[]; onOrder: (order: string[]) => Promise<unknown>; least?: number; detail?: (cli: string) => string; settings?: (cli: string) => JSX.Element; none?: string }) {
+function AiOrder(props: { id: string; order: string[]; known: string[]; onOrder: (change: ListChange) => Promise<unknown>; least?: number; detail?: (cli: string) => string; settings?: (cli: string) => JSX.Element; none?: string }) {
   return (
     <OrderList
       testID={`ai-${props.id}`} label={L("Which AI, first choice first", "用哪个 AI，排在前面的先用")}
-      known={props.known} order={props.order} onOrder={props.onOrder} least={props.least} name={cliName} detail={props.detail} settings={props.settings} none={props.none}
+      known={props.known} order={props.order} onOrder={(to, from) => props.onOrder(listChange(from, to))} least={props.least} name={cliName} detail={props.detail} settings={props.settings} none={props.none}
       rest={props.order.length < props.known.length ? L("Not used. Drag one up to use it.", "没在用，拖上去就会用") : L("Drag one down here to leave it out.", "拖到这里就不用它")}
       words={{ drag: (n) => L(`Move ${n}`, `拖动 ${n} 调整顺序`), up: L("Move up", "上移"), down: L("Move down", "下移"), add: (n) => L(`Use ${n}`, `使用 ${n}`), remove: (n) => L(`Leave out ${n}`, `不用 ${n}`) }}
     />
@@ -4683,7 +4765,11 @@ function MemberAi(props: { settings: Settings; who: string }) {
       <><Text style={{ paddingHorizontal: touch ? 16 : 12, paddingTop: 12, fontSize: textSize.note, fontWeight: "600", color: colors.text }}>{cliName(c())}</Text><CliSettings settings={st} who={props.who} cli={c()} /></>
     )}</Each>}>
       <View style={{ paddingHorizontal: 12, paddingVertical: 8 }}>
-        <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(o) => st.save(patches.clis(props.who, o))}
+        <AiOrder id={props.who} order={order()!} known={knownClis(v())} onOrder={(change) => st.save((now) => {
+          const next = change(orderOf(now, props.who) ?? []);
+          // saved empty it would go back to the default
+          return next.length ? patches.clis(props.who, next) : L("Another device took the others off the list, and one has to stay. Nothing was changed.", "别的设备已把其他几个移出，至少要留一个，什么都没改。");
+        })}
           detail={(cli) => cliDetail(v(), props.who, cli)} settings={v().options.models ? (cli) => <CliSettings settings={st} who={props.who} cli={cli} /> : undefined} />
         <If when={follows()}>{(text) => <Text testID={`ai-follows-${props.who}`} style={{ paddingHorizontal: 4, paddingTop: 6, fontSize: textSize.small, lineHeight: 17, color: colors.muted }}>{text()}</Text>}</If>
         <If when={canReset()}>
@@ -5060,18 +5146,21 @@ function CareSettings(props: { settings: Settings; Wrap: (p: { title?: string; h
 function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; hint?: string; children: JSX.Element }) => JSX.Element }) {
   const st = props.settings, Wrap = props.Wrap;
   const w = () => st.view()?.effective.work;
-  const dirs = signal<string | undefined>(undefined), blocked = signal<string | undefined>(undefined);
+  const dirs = listText(), blocked = listText();
   const lines = (t: string) => t.split(/[\n,，]/).map((x) => x.trim()).filter(Boolean);
   const plain = (c: string) => c.replace(/^Bash\((.*):\*\)$/, "$1");
-  const draftRow = (id: string, label: string, hint: string, draft: typeof dirs, value: () => string, placeholder: string, patch: (v: string[]) => Record<string, unknown>) => (
+  const draftRow = (id: string, label: string, hint: string, draft: ListText, listOf: (v: SettingsView) => string[], placeholder: string, patch: (v: string[]) => Record<string, unknown>) => {
+    const list = () => listOf(st.view()!), value = () => list().join("\n");
+    return (
     <View style={{ gap: 8, paddingHorizontal: touch ? 16 : 12, paddingVertical: 10 }}>
-      <LongField label={label} value={draft() ?? value()} onChange={(v) => draft.set(v)} placeholder={placeholder} testID={id} height={64} />
+      <LongField label={label} value={draft.text() ?? value()} onChange={(t) => typeList(draft, t, list())} placeholder={placeholder} testID={id} height={64} />
       <Text style={{ fontSize: textSize.small, lineHeight: touch ? 17 : 16, color: colors.muted }}>{hint}</Text>
-      <If when={draft() !== undefined && draft() !== value()}>
-        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.set(undefined)} onSave={() => void saveDraft(draft, (text) => st.save(patch(lines(text))))} />
+      <If when={draft.text() !== undefined && draft.text() !== value()}>
+        <DraftActions testID={id} busy={st.saving() > 0} onDiscard={() => draft.text.set(undefined)} onSave={() => void saveList(draft, lines, (change) => st.save((now) => patch(change(listOf(now)))))} />
       </If>
     </View>
-  );
+    );
+  };
   const MINUTES = [30, 60, 90, 120, 180, 300];
   const minutesLabel = (n: number) => (n % 60 ? L(`${n} minutes`, `${n} 分钟`) : L(n === 60 ? "1 hour" : `${n / 60} hours`, `${n / 60} 小时`));
   const minutesMenu = (id: string, label: string, value: number, options: number[], pick: (n: number) => void) => (
@@ -5102,13 +5191,13 @@ function WorkSettings(props: { settings: Settings; Wrap: (p: { title?: string; h
           <Wrap title={L("Each run", "每次运行")}>
             <SettingsRow first label={L("At most", "一轮最长")} description={L("A task that needs longer saves where it is and goes on in another run.", "到时间还没做完，会先保存进度，再开一轮接着做。")}
               control={minutesMenu("work-timeout", L("At most", "一轮最长"), x().timeout_minutes, MINUTES, (n) => void st.save({ clis: { timeout_minutes: n } }))} />
-            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every computer. The team looks for your repositories there.", "每行一个，所有电脑共用。团队会在这些文件夹里找你的仓库。"), dirs, () => x().work_dirs.join("\n"), "~/work", (v) => ({ resources: { work_dirs: v } }))}
+            {draftRow("work-dirs", L("Folders with your code", "代码放在哪些文件夹"), L("One per line, the same for every computer. The team looks for your repositories there.", "每行一个，所有电脑共用。团队会在这些文件夹里找你的仓库。"), dirs, (v) => v.effective.work!.work_dirs, "~/work", (v) => ({ resources: { work_dirs: v } }))}
           </Wrap>
           <Wrap title={L("What it may do on your computers", "它能在你电脑上做什么")} hint={L("Whichever AI is at work, a blocked command is stopped before it runs. That catches slips, not an AI that sets out to get past it.", "不管哪个 AI 在干活，被禁止的命令都会在执行前拦下。它防失手，防不住存心绕过去的 AI。")}>
             <SettingsRow first label={L("Without asking", "不用问你")} description={L("Read and change files in your work folders, run commands, create branches and open pull requests. It does not ask before each command.", "读写代码文件夹里的文件、运行命令、建分支、提 PR。不会每条命令都来问你。")} />
             <SettingsRow label={L("Only with your OK", "你同意才做")} description={L("Merge a pull request, publish a release or a package, change a repository’s settings, force-push, push to main or master.", "合并 PR、发布版本或软件包、改仓库设置、强制推送、推送到 main 或 master。")} />
             <SettingsRow label={L("Never", "从不")} description={L("Delete a repository, touch its secrets, wipe the disk or your home folder, kill processes by name.", "删除仓库、动仓库密钥、清空磁盘或主目录、按名字批量结束进程。")} />
-            {draftRow("work-blocked", L("Commands you forbid", "你另外禁止的命令"), L("One per line, by how the command begins, for example: kubectl delete", "每行一条，写命令的开头，例如：kubectl delete"), blocked, () => x().blocked.map(plain).join("\n"), "kubectl delete", (v) => ({ gates: { extra: v } }))}
+            {draftRow("work-blocked", L("Commands you forbid", "你另外禁止的命令"), L("One per line, by how the command begins, for example: kubectl delete", "每行一条，写命令的开头，例如：kubectl delete"), blocked, (v) => v.effective.work!.blocked.map(plain), "kubectl delete", (v) => ({ gates: { extra: v } }))}
           </Wrap>
         </>
       )}
@@ -5535,11 +5624,13 @@ function createSettings(hub: Hub) {
   /** Edits that wait for their Save. Kept here, not in the page: another tab, or closing the window, does not drop them. */
   const drafts = {
     tags: signal<Record<string, string>>({}),
+    /** Each machine's tags as they were when the typing began. */
+    tagsFrom: {} as Record<string, string[]>,
     priority: signal<Record<string, number>>({}),
     slackSignature: signal<string | undefined>(undefined),
     discordSignature: signal<string | undefined>(undefined),
     signature: signal<string | undefined>(undefined),
-    discordKeywords: signal<string | undefined>(undefined),
+    discordKeywords: listText(),
     repo: signal(""),
     /** What to add to and take off the list, not a copy of it: a copy would undo what another device changed meanwhile. */
     allowIps: signal<{ add: string[]; remove: string[] }>({ add: [], remove: [] }),
@@ -5611,8 +5702,6 @@ function takeOff(list: () => string[], item: string, save: (change: ListChange, 
     if (!list().includes(item)) void save((now) => (now.includes(item) ? now : [...now.slice(0, at), item, ...now.slice(at)]), { text: L("Put back", "已放回") });
   } });
 }
-/** What is done to a list, whatever it holds by then. */
-type ListChange = (now: string[]) => string[];
 /** Asks before something that cannot be brought back goes; `lost` says what goes with it. */
 const confirmLoss = async (title: string, lost: string, label = L("Delete", "删除")): Promise<boolean> =>
   (await showAlert({ title, description: lost, actions: [{ id: "keep", label: L("Cancel", "取消"), role: "cancel" }, { id: "delete", label, role: "destructive" }] })).action === "delete";
@@ -5642,6 +5731,18 @@ async function saveDraft(draft: Signal<string | undefined>, send: (value: string
 function dropSaved<T>(draft: Signal<Record<string, T>>, sent: Record<string, T>) {
   draft.update((d) => Object.fromEntries(Object.entries(d).filter(([k, v]) => !(k in sent) || v !== sent[k])));
 }
+/** A list edited as text. `from`: the list the typing began with; what another device changes after that is no part of the edit. */
+type ListText = { text: Signal<string | undefined>; from: string[] };
+const listText = (): ListText => ({ text: signal<string | undefined>(undefined), from: [] });
+function typeList(d: ListText, text: string, shown: string[]) {
+  if (untracked(d.text) === undefined) d.from = shown;
+  d.text.set(text);
+}
+const saveList = (d: ListText, split: (text: string) => string[], save: (change: ListChange) => Promise<boolean>) => saveDraft(d.text, async (text) => {
+  const from = d.from, to = split(text), saved = await save(listChange(from, to));
+  if (saved && d.from === from) d.from = to; // what was typed meanwhile goes on from there
+  return saved;
+});
 /** One machine's draft changed. Put back to the saved value it is no edit any more, so it must not hide a later change made elsewhere. */
 function setDraft<T>(draft: Signal<Record<string, T>>, key: string, value: T, saved: T) {
   draft.update((d) => { const { [key]: _, ...rest } = d; return value === saved ? rest : { ...rest, [key]: value }; });
@@ -7285,7 +7386,7 @@ function SetRow(props: {
 
 /** Settings → Slack / Discord: which AI handles its messages, first choice first, apart from the lead's own order in
  *  Members. Hidden while the primary is too old to report it. */
-function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; order?: string[]; hint: string; save: (cli: string[]) => Promise<unknown> }) {
+function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; order?: string[]; hint: string; save: (change: ListChange) => Promise<unknown> }) {
   const view = () => props.settings.view();
   const lead = () => view()?.effective.agents.find((a) => a.id === "lead")?.clis ?? [];
   return (
@@ -7599,7 +7700,8 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
   const d = st.secretDraft;
   const openKey = (name: string) => { d.name.set(name); d.value.set(""); d.note.set(""); d.editing.set(name); };
   const keywords = st.drafts.discordKeywords;
-  const saveKeywords = () => void saveDraft(keywords, (v) => save(patches.discord({ keywords: v.split(/[,，\n]/).map((k) => k.trim()).filter(Boolean) })));
+  const keywordsOf = (v: SettingsView | null) => v?.effective.discord?.rules.keywords ?? [];
+  const saveKeywords = () => void saveList(keywords, (t) => t.split(/[,，\n]/).map((k) => k.trim()).filter(Boolean), (change) => save((now) => patches.discord({ keywords: change(keywordsOf(now)) })));
   const open = (url: string) => void openUrl(url).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器")));
   const invite = () => { const v = dv(); if (v?.app) open(discordInviteUrl(v.app, v.permissions)); };
   const watchedIn = (g: string) => dv()?.rules.guilds.find((x) => x.id === g)?.channels ?? [];
@@ -7642,7 +7744,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
               </View>
               <Switch testID="discord-enabled" label={L("Watch Discord", "关注 Discord")} checked={v().rules.enabled} onChange={(on) => void save(patches.discord({ enabled: on }))} />
             </SettingsItem>
-            <WatchAgentRow id="discord" settings={st} order={v().rules.cli} save={(cli) => save(patches.discord({ cli }))}
+            <WatchAgentRow id="discord" settings={st} order={v().rules.cli} save={(change) => save((now) => patches.discord({ cli: change(now.effective.discord?.rules.cli ?? []) }))}
               hint={L("For answers and the daily digest", "用于解答和每日汇总")} />
           </W>
           <W title={L("Connect your bot", "连接 Bot")} hint={L(
@@ -7735,15 +7837,15 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
             <View style={{ gap: 12, paddingHorizontal: 14, paddingVertical: 12 }}>
               <Field
                 label={L("Follow only messages containing", "只跟进包含这些关键词的消息")}
-                value={keywords() ?? (v().rules.keywords ?? []).join(", ")}
-                onChange={keywords.set}
+                value={keywords.text() ?? keywordsOf(view()).join(", ")}
+                onChange={(t) => typeList(keywords, t, keywordsOf(view()))}
                 onSubmit={saveKeywords}
                 placeholder={L("Empty: every message", "留空：所有消息")}
                 hint={L("Comma-separated, case-insensitive; mentions count as @name. Other messages are dropped before any AI reads them.", "用逗号分隔，不分大小写；@ 提及按 @名字 匹配。其余消息直接丢弃，不交给 AI 读取。")}
                 testID="discord-keywords"
               />
-              <If when={keywords() !== undefined}>
-                <DraftActions testID="discord-keywords" saveID="discord-keywords-save" busy={st.saving() > 0} onSave={saveKeywords} onDiscard={() => keywords.set(undefined)} />
+              <If when={keywords.text() !== undefined}>
+                <DraftActions testID="discord-keywords" saveID="discord-keywords-save" busy={st.saving() > 0} onSave={saveKeywords} onDiscard={() => keywords.text.set(undefined)} />
               </If>
             </View>
           </W>
@@ -7796,7 +7898,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
               </View>
               <Switch testID="slack-enabled" label={L("Watch Slack", "关注 Slack")} checked={v().rules.enabled} onChange={(on) => void save(patches.slack({ enabled: on }))} />
             </SettingsItem>
-            <WatchAgentRow id="slack" settings={st} order={v().rules.cli} save={(cli) => save(patches.slack({ cli }))}
+            <WatchAgentRow id="slack" settings={st} order={v().rules.cli} save={(change) => save((now) => patches.slack({ cli: change(now.effective.slack?.rules.cli ?? []) }))}
               hint={L("Handles your Slack messages", "处理 Slack 消息和代答")} />
             <If when={v().rules.enabled}>
               <SlackCheckRows hub={props.hub} view={v} reload={st.load} />
@@ -8841,7 +8943,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     return answeredIds(merge(hub.events(), lost.size ? shown().filter((e) => !lost.has(e.id)) : shown()), hub.status()?.decisions);
   });
   // every view's pending replies, not just this one's: the Today page takes cards from all channels
-  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined, attachments: o.files.map((f) => f.preview) }))], hub.status()?.decisions));
+  const onTheirWay = () => { const sent = [...outbox().filter((o) => o.state !== "failed"), ...delivered()], there = new Set(sent.length ? hub.events().flatMap((e) => e.client_id ?? []) : []); return sent.filter((o) => !there.has(o.id)); };
+  const answeredAll = computed(() => answeredIds([...hub.events(), ...onTheirWay().map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined, attachments: o.files.map((f) => f.preview) }))], hub.status()?.decisions));
   // a different hub or a sign-out starts with no reports kept from the last one
   cleanup(clearDocCache);
   const readerWide = signal(false);
@@ -8897,7 +9000,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     return <DocPane mode="dialog" doc={d} wide={!touch} expanded={readerWide()} onExpand={toggleReaderWide} onClose={() => reading.set(null)} />;
   };
   /** The messages on screen, as the list last reported them, and the view they were in. */
-  const visibleMessages = signal<{ scope: string | null; events: HubEvent[] }>({ scope: null, events: [] });
+  const visibleMessages = signal<{ scope: string | null; events: HubEvent[]; rows: [number, number] }>({ scope: null, events: [], rows: [0, -1] });
   let readTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => clearTimeout(readTimer));
   effect(() => {
@@ -8978,6 +9081,16 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (owing()) out.push(THINKING);
     built = next;
     return out;
+  });
+  // What came in late stands above what was read already: it is read once it was on screen itself. By the places on screen: the list
+  // tells them only when they are others, not when another row, or another conversation, has come to stand in the same ones. It tells
+  // them VIEWED_MS after the rows changed, so until well after that the ones known here may be from before.
+  effect(() => {
+    scope();
+    if (!reads.loaded() || !reads.state().late?.length || lifecycle() !== "active" || !onChannel()) return;
+    const on = visibleMessages(), all = timeline();
+    const t = setTimeout(() => reads.seen(all.slice(Math.max(0, on.rows[0]), on.rows[1] + 1).flatMap((r) => ("event" in r ? [r.event] : []))), VIEWED_MS + 400);
+    cleanup(() => clearTimeout(t));
   });
   const pending = computed(() => hub.events().filter((e) => isAsk(e) && !answered().has(e.ref!)));
   /** The badge and the tray count the hub's open cards, as the Today page does (see badge.ts). */
@@ -9264,7 +9377,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       const again = unsent().filter((o) => {
         const ref = cardOf(o);
         if (!ref || o.files.length || o.byHand || ref === replyTo()) return false; // or the owner is writing another answer to it
-        return !!o.card || (open.has(ref) && !done.has(ref)); // a pressed one whose card was settled meanwhile is let go by `deliver`
+        return !!o.card || ((open.has(ref) || ref.startsWith("L-")) && !done.has(ref)); // a sign-in is never on the hub's list; a pressed one whose card was settled meanwhile is let go by `deliver`
       }).map((o) => o.id);
       if (!again.length) return;
       outbox.update((l) => l.map((o) => (again.includes(o.id) ? { ...o, byHand: true } : o)));
@@ -9537,33 +9650,44 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     effect(() => {
       if (lifecycle() === "active") void push.refresh();
     });
-    // While the app is not in front, what would reach a browser as Web Push shows as a system notification.
-    let latest: string | null = null;
-    effect(() => {
-      const evs = hub.events();
-      if (!hub.loaded()) return;
-      const last = evs[evs.length - 1]?.ts ?? "";
-      if (latest === null) {
-        latest = last;
-        return;
-      }
-      const since: string = latest;
-      const fresh = evs.filter((e) => e.ts > since);
-      if (!fresh.length) return;
-      latest = last;
-      if (untracked(lifecycle) === "active" || !untracked(push.info)?.subscribed) return;
-      void hub.api("GET", "/api/settings").then((r) => {
-        const prefs = (r.data.current as { notify_prefs?: NotifyRules } | undefined)?.notify_prefs ?? {};
-        // Waking from sleep can bring many: the latest few say enough, the badge counts the rest.
-        for (const e of fresh.slice(-5)) {
-          const note = notificationFor(e, { ...prefs, lang: lang() });
-          if (!note) continue;
-          const id = e.ref ?? `zeno:${e.kind}`;
-          showing.add(id);
-          void Notifications.show({ id, ...note, silent: true }); // Zeno is quiet: the notification alone, no sound
-        }
-      });
+    // While the app is not in front, what would reach a browser as Web Push shows as a system notification. What comes in together
+    // (the app was away, or a computer sends all it has) is told once, however much it is; only a card that waits for an answer has a
+    // notification of its own, which opens it and goes when it is answered.
+    const MANY = "zeno:many";
+    type Told = { id: string; title: string; body: string };
+    let came: HubEvent[] = [], many = 0, telling: ReturnType<typeof setTimeout> | undefined;
+    hub.onArrival((fresh, _, rest) => {
+      if (rest || untracked(lifecycle) === "active" || !untracked(push.info)?.subscribed) return;
+      came.push(...fresh);
+      telling ??= setTimeout(() => void tell(), TELL_MS);
     });
+    cleanup(() => clearTimeout(telling));
+    effect(() => { if (lifecycle() === "active") { many = 0; closeNotification(MANY); } });
+    async function tell() {
+      const all = came, done = untracked(answered);
+      came = []; telling = undefined;
+      const left = all.filter((e, i) => notificationFor(e, {}) && !(isAsk(e) && done.has(e.ref!)) && !readElsewhere(e, all.slice(i + 1)));
+      if (!left.length) return;
+      const r = await hub.api("GET", "/api/settings"), prefs = (r.data.current as { notify_prefs?: NotifyRules } | undefined)?.notify_prefs ?? {};
+      if (untracked(lifecycle) === "active") return;
+      const settled = untracked(answered), rules = { ...prefs, lang: lang() }, cards = new Map<string, Told>(), others = new Map<string, Told>();
+      for (const e of left) {
+        const note = notificationFor(e, rules);
+        if (!note) continue;
+        if (!isAsk(e)) others.set(e.ref ?? e.id, { ...note, id: e.ref ?? `zeno:${e.kind}` });
+        else if (!settled.has(e.ref!)) cards.set(e.ref!, { ...note, id: e.ref! });
+      }
+      const said = [...others].flatMap(([ref, n]) => (cards.has(ref) ? [] : [n])), one = said.at(-1); // about a card that is told itself
+      if (said.length > 1) {
+        many += said.length;
+        show({ id: MANY, title: hub.behind() ? L(`${many}+ new messages`, `${many}+ 条新消息`) : L(`${many} new messages`, `${many} 条新消息`), body: one!.title === "Zeno" ? one!.body : L(`${one!.title}: ${one!.body}`, `${one!.title}：${one!.body}`) });
+      } else if (one) show(one);
+      for (const card of cards.values()) show(card);
+    }
+    function show({ id, title, body }: Told) {
+      showing.add(id);
+      void Notifications.show({ id, title, body, silent: true }); // Zeno is quiet: the notification alone, no sound
+    }
     // Answered, here or on another device: the notification has done its job.
     effect(() => {
       const done = answered();
@@ -9741,11 +9865,11 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
               testID="timeline"
               each={timeline()}
               fadingEdgeLength={{ start: 16, end: 20 }}
-              viewabilityConfig={{ minimumViewTime: 300 }}
+              viewabilityConfig={{ minimumViewTime: VIEWED_MS }}
               onViewableItemsChange={({ viewableItems }) => {
                 firstVisibleRow = viewableItems.reduce((m, t) => Math.min(m, t.index ?? Infinity), Infinity);
                 lastVisibleRow = viewableItems.reduce((m, t) => Math.max(m, t.index ?? -1), -1);
-                visibleMessages.set({ scope: untracked(scope), events: viewableItems.flatMap((t) => "event" in t.item ? [t.item.event] : []) });
+                visibleMessages.set({ scope: untracked(scope), events: viewableItems.flatMap((t) => "event" in t.item ? [t.item.event] : []), rows: [firstVisibleRow, lastVisibleRow] });
               }}
               alignment="bottom"
               maintainVisibleContentPosition={{ autoscrollToBottomThreshold: AT_END }}

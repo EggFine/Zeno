@@ -1,5 +1,6 @@
 /** Settings → Open source licenses: every part is listed, and one opens to the full text its license asks us to carry. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { LICENSES } from "../src/state/licenses";
 
 const URL = "http://hub.test:8787";

@@ -1,5 +1,6 @@
 /** The layout: today's page takes one thing at a time, the pages in the column at the left, the conversation at the right. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const ts = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

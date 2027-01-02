@@ -1,5 +1,6 @@
 /** Settings → Routines: when each runs next and ran last, by this device's clock, and a schedule that names its zone. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { zoneName } from "../src/state/schedule";
 
 const URL = "http://hub.test:8787";

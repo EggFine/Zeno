@@ -1,5 +1,6 @@
 /** The list a member's AIs are put in order on: dragging, and the same without dragging. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { type SettingsView } from "../src/state/hub";
 import { dropped, rowsOf } from "../src/ui/order-list";
 

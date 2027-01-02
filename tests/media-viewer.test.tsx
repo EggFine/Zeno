@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { parseHubMarkdown } from "../src/state/markdown";
 import { mediaOf, VIDEO, videoTags } from "../src/state/markdown-media";
 

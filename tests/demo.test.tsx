@@ -1,7 +1,6 @@
-import { describe, expect, open as openApp, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 import { createDemoHub, isDemo } from "../src/state/demo";
-
-const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; }; // the first paint can come after open returns
 
 describe("demo server", () => {
   test("demo addresses are recognised, real ones are not", () => {

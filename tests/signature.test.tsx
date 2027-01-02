@@ -1,5 +1,6 @@
 /** The line under what Zeno posts for its owner: it reads in the team's language, and can be changed after a word about it. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { cleanSignature, signatureLine, signatureTemplate } from "../src/state/signature";
 
 const URL = "http://hub.test:8787";
