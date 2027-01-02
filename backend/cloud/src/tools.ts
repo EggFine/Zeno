@@ -17,9 +17,9 @@ export type TaskControl = (typeof TASK_CONTROLS)[number];
 /** A write. `tool` is the tool name; the rest are its validated arguments. */
 export type WriteOp =
   | { tool: "send_message"; text: string; reply_to?: string }
-  | { tool: "create_task"; title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; new_work?: boolean; model?: string; effort?: string }
+  | { tool: "create_task"; facts?: string; title: string; details?: string; repo?: string; agent?: string; follows?: string; channels?: unknown[]; new_work?: boolean; model?: string; effort?: string }
   | { tool: "start_discussion"; question: string; task?: string; repo?: string }
-  | { tool: "amend_task"; id: string; text: string; now?: boolean; mistake?: boolean }
+  | { tool: "amend_task"; facts?: string; id: string; text: string; now?: boolean; mistake?: boolean }
   | { tool: "control_task"; id: string; action: TaskControl }
   | { tool: "cancel_task"; id: string }
   | { tool: "set_priority"; id: string; priority: Priority }
@@ -56,6 +56,10 @@ export interface ToolStore {
   github?(repo: string, number: number): Promise<Record<string, unknown>>;
   /** Pull requests, issues or branches as one list (the daemon only). */
   githubList?(q: GithubList): Promise<GithubListed>;
+  /** What a merge, a release or a clean-up in a repository would touch right now, in lines (the daemon only). */
+  standing?(repo: string): Promise<string>;
+  /** That, as the assistant was shown it before these writes: it goes along with the work. */
+  facts?(args: { repo?: unknown; id?: unknown; title?: unknown; details?: unknown; text?: unknown }): string | undefined;
   /** What the chat brain knows of GitHub before it looks anything up. */
   openPrs?: OpenPrs;
   /** A picture the owner sent in the last day, by its file name (the chat brain only). */
@@ -480,6 +484,7 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
   a ??= {};
   const open = (id: string, dirs = ["inbox", "active", "waiting", "blocked"]) => dirs.some((d) => st.read(`tasks/${d}/${id}.md`));
   if (undoes(st.settled, name, s(a.id))) return `after this message the owner has ${s(a.id).startsWith("T-") ? "changed" : "answered or closed"} ${s(a.id)} in the app, and that stands; leave it, make no task of it, and say so in the reply`;
+  const facts = /^(create|amend)_task$/.test(name) ? st.facts?.(a) : undefined;
   switch (name) {
     case "send_message": return s(a.text) ? { tool: name, text: s(a.text).slice(0, 20_000), ...(s(a.reply_to) ? { reply_to: s(a.reply_to) } : {}) } : "text required";
     case "create_task": {
@@ -487,7 +492,7 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
       const agent = s(a.agent);
       if (agent && !st.read(`agents/${agent}/profile.md`)) return `unknown agent ${agent} (see list_agents)`;
       return { tool: name, title: s(a.title).slice(0, 120), details: s(a.details).slice(0, 20_000) || undefined, repo: s(a.repo) || undefined,
-        agent: agent || undefined, follows: TASK_ID.test(s(a.follows)) ? s(a.follows) : undefined, ...(Array.isArray(a.channels) ? { channels: a.channels.slice(0, 3) } : {}), ...(a.new_work === true ? { new_work: true } : {}),
+        agent: agent || undefined, follows: TASK_ID.test(s(a.follows)) ? s(a.follows) : undefined, ...(Array.isArray(a.channels) ? { channels: a.channels.slice(0, 3) } : {}), ...(a.new_work === true ? { new_work: true } : {}), ...(facts ? { facts } : {}),
         ...(validModel(s(a.model)) ? { model: s(a.model) } : {}), ...(Object.values(EFFORTS).flat().includes(s(a.effort)) ? { effort: s(a.effort) } : {}) };
     }
     case "start_discussion": {
@@ -504,7 +509,7 @@ export function writeOp(name: string, a: any, st: ToolStore): WriteOp | string {
       // in the chat, what closes a card is always said as its answer: a remark about the work used to choose an option
       const card = st.words === undefined ? undefined : st.read(`tasks/blocked/${id}.md`)?.text.match(/^decision: *"?([A-Z]-[A-Z]?\d{4,})/m)?.[1];
       if (card && st.read(`decisions/open/${card}.md`)) return `${id} waits on the owner's answer to ${card}. If this message answers it, call answer_decision ${card} with the option's letter or the owner's own words; if it only asks or remarks something, leave the card open and answer it yourself or with start_discussion`;
-      return { tool: name, id, text: text.slice(0, 20_000), ...(a.mistake === true ? { mistake: true } : {}), ...(a.now === true ? { now: true } : {}) };
+      return { tool: name, id, text: text.slice(0, 20_000), ...(a.mistake === true ? { mistake: true } : {}), ...(a.now === true ? { now: true } : {}), ...(facts && a.mistake !== true ? { facts } : {}) };
     }
     case "control_task": {
       const id = s(a.id), action = s(a.action) as TaskControl;

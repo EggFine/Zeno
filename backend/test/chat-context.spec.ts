@@ -4,7 +4,7 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type Model, context, localStore, relevantMemory, think } from "../src/brain";
-import { githubList, openPrReader } from "../src/github-list";
+import { githubList, openPrReader, standing } from "../src/github-list";
 import { appendEvent, recentPicture } from "../src/server";
 import { type FileRow, type ToolStore, fullRepo, runTool, taskBrief } from "../cloud/src/tools";
 
@@ -125,4 +125,110 @@ test("a picture from earlier in the day can be looked at again, by the name the 
   expect(out.reply).toBe("The lake is cut off.");
   expect(seen.map((s) => s[1])).toEqual([0, 1]);
   expect(seen[1]![0]).not.toContain(PNG.toString("base64").slice(0, 20)); // as a picture, not as text
+});
+
+const scripted = (turns: string[]): Model & { seen: string[] } => { const seen: string[] = []; return { seen, open: async () => ({ send: async (t) => { seen.push(t); return turns.shift() ?? "{}"; }, close() {} }) }; };
+const say = (reply: string, ...calls: [string, object][]) => JSON.stringify({ calls: calls.map(([tool, args]) => ({ tool, args })), reply });
+
+test("before a merge, a release or a clean-up goes out, the assistant sees what it would touch, and the list goes along", async () => {
+  const did: any[] = [], asked: string[] = [];
+  const st = files({ "memory/projects.md": PROJECTS, "tasks/active/T-0601.md": TASK.replace("prs:", "repo: acme/atlas\nprs:") }, { act: async (op) => { did.push(op); return { ok: true }; },
+    standing: async (r) => { asked.push(r); return `${r}, 3 open pull requests: #1 Lakes; #2 Rivers; #3 Seas\nbranches without an open pull request that have commits main has not: try-ci (1 commits, last "probe")`; } });
+  const m = scripted([say("Merging #3.", ["amend_task", { id: "T-0601", text: "merge #3" }]), say("In: #1 to #3. Out: try-ci, a CI trial.", ["amend_task", { id: "T-0601", text: "#1 to #3, without try-ci" }])]), posted: string[] = [];
+  const out = await think({ text: "merge all branches and release 1.2" }, st, m, (r) => posted.push(r));
+  expect(asked).toEqual(["acme/atlas"]);
+  expect(m.seen[1]).toContain("Nothing was done yet");
+  expect(m.seen[1]).toContain("#1 Lakes; #2 Rivers; #3 Seas");
+  expect(posted).toEqual(["In: #1 to #3. Out: try-ci, a CI trial."]); // what it said before it had seen the list never showed
+  expect(did).toEqual([expect.objectContaining({ tool: "amend_task", text: "#1 to #3, without try-ci", facts: expect.stringContaining('try-ci (1 commits, last "probe")') })]);
+  expect(out.rounds).toBe(2);
+  // named by the project, for new work; a repository that cannot be read does not lose the message
+  const n = scripted([say("", ["create_task", { title: "Release Ferry" }]), say("", ["create_task", { title: "Release Ferry" }])]);
+  await think({ text: "发版 Ferry" }, { ...st, facts: undefined, standing: async (r) => { throw new Error(`${r} is gone`); } }, n, () => {});
+  expect(n.seen[1]).toContain("acme/ferry-times: not read (acme/ferry-times is gone). List it before anything");
+  expect(did.at(-1)).toMatchObject({ tool: "create_task", title: "Release Ferry" });
+  // other work is sent at once
+  for (const text of ["sort the lakes too", "the merged list looks wrong"]) {
+    const k = scripted([say("", ["amend_task", { id: "T-0601", text }])]);
+    await think({ text }, { ...st, facts: undefined }, k, () => {});
+    expect(k.seen.length).toBe(1);
+  }
+  expect(did.at(-1).facts).toBeUndefined();
+  // however it is said
+  for (const text of ["I want all of these merged", "delete the old, already merged branches", "squash them all into main", "tag v1.2", "把没用的分支都删了", "把 PR 都合了", "全部合入 main"]) {
+    const k = scripted([say("", ["amend_task", { id: "T-0601", text }]), say("", ["amend_task", { id: "T-0601", text }])]);
+    await think({ text }, { ...st, facts: undefined }, k, () => {});
+    expect([text, k.seen.length]).toEqual([text, 2]);
+  }
+  // a list goes along with the work on its repository only, and a project is a word of its own ("start" is not Art)
+  const art = files({ "memory/projects.md": PROJECTS.replace("| Ferry |", "| Art | https://github.com/acme/art.git | a |\n| Ferry |") }, { act: st.act, standing: st.standing });
+  const two = say("", ["create_task", { title: "Merge Atlas", repo: "acme/atlas" }], ["create_task", { title: "Start the import" }]);
+  asked.length = 0; did.length = 0;
+  await think({ text: "merge Atlas and start the import" }, art, scripted([two, two]), () => {});
+  expect([asked, did.map((d) => [d.title, !!d.facts])]).toEqual([["acme/atlas"], [["Merge Atlas", true], ["Start the import", false]]]);
+  await think({ text: "merge Art" }, { ...art, facts: undefined }, scripted([say("", ["create_task", { title: "Merge" }]), say("", ["create_task", { title: "Merge" }])]), () => {});
+  expect(asked.at(-1)).toBe("acme/art");
+  // the repository of a task that only its pull requests tell
+  await think({ text: "merge it" }, { ...st, ...files({ "tasks/active/T-0601.md": TASK }, { act: st.act, standing: st.standing }), facts: undefined }, scripted([say("", ["amend_task", { id: "T-0601", text: "go" }])]), () => {});
+  expect(asked.at(-1)).toBe("acme/atlas");
+  // what goes on about a merge asked for just before needs the list again, whatever its words
+  const before = [{ at: "10:00", text: "merge all branches", did: [{ tool: "amend_task", id: "T-0601" }] }], all = say("", ["amend_task", { id: "T-0601", text: "every one" }]);
+  const k = scripted([all, all]);
+  await think({ text: "I said every one there is", before }, { ...st, facts: undefined }, k, () => {});
+  expect(k.seen[1]).toContain("#1 Lakes; #2 Rivers; #3 Seas");
+});
+
+test("a fourth repository is not read, and the work on it says so", async () => {
+  const did: any[] = [], asked: string[] = [];
+  const st = files({}, { act: async (op) => { did.push(op); return { ok: true, id: `T-09${did.length}` }; }, standing: async (r) => { asked.push(r); return `${r}: its list`; } });
+  const all = say("", ...["a", "b", "c", "d"].map((x): [string, any] => ["create_task", { title: `Merge ${x}`, repo: `acme/${x}` }]));
+  await think({ text: "merge all four" }, st, scripted([all, all]), () => {});
+  expect(asked).toEqual(["acme/a", "acme/b", "acme/c"]);
+  expect(did.map((d) => d.facts)).toEqual(["acme/a: its list", "acme/b: its list", "acme/c: its list", "Not read: acme/d. List them before anything is merged, released or deleted there"]);
+});
+
+test("which words ask for the list first", async () => {
+  const listed = async (text: string) => {
+    let n = 0; const go = say("", ["create_task", { title: "Go on", repo: "acme/atlas" }]);
+    await think({ text }, files({}, { act: async () => ({ ok: true, id: "T-0900" }), standing: async (r) => { n++; return r; } }), scripted([go, go]), () => {});
+    return n > 0;
+  };
+  for (const t of ["把它并到主分支", "推到 main", "推送到 master", "发 2.4 吧", "发版", "发一版", "发个新版", "push it all to main", "land the lakes one", "roll it out", "cut a release", "drop the old branches", "get rid of the test branches"]) expect([t, await listed(t)]).toEqual([t, true]);
+  for (const t of ["整合一下说明", "并进行测试", "推进主要工作", "update the landing page", "write the release notes", "drop the second column"]) expect([t, await listed(t)]).toEqual([t, false]);
+});
+
+test("before a task is stopped, the assistant sees which one it is and what goes with it", async () => {
+  const did: any[] = [], st = files({ "tasks/active/T-0601.md": TASK.replace("prs:", "children: T-0603\nprs:") }, { act: async (op) => { did.push(op); return { ok: true }; } });
+  const m = scripted([say("Stopped.", ["cancel_task", { id: "T-0601" }]), say("Do you mean T-0601, the cities?")]), posted: string[] = [];
+  await think({ text: "drop that" }, st, m, (r) => posted.push(r));
+  expect(m.seen[1]).toContain('T-0601 "Sort the cities", which reported waiting: Two of three lists');
+  expect(m.seen[1]).toContain("its sub-tasks T-0603 stop too");
+  expect([did, posted]).toEqual([[], ["Do you mean T-0601, the cities?"]]);
+});
+
+test("the list of a repository: what is open, what is only a branch, what is in already; elsewhere only the owner's own", async () => {
+  const branch = (name: string, behindBy: number, open = 0, mergedAt = "", into = "main") => ({ name, target: { oid: `${name}-now`, messageHeadline: `On ${name}` }, compare: { behindBy }, open: { totalCount: open }, merged: { nodes: mergedAt ? [{ number: 2, headRefOid: mergedAt, baseRefName: into }] : [] } });
+  // "squashed" has commits of its own, and the pull request it was merged with had them all; "more" went on after its merge;
+  // "stacked" went into another feature branch, which is not main
+  const ask = (permission: string, refs = true) => async (q: string) => ({ repository: /refs\(/.test(q) ? refs ? { defaultBranchRef: { name: "main" }, refs: { totalCount: 7, nodes: [branch("main", 0), branch("b-4", 2, 1), branch("try-ci", 1), branch("old", 0), branch("squashed", 3, 0, "squashed-now"), branch("more", 1, 0, "more-before"), branch("stacked", 2, 0, "stacked-now", "b-4")] } } : null
+    : { nameWithOwner: "acme/atlas", viewerPermission: permission, releases: { nodes: [{ tagName: "v2", isDraft: true }, { tagName: "v1", isPrerelease: true, publishedAt: "2026-11-01T08:00:00Z" }] }, pullRequests: { totalCount: 2, nodes: [pr(4, { isDraft: true, viewerDidAuthor: true }), pr(5)] } } });
+  expect((await standing("acme/atlas", ask("ADMIN"))).split("\n")).toEqual(["acme/atlas, 2 open pull requests: #4 Change 4 (draft); #5 Change 5 (by ada, not the owner)",
+    'branches without an open pull request that have commits main has not: try-ci (1 commits, last "On try-ci"); more (1 commits, last "On more"; #2 from it was merged, this is newer); stacked (2 commits, last "On stacked")', "branches already merged into main: old, squashed", "last release: v1 (pre-release), 2026-11-01"]);
+  expect((await standing("acme/atlas", ask("READ"))).split("\n")).toEqual(["acme/atlas, 1 open pull requests of the owner's: #4 Change 4 (draft)", "last release: v1 (pre-release), 2026-11-01"]);
+  await expect(standing("acme/atlas", async () => null)).rejects.toThrow("not reachable");
+  const half = await standing("acme/atlas", ask("ADMIN", false)); // what could not be read is not "none"
+  expect(half).toContain("branches: GitHub did not give them just now"); expect(half).not.toContain("none");
+  await expect(standing("acme/atlas", () => new Promise(() => {}), 5)).rejects.toThrow("took too long");
+  // the branches are the slow half: late or failed, they leave the pull requests in the list
+  const full = ask("ADMIN");
+  for (const late of [() => new Promise<any>(() => {}), async () => { throw new Error("502"); }]) {
+    const some = await standing("acme/atlas", (q) => (/refs\(/.test(q) ? late() : full(q)), 20);
+    expect(some).toContain("#4 Change 4 (draft)"); expect(some).toContain("branches: GitHub did not give them just now");
+  }
+});
+
+test("what was looked up for the message before is there for the next one, with its time", () => {
+  const c = context(files({}), { text: "and the second one?", known: [{ at: "10:52", call: 'github_list({"kind":"pr"})', result: '{"rows":["#4 Lakes","#5 Rivers"]}' }] });
+  expect(c).toContain('- [10:52] github_list({"kind":"pr"}) → {"rows":["#4 Lakes","#5 Rivers"]}');
+  expect(c).toContain("as it was then; look again when it decides something");
 });
