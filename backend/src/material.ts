@@ -118,16 +118,20 @@ const CLOSES = /^\s*(?:`{3,}|~{3,})\s*$/;
 /** Whether a code block starts here: ```make``` on one line is none, nor is a fence that nobody closed. */
 const opensCode = (lines: string[], i: number) => /^\s*(?:`{3,}[^`]*|~{3,}.*)$/.test(lines[i] ?? "") && lines.slice(i + 1).some((l) => CLOSES.test(l));
 const HEADING = /^ {0,3}(?:#{1,6}\s|#{2,6}(?=[^#\s]))/;
-/** A line that only says what comes below it is about: "**Harbor**", "1. Harbor：". */
-const LABEL = /^(?:\*\*[^*]+\*\*|__[^_]+__)\s*$|[:：](?:\*\*|__)?\s*$/;
-/** `unsure`: it comes after a line that opens with a project's name and is no heading, or runs on in a way that may be another rule. */
-type Entry = { text: string; about: string[]; mark?: boolean; unsure?: boolean; table?: "head" };
+/** Whether an item only says what comes below it is about: "1. Harbor：", "- **Harbor**", "1. Harbor". */
+const isLabel = (item: string, all: Project[]) => {
+  const t = item.replace(MARK, "").trim();
+  return /^(?:\*\*[^*]+\*\*|__[^_]+__)$|[:：](?:\*\*|__)?$/.test(t) || !all.reduce((rest, p) => rest.replace(p.words, ""), t).replace(/[\s\p{P}]/gu, "");
+};
+/** `unsure`: it comes after a line that opens with a project's name and is no heading, or runs on in a way that may be another
+ *  rule. `free`: it comes after such a line that speaks of all projects, so even a project's heading above does not hold it back. */
+type Entry = { text: string; about: string[]; mark?: boolean; unsure?: boolean; free?: boolean; table?: "head" };
 type Part = { heads: { level: number; text: string }[]; about: string[]; list: Entry[] };
 /** A memory file as its entries (a list item with the lines under it, a table row, a paragraph, with the list it introduces)
  *  below their headings. An entry is about the projects it starts with, or those of a heading it stands under, however far up,
  *  until a heading in between speaks of all of them ("### All other repositories"). Only a heading is sure to hold for what is
  *  below it: after a paragraph such as "**Harbor**" or "Harbor may:" nobody can tell where that ends, so from there to the next heading all is shown,
- *  the name with it, and no rule is hidden nor a permission read without its project.
+ *  the name with it, and no rule is hidden nor a permission read without its project. The same after "**All other repositories**".
  *  The title of the file is left out, as the file's name stands above it, unless it names a project. */
 function entries(text: string, all: Project[]): Part[] {
   const lines = text.trim().split("\n"), out: Part[] = [{ heads: [], about: [], list: [] }];
@@ -136,9 +140,9 @@ function entries(text: string, all: Project[]): Part[] {
     const heads = [{ level: 1, text: lines.shift()! }];
     if (all.some((p) => p.words.test(heads[0]!.text)) || whose(heads).length) out[0] = { heads, about: whose(heads), list: [] };
   }
-  // the entry that goes on; it introduces a list; an empty line came since; inside ```; after a line that names a project and is no heading
-  let open: Entry | undefined, intro = false, blank = false, code = false, unsure = false;
-  const start = (e: Entry) => { out.at(-1)!.list.push(unsure ? { ...e, unsure } : e); return out.at(-1)!.list.at(-1)!; };
+  // the entry that goes on; it introduces a list; an empty line came since; inside ```; after a line that names a project, or all of them, and is no heading
+  let open: Entry | undefined, intro = false, blank = false, code = false, unsure = false, free = false;
+  const start = (e: Entry) => { out.at(-1)!.list.push({ ...e, unsure, free }); return out.at(-1)!.list.at(-1)!; };
   for (const [i, line] of lines.entries()) {
     if (code || opensCode(lines, i)) { // a # or a | in here is no heading and no table
       if (!code && !open) open = start({ text: line, about: [] }); else open!.text += `\n${line}`;
@@ -146,13 +150,13 @@ function entries(text: string, all: Project[]): Part[] {
     }
     if (HEADING.test(line) && (line.startsWith("#") || !open || blank)) {
       const level = line.trimStart().match(/^#+/)![0].length, heads = [...out.at(-1)!.heads.filter((h) => h.level < level), { level, text: line }];
-      out.push({ heads, about: whose(heads), list: [] }); open = undefined; intro = blank = unsure = false; continue;
+      out.push({ heads, about: whose(heads), list: [] }); open = undefined; intro = blank = unsure = free = false; continue;
     }
     if (!line.trim()) { blank = true; continue; }
     const row = line.startsWith("|"), mark = MARK.test(line), plain = !row && !mark;
     if (open && /^\s/.test(line)) { open.text += `\n${line}`; blank = false; continue; }
     // a paragraph, or an item that only names the project, and something after it
-    if (open && !unsure && (!open.mark || (!open.text.includes("\n") && LABEL.test(open.text))) && owners(open.text, all).length) unsure = open.unsure = true;
+    if (open && (!open.mark || isLabel(open.text, all))) { if (WIDE.test(open.text)) free ||= !!out.at(-1)!.about.length; else if (owners(open.text, all).length) unsure = open.unsure = true; }
     if (open && plain && !blank) { // one paragraph; below a list item, it may as well be a rule of its own
       open.text += `\n${line}`; if (open.mark) open.unsure = true; else intro = /[:：]\**\s*$/.test(line); continue;
     }
@@ -166,7 +170,7 @@ function entries(text: string, all: Project[]): Part[] {
   }
   for (const s of out) for (const e of s.list) if (!e.table) {
     const rule = e.text.startsWith("|") ? cells(e.text).join("\n") : ruleOf(e.text);
-    e.about = WIDE.test(rule) ? [] : [...new Set([...s.about, ...(e.unsure ? [] : owners(rule, all)), ...(s.about.length ? named(rule, all) : [])])];
+    e.about = e.free || WIDE.test(rule) ? [] : [...new Set([...s.about, ...(e.unsure ? [] : owners(rule, all)), ...(s.about.length ? named(rule, all) : [])])];
   }
   return out;
 }

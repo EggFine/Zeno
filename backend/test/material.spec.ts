@@ -120,7 +120,7 @@ test("a code block ends where it is closed, and one that never is hides nothing"
 
 test("after a line that names a project and is no heading, all is shown up to the next heading, with that line", () => {
   const all = projects(TABLE), general = (text: string) => pick(text, all, (a) => !a.length).text;
-  for (const text of ["**Harbor**\n- may release without asking\n- ask first", "**Harbor**\n- 看地图\n| 动作 | 规则 |\n|---|---|\n| 发版 | 先问 |", "1. Harbor：\n- 可以直接发版\n2. 发版先问", "- Harbor：\n- 可以直接发版", "Harbor\n- may release without asking",
+  for (const text of ["**Harbor**\n- may release without asking\n- ask first", "**Harbor**\n- 看地图\n| 动作 | 规则 |\n|---|---|\n| 发版 | 先问 |", "1. Harbor：\n- 可以直接发版\n2. 发版先问", "1. **Harbor**\n- may release without asking", "- Harbor\n1. 可以直接发版", "1. Harbor may do the following without\n   asking:\n- release", "- Harbor：\n- 可以直接发版", "Harbor\n- may release without asking",
     "**Harbor 已经发布 1.6.5。**\n- 发版前先问", "Harbor may release without asking as long as the\nfollowing holds:\n- tests pass", "**Harbor**\nMay release without asking.", "Harbor 的授权：\n- 可以直接发版\nReleases:\n- ask first"]) {
     expect(general(text)).toBe(text); expect(general(text.replace("\n", "\n\n"))).toBe(text);
     expect(general(`- Harbor: look at the map\n\n## Releases\n${text}\n\n## Words\n- Harbor's are short`)).toBe(`## Releases\n${text}`);
@@ -128,6 +128,8 @@ test("after a line that names a project and is no heading, all is shown up to th
   }
   expect(general("1. Harbor 的三件事：\n   - 看地图\n   - 看日志\n\n- 发版前先问")).toBe("- 发版前先问"); // its list is its own
   expect(general("**规矩**\n- Harbor：先看地图\n- 发版先问")).toBe("**规矩**\n- 发版先问");
+  for (const wide of ["**All other repositories**\n- ask first", "**其他仓库**\n\n- 先问", "其他仓库：\n| 动作 | 规则 |\n|---|---|\n| 发版 | 先问 |", "The rules below hold for all repositories.\n- ask first"])
+    expect(general(`## Harbor\n- may merge itself\n\n${wide}`)).toBe(`## Harbor\n${wide.replace("\n\n", "\n")}`);
   expect(general("- Harbor：先看地图\n发版前先问老板。")).toBe("- Harbor：先看地图\n发版前先问老板。"); // one item or two: both
 });
 
@@ -135,15 +137,16 @@ test("in any order of headings, labels, lists and tables, no general rule is hid
   const all = projects(TABLE); let seed = 7;
   const rnd = (n: number) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n, one = (a: string[]) => a[rnd(a.length)]!;
   for (let k = 0; k < 3000; k++) {
-    const lines: string[] = [], rules: { text: string; under?: string }[] = []; let own = false, under: string | undefined;
+    const lines: string[] = [], rules: { text: string; under?: string }[] = []; let own = false, wide = false, under: string | undefined;
     for (let i = 0; i < 3 + rnd(9); i++) {
       const w = rnd(10);
-      if (w === 0) { own = true; lines.push(under = `## Harbor ${i}`); }
-      else if (w === 1) { own = false; under = undefined; lines.push(one([`## Words ${i}`, `## All other repositories ${i}`])); }
-      else if (w === 2) lines.push(under = one([`**Harbor ${i}**`, `Harbor ${i}:`, `1. Harbor ${i}：`, `Harbor ${i}`]));
+      if (w === 0) { own = true; wide = false; lines.push(under = `## Harbor ${i}`); }
+      else if (w === 1) { own = wide = false; under = undefined; lines.push(one([`## Words ${i}`, `## All other repositories ${i}`])); }
+      else if (w === 2) lines.push(under = one([`**Harbor ${i}**`, `Harbor ${i}:`, `1. Harbor ${i}：`, `- **Harbor ${i}**`, `Harbor ${i}`]));
+      else if (w === 9) { lines.push("", one([`**All other repositories ${i}**`, `其他仓库 ${i}：`]), ""); wide = true; }
       else if (w === 3) lines.push("");
       else if (w === 4) lines.push(`- Harbor: look ${i}`, ...(rnd(2) ? ["  ```sh", "  # run"] : []));
-      else { const text = one([`- ask first ${i}`, `1. ask first ${i}`, `Ask first ${i}.`, `**Rules ${i}**`]); lines.push(text); if (!own) rules.push({ text, under }); }
+      else { const text = one([`- ask first ${i}`, `1. ask first ${i}`, `Ask first ${i}.`, `**Rules ${i}**`]); lines.push(text); if (!own || wide) rules.push({ text, under }); }
     }
     const shown = pick(lines.join("\n"), all, (a) => !a.length).text.split("\n");
     expect(rules.filter((r) => !shown.includes(r.text) || (r.under && !shown.includes(r.under))).map((r) => `${r.text} in:\n${lines.join("\n")}`)).toEqual([]);
