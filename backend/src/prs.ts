@@ -1765,7 +1765,7 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   }
   // A ✅ for the commit that the owner approved counts as well: what came on top of that one is looked at below.
   const ledger = ledgerRejection(repo, number, [live.headRefOid, entry.headSha]);
-  const owner = String(cfg.owner?.github ?? "").trim().toLowerCase(); // who has seen their own review, in whatever list
+  const owner = String(cfg.owner?.github ?? "").trim().replace(/^@/, "").toLowerCase(); // who has seen their own review, in whatever list
   const since = (login: string) => (owner && login.toLowerCase() === owner ? entry.requestedAt : entry.seenAt ?? entry.requestedAt);
   if (rejectedAfter(live.reviews ?? [], since) || (ledger.stands && ledger.last !== entry.ledgerSeen)) {
     // the list shows it then, and a press of Merge in that one goes over it

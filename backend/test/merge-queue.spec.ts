@@ -295,7 +295,7 @@ describe("a merge the owner asked for", () => {
   });
 
   describe("what the owner had read of the PR at the press", () => {
-    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString(), followed = { ...cfg, github: { repos: [REPO] }, owner: { github: "Owner" } }, ID = `${REPO}#1`;
+    const ago = (s: number) => new Date(Date.now() - s * 1000).toISOString(), followed = { ...cfg, github: { repos: [REPO] }, owner: { github: "@Owner" } }, ID = `${REPO}#1`;
     const file = P("reviews", "longbridge__nsh#1.md");
     const round = (n: number, verdict: string, head = HEAD) => `## 2026-12-29 · T-0001 · round ${n} · head ${head.slice(0, 9)} · ${verdict}\n- It leaks\n\n`;
     const no = (login: string, s: number) => ({ state: "CHANGES_REQUESTED", submittedAt: ago(s), author: { login } });
