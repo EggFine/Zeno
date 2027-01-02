@@ -1,11 +1,12 @@
 // The judge must run on a usable account like a task does: the bare default login sat on a quota cooldown and
 // every judge call came back empty, so each decision card reached the owner as a judge "error" (2026-11-27 →).
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accounts, onAccounts, usable } from "../src/accounts";
 import { P } from "../src/core";
+import { ask, quickAsk } from "../src/runner";
 
 const dir = mkdtempSync(join(tmpdir(), "judge-ask-"));
 mkdirSync(P("journal"), { recursive: true }); // reportFailure journals the cooldown
@@ -40,4 +41,23 @@ test("onAccounts still tries the first account when every account is parked", as
   let calls = 0;
   expect(await onAccounts(c, "claude", async () => { calls++; return { result: 1, output: "" }; })).toBe(1);
   expect(calls).toBe(1);
+});
+
+/** Runs `call` with CLIs that all answer `text`: the commands that were started, and what came of it. */
+async function answered(text: string, call: () => Promise<unknown>) {
+  const cmds: string[][] = [];
+  const spies = [spyOn(Bun, "which").mockImplementation((c: string) => c), spyOn(Bun, "spawn").mockImplementation(((cmd: string[]) => {
+    if (!cmd.includes("--version")) cmds.push(cmd);
+    return { stdout: new Response(text).body, stderr: new Response("").body, exited: Promise.resolve(0), exitCode: 0, kill() {} };
+  }) as any)];
+  try { return { result: await call(), cmds }; } finally { for (const s of spies) s.mockRestore(); }
+}
+const ALL = ["claude", "codex", "agy"], ruling = '{"verdict":"hold","answer":"A"}';
+const judge = (own: object, more: object = {}) => ({ accounts: ALL.map((cli) => ({ cli, name: `ask-${cli}`, dir: join(dir, `ask-${cli}`) })), judge: own, ...more }) as any;
+const rule = (c: any, text = ruling) => answered(text, () => ask("Merge it?", c, join(dir, "ask.log")));
+test("a ruling or a plan is read behind words with braces in them", async () => {
+  const text = `The option \`{ id }\` is the safer one.\n\n${ruling}\n`, c = judge({ cli: "codex" });
+  expect((await rule(c, text)).result).toEqual({ verdict: "hold", answer: "A" });
+  expect((await answered(text, () => quickAsk("Who?", c, join(dir, "quick.log")))).result).toEqual({ verdict: "hold", answer: "A" });
+  expect((await rule(c, `{"verdict":"hold","options":[{"a":1}, `)).result).toBeNull(); // cut off: no ruling
 });
