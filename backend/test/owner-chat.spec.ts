@@ -4,10 +4,10 @@ import { afterEach, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import type { Model } from "../src/brain";
 import { awaitingReply } from "../../src/state/discuss";
-import { handleReplies, ownerChat } from "../src/cli";
+import { closeTask, handleReplies, ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
-import { answerFromChat, appendEvent, applyOp, feed, ownerCancels, ownerSaid, setApplyOp, setOwnerTask } from "../src/server";
+import { answerFromChat, appendEvent, applyOp, feed, ownerCancels, ownerSaid, setApplyOp, setCancelTask, setOwnerTask } from "../src/server";
 
 beforeAll(() => { for (const d of ["journal", "tasks/inbox"]) mkdirSync(P(d), { recursive: true }); });
 afterEach(() => { for (const d of ["inbox", "active", "done"]) for (const f of list(P("tasks", d))) rmSync(f, { force: true }); });
@@ -231,7 +231,7 @@ test("what the owner pressed after a message stands also when the message goes t
     await first.wait;
     return turn("answer_decision", { id: "D-9825", answer: "A" });
   }) });
-  chat.listen(); setOwnerTask(chat.onMessage);
+  setCancelTask((id, done) => closeTask("pc", id, done)); setOwnerTask(chat.onMessage); // not chat.listen(): the other files share those hooks
   const text = "the first port after all, and the import should skip empty rows", { id } = appendEvent({ from: "owner", kind: "owner", text });
   const over = ownerSaid(text, undefined, { key: id });
   await until(() => turns === 1);
