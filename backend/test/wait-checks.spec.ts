@@ -1,11 +1,12 @@
 // The checks of waiting tasks run beside the tick: one that hangs holds up nothing, and what it says late counts only
 // for the wait it was started for.
 import { expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
-import { finishedWaits, parkedWaitBase, runWaitCheck, startWaitChecks } from "../src/cli";
+import { finishedWaits, parkedWaitBase, runWaitCheck, startWaitChecks, wakeParents } from "../src/cli";
 import { P, readDoc, writeDoc } from "../src/core";
+import { MAX_WAKES } from "../src/waits";
 import { tickCases } from "./tick-cases";
 
 /** Bash reads a Windows "C:\..." path as an escape. */
@@ -123,7 +124,7 @@ test.skipIf(process.platform === "win32")("a check that cannot reach GitHub says
     park(id, cmd, { wait_kind: "ci", wait_check_base: `8 ${cmd}` });
     for (const says of ["error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", "error connecting to proxy.example\ncheck your internet connection or https://githubstatus.com",
       'Post "https://api.github.com/graphql": proxyconnect tcp: dial tcp 127.0.0.1:9: connect: connection refused', 'failed to get run: Get "https://api.github.com/repos/acme/app/actions/runs/1": net/http: TLS handshake timeout',
-      "HTTP 502: Bad Gateway (https://api.github.com/graphql)", "HTTP 503 (https://api.github.com/graphql)", "gh: Server Error (HTTP 502)",
+      "HTTP 502: Bad Gateway (https://api.github.com/graphql)", "HTTP 503 (https://api.github.com/graphql)", "gh: Server Error (HTTP 502)", "gh: HTTP 502",
       "GraphQL: API rate limit already exceeded for user ID 1.", "HTTP 403: API rate limit exceeded for user ID 1. (https://api.github.com/graphql)", "gh: You have exceeded a secondary rate limit. Please wait a few minutes before you try again. (HTTP 403)",
       "fatal: unable to access 'https://github.com/acme/app/': Failed to connect to 127.0.0.1 port 9 after 0 ms: Couldn't connect to server", "fatal: unable to access 'https://github.com/acme/app/': The requested URL returned error: 502",
       "curl: (6) Could not resolve host: github.com", "ssh: connect to host github.com port 22: Connection timed out"]) {
@@ -175,4 +176,26 @@ test.skipIf(process.platform === "win32")("a wait that began while GitHub was ou
       rmSync(waiting(id));
     }
   } finally { process.env.PATH = path; }
+});
+
+test.skipIf(process.platform === "win32")("a computer that never reaches GitHub does not take a wait up again without end", async () => {
+  const d = dir(), path = process.env.PATH, cmd = "gh pr checks 123 -R acme/app", id = "T-9754";
+  writeFileSync(`${d}/gh`, `#!/bin/sh\ntest -e "${d}/reached" || { echo 'Get "https://api.github.com/user": EOF' >&2; exit 1; }\nexit 8\n`);
+  chmodSync(`${d}/gh`, 0o755);
+  process.env.PATH = `${d}${delimiter}${path}`;
+  const inbox = P("tasks", "inbox", `${id}.md`), blocked = P("tasks", "blocked", `${id}.md`);
+  let wakes: string | undefined, woken = 0;
+  mkdirSync(P("journal"), { recursive: true });
+  try {
+    for (; woken <= MAX_WAKES && !existsSync(blocked); woken++) {
+      rmSync(`${d}/reached`, { force: true });
+      const base = await parkedWaitBase(cmd); // on the computer that runs the task
+      park(id, cmd, { wait_kind: "ci", wait_check_base: base!, parked_at: new Date(Date.now() + woken).toISOString(), wake_at: new Date(Date.now() + 3600_000).toISOString(), ...(wakes ? { wakes } : {}) });
+      writeFileSync(`${d}/reached`, "");
+      await startWaitChecks(Date.now() + woken * 7200_000); // on the primary, which reaches it: still pending
+      wakeParents("primary", finishedWaits());
+      if (existsSync(inbox)) { wakes = readDoc(inbox).meta.wakes; rmSync(inbox); }
+    }
+    expect(existsSync(blocked)).toBe(true); // and the owner was told
+  } finally { process.env.PATH = path; rmSync(blocked, { force: true }); rmSync(waiting(id), { force: true }); }
 });

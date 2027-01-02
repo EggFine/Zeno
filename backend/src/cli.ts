@@ -1096,7 +1096,9 @@ export function wakeParents(host: string, ready = new Set<string>()) {
         continue;
       }
       // Only wakes in a row without progress count toward parking it as blocked; a changed wait_check or a set time that came is progress and starts over.
-      const wakes = ready.has(meta.id) || setTime ? 0 : Number(meta.wakes ?? 0) + 1;
+      // A first answer after none is no change: a machine that never reaches GitHub would park and be woken without end.
+      const changed = ready.has(meta.id) && !meta.wait_check_base?.startsWith(`${UNASKED} `);
+      const wakes = changed || setTime ? 0 : Number(meta.wakes ?? 0) + 1;
       if (tooManyWakes(wakes)) { // cycling without progress: stop waking it, tell the owner once what blocks it
         writeDoc(P("tasks", "blocked", `${meta.id}.md`), { ...meta, wake_at: undefined, wakes: String(wakes), status: "blocked", stuck_notified: "yes" },
           `${body}\nBlocked after ${wakes} wake-ups, still waiting on: ${meta.waiting_on ?? "?"}\n`);
@@ -1177,7 +1179,7 @@ function markWaitsReady(ids: Set<string>) {
 const NO_GITHUB = new RegExp([
   /^check your internet connection or (?:https:\/\/)?githubstatus\.com/, // gh, under "error connecting to <host>", which tmux says as well
   /\b(?:Get|Head|Post|Put|Patch|Delete) "https:\/\/(?:[\w-]+\.)*github\.com\/[^"]*": /, // gh: the request itself failed, whatever the reason
-  /\bHTTP 5\d\d\b.*\(https:\/\/api\.github\.com\//, /^gh: .*\(HTTP 5\d\d\)/,
+  /\bHTTP 5\d\d\b.*\(https:\/\/api\.github\.com\//, /^gh: (?:.*\()?HTTP 5\d\d\b/,
   /\bHTTP (?:403|429): .*\brate limit\b.*\(https:\/\/api\.github\.com\//, /^gh: .*\brate limit\b/, /\bGraphQL: API rate limit\b/,
   /^fatal: unable to access 'https:\/\/(?:[^@'\/]*@)?github\.com\/[^']*': (?!The requested URL returned error: 4(?!29))/, // git; a 403 or 404 is an answer
   /\bCould not resolve host(?:name)?:? (?:[\w-]+\.)*github\.com(?!\.?[\w-])/, /\bFailed to connect to (?:[\w-]+\.)*github\.com port \d/,
