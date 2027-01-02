@@ -776,7 +776,8 @@ export function notifyPrefsOf(view: SettingsView | null, tz: string): NotifyPref
   const kinds = Object.fromEntries(NOTIFY_KIND_IDS.map((k) => [k, saved.kinds?.[k] ?? true])) as Record<NotifyKind, boolean>;
   return { kinds, quiet_hours: saved.quiet_hours ?? null, tz: saved.tz ?? tz };
 }
-export const notifyPatch = (prefs: NotifyPrefs) => ({ notify_prefs: prefs });
+/** The PUT body for the preferences that changed: the hub lays them over the saved ones. */
+export const notifyPatch = (change: Partial<Omit<NotifyPrefs, "kinds">> & { kinds?: Partial<NotifyPrefs["kinds"]> }) => ({ notify_prefs: change });
 
 /** The event to draw "以下为新消息" above: the first one from others after what was last seen. */
 export function firstUnread(events: HubEvent[], seenTs: string | null): string | null {

@@ -2778,12 +2778,11 @@ describe("notifications", () => {
     expect(app.shows("id:push-note")).toBe(false);
     await app.press("id:notify-result");
     await app.waitUntil(() => log.puts.length === 1);
-    const p = log.puts[0] as { notify_prefs: { kinds: Record<string, boolean>; quiet_hours: unknown; tz: string } };
-    expect(p.notify_prefs.kinds).toEqual({ decision: true, menu: true, proposals: true, login: true, result: false });
-    expect(p.notify_prefs.quiet_hours).toBe(null);
+    expect(log.puts[0]).toEqual({ notify_prefs: { kinds: { result: false } } }); // only what was changed here
     await app.press("id:quiet-22:00-08:00");
     await app.waitUntil(() => log.puts.length === 2);
-    expect((log.puts[1] as typeof p).notify_prefs).toMatchObject({ quiet_hours: { start: "22:00", end: "08:00" }, kinds: { result: false } });
+    const { tz, ...quiet } = (log.puts[1] as { notify_prefs: Record<string, unknown> }).notify_prefs;
+    expect([typeof tz, quiet]).toEqual(["string", { quiet_hours: { start: "22:00", end: "08:00" } }]);
     await app.press("id:push-disable");
     await app.waitUntil(() => log.unsubs.length === 1);
     expect(log.unsubs[0]).toEqual({ endpoint: "https://push.test/e1" });

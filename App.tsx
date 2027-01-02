@@ -272,7 +272,7 @@ import {
   type Routine,
   NOTIFY_KINDS,
   type NotifyKind,
-  type NotifyPrefs,
+  type QuietHours,
   notifyPrefsOf,
   notifyPatch,
   QUIET_PRESETS,
@@ -5335,7 +5335,7 @@ function Steps(props: { steps: string[] }) {
 
 function NotifySettings(props: { push: Push; view: SettingsView | null; save: (patch: Record<string, unknown>) => void; wide: boolean }) {
   const push = props.push;
-  const { prefs, setPrefs, state } = notifyModel(push, () => props.view, props.save);
+  const { prefs, setKind, setQuiet, state } = notifyModel(push, () => props.view, props.save);
   return (
     <View style={{ gap: 22 }}>
       <Group
@@ -5386,7 +5386,7 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
                     testID={`notify-${k()[0]}`}
                     label={k()[1]}
                     checked={prefs().kinds[k()[0]]}
-                    onChange={(on) => setPrefs({ kinds: { ...prefs().kinds, [k()[0]]: on } })}
+                    onChange={(on) => setKind(k()[0], on)}
                   />
                 }
               />
@@ -5408,7 +5408,7 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
                 value={quietKey(prefs().quiet_hours)}
                 onChange={(k) => {
                   const found = QUIET_PRESETS().find((q) => quietKey(q.value) === k);
-                  if (found) setPrefs({ quiet_hours: found.value });
+                  if (found) setQuiet(found.value);
                 }}
                 options={QUIET_PRESETS().map((q) => ({
                   value: quietKey(q.value),
@@ -5429,6 +5429,10 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
  *  this morning lacks what another device has added since: saved like that, the rest would be gone for the whole team. It answers
  *  with the reason (a text) when the change cannot be made there. */
 type SettingsChange = Record<string, unknown> | ((now: SettingsView) => Record<string, unknown> | string);
+/** Until a computer has reported, the server has no settings, only an empty answer: nothing to show, and nothing to change a list on. */
+const settingsHere = (v: SettingsView) => Array.isArray(v?.effective?.agents);
+/** An entry edited or switched here that is not on the list any more: it is not quietly put back. */
+const goneText = (name: string) => L(`“${name}” was deleted or renamed on another device`, `「${name}」已在别的设备上删除或改名`);
 
 /** The team's settings, shared by the settings page and the pages it pushes on phones. */
 function createSettings(hub: Hub) {
@@ -5460,6 +5464,11 @@ function createSettings(hub: Hub) {
     }, confirmed);
     view.set(settingsShown(next));
   }
+  const read = async (): Promise<SettingsView> => {
+    const v = await hub.settings();
+    if (!settingsHere(v)) throw new Error(L("The team’s settings are not here yet: no computer has reported them", "还没有团队的设置：没有电脑上报过"));
+    return v;
+  };
   let loading = false;
   const load = () => {
     if (loading) return;
@@ -5467,7 +5476,7 @@ function createSettings(hub: Hub) {
     error.set("");
     loadError.set("");
     const started = revision;
-    hub.settings()
+    read()
       .then((v) => {
         if (started === revision && !saving()) {
           const prev = confirmed;
@@ -5496,17 +5505,18 @@ function createSettings(hub: Hub) {
     saving.update((n) => n + 1);
     const item = { patch };
     pending.push(item);
-    refresh();
     try {
+      refresh();
       const request = writes.then(async () => {
         if (typeof patch !== "function") return hub.settings(patch);
-        confirmed = await hub.settings().catch((e: Error) => { throw new Error(L(`${e.message}. Nothing was changed.`, `${e.message}，什么都没改。`)); });
+        confirmed = await read().catch((e: Error) => { throw new Error(L(`${e.message}. Nothing was changed.`, `${e.message}，什么都没改。`)); });
         const p = patch(settingsShown(confirmed));
         if (typeof p === "string") throw new Error(p);
         return hub.settings(p);
       });
       writes = request.then(() => {}, () => {});
-      confirmed = await request;
+      const saved = await request;
+      if (settingsHere(saved)) confirmed = saved;
       loadError.set("");
       return true;
     } catch (e) {
@@ -6073,7 +6083,9 @@ const deviceZone = (): string => {
 function notifyModel(push: Push, view: () => SettingsView | null, save: (patch: Record<string, unknown>) => void) {
   const tz = deviceZone();
   const prefs = () => notifyPrefsOf(view(), tz);
-  const setPrefs = (change: Partial<NotifyPrefs>) => save(notifyPatch({ ...prefs(), ...change }));
+  /** Only what was changed here: the rest may have been changed on another device. */
+  const setKind = (kind: NotifyKind, on: boolean) => save(notifyPatch({ kinds: { [kind]: on } }));
+  const setQuiet = (quiet_hours: QuietHours) => save(notifyPatch({ quiet_hours, tz: prefs().tz }));
   const state = () => {
     const i = push.info();
     if (!i) return systemNotifications() ? L("System notifications aren’t available here (open the hub’s web page in a phone browser to get push)", "这个环境还不能发系统通知（可以在手机浏览器打开 hub 的网页接收推送）") : L("Web push isn’t supported here (open the hub’s web page in a phone browser)", "这个环境不支持网页推送（请用手机浏览器打开 hub 的网页）");
@@ -6089,7 +6101,7 @@ function notifyModel(push: Push, view: () => SettingsView | null, save: (patch: 
     if (i.permission === "denied") return L("Blocked", "已拦截");
     return i.subscribed ? L("On", "已开启") : L("Off", "未开启");
   };
-  return { prefs, setPrefs, state, short };
+  return { prefs, setKind, setQuiet, state, short };
 }
 
 /**
@@ -6218,11 +6230,14 @@ function useCommandEditor(settings: Settings) {
     if (others().some((c) => c.name === n)) return note.set(taken);
     const saved = await save((now) => {
       const list = savedCommands(now), i = list.findIndex((c) => c.name === was);
+      if (was && i < 0) return goneText(`/${was}`);
       if (list.some((c, j) => c.name === n && j !== i)) return taken;
       return { commands: i < 0 ? [...list, { name: n, text: t }] : list.map((c, j) => (j === i ? { name: n, text: t } : c)) };
     });
     if (editing() !== was || clean() !== n || text().trim() !== t) return; // closed meanwhile, or another one is open
-    if (saved) close(true); else note.set(settings.error());
+    if (saved) return close(true);
+    if (was && !savedCommands(view()).some((c) => c.name === was)) editing.set(""); // gone: what was typed can still be added as a new one
+    note.set(settings.error());
   };
   const remove = async () => {
     const n = editing();
@@ -6717,7 +6732,8 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
     polling = false;
   };
   void load().then(() => { if (view()?.pending) void watch(); });
-  const live = () => (view()?.entries ?? []).map((e) => e.value);
+  /** The list as it will be. One still being applied is not among the server's entries: a change made on those would undo it. */
+  const live = () => { const v = view(), p = v?.pending; return p && !p.error ? p.value.split(",").filter(Boolean) : (v?.entries ?? []).map((e) => e.value); };
   const list = () => [...live().filter((v) => !draft().remove.includes(v)), ...draft().add.filter((v) => !live().includes(v))];
   const mine = (v: string) => (view()?.entries ?? []).some((e) => e.value === v && e.mine);
   const dirty = () => list().join(",") !== live().join(",");
@@ -6828,7 +6844,10 @@ function McpRows(props: { settings: Settings }) {
     d.env.set(formatPairs(s?.env)); d.url.set(s?.url ?? ""); d.headers.set(formatPairs(s?.headers, ": ")); d.note.set("");
     d.editing.set(s?.name ?? "");
   };
-  const toggle = (name: string, on: boolean) => save((now) => ({ mcp_servers: mcpServers(now.current?.mcp_servers).map((s) => (s.name === name ? { ...s, enabled: on } : s)) }));
+  const toggle = (name: string, on: boolean) => save((now) => {
+    const cur = mcpServers(now.current?.mcp_servers);
+    return cur.some((s) => s.name === name) ? { mcp_servers: cur.map((s) => (s.name === name ? { ...s, enabled: on } : s)) } : goneText(name);
+  });
   const missingKeys = (s: McpServer) => { const have = new Set((props.settings.secrets() ?? []).map((k) => k.name)); return mcpVars(s).filter((v) => !have.has(v)); };
   const st = props.settings;
   void st.loadOAuth();
@@ -6933,11 +6952,14 @@ function McpEditor(props: { settings: Settings }) {
     const was = d.editing(), typed = JSON.stringify([d.name(), d.command(), d.env(), d.url(), d.headers()]);
     const saved = await save((now) => {
       const cur = mcpServers(now.current?.mcp_servers), i = cur.findIndex((o) => o.name === was);
+      if (was && i < 0) return goneText(was);
       if (cur.some((o, j) => o.name === s.name && j !== i)) return L(`“${s.name}” already exists`, `已经有「${s.name}」了`);
       return { mcp_servers: i < 0 ? [...cur, s] : cur.map((o, j) => (j === i ? { ...s, enabled: o.enabled } : o)) };
     });
     if (d.editing() !== was || typed !== JSON.stringify([d.name(), d.command(), d.env(), d.url(), d.headers()])) return; // closed meanwhile, or another one is open
-    if (saved) close(); else d.note.set(props.settings.error());
+    if (saved) return close();
+    if (was && !list().some((o) => o.name === was)) d.editing.set(""); // gone: what was typed can still be added as a new one
+    d.note.set(props.settings.error());
   };
   const remove = async () => {
     const n = d.editing();
@@ -7300,7 +7322,7 @@ const SLACK_LIMITS = [0, 5, 10, 20];
 const slackLimitLabel = (n: number) => n === 0 ? L("Never, ask me", "不代答，全部问我") : L(`${n} replies`, `${n} 条`);
 
 /** The channels Zeno may answer in: DMs first (always), one row per channel with Remove, then Add. Each change saves. */
-function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (list: string[]) => Promise<boolean>; onRemove: (channel: string) => void }) {
+function SlackChannelRows(props: { channels: string[]; names?: Record<string, string>; save: (change: ListChange) => Promise<boolean>; onRemove: (channel: string) => void }) {
   const adding = signal(false), entry = signal(""), note = signal(""), busy = signal(false);
   const parsed = () => slackChannels(entry());
   const openAdd = () => { entry.set(""); note.set(""); adding.set(true); };
@@ -7311,7 +7333,7 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
     const fresh = ids.filter((c) => !props.channels.includes(c));
     if (!fresh.length) return note.set(L("Already on the list", "已经在列表里"));
     busy.set(true);
-    if (await props.save([...props.channels, ...fresh])) adding.set(false);
+    if (await props.save((now) => [...now, ...fresh.filter((c) => !now.includes(c))])) adding.set(false);
     else note.set(L("Not saved. Try again.", "没有保存成功，请重试。"));
     busy.set(false);
   };
@@ -7577,7 +7599,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
   const open = (url: string) => void openUrl(url).catch(() => st.error.set(L("Could not open the browser", "无法打开浏览器")));
   const invite = () => { const v = dv(); if (v?.app) open(discordInviteUrl(v.app, v.permissions)); };
   const watchedIn = (g: string) => dv()?.rules.guilds.find((x) => x.id === g)?.channels ?? [];
-  const setChannel = (g: { id: string; name?: string }, c: string, on: boolean) => void save(patches.discord({ guilds: toggleDiscordChannel(dv()?.rules.guilds ?? [], g, c, on) }));
+  const setChannel = (g: { id: string; name?: string }, c: string, on: boolean) => void save((now) => patches.discord({ guilds: toggleDiscordChannel(now.effective.discord?.rules.guilds ?? [], g, c, on) }));
   // the servers to show: the ones the bot is in (live), plus any saved one it no longer reports
   const servers = () => {
     const v = dv(); if (!v) return [];
@@ -7736,6 +7758,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
   const W = props.Wrap;
   const sv = () => view()?.effective.slack;
   const rules = () => sv()?.rules;
+  const setChannels = (change: ListChange, said?: { text: string; undo?: () => void }) => save((now) => patches.slack({ channels: change(now.effective.slack?.rules.channels ?? []) }), said);
   const has = (name: string) => (st.secrets() ?? []).find((k) => k.name === name);
   const saved = () => SLACK_KEYS.every((k) => has(k.name));
   const d = st.secretDraft;
@@ -7824,8 +7847,8 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
             "DMs are always allowed. Add the channels where Zeno may also answer for you; anywhere else it only brings you a decision.",
             "私信始终允许。再添加允许 Zeno 代答的频道；其他地方只整理成卡片交给你。",
           )}>
-            <SlackChannelRows channels={v().rules.channels} names={v().names} save={(list) => save(patches.slack({ channels: list }))}
-              onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, (change, said) => save((now) => patches.slack({ channels: change(now.effective.slack?.rules.channels ?? []) }), said))} />
+            <SlackChannelRows channels={v().rules.channels} names={v().names} save={setChannels}
+              onRemove={(c) => takeOff(() => view()?.effective.slack?.rules.channels ?? [], c, setChannels)} />
           </W>
           <W title={L("Signature", "尾部标注")}>
             <SignatureEditor testID="slack-signature" saveID="slack-save" settings={st} draft={st.drafts.slackSignature} saved={() => v().rules.signature} shared={() => st.view()?.effective.signature?.text ?? ""}
@@ -8173,7 +8196,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
                     testID={`notify-${k()[0]}`}
                     label={k()[1]}
                     checked={notify.prefs().kinds[k()[0]]}
-                    onChange={(on) => notify.setPrefs({ kinds: { ...notify.prefs().kinds, [k()[0]]: on } })}
+                    onChange={(on) => notify.setKind(k()[0], on)}
                   />
                 }
               />
@@ -8185,7 +8208,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
             label={L("Quiet hours", "免打扰时段")}
             choices={QUIET_PRESETS().map((q) => ({ id: quietKey(q.value), label: q.label, testID: `quiet-${quietKey(q.value)}` }))}
             selected={quietKey(notify.prefs().quiet_hours)}
-            onPick={(id) => notify.setPrefs({ quiet_hours: QUIET_PRESETS().find((q) => quietKey(q.value) === id)!.value })}
+            onPick={(id) => notify.setQuiet(QUIET_PRESETS().find((q) => quietKey(q.value) === id)!.value)}
           />
         </Section>
       </If>
