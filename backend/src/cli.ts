@@ -1774,7 +1774,7 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       else if (on && !machine) note(L(`${on} is not a machine that runs tasks, so any machine may take ${made.id}.`, `${on} 现在不能跑任务，${made.id} 会由其他机器来做。`), made.id);
       return;
     }
-    let out: BrainOut;
+    let out: BrainOut, stands = false;
     try {
       // nothing has been done yet when a picture is refused (too many pixels, say): the words alone still get an answer
       out = await think(m, store, model(), post).catch((e) => {
@@ -1786,12 +1786,13 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       if (!out.reply && !out.calls.some((c) => isWrite(c.tool) && c.ok) && (out.rounds >= 4 || !isAck(text))) {
         const left = out.calls.find((c) => isWrite(c.tool) && undoes(from.settled, c.tool, c.args?.id))?.args.id; // it would have undone what the owner pressed since
         if (!left) throw new Error("no answer");
+        stands = true;
         post(L(`You have changed ${left} since this message, so it stays as it is.`, `发出这条消息后你已经处理了 ${left}，所以它保持原样。`));
       }
       // What came of it is said where it was written. A new task says so with its card, a discussion brings its own answer, and an
       // answered card is confirmed by itself; in the main chat "ok" and "thanks" need no answer
       const did = out.calls.filter((c) => isWrite(c.tool) && c.ok), made = did.find((c) => c.tool === "create_task")?.result as { id?: string } | undefined;
-      if (!out.reply && (!made?.id || (thread && made.id === reply)) && !did.some((c) => c.tool === "start_discussion") && (thread || (did.length && (!from.confirmed || from.worked))))
+      if (!out.reply && !stands && (!made?.id || (thread && made.id === reply)) && !did.some((c) => c.tool === "start_discussion") && (thread || (did.length && (!from.confirmed || from.worked))))
         post(did.some((c) => !/memory$|^remember$/.test(c.tool) && !(from.worked && c.tool === "answer_decision")) ? L("On it.", "收到，这就处理。") : L("Noted.", "好的。"), reply ?? did.map((c) => String(c.args?.id ?? "")).find((x) => /^T-/.test(x)));
     } catch (err) {
       // no model (CLI missing, logged out, quota, timeout): the message still becomes work, never lost, never guessed onto some

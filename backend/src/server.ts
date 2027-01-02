@@ -817,9 +817,9 @@ export function ownerSaid(text: string, reply_to?: string, { begins, settled = [
     await track(handleOwnerMessage(text, reply_to, false, { ...att, settled }).catch((err) => sayUnhandled(err, placeOf(reply_to, att))));
   };
   if (card) ownerPressed(card);
-  if (card || att.thread) return handle();
+  if (card) return handle();
   since.add(settled);
-  return inTurn("chat", handle).finally(() => { if (!leaving) since.delete(settled); }); // one left for the next daemon still hears of a cancel
+  return (att.thread ? handle() : inTurn("chat", handle)).finally(() => { if (!leaving) since.delete(settled); }); // one left for the next daemon still hears of a cancel
 }
 
 /** The card was answered already and `text` is more than that answer again (a bare letter, the same words, 忽略):
