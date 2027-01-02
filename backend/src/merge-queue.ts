@@ -37,7 +37,7 @@ export type MergeEntry = {
   unsure?: number;
   /** The branch the owner saw the PR go into. Another one means another diff, and other commits count as "its base". */
   baseRef?: string;
-  /** The review ledger's last entry at the press: the owner decided over that one, not over a later one. */
+  /** The review ledger's last Request Changes at the press: the owner decided over that one, not over a later one. */
   ledgerSeen?: string;
   /** The PR's title at the press. Only this one is replaced by the title the owner chose: an edit made later stays. */
   oldTitle?: string;

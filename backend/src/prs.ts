@@ -247,6 +247,8 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   entry?: PrLedgerEntry;
   /** The Request Changes that keeps agents from merging. */
   sentBack?: PrLedgerEntry;
+  /** The last Request Changes, answered or not. */
+  lastSentBack?: PrLedgerEntry;
   rounds: PrLedgerEntry[];
   reportPaths: string[];
   risks: PrRiskFlags;
@@ -345,11 +347,11 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
     if (latest.matchesHead && !/NOT REVIEWED YET/i.test(latest.raw)) unreviewedHead = false;
   }
 
-  const sentBack = standingRejection(entries);
+  const sentBack = standingRejection(entries), lastSentBack = entries.findLast((e) => e.verdict === "changes_requested");
   const rounds = entries.map(({ raw: _, ...e }) => e).reverse().slice(0, 6);
   if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
-  return { entry, sentBack, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
+  return { entry, sentBack, lastSentBack, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
 }
 
 /** Text of the `## Public API` section of a PR description, up to the next heading of its level or above, "" without one. */
@@ -1512,26 +1514,33 @@ function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry
   return {
     requestedAt: at && at < Date.now() ? new Date(at).toISOString() : now(),
     ...(baseRef ? { baseRef } : {}),
-    ledgerSeen: typeof input.ledgerSeen === "string" ? input.ledgerSeen : ledgerRejection(id),
+    ledgerSeen: ledgerSeenBy(id, typeof input.ledgerSeen === "string" ? input.ledgerSeen : undefined),
     ...(pr ? { oldTitle: pr.title } : {}),
   };
 }
 
-/** `prLedgerRejection` of the ledger file as it is now. The only place such a review shows on the owner's own PRs, where
- *  GitHub refuses a formal one. */
-function ledgerRejection(id: string): string {
-  const [repo, number] = id.split("#");
-  return prLedgerRejection(parseReviewLedger(readLedgerFile(repo, Number(number)) ?? "", "").entry);
+/** The review ledger as the press found it, for `pressOf`. The app shows its last entry and sends that one's name when it is a
+ *  Request Changes. When that is still so, the owner has seen the last Request Changes too, whatever was written under it. */
+function ledgerSeenBy(id: string, seen: string | undefined): string {
+  const [repo, number] = id.split("#"), { entry, lastSentBack } = parseReviewLedger(readLedgerFile(repo, Number(number)) ?? "", "");
+  return seen === undefined || seen === prLedgerRejection(entry) ? prLedgerRejection(lastSentBack) : seen;
+}
+/** Names the last Request Changes in the ledger while one stands against merging `head`, by the rule that agents' merges go by;
+ *  "" otherwise. The only place such a review shows on the owner's own PRs, where GitHub refuses a formal one. */
+function ledgerRejection(repo: string, number: number, head: string): string {
+  const { sentBack, lastSentBack } = parseReviewLedger(readLedgerFile(repo, number) ?? "", head);
+  return sentBack ? prLedgerRejection(lastSentBack) : "";
 }
 /** The Request Changes in the ledger that keeps an agent from merging `head`. The owner's own merge goes by `ledgerRejection`. */
 export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
 
 type LiveReview = { author?: { login?: string } | null; state?: string; submittedAt?: string | null };
-/** Someone requested changes after `since` and has not approved since. */
+/** Someone requested changes after `since`, and it stands: as on GitHub, the last verdict of each person counts, and a comment
+ *  they leave later is none. */
 function rejectedAfter(reviews: LiveReview[], since: string): boolean {
   const at = (r: LiveReview) => Date.parse(r.submittedAt ?? "") || 0;
-  return reviews.some((r) => r.state === "CHANGES_REQUESTED" && at(r) > Date.parse(since)
-    && !reviews.some((o) => o.state === "APPROVED" && o.author?.login === r.author?.login && at(o) > at(r)));
+  const verdicts = reviews.filter((r) => /^(APPROVED|CHANGES_REQUESTED|DISMISSED)$/.test(r.state ?? "")).sort((a, b) => at(a) - at(b));
+  return [...new Map(verdicts.map((r) => [r.author?.login ?? "", r])).values()].some((r) => r.state === "CHANGES_REQUESTED" && at(r) > Date.parse(since));
 }
 
 /** The owner pressed Merge. The request is kept until the PR is merged; `waiting` means it is not merged yet. */
@@ -1695,7 +1704,7 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.baseRef !== baseRef) {
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
-  const ledger = ledgerRejection(id);
+  const ledger = ledgerRejection(repo, number, live.headRefOid);
   if (rejectedAfter(live.reviews ?? [], entry.requestedAt) || (ledger && ledger !== entry.ledgerSeen)) {
     return hold(entry, L("A review requested changes after you pressed Merge.", "你点合并之后，有评审要求修改。"), hooks);
   }

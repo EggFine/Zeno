@@ -291,6 +291,43 @@ describe("a merge the owner asked for", () => {
     } finally { rmSync(file, { force: true }); }
   });
 
+  test("a comment after a Request Changes does not lift it, on GitHub or in the review ledger", async () => {
+    const said = (state: string, hour: number, login = "bob") => ({ state, submittedAt: `2099-01-01T0${hour}:00:00Z`, author: { login } });
+    const stopped = async (n: number, reviews: ReturnType<typeof said>[]) => {
+      live.reviews = []; refusals = ["HTTP 502"];
+      await ownerMergePr(cfg, input(n));
+      live.reviews = reviews;
+      await runMergeQueue(cfg, {}, LATER());
+      return mergeEntry(`${REPO}#${n}`)?.state === "held";
+    };
+    expect(await stopped(1, [said("CHANGES_REQUESTED", 1), said("COMMENTED", 2)])).toBe(true);
+    expect(await stopped(2, [said("CHANGES_REQUESTED", 1), said("APPROVED", 2, "carol")])).toBe(true);
+    expect(await stopped(3, [said("CHANGES_REQUESTED", 1), said("APPROVED", 2), said("COMMENTED", 3)])).toBe(false);
+    expect(await stopped(4, [said("CHANGES_REQUESTED", 1), said("DISMISSED", 2)])).toBe(false); // approved, and taken back by a push
+    live.reviews = [];
+    const file = P("reviews", "longbridge__nsh#1.md"), merged = merges.length;
+    mkdirSync(P("reviews"), { recursive: true });
+    const round = (n: number, head: string, verdict: string) => `## 2026-12-29 · T-0001 · round ${n} · head ${head.slice(0, 9)} · ${verdict}\n- It leaks\n\n`;
+    const sentBack = round(1, HEAD, "❌ Request Changes");
+    try {
+      refusals = ["HTTP 502"];
+      await ownerMergePr(cfg, input(1));
+      writeFileSync(file, sentBack + round(2, HEAD, "💡 comment (own PR)"));
+      await runMergeQueue(cfg, {}, LATER());
+      expect(mergeEntry(`${REPO}#1`)?.state).toBe("held");
+      expect(merges.length).toBe(merged + 1);
+      // fixed and approved before the press; the base branch merged in since, which nobody reviews again
+      writeFileSync(file, sentBack + round(2, NEXT, "✅ Approve"));
+      live.headRefOid = "c".repeat(40); pushed = "base-only";
+      expect(await ownerMergePr(cfg, input(1, { headSha: NEXT, ledgerSeen: "" }))).toMatchObject({ ok: true });
+      // the owner sent it back, a review did too, and the owner merges over both
+      writeFileSync(file, round(1, NEXT, "owner override · ❌ Request Changes") + round(2, NEXT, "❌ Request Changes"));
+      live.headRefOid = NEXT;
+      expect(await ownerMergePr(cfg, input(1, { headSha: NEXT }))).toMatchObject({ ok: true });
+      expect(mergeEntries().map((e) => e.id)).toEqual([`${REPO}#2`]);
+    } finally { rmSync(file, { force: true }); }
+  });
+
   test("the owner merges over a Request Changes that an open question came after: the app showed the question", async () => {
     const file = P("reviews", "longbridge__nsh#1.md");
     mkdirSync(P("reviews"), { recursive: true });
