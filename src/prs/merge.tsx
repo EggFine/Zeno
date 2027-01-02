@@ -103,10 +103,11 @@ export const prActionOnLabel = (action: PrActionKind) =>
             : L("Resolving conflicts…", "解决冲突中…");
 
 /** What this device shows of a PR as Merge is pressed: the host holds a merge over what came after it. `seenAt`: when the list was
- *  read, or the PR's details if those are newer and the press is `onPage`, where its reviews are. */
+ *  read, or the PR's details if those are newer and the press is `onPage`, where its reviews are. `ledgerSeen`: the last Request
+ *  Changes, also one with a comment after it. */
 const seenOf = (b: PrsHubBridge, pr: PrItem, onPage: boolean) => ({
   headSha: pr.headSha, baseRef: pr.baseRef,
-  ledgerSeen: prLedgerRejection(pr.ledger),
+  ledgerSeen: prLedgerRejection(pr.ledger) || prLedgerRejection(pr.ledgerRounds?.find((r) => r.verdict === "changes_requested")),
   seenAt: [untracked(b.prs).repoUpdatedAt?.[pr.repo] ?? "", (onPage && pr.detailFetchedAt) || ""].sort()[1] || undefined,
 });
 

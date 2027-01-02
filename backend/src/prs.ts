@@ -348,7 +348,8 @@ export function parseReviewLedger(content: string, currentHeadSha: string): {
   }
 
   const sentBack = standingRejection(entries), lastSentBack = entries.findLast((e) => e.verdict === "changes_requested");
-  const rounds = entries.map(({ raw: _, ...e }) => e).reverse().slice(0, 6);
+  const all = entries.map(({ raw: _, ...e }) => e).reverse(), rounds = all.slice(0, 6), no = all.find((e) => e.verdict === "changes_requested");
+  if (no && !rounds.includes(no)) rounds[5] = no; // it may still stand: the owner has to see it, however much came after
   if (!latest) return { rounds, reportPaths: [...reportPaths], risks, unreviewedHead, approvedOn };
   const { raw: latestText, ...entry } = latest;
   return { entry, sentBack, lastSentBack, rounds, reportPaths: [...reportPaths], risks, unreviewedHead, latestText, approvedOn };
@@ -1519,16 +1520,21 @@ function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry
     requestedAt: pressed,
     ...(read && read < Date.parse(pressed) ? { seenAt: new Date(read).toISOString() } : {}),
     ...(baseRef ? { baseRef } : {}),
-    ledgerSeen: ledgerSeenBy(id, typeof input.ledgerSeen === "string" ? input.ledgerSeen : undefined),
+    ledgerSeen: ledgerSeenBy(id, input),
     ...(pr ? { oldTitle: pr.title } : {}),
   };
 }
 
-/** The review ledger as the press found it, for `pressOf`. The app shows its last entry and sends that one's name when it is a
- *  Request Changes. When that is still so, the owner has seen the last Request Changes too, whatever was written under it. */
-function ledgerSeenBy(id: string, seen: string | undefined): string {
+/** The last Request Changes in the review ledger that the owner had seen at the press, for `pressOf`. An app that sends `seenAt`
+ *  names it. An older one names the ledger's last entry, if that is a Request Changes: when it still is as the app says, the
+ *  owner has seen those before it too, as far as the list here has them. */
+function ledgerSeenBy(id: string, { ledgerSeen, seenAt }: PrSeen): string {
+  const seen = typeof ledgerSeen === "string" ? ledgerSeen : undefined;
+  if (seen !== undefined && typeof seenAt === "string") return seen;
   const [repo, number] = id.split("#"), { entry, lastSentBack } = parseReviewLedger(readLedgerFile(repo, Number(number)) ?? "", "");
-  return seen === undefined || seen === prLedgerRejection(entry) ? prLedgerRejection(lastSentBack) : seen;
+  const last = prLedgerRejection(lastSentBack), pr = snapshot.items.find((x) => x.id === id);
+  const listed = !pr || [pr.ledger, ...(pr.ledgerRounds ?? [])].some((e) => prLedgerRejection(e) === last);
+  return listed && (seen === undefined || seen === prLedgerRejection(entry)) ? last : seen ?? "";
 }
 /** Names the last Request Changes in the ledger while one stands against merging `head`, by the rule that agents' merges go by;
  *  "" otherwise. The only place such a review shows on the owner's own PRs, where GitHub refuses a formal one. */

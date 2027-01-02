@@ -51,8 +51,8 @@ test("merging leaves a title with `code` in it alone, and sends the words the ow
   expect([edited.posts[0].subject, edited.posts[0].title]).toEqual(["Fix Row::paint on arm (#7)", "Fix Row::paint on arm"]);
 });
 
-test("a merge says what the owner had before them: the list or the newer details of the PR", async () => {
-  const no = { date: "2026-12-29", headSha: "aaaa", round: 1, taskId: "T-0001", verdict: "changes_requested", summary: "It leaks" };
+test("a merge says what the owner had before them: the list or the newer details, and the last Request Changes", async () => {
+  const no = { date: "2026-12-29", headSha: "aaaa", round: 1, taskId: "T-0001", verdict: "changes_requested", summary: "It leaks" }, asked = { ...no, round: 2, verdict: "decision" };
   const sent = async (change: object, inChat = false) => {
     const list = listed();
     Object.assign(list.items[0], change);
@@ -67,6 +67,7 @@ test("a merge says what the owner had before them: the list or the newer details
   expect(chat.seenAt).toBe(chat.list);
   const old = await sent({ detailFetchedAt: new Date(0).toISOString(), ledger: no, ledgerRounds: [no] });
   expect([old.seenAt, old.ledgerSeen]).toEqual([old.list, "2026-12-29|aaaa|1|T-0001"]);
+  expect((await sent({ ledger: asked, ledgerRounds: [asked, no] })).ledgerSeen).toBe("2026-12-29|aaaa|1|T-0001"); // a question came after it
 });
 
 test("a PR that leaves the list before the host has answered is not called merged", async () => {

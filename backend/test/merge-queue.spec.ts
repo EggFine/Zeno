@@ -335,6 +335,26 @@ describe("a merge the owner asked for", () => {
       expect(await ownerMergePr(followed, input(1, seen))).toMatchObject({ ok: false });
       expect(merges.length).toBe(1);
     });
+
+    test("a Request Changes and a comment that both came after the list was read stop it; in a new list it goes in", async () => {
+      const held = async (over: object) => { dropMergeEntry(ID); const r = await ownerMergePr(followed, input(1, over)); await Bun.sleep(5); return !r.ok; };
+      for (const app of [{ ledgerSeen: "" }, {}]) { // `ledgerSeen` is not sent by the oldest apps
+        rmSync(file, { force: true });
+        await refreshPrSnapshot(followed, { force: true });
+        writeFileSync(file, round(1, "❌ Request Changes") + round(2, "💡 comment (own PR)"));
+        expect(await held(app)).toBe(true);
+        expect(await held(app)).toBe(false);
+        await refreshPrSnapshot(followed, { force: true });
+      }
+      // the list here is newer than the one of an app that says what it showed
+      expect(await held({ ledgerSeen: "", seenAt: ago(1) })).toBe(true);
+      expect(await held({ ledgerSeen: `2026-12-29|${HEAD.slice(0, 9)}|1|T-0001`, seenAt: ago(1) })).toBe(false);
+      // however much was written under it
+      writeFileSync(file, round(1, "❌ Request Changes") + [2, 3, 4, 5, 6, 7, 8].map((n) => round(n, "💡 comment (own PR)")).join(""));
+      await refreshPrSnapshot(followed, { force: true });
+      expect(getPrSnapshot().items[0]!.ledgerRounds!.map((r) => r.round)).toEqual([8, 7, 6, 5, 4, 1]);
+      expect(await held({ ledgerSeen: "" })).toBe(false);
+    });
   });
 
   test("a Request Changes in the review ledger after the press stops it: the owner's own PRs have it nowhere else", async () => {
