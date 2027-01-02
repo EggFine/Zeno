@@ -11,7 +11,7 @@ import * as sync from "./sync";
 import { damagedMemory, isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
-import { describeMember, memberLabel, ROLES } from "../../src/state/roles";
+import { describeMember, memberId, memberLabel, ROLES } from "../../src/state/roles";
 import { SIGNATURE_ICON, type SignedBy, signatureLine, withoutIcon } from "../../src/state/signature";
 
 /** Framework code (this repo, self-updating). */
@@ -1029,7 +1029,9 @@ export function ownerLogin(cfg: Cfg): string {
  *  owner's text for everywhere (`[owner] signature`, Settings → How it works) counts, and without that Zeno's own. */
 export function signed(cfg: Cfg, by: SignedBy, own?: string): string {
   const zh = !/^en/i.test(String(cfg.owner?.language ?? ""));
-  return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent: by.agent && memberLabel(by.agent, zh), model: by.model && modelLabel(by.model) }, zh);
+  // a member of the owner's own may have an id a built-in one had before: its name is in its file
+  const agent = by.agent && (memberId(by.agent) !== by.agent && existsSync(P("agents", by.agent, "profile.md")) ? agentName(by.agent) : memberLabel(by.agent, zh));
+  return signatureLine(own?.trim() || cfg.owner?.signature, { ...by, agent, model: by.model && modelLabel(by.model) }, zh);
 }
 /** The line under everything an agent posts on GitHub. It names the model that did the work (owner, 2026-11-30).
  *  Zeno's own has the icon; `icon: false` leaves it out, for mail and other places that would show the tag. */
