@@ -252,7 +252,7 @@ test("a reply Discord did not confirm is not posted twice, and is sent after all
   }) as unknown as typeof fetch;
   const ask = (id: string) => { const s = readState(); s.self = BOT; spool({ guild: G, channel: CH, parent: CH, id, author: "u7", name: "dev7", bot: false, text: "@NSH how do I build?", at: "2026-12-16T02:00:00Z" }, s); writeState(s); channel = []; };
   const reply = (id: string, o: object = {}) => replyCmd(live, { channel: CH, message: id, text, evidence, ...o }, "test-host", fake);
-  const wait = (id: string) => { const s = readState(); s.seen[id]!.replied = s.seen[id]!.replied!.replace(/\d+/, (at) => String(Number(at) - 180_000)); writeState(s); };
+  const wait = (id: string, minutes = 3) => { const s = readState(); s.seen[id]!.replied = s.seen[id]!.replied!.replace(/\d+/, (at) => String(Number(at) - minutes * 60_000)); writeState(s); };
   const sent = () => Object.values(readState().sent).reduce((a, b) => a + b, 0), before = sent();
 
   ask("8001"); how = "late"; // it is there, only the answer was slow
@@ -290,11 +290,18 @@ test("a reply Discord did not confirm is not posted twice, and is sent after all
   await reply("8005");
   expect(channel).toHaveLength(201);
 
-  ask("8006"); how = "late"; // too many to read: rather no reply than two
+  ask("8006"); how = "lost"; // nor here, and it was noticed only after many more had been written
+  writeFileSync(P("decisions", "closed", "D-8006.md"), `---\nid: D-8006\nanswer: A\nanswered_by: owner(chat)\n---\n`);
+  await expect(reply("8006", { decision: "D-8006" })).rejects.toThrow("timed out");
+  wait("8006", 11); others(600); how = "ok";
+  await reply("8006", { decision: "D-8006" });
+  expect(channel).toHaveLength(601);
+
+  ask("8007"); how = "late"; // too many to read in the minutes it was sent: rather no reply than two
   others(600);
-  await expect(reply("8006")).rejects.toThrow("timed out");
-  how = "ok"; wait("8006");
-  await expect(reply("8006")).rejects.toThrow("may be on its way");
+  await expect(reply("8007")).rejects.toThrow("timed out");
+  how = "ok"; wait("8007");
+  await expect(reply("8007")).rejects.toThrow("may be on its way");
   expect(channel).toHaveLength(601);
 });
 
