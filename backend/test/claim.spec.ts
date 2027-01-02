@@ -46,3 +46,43 @@ test("a claim lost to a host that already moved the task on starts nothing and q
     try { rmSync(dir, { recursive: true, force: true }); } catch {} // Windows keeps the open worker.sqlite locked
   }
 });
+
+test("an offline claim puts the task back at once, also while another process holds the sync lock", async () => {
+  sync.setSyncData(DATA, HOME_DIR);
+  mkdirSync(P("tasks", "inbox"), { recursive: true });
+  const src = P("tasks", "inbox", "T-9303.md"), lock = join(HOME_DIR, "sync.lock");
+  writeFileSync(src, "---\nid: T-9303\ntitle: queued here, never pushed\n---\nbody\n");
+  // a command that was waiting for the lock gets it the moment the claim's commit lets go of it
+  const grab = () => { try { mkdirSync(lock); } catch { queueMicrotask(grab); } };
+  sync.setTransport(async () => { queueMicrotask(grab); return null; });
+  try {
+    expect(await Promise.race([claim(src, "h1"), Bun.sleep(2000).then(() => "still waiting")])).toBeNull();
+    expect(existsSync(lock)).toBe(true);
+    expect(existsSync(src)).toBe(true);
+  } finally { sync.setTransport(null); rmSync(lock, { recursive: true, force: true }); rmSync(src, { force: true }); }
+});
+
+test("a claim that was stored without an answer arrives with the next pull, and the queued copy goes", async () => {
+  const host = process.env.HUB_HOST;
+  process.env.HUB_HOST = "h1";
+  sync.setSyncData(DATA, HOME_DIR);
+  mkdirSync(P("tasks", "inbox"), { recursive: true });
+  const src = P("tasks", "inbox", "T-9304.md"), active = P("tasks", "active", "T-9304.md");
+  const t = await sync.fakeTransport(":memory:");
+  sync.setTransport(t);
+  try {
+    writeFileSync(src, "---\nid: T-9304\ntitle: queued\n---\nbody\n");
+    expect(await sync.commitPush("queue", { force: true })).toBe(true);
+    sync.setTransport(async (p, i) => { const r = await t(p, i); return p === "/api/files/commit" ? null : r; });
+    expect(await claim(src, "h1")).toBeNull();
+    expect([existsSync(src), existsSync(active)]).toEqual([true, false]);
+    sync.setTransport(t);
+    expect(await sync.pull({ force: true })).toBe(true);
+    expect([existsSync(src), existsSync(active)]).toEqual([false, true]);
+  } finally {
+    sync.setTransport(null);
+    if (host === undefined) delete process.env.HUB_HOST; else process.env.HUB_HOST = host;
+    rmSync(active, { force: true });
+    sync.resetSyncState();
+  }
+});

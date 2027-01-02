@@ -1910,7 +1910,7 @@ async function daemon(cfg: Cfg) {
   startScopes(); // before the recovery below: it ends agents a killed daemon left running
   await locked(async () => { // recover tasks this host was running when it died/restarted
     await _pull();
-    guardMemory(host, { full: true }); // a crash may have zero-filled a memory file: restore it before anything reads it
+    await guardMemory(host, { full: true }); // a crash may have zero-filled a memory file: restore it before anything reads it
     for (const p of list(P("tasks", "active"), /^T-.*\.md$/)) {
       const { meta, body } = readDoc(p);
       if (!meta.id || meta.claimed_by !== host) continue;

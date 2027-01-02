@@ -52,7 +52,7 @@ test("task claim race: exactly one host wins, loser gets the winner's state", as
   as("b"); claim("b");
   as("a"); expect(await sync.commitPush("[a] claim T-0001")).toBe(true);
   as("b"); expect(await sync.commitPush("[b] claim T-0001")).toBe(false);
-  await sync.revertLocal(["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"]); // what core.claim does on false
+  sync.revertLocal(["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"]); // what core.claim does on false
   expect(get("b", "tasks/active/T-0001.md")).toContain("claimed_by: a");
   expect(existsSync(join(hosts.b, "tasks/inbox/T-0001.md"))).toBe(false);
   expect(await sync.commitPush("b: after loss")).toBe(true); // nothing left to push

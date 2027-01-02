@@ -70,6 +70,10 @@ function snapshotDays(snapDir: string): string[] {
   try { return readdirSync(snapDir).filter((d) => DAY.test(d)).sort().reverse(); } catch { return []; }
 }
 
+/** The memory files (all of them, or those among `only`) that are damaged. */
+export const damagedMemory = (dataDir: string, only?: string[]): string[] =>
+  (only ? only.filter(isMemoryPath) : listMemory(dataDir)).filter((rel) => { const b = readBytes(join(dataDir, rel)); return !!b && isDamaged(rel, b); });
+
 export type Restored = { path: string; from: string; bytes: number };
 export type Unrecovered = { path: string; bytes: number; nul: number };
 
