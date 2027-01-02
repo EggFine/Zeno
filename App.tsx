@@ -304,6 +304,7 @@ import {
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
 import { columns, nameOf, unmarked } from "./src/state/options";
+import { PAGE_MOST, taskCursor } from "./src/state/task-pages";
 import { type McpServer, mcpServers, mcpProblem, sameMcp, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
 import { pairOf } from "./src/state/pair";
 import { DEMO_CODE, DEMO_EMAIL, DEMO_TOKEN, DEMO_TOTP, DEMO_URL, hubFetch, isDemo, openSocket, type Socket } from "./src/state/demo";
@@ -2487,8 +2488,6 @@ function since(iso?: string, end?: string): string {
 }
 
 const HISTORY_PAGE = 50;
-/** The most the server gives at once. */
-const HISTORY_MOST = 200;
 
 /** One event read record, shared by all views on this device. The old chat watermark migrates once. */
 function createMessageReads(hub: Hub) {
@@ -2672,6 +2671,7 @@ function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
 const createHistory = () => ({
   tasks: signal<TaskInfo[]>([]),
   total: signal<number | null>(null),
+  left: signal(0), // how many come after the last one here
   query: signal(""),
   searched: signal(""), // the query the shown results are for
   state: signal(""), // the status filter: "" for every task, else a HISTORY_FILTER id
@@ -2686,25 +2686,38 @@ const createHistory = () => ({
 /** 全部任务: every task the team has, newest first, a page at a time. */
 function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
   const kept = props.kept;
-  const { tasks, total, query, searched, state, sort, error, loading, searching } = kept;
+  const { tasks, total, left, query, searched, state, sort, error, loading, searching } = kept;
   /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
   async function load(reset: boolean, again = false) {
     const mine = ++kept.asked;
     kept.next = !reset;
     loading.set(true);
-    const offset = reset ? 0 : untracked(tasks).length;
+    let shown = reset ? [] : untracked(tasks);
+    const by = untracked(sort);
     const q = reset && !again ? untracked(query).trim() : untracked(searched);
     if (reset) searching.set(!again);
-    const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
+    const ask = (limit: number, from: string) => props.hub.api("GET", `/api/tasks?limit=${Math.min(PAGE_MOST, limit)}&${from}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${by}`);
+    // the next page goes by the last task here, and brings what has changed since; an older server goes by `offset`
+    let r = await ask(again ? Math.max(HISTORY_PAGE, untracked(tasks).length) : HISTORY_PAGE, `offset=${shown.length}${shown.length ? `&after=${encodeURIComponent(taskCursor(shown.at(-1)!, by))}&newer=${encodeURIComponent(taskCursor(shown[0]!, by))}` : ""}`);
     if (mine !== kept.asked) return;
+    let newer = (r.data.newer as TaskInfo[] | undefined) ?? [], page = (r.data.tasks as TaskInfo[] | undefined) ?? [];
+    if (r.ok && shown.length && !r.data.newer && (Number(r.data.total) !== untracked(total) || page.some((t) => shown.some((s) => s.id === t.id)))) {
+      // by position, and the list has moved since: what moved is at its top
+      const all = shown.length + HISTORY_PAGE;
+      r = await ask(all, "offset=0");
+      if (mine !== kept.asked) return;
+      newer = (r.data.tasks as TaskInfo[] | undefined) ?? [];
+      if (r.ok && all <= PAGE_MOST) shown = page = [];
+    }
     loading.set(false);
     searching.set(false);
     if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
     error.set("");
     if (reset) searched.set(q); // with its answer: until then the tasks here are narrowed by what is typed
-    const page = (r.data.tasks as TaskInfo[] | undefined) ?? [];
-    tasks.set(reset ? page : [...untracked(tasks), ...page]);
+    const ids = new Set<string>(), now = [...newer, ...shown, ...page].filter((t) => !ids.has(t.id) && !!ids.add(t.id));
+    tasks.set(now);
     total.set(Number(r.data.total ?? 0));
+    left.set(typeof r.data.left === "number" ? r.data.left : Math.max(0, Number(r.data.total ?? 0) - now.length));
   }
   /** What a task at work is at comes with the status, not with the history. */
   const running = (t: TaskInfo) => (now(t) === "active" ? props.hub.status()?.active.find((a) => a.id === t.id) ?? null : null);
@@ -2796,9 +2809,9 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         </View>
           )}
         </Each>
-        <If when={!typed() && total() !== null && tasks().length < total()!}>
+        <If when={!typed() && total() !== null && left() > 0}>
           <View style={{ alignSelf: "flex-start" }}>
-            <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${total()! - tasks().length} left)`, `加载更多（还有 ${total()! - tasks().length} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
+            <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${left()} left)`, `加载更多（还有 ${left()} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
           </View>
         </If>
         </View></If>

@@ -33,6 +33,7 @@ import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
 import { isPick } from "../../src/state/answers";
+import { pageAsked } from "../../src/state/task-pages";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
 import { ensureWebClient } from "./webclient";
@@ -989,7 +990,7 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
       if (url.pathname === "/api/settings" && req.method === "GET") return json(settingsView());
       if (url.pathname === "/api/settings" && req.method === "PUT") return json(await saveSettings((await req.json()) as Record<string, unknown>));
       if (url.pathname === "/api/tasks" && req.method === "GET") {
-        return json(taskHistory(taskStore(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+        return json(taskHistory(taskStore(), pageAsked(url.searchParams)));
       }
       if (url.pathname === "/api/tasks/get" && req.method === "GET") {
         const t = taskInfo(taskStore(), url.searchParams.get("id") ?? "");

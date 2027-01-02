@@ -36,6 +36,7 @@ import { GUEST_TOKEN, guestApi, guestJoin, guestWho, guestsAdmin, initGuestSchem
 import { ACCOUNT_SECRET, seal, secretProblem, unseal } from "./secrets";
 import { type OAuthState, PENDING_TTL_MS, authorizeUrl, callbackPage, discover, freshTokens, oauthVar, pkceChallenge, randomToken, register, tokenRequest } from "./mcp-oauth";
 import { mcpServers } from "../../../src/state/mcp-servers";
+import { pageAsked } from "../../../src/state/task-pages";
 
 /** The settings view with one save laid over it, until the primary reports it applied. */
 function withSettingsPatch(view: any, patch: any): any {
@@ -1176,7 +1177,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/settings" && m === "GET") return json(this.get("settings") ?? { current: {}, effective: {}, options: {} });
     if (p === "/api/tasks" && m === "GET") {
-      return json(taskHistory(this.mcp.store(), { query: url.searchParams.get("q") ?? "", offset: Number(url.searchParams.get("offset")), limit: Number(url.searchParams.get("limit")), state: url.searchParams.get("state") ?? "", sort: url.searchParams.get("sort") ?? "" }));
+      return json(taskHistory(this.mcp.store(), pageAsked(url.searchParams)));
     }
     if (p === "/api/tasks/get" && m === "GET") {
       const t = taskInfo(this.mcp.store(), url.searchParams.get("id") ?? "");
