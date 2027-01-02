@@ -776,42 +776,37 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
 /** The last result in a text; undefined when it has none. */
 function resultIn(out: string): Result | undefined {
   if (!HAS_RESULT.test(out)) return undefined;
-  for (const m of [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].reverse()) {
-    const r = parsed(m[1]!) ?? parsed(repairJson(m[1]!));
-    // an example shown on the way may be a block while the result itself, at the very end, is bare
-    if (r) return bareResults(out.slice(m.index! + m[0].length)).find((b) => b.ends && b.told)?.r ?? r;
-  }
-  // codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block
-  const bare = bareResults(out), found = bare.findLast((b) => b.told) ?? bare.at(-1);
-  if (found) return found.r;
-  const end = out.lastIndexOf("}") + 1;
-  for (const at of objectStarts(out).slice(-200)) {
-    const r = parsed(repairJson(out.slice(at, end)));
+  const blocks = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].map((m) => m[1]!).reverse();
+  for (const b of blocks) {
+    const r = parsed(b) ?? parsed(repairJson(b));
     if (r) return r;
   }
-  return undefined;
+  return bareResult(out);
 }
 const HAS_RESULT = /"status"\s*:\s*"(?:done|needs_decision|failed|delegated|waiting)"/;
-/** Where a JSON object may begin: `{ id }` in the words around it is none. The last ones only, as each may be read to the end. */
-const objectStarts = (text: string): number[] => [...text.matchAll(/\{(?=\s*")/g)].map((m) => m.index!).slice(-2000);
 
-/** The results that stand in a text without a block around them, other than those inside of another object. `told`: with a
- *  summary, which the JSON of some service that the agent quotes has not. `ends`: nothing follows it. */
-function bareResults(text: string): { r: Result; told: boolean; ends: boolean }[] {
-  const found: { r: Result; told: boolean; ends: boolean }[] = [];
-  let past = 0;
-  for (const at of objectStarts(text)) {
+/** codex (and others) sometimes end the reply with a bare JSON object instead of a fenced block. It begins a line of its own: one
+ *  inside of a sentence is another tool's that the agent quotes, unless the whole reply ends on it. */
+function bareResult(out: string): Result | undefined {
+  let last: Result | undefined, told = false, past = 0;
+  for (const { index: at } of [...out.matchAll(/^[ \t]*\{(?=\s*")/gm)].slice(-200)) { // the last ones, as each may be read to the end
     if (at < past) continue;
-    const end = objectEnd(text, at);
-    if (end < 0) continue;
-    const json = text.slice(at, end);
+    const end = objectEnd(out, at);
     let value: any;
-    try { value = JSON.parse(json); } catch { continue; }
-    past = end;
-    const r = parsed(json);
-    if (r) found.push({ r, told: typeof value.summary === "string" && !!value.summary.trim(), ends: !text.slice(end).replace(/```/, "").trim() });
+    try { value = JSON.parse(out.slice(at, end)); } catch {}
+    if (end > 0 && value) {
+      past = end;
+      const r = parsed(out.slice(at, end)), says = typeof value.summary === "string" && !!value.summary.trim(); // the JSON of some service has no summary
+      if (r && (says || !told)) { last = r; told = says; }
+      continue;
+    }
+    const r = parsed(repairJson(out.slice(at, out.lastIndexOf("}") + 1)));
+    if (r) return r;
+    if (end < 0 && /^\s*\{\s*"status"/.test(out.slice(at, at + 200))) break; // cut off: a result that it quotes is not its own
   }
-  return found;
+  if (last) return last;
+  const tail = /\}\s*$/.test(out.slice(-200)) ? out.slice(out.search(/\{\s*"/)) : "";
+  return parsed(tail) ?? parsed(repairJson(tail)) ?? undefined;
 }
 
 /** The end of the JSON object that begins at `at`; -1 when it does not close. */
@@ -884,15 +879,9 @@ function repairJson(json: string): string {
   return out;
 }
 
-/** What a one-shot call answered: its last ```json block, else the object that its words end on. Throws without one. */
-function answerIn(out: string): any {
-  const m = [...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{[\s\S]*\})/);
-  try { return JSON.parse(m![1]!); } catch (e) {
-    // a brace in the words before it (`{ id }`)
-    for (const { index } of out.matchAll(/^(?=\s*\{\s*")/gm)) try { return JSON.parse(out.slice(index)); } catch {}
-    throw e;
-  }
-}
+/** What a one-shot call answered: its last ```json block, else from the first brace that a name follows (`{ id }` in its words is
+ *  none) to the last one. Throws when that is no JSON. */
+const answerIn = (out: string): any => JSON.parse(([...out.matchAll(/```json\s*(\{[\s\S]*?\})\s*```/g)].pop() ?? out.match(/(\{\s*"[\s\S]*\})/))![1]!);
 
 /** The models that route each owner message: a choice made within seconds, not a judgement. They are tried in the order
  * for every member; `[router] cli/model` in config.toml puts one first, unless that order leaves it out. */

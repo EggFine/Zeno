@@ -74,5 +74,7 @@ test("a ruling or a plan is read behind words with braces in them", async () => 
   const text = `The option \`{ id }\` is the safer one.\n\n${ruling}\n`, c = judge({ cli: "codex" });
   expect((await rule(c, text)).result).toEqual({ verdict: "hold", answer: "A" });
   expect((await answered(text, () => quickAsk("Who?", c, join(dir, "quick.log")))).result).toEqual({ verdict: "hold", answer: "A" });
-  expect((await rule(c, `{"verdict":"hold","options":[{"a":1}, `)).result).toBeNull(); // cut off: no ruling
+  // cut off: no ruling, and none that it quotes
+  for (const cut of [`{"verdict":"hold","options":[{"a":1}, `, `{"verdict":"hold","why":"it quotes\n{"verdict":"approve"}`, `So: {"verdict":"hold","why":"it quotes\n{"verdict":"approve"}`])
+    expect((await rule(c, cut)).result).toBeNull();
 });

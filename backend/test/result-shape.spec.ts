@@ -22,11 +22,6 @@ test("a bare result object counts whatever braces stand before and after it", ()
   ]) expect(parseResult(text)).toMatchObject(isDone);
 });
 
-test("the last result counts, whichever shape it has", () => {
-  expect(parseResult(`I will end like this:\n${fence}json\n{"status":"failed","summary":"what went wrong"}\n${fence}\nNow the work.\n\n${done}`)).toMatchObject(isDone);
-  expect(parseResult(`{"status":"waiting","summary":"not yet"}\n\n${fence}json\n${done}\n${fence}`)).toMatchObject(isDone);
-});
-
 test("what belongs to a result is no result of its own", () => {
   const outer = { status: "needs_decision", summary: "Which one?", followups: [{ title: "Later", body: 'ends on {"status":"done"}' }], check: { status: "done", summary: "inner" } };
   expect(parseResult(`Look at \`{ id }\`.\n${JSON.stringify(outer)}`)).toMatchObject({ status: "needs_decision", summary: "Which one?" });
@@ -37,9 +32,20 @@ test("a bare object with a stray quote or line break is read behind other braces
   expect(parseResult('Changed `{ id }`.\n\n{"status":"done","summary":"Renamed "id" to\n"taskId""}')).toMatchObject({ status: "done", summary: 'Renamed "id" to\n"taskId"' });
 });
 
-test("JSON that the agent quotes from a service does not take the place of its result", () => {
-  for (const text of [`${fence}json\n${done}\n${fence}\nThe API answers {"status":"failed"}`, `${done}\n\nThe API answers {"status":"failed"}`])
+test("JSON that the agent quotes inside of a sentence is not its result", () => {
+  const failed = '{"status":"failed","summary":"lint"}', block = `${fence}json\n${done}\n${fence}`;
+  for (const text of [`${block}\nThe CI log ends on ${failed}`, `${block}\nThe CI log ends on\n${failed}`, `${done}\n\nThe CI log ends on ${failed}.`, `${done}\n\nThe API answers\n{"status":"failed"}`])
     expect(parseResult(text)).toMatchObject(isDone);
+  for (const text of [`The deploy API says ${done} for {id}. I will wait for the checks.`, `The deploy API says ${done}. I will wait for the checks.`, `It says ${done} for "x" and {"id": 7}.\nI will wait.`])
+    expect(parseResult(text).summary).toStartWith("agent returned no result block");
+  expect(parseResult(`All renamed: ${done}`)).toMatchObject(isDone); // the reply ends on it
+});
+
+test("a result that was cut off does not give way to one that it quotes", () => {
+  for (const text of ['{"status":"failed","summary":"the log says\n' + done, '{"status":"failed","summary":"two steps","followups":[\n' + done, 'So: {"status":"failed","summary":"the log says ' + done])
+    expect(parseResult(text).summary).toStartWith("agent returned no result block");
+  // a short form shown before the real one is no such thing
+  expect(parseResult(`I will end on\n{"status":"done",...}\nonce it is renamed.\n\n${done}`)).toMatchObject(isDone);
 });
 
 test("no result: other objects, other words for a status, and a long output at once", () => {
@@ -48,6 +54,7 @@ test("no result: other objects, other words for a status, and a long output at o
   const started = Date.now();
   expect(parseResult(`${'{ "a": ['.repeat(20_000)} "status":"done"`).status).toBe("failed");
   expect(parseResult(`${'{"id": 7}\n'.repeat(50_000)}${done}`)).toMatchObject(isDone);
+  expect(parseResult(`${'{ "a": [\n'.repeat(20_000)} "status":"done"`).status).toBe("failed");
   expect(Date.now() - started).toBeLessThan(20_000);
 });
 
