@@ -38,6 +38,8 @@ your Zeno deployment.
 - `zeno guest results [--ack]` shows finished results (text and `git diff`), marked UNTRUSTED. Review before using any
   patch; nothing is merged or applied automatically.
 - `zeno guest list` · `zeno guest revoke G-xxxx` (immediate; its queued tasks are dropped).
+- `zeno revoke-sessions` (signs out every phone, browser and connector) also cancels join codes nobody has used yet.
+  Guests that joined stay.
 
 ## Limits
 Results are capped at 256 KB, tasks at 32 KB, 20 queued tasks per guest; a claimed task with no result returns to the

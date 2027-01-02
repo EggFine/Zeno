@@ -909,10 +909,11 @@ function createHub(cfg: Config) {
     void loadFeed().then(stream);
   }
 
-  /** The socket's health: ping it, and replace it when nothing (pong or event) came back in time. */
+  /** The socket's health: ping it, and replace it when nothing (pong or event) came back in time, or when it
+   *  is closed and never said so. */
   function heartbeat() {
-    if (disposed || !socket || socket.readyState !== 1) return;
-    if (Date.now() - lastFrame > STALE_AFTER) return revive();
+    if (disposed || !socket || !socket.readyState) return;
+    if (socket.readyState >= 2 || Date.now() - lastFrame > STALE_AFTER) return revive();
     try { socket.send("ping"); } catch { revive(); }
   }
 
