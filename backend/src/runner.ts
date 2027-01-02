@@ -532,10 +532,13 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   let promptBlocked = false;
   // what the agent said since its last step (ticks of the to-do list are none) or error: a result block in it is its report
   let said = "";
+  let worked = false; // it took a step, or ended a turn: a block before that only shows what one looks like
+  const stepped = () => { said = ""; worked = true; };
   /** A turn is over. Without a report in it an earlier turn's still stands: "that notification changes nothing". */
   const turnEnds = (text: string) => {
     resultText = resultText === undefined ? text : `${resultText}\n\n${text}`;
     if (resultIn(text) || !resultIn(said)) said = resultText;
+    worked = true;
   };
   const usage = launch.usage = newUsage();
   const touch = () => {
@@ -577,7 +580,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       // quota/auth walls arrive here, not as assistant text. Keep them out of assistantText so an
       // empty run can still be retried, but put them in the text classify reads.
       const failure = codexTurnError(e);
-      if (failure || codexStep(e)) said = "";
+      if (failure || codexStep(e)) stepped();
+      if (e.type === "turn.completed") worked = true;
       if (failure && failure !== seenTurnError) { seenTurnError = failure; turnErrors += `ERROR: ${failure}\n`; }
       return line;
     }
@@ -585,7 +589,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
       act.model = agyInitModel(e) ?? act.model;
       const step = agyToolStep(e);
       if (step) {
-        if (!inFlight.has(step.id) && !agyPlan(step)) said = "";
+        if (!inFlight.has(step.id) && !agyPlan(step)) stepped();
         if (step.state === "ACTIVE") {
           if (!inFlight.has(step.id)) act.steps++;
           inFlight.set(step.id, step.isSubagent ? "Agent" : step.name);
@@ -615,7 +619,7 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
         if (c.type === "tool_use") {
           inFlight.set(c.id, c.name); act.step = toolStep(c.name, c.input); act.steps++;
           if (c.name === "TodoWrite" && !e.parent_tool_use_id) act.plan = planOf(c.input) ?? act.plan;
-          else if (!e.parent_tool_use_id) said = "";
+          else if (!e.parent_tool_use_id) stepped();
         }
         else if (c.type === "text" && !e.parent_tool_use_id) {
           assistantText += c.text;
@@ -717,7 +721,8 @@ export async function runAgent(cli: string, start: string | Launch, cwd: string,
   // a custom command names no steps: its report is what its output ends on
   if (!json && /\}\s*(```\s*)?$/.test(raw)) said = raw;
   const report = !!resultIn(said);
-  launch.reported = report && (!code || timedOut || stalled > 0); // one that broke off by itself may say why on stderr only
+  // one that broke off by itself may say why on stderr only, and one that was stopped before it did anything has only shown an example
+  launch.reported = report && (!code || ((timedOut || stalled > 0) && (worked || !json)));
   // Claude's result is its last message alone, which leaves out a report that only a tick of the list followed: finished
   // work would count as failed and run again. Of a run refused in the middle of its work an example is no result either.
   const response = report ? said : resultText ?? (turnErrors && code ? said : assistantText);
