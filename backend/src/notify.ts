@@ -1,9 +1,9 @@
 // Slack / Discord: outbound notifications + polling owner replies (no public webhook server needed).
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
-import { type Cfg, P, fileId, hostName, isPrimary, list } from "./core";
+import { type Cfg, P, fileId, hostName, list } from "./core";
 import type { Brief } from "./briefing";
-import { appendEvent, type Event, forwardEvent, storeMedia, uploadMedia } from "./server";
+import { appendEvent, type Event, storeMedia } from "./server";
 
 export type NotifyOpts = { kind?: Event["kind"]; ref?: string; options?: string[]; attachments?: string[]; from?: string;
   /** Team channel only: no ntfy / Slack / Discord (agents' routine results). */ quiet?: boolean; brief?: Brief;
@@ -38,13 +38,10 @@ export async function notify(text: string, cfg: Cfg, o: NotifyOpts = {}): Promis
   const n = cfg.notify ?? {};
   const ids: string[] = [];
   const files = (o.attachments ?? []).filter((f) => existsSync(f));
-  // 1) the hub's own chat timeline (primary-local; workers forward to the primary server)
+  // 1) the hub's own chat timeline: this machine's feed, and from there the owner's hub (setMirror)
   const ev = { from: o.from ?? `hub@${hostName(cfg)}`, kind: o.kind ?? "notice", text, ref: o.ref, options: o.options, ...(o.brief ? { brief: o.brief } : {}), ...(o.withdrawn ? { withdrawn: o.withdrawn } : {}), ...(o.answers ? { answers: o.answers } : {}), ...(o.channel ? { channel: o.channel } : {}), ...(o.read_first ? { read_first: true } : {}) } as Omit<Event, "id" | "ts">;
-  if (isPrimary(cfg)) { appendEvent({ ...ev, attachments: files.map(storeMedia) }); ids.push("hub"); }
-  else {
-    const urls = (await Promise.all(files.map((f) => uploadMedia(f, cfg)))).filter(Boolean) as string[];
-    if (await forwardEvent({ ...ev, attachments: urls }, cfg)) ids.push("hub");
-  }
+  appendEvent({ ...ev, attachments: files.map(storeMedia) });
+  ids.push("hub");
   if (o.quiet) return ids;
   // 2) phone push via ntfy (self-hostable; tap opens the chat page)
   try {

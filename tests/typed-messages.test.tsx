@@ -1,6 +1,7 @@
 /** What the app sends from the places where the owner types. The hub tells their own words by these fields
  *  (`typedInApp` in backend/src/server.ts), and backend/test/typed-messages.spec.ts posts these very bodies. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { createDemoHub } from "../src/state/demo";
 import bodies from "./fixtures/typed-messages.json";
 

@@ -7,6 +7,7 @@ import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, list, readDoc, setBeatAccounts, teamClis, unshim, watchClis, HOME_DIR } from "./core";
+import { loginReply } from "../../src/state/answers";
 import type { QuotaWindow } from "../../src/state/quota";
 import { notify } from "./notify";
 import { askQuota, keepQuota, keptQuotas, quotaDue, quotaOf } from "./quota";
@@ -760,7 +761,8 @@ async function alertIfAllExhausted(cfg: Cfg) {
 }
 
 // ------------------------------------------------------------------ remote-assisted login
-type Pending = { id: string; account: string; proc: ReturnType<typeof Bun.spawn>; started: number };
+type Pending = { id: string; account: string; proc: ReturnType<typeof Bun.spawn>; started: number; of: Account; needsCode: boolean;
+  /** What was replied to it. */ seen: Set<string>; cancelled?: boolean; /** The owner signed in another way: this one ends, and nothing failed. */ over?: boolean };
 const pending = new Map<string, Pending>();
 
 function loginCommand(a: Account): { cmd: string[]; needsCode: boolean } {
@@ -807,7 +809,7 @@ export async function startLogin(a: Account, cfg: Cfg) {
   const proc = pty
     ? Bun.spawn(argv, { env, terminal: { cols: 500, rows: 50, data: (_t, d) => void onData(dec.decode(d, { stream: true })) } })
     : Bun.spawn(argv, { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  pending.set(id, { id, account: k, proc, started: Date.now() });
+  pending.set(id, { id, account: k, proc, started: Date.now(), of: a, needsCode, seen: new Set() });
   let buf = "";
   let sent = false;
   const host = hostName(cfg);
@@ -835,6 +837,8 @@ export async function startLogin(a: Account, cfg: Cfg) {
   };
   if (!pty) void Promise.all([pump(proc.stdout as ReadableStream), pump(proc.stderr as ReadableStream)]);
   proc.exited.then(async (code) => {
+    if (pending.get(id)?.over) return void pending.delete(id);
+    const cancelled = pending.get(id)?.cancelled;
     const started = pending.get(id)?.started; // this attempt's own start, kept across a mid-flight backoff reset
     pending.delete(id);
     const ok = code === 0;
@@ -856,9 +860,9 @@ export async function startLogin(a: Account, cfg: Cfg) {
     if (!ok) st.accounts[k].login_tried = started ?? prev.login_tried ?? Date.now();
     save(st);
     const next = fails ? ` → next try in ${Math.round(loginBackoffMs(fails) / 60_000)}m` : "";
-    journal(host, ok ? `${k} logged in (${id})` : `${k} login ${id} failed (exit ${code})${next}`);
+    journal(host, ok ? `${k} logged in (${id})` : `${k} login ${id} ${cancelled ? "cancelled" : `failed (exit ${code})`}${next}`);
     // The owner can act on a sent link or the first silent failure; repeating the same silent failure is noise.
-    if (ok || sent || fails === 1)
+    if (!cancelled && (ok || sent || fails === 1))
       await notify(ok ? L(`${k} logged in, the fleet continues`, `${k} 登录成功，fleet 继续运转`) : sent ? L(`${id} login did not finish (exit ${code}), a new link will follow`, `${id} 登录未完成（exit ${code}），稍后会再发新链接`) : L(`${id} login for ${k} exited (code ${code}) without printing a link; retrying with backoff, run \`${a.cli} login\` on ${host} to fix it now`, `${id}：${k} 的登录命令没打出链接就退出了（exit ${code}），之后会逐步拉长重试间隔；可在 ${host} 上手动执行 \`${a.cli} login\` 立即修复`), cfg);
   });
   setTimeout(() => { if (pending.has(id)) proc.kill(); }, 30 * 60_000); // link expiry
@@ -881,6 +885,30 @@ export function submitLoginCode(id: string, code: string): boolean {
   const stdin = p.proc.stdin as import("bun").FileSink;
   typeLoginCode((s) => { stdin.write(s); stdin.flush(); }, code, undefined, p.account.startsWith("agy-") ? "\n" : "\r"); // agy reads a line, it has no terminal
   return true;
+}
+
+/** What the owner's reply does to a sign-in that runs here. Only a code is typed into it, and only "done" or "cancel" ends it: a question
+ *  used to go in as the code, which spoiled the sign-in. Otherwise it goes on, and the line to tell them so comes back. A code
+ *  counts once, and so does each reply from Slack and Discord, which hand the last messages over at every look. */
+export function answerLogin(id: string, reply: string, source = "chat"): { did: "code" | "ended" } | { did: "waits"; say: string } | undefined {
+  const p = pending.get(id);
+  if (!p) return undefined;
+  const said = loginReply(reply), pasted = typeof said === "object" ? said.code : undefined, once = pasted ?? `${source} ${reply}`;
+  if ((pasted || source !== "chat") && p.seen.has(once)) return undefined;
+  p.seen.add(once);
+  if (pasted && p.needsCode) {
+    // claude takes the page's code with the state behind "#"; a link has the two apart
+    const state = p.of.cli === "claude" && !pasted.includes("#") ? reply.match(/[?&]state=([\w.~%-]+)/)?.[1] : undefined;
+    if (submitLoginCode(id, state ? `${pasted}#${state}` : pasted)) return { did: "code" };
+  }
+  if (said === "done" || said === "cancel") {
+    p.over = usable(p.of); // signed in on that computer meanwhile
+    p.cancelled = said === "cancel";
+    if (p.over || p.cancelled) { p.proc.kill(); return { did: "ended" }; }
+  }
+  return { did: "waits", say: p.needsCode
+    ? L(`${id} still waits for the code from the sign-in page: reply with the code alone (\`${id} <code>\`), or \`${id} cancel\``, `${id} 还在等登录页给出的授权码：请只回复授权码（\`${id} <授权码>\`），不登录就回复 \`${id} 取消\``)
+    : L(`${id} finishes by itself once the device code is entered on the page. To stop it, reply \`${id} cancel\``, `${id} 在网页上输入设备码后会自动完成。不登录就回复 \`${id} 取消\``) };
 }
 
 /** Consecutive logins that did not finish. Both kinds back off: a command that dies before printing a link

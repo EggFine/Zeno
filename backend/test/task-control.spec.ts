@@ -39,6 +39,15 @@ const setup = `
 `;
 
 const cases: Record<string, string> = {
+  "a task that left its run just before the owner cancelled it is closed by the primary, with its card": `
+    add("blocked", "T-9621", { stop: "cancel", decision: "D-9621" });
+    writeDoc(P("decisions", "open", "D-9621.md"), { id: "D-9621", task: "T-9621", question: "which one?" }, "");
+    add("waiting", "T-9622", { stop: "finish" });
+    await tick(cfg, false); // not by a worker
+    assert.deepEqual([where("T-9621"), where("T-9622")], ["blocked", "waiting"]);
+    await tick({ ...cfg, fleet: { primary: "worker" } }, false);
+    await until(() => where("T-9621") === "rejected" && where("T-9622") === "done");
+    assert.ok(existsSync(P("decisions", "closed", "D-9621.md")) && !existsSync(P("decisions", "open", "D-9621.md")));`,
   "a word to a running task: it stops, and the same claim goes on at once with it": `
     await begin("T-9601");
     addFollowUp(file("active", "T-9601"), "use the blue one", false);

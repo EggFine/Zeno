@@ -41,18 +41,18 @@ import { prMergeCmd, pushCmd } from "./merge";
 import { prCarryCmd, prReviewCmd } from "./review";
 import { sharedSecrets } from "./secrets";
 import { doctor, visual } from "./visual";
-import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, forwardEvent, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, openTaskFile, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, withParts } from "./server";
+import { ackInbound, answerFromChat, appendEvent, cancelTask, feed, handleOwnerMessage, holdChat, localAttachments, mediaDays, picturesIn, wordsToAnsweredCard, pendingInbound, newestLines, pruneMedia, recentChat, setApplyOp, setCancelTask, setUpdateFleet, onAnswer, onSettingsSaved, startServer, status as hubStatus, openTaskFile, withParts } from "./server";
 import { type Assistant, assistantFor } from "./assistant";
 import { type Model, addFollowUp, hearNow, pauseTask, isAck, reopenTask, routeWithoutModel, type BrainOut, systemPrompt, dataActs, localStore, githubItem, logBrain, think } from "./brain";
 import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src/tools";
-import { cloudDeploy, cloudMedia, startCloudBridge } from "./cloud";
+import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, startOutbox } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
-import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
-import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, batchReplaced, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
+import { adoptCloudUrl, asideTold, clockSkewMs, readHubToml, setAside } from "./sync";
+import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed, batchReplaced } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
 import { CODE, inflight, track, turnsByKey, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
-import { accountEnv, accountsStatus, classify, classifyFor, failoverAccount, loginOf, networkBlocked, pendingLoginIds, pickAccount, reportFailure, refreshQuotas, reportNetworkBlock, retryLogins, submitLoginCode, taskAccount } from "./accounts";
+import { accountEnv, accountsStatus, answerLogin, classify, classifyFor, failoverAccount, networkBlocked, pendingLoginIds, pickAccount, reportFailure, refreshQuotas, reportNetworkBlock, retryLogins, taskAccount, loginOf } from "./accounts";
 import { channelPrompt, channels, resolveChannels, taskChannels, updateChannel } from "./channels";
 import { shellBash } from "./shell";
 import { watchSimulator } from "./simulator";
@@ -685,7 +685,10 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
       return told;
     }
     if (r.id.startsWith("L-")) {
-      if (submitLoginCode(r.id, r.answer)) journal(host, `🔑 ${r.id} login code received via ${r.source}`);
+      const login = answerLogin(r.id, r.answer, r.source);
+      if (login?.did === "code") journal(host, `🔑 ${r.id} login code received via ${r.source}`);
+      else if (login?.did === "ended") journal(host, `🔑 ${r.id} login ended by the owner via ${r.source}`);
+      else if (login?.did === "waits") await say(login.say);
       return told;
     }
     if (r.source === "chat-amend") {
@@ -1424,6 +1427,21 @@ function cardAsks(id: string): string {
   return JSON.stringify([meta.question, meta.options, meta.recommendation, body]);
 }
 
+/** The data folder was another copy for a while, and files of this computer that differ from the team's were put aside (sync.ts). */
+export function noteSetAside(cfg: Cfg, host: string, tellOwner: (text: string) => unknown = (text) => notify(text, cfg, { kind: "notice" })) {
+  const aside = setAside(), lines: string[] = [];
+  for (const { dir, files } of aside) {
+    const first = (f: string) => Number(!/^(tasks|decisions)\//.test(f)), names = files.toSorted((a, b) => first(a) - first(b)), more = names.length - 5;
+    const list = names.slice(0, 5).map((f) => `- ${f}`).join("\n"), dots = more > 0 ? L(`\n- and ${more} more`, `\n- 还有 ${more} 个`) : "";
+    const text = L(`The data folder on ${host} was replaced by another copy. What was synced is back. These files there were different and may hold results that were never sent, so they are kept in ${dir}:`,
+      `${host} 上的数据文件夹被换成了另一份，同步过的内容已经补回来。下面这些文件和同步的不一样，里面可能有还没传出去的结果，原样留在 ${dir}：`) + `\n${list}${dots}`;
+    void tellOwner(text);
+    lines.push(text.replace(/\n- /g, " "));
+  }
+  if (aside.length) asideTold();
+  for (const line of lines) journal(host, line);
+}
+
 export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(background)) {
   const host = hostName(cfg);
   // first thing: a measurement whose process died (or overran) must not leave the other agents paused (backend/src/bench.ts)
@@ -1441,7 +1459,8 @@ export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(b
     try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }
     heartbeat(cfg, running, sample(cfg));
     warnClockSkew(host);
-    await noticeStops(host);
+    await noticeStops(host, primary);
+    noteSetAside(cfg, host);
     const back = takeBack(host);
     if (primary) {
       runRoutines(cfg, host, primary);
@@ -1673,13 +1692,18 @@ async function foreground(cfg: Cfg) {
 }
 
 /** What the owner asked of a task running here, written on the primary and read with this machine's own pull. */
-async function noticeStops(host: string) {
+async function noticeStops(host: string, primary: boolean) {
   for (const id of runningIds) {
     const f = P("tasks", "active", `${id}.md`);
     const { stop, claimed_by } = existsSync(f) ? readDoc(f).meta : ({} as Record<string, string>);
     if (!stop || claimed_by !== host || stopped.has(id) || cancelled.has(id)) continue;
     if (stop === "cancel" || stop === "finish") void closeTask(host, id, stop === "finish"); // it takes the lock itself: after this section
     else stopRun(id);
+  }
+  // it had left its run just before they asked (sync.ts joinTask): nothing runs that could take it up
+  if (primary) for (const d of ["inbox", "waiting", "blocked"]) for (const p of list(P("tasks", d), /^T-.*\.md$/)) {
+    const { id, stop } = readDoc(p).meta;
+    if (id && (stop === "cancel" || stop === "finish")) void closeTask(host, id, stop === "finish");
   }
 }
 
@@ -1973,7 +1997,7 @@ async function daemon(cfg: Cfg) {
     journal(host, `⚙️ owner changed settings: ${summary}`);
     await _commitPush(`[${host}] settings: ${summary.slice(0, 60)}`);
   }));
-  if (isPrimary(cfg, host)) startCloudBridge(cfg);
+  if (isPrimary(cfg, host)) startCloudBridge(cfg); else startOutbox(cfg);
   // a merge the owner has to look at again; what Zeno settles by itself shows on the PR only
   if (isPrimary(cfg, host)) startMergeQueue({ onNotice: (text) => { appendEvent({ from: "hub", kind: "notice", text }); } });
   // optional Slack watch (Settings → Slack): one Socket Mode connection, no AI until a message concerns the owner (backend/src/slack.ts)
@@ -2018,13 +2042,18 @@ async function daemon(cfg: Cfg) {
   if (!lastUpdateCheck()) noteUpdateCheck();
   let lastUpdate = 0, failures = 0;
   for (;;) {
+    // the data folder is gone: without its settings every machine would take itself for the primary (sync.ts folderGone)
+    if (!existsSync(P("config.toml"))) await pull({ force: true }).catch((e) => console.error(`sync: ${e}`));
     const c = loadConfig();
     // restore the sleep block if its helper was killed; report only a change, never every tick
     const was = awake;
     awake = await stayAwake();
     if ("error" in awake && !("error" in was)) journal(host, L(`⚠️ lost the sleep block: ${awake.error}`, `⚠️ 阻止睡眠失效：${awake.error}`));
     if ("how" in awake && "error" in was) journal(host, `☕ awake again: ${awake.how}`);
-    if (adoptCloudUrl(c.cloud?.url)) journal(host, `☁️ hub moved: now syncing with ${c.cloud.url}`);
+    if (adoptCloudUrl(c.cloud?.url)) {
+      journal(host, `☁️ hub moved: now syncing with ${c.cloud.url}`);
+      if (!isPrimary(c, host)) startOutbox(loadConfig()); // what is said here goes there too
+    }
     if (!updating && existsSync(RESTART_FLAG())) { // `hub restart` (throttled) / `hub restart --force`
       const force = readFileSync(RESTART_FLAG(), "utf8").includes("force");
       if (takeStop()) void drainAndExit("stop", host);
@@ -2253,6 +2282,7 @@ async function main() {
   setApprovalGate((src) => needsApproval(loadConfig(), src));
   setIdTag(idTagFor(cfg, hostName(cfg))); // every id minted on a non-primary host carries its tag (T-M0001)
   const host = hostName(cfg);
+  if (cmd !== "start" && cmd !== "daemon") commandOutbox(cfg);
   switch (cmd) {
     case "init": {
       // a bare `--worker` (older install lines) means the default: join an existing zeno
@@ -2312,17 +2342,14 @@ async function main() {
       // an answer from here counts as the owner's and opens the merge gate, so a running agent may not give one
       if (process.env.ZENO_AGENT) { console.error('only the owner answers a card; if nobody needs to answer it any more: zeno withdraw D-0001 "<reason>"'); process.exitCode = 1; return; }
       // the apps mark a card answered from the owner's messages (src/state/hub.ts answeredIds): post the answer as a tap would
-      const echo = async () => {
-        const ev = { from: "owner", kind: "owner", text: `${id} ${ans.join(" ")}` } as const;
-        if (!(await forwardEvent(ev, cfg))) appendEvent(ev); // no hub URL: the primary's own feed is the timeline
-      };
+      const echo = () => { appendEvent({ from: "owner", kind: "owner", text: `${id} ${ans.join(" ")}` }); };
       await pull();
       if (id.startsWith("P-")) { if (!resolveProposals(id, ans.join(" "), `owner(cli@${host})`)) { console.error(`${id} is not open, or this is no pick: give its item numbers (1,3), all or none`); process.exit(1); } journal(host, `${id} owner approved via cli: ${ans.join(" ")}`); await commitPush(`[${host}] approve ${id}`); return void (await echo()); }
       if (!closeDecision(id, ans.join(" "), `owner(cli@${host})`)) {
         if (!overrideJudge(id, ans.join(" "), `cli@${host}`, host)) { console.error("no such open decision"); process.exit(1); }
       } else journal(host, `✔ ${id} owner answered via cli: ${ans.join(" ")}`);
       await commitPush(`[${host}] decide ${id}`);
-      return void (await echo());
+      return echo();
     }
     case "withdraw": { // an agent takes back a card nobody needs to answer any more; it can never answer one
       const [id = "", ...words] = rest;
@@ -2519,12 +2546,13 @@ async function leaveGate() {
 /** Run the command line this process was started with. */
 export async function run() {
   await leaveGate();
-  try { await main(); } catch (e) {
+  try { await main(); if (!(await closeOutbox())) process.exit(); } catch (e) {
     const cmd = Bun.argv[2] ?? "";
     console.error(e);
     if (["init", "install", "update", "tick", "learn"].includes(cmd) && !process.env.HUB_NO_MEDIC) {
       await medic(`\`hub ${Bun.argv.slice(2).join(" ")}\` failed:\n${(e as Error)?.stack ?? e}`, loadConfig(), { auto: true, kind: `cmd-${cmd}` });
     }
+    await closeOutbox();
     process.exit(1);
   }
 }

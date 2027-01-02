@@ -1,5 +1,6 @@
 /** What is picked looks one way: a thumb among a few, a wash in a list; and picking moves nothing. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

@@ -1,5 +1,6 @@
 // The bar at a phone's foot belongs to the first page: a page opened from a tab goes over both, and back shows both.
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const STORAGE = { "hub.lang": "en", "hub.url": "http://demo", "hub.token": "demo" };
 const PHONE = { width: 390, height: 844, safeArea: { top: 59, bottom: 34, left: 0, right: 0 } } as const;

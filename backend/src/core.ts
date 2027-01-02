@@ -8,6 +8,7 @@ import { machineId, machineName } from "./machine";
 import { simulatorFault, simulatorFaultSince } from "./simulator";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
+import { docText } from "./task-copies";
 import { damagedMemory, isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
@@ -195,9 +196,7 @@ export const asText = (v: unknown): string =>
 
 export function writeDoc(path: string, meta: Record<string, string | undefined>, body: string) {
   mkdirSync(dirname(path), { recursive: true });
-  const head = Object.entries(meta).filter(([, v]) => v !== undefined)
-    .map(([k, v]) => `${k}: ${String(v).replace(/\n/g, " ")}`).join("\n");
-  writeFileSync(path, `---\n${head}\n---\n${asText(body).trimEnd()}\n`);
+  writeFileSync(path, docText(meta, asText(body)));
 }
 
 export const list = (dir: string, re = /\.md$/) =>
@@ -790,7 +789,8 @@ async function _claim(path: string, host: string): Promise<string | null> {
   const raw = readFileSync(path);
   const { meta, body } = readDoc(path);
   const dest = P("tasks", "active", `${meta.id}.md`);
-  writeDoc(dest, { ...meta, parked: undefined, parked_noted: undefined, unservable_since: undefined, claimed_by: host, started: now(), host_caps: hostCaps(loadConfig()).join(",") }, body);
+  const started = now();
+  writeDoc(dest, { ...meta, parked: undefined, parked_noted: undefined, unservable_since: undefined, claimed_by: host, started, host_caps: hostCaps(loadConfig()).join(",") }, body);
   unlinkSync(path);
   const claimed = [dest, path].map((p) => relative(DATA, p).replaceAll("\\", "/"));
   if (await _commitPush(`[${host}] claim ${meta.id}: ${meta.title}`, { takenBack: claimed })) {
@@ -799,16 +799,16 @@ async function _claim(path: string, host: string): Promise<string | null> {
     // The task is the winner's: starting it crashed the worker, and putting it back would run it twice.
     return existsSync(dest) && readDoc(dest).meta.claimed_by === host ? dest : null;
   }
-  // undo only our claim (other pending local results stay queued); after a lost race the pull already applied the winner
-  sync.revertLocal(claimed); // nothing to wait for from here on: a task never pushed is in no folder until the last line
-  // A claim of ours restored from the sync base is a stale copy: its delete never reached the Worker, so the base still
-  // holds it. Keeping it makes the reaper fire on every tick and rewrite the requeued copy from it, resetting the
-  // attempt and stall counters. A lost race restores the winner's claim instead, which names another host (one daemon
-  // per host: a claim naming this host that no run owns is stale by definition).
-  const back = existsSync(dest) ? readDoc(dest).meta : null;
-  if (back?.claimed_by === host) rmSync(dest, { force: true });
-  // a task queued here and not pushed yet has no synced copy to revert to: put it back rather than delete it
-  if (!readdirSync(P("tasks")).some((d) => existsSync(P("tasks", d, `${meta.id}.md`)))) writeFileSync(path, raw);
+  // Undo only our claim (other pending local results stay queued); after a lost race the pull already applied the winner, whose
+  // claim names another host. One daemon per host: a claim naming this host that no run owns is stale by definition, and kept
+  // it would make the reaper rewrite the queued copy from it on every tick.
+  // Nothing to wait for from here on: the task is in no folder until the last line.
+  const back = existsSync(dest) ? readDoc(dest) : null;
+  if (back?.meta.claimed_by === host) rmSync(dest, { force: true });
+  // As it was here, with what the owner wrote on it since the last sync. An earlier claim of ours that the Worker had stored
+  // without our knowing has their words of both sides.
+  if (!readdirSync(P("tasks")).some((d) => existsSync(P("tasks", d, `${meta.id}.md`))))
+    back && back.meta.started !== started ? writeDoc(path, meta, back.body) : writeFileSync(path, raw);
   return null;
 }
 

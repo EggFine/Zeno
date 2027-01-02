@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 
 describe("main window", () => {
   test("on macOS closing it hides it, and the Dock icon shows it again", async () => {

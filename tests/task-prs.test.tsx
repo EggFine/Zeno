@@ -1,5 +1,6 @@
 /** A task and its pull requests: each page leads to the other, and a pull request shows its task's whole conversation. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

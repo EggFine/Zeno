@@ -1,6 +1,7 @@
 // A button does not end what an input method composes. Whatever the app then puts in the field (nothing, after Send)
 // takes the place of the composed word at once, so the word does not stay there and go out with the next message.
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 
 /** The app in the in-app demo. */
 async function demo() {

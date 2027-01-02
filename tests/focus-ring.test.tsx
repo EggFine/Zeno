@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 for (const platform of ["macos", "linux", "windows"] as const) {
   test(`the control a dialog focuses as it opens shows the ring for the keyboard only (${platform})`, async () => {

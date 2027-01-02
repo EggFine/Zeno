@@ -1,9 +1,8 @@
 /** The owner edits the team in the app: members, routines, rules and memory, how it works; and signs devices in with a link. */
-import { expect, open as openApp, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { pairOf } from "../src/state/pair";
 
-/** The app once it has drawn: it reads its storage first. */
-const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; };
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };
 const PROFILE = "# Lead — default owner of any task\n\nDo it well.\n";

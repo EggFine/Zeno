@@ -1,4 +1,5 @@
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 for (const platform of ["ios", "macos"] as const) {
   test(`${platform}: a failure is not shown as a success, and stays after a success would have gone`, async () => {

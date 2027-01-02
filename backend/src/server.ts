@@ -32,7 +32,7 @@ import { routineState, routineTimes } from "./routine-times";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
-import { isPick } from "../../src/state/answers";
+import { isPick, loginReply, maybeCode } from "../../src/state/answers";
 import { pageAsked } from "../../src/state/task-pages";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
@@ -93,7 +93,7 @@ export type Event = {
 
 export const MEDIA = join(DATA, "..", "media");
 const NSH_WEB = join(import.meta.dir, "../..", "dist", "web", "zeno"); // built NSH web client
-export const FEED_DIR = join(DATA, "..", "feed"); // primary-local (next to the data repo), append-only JSONL per day
+export const FEED_DIR = join(DATA, "..", "feed"); // machine-local (next to the data repo), append-only JSONL per day
 /** `status`: the client asked for dashboard frames (?v=2), as the web client always does. */
 type Sock = ServerWebSocket<{ status?: boolean }>;
 const sockets = new Set<Sock>();
@@ -143,7 +143,7 @@ let ownerTask: OwnerTask | null = null;
 
 const today = () => new Date().toLocaleDateString("sv-SE");
 
-let mirror: ((e: Event) => void) | null = null; // cloud bridge: copies primary events to the Cloudflare hub
+let mirror: ((e: Event) => void) | null = null; // this machine's outbox (cloud.ts): every event goes up to the owner's hub
 export const setMirror = (fn: (e: Event) => void) => { mirror = fn; };
 
 export function appendEvent(e: Omit<Event, "id" | "ts"> & Partial<Pick<Event, "id" | "ts">>, opts: { mirror?: boolean } = {}): Event {
@@ -192,11 +192,17 @@ const fileName = (path: string) => basename(path).replace(/^\d+-(?:[0-9a-f]{8}-)
 /** The owner's files by their names: "this picture" means one of them. */
 const filesOf = (e: Event) => (e.from === "owner" && e.attachments?.length ? L(`[attached: ${e.attachments.map(fileName).join(", ")}]`, `[附件：${e.attachments.map(fileName).join("、")}]`) : "");
 
+/** The owner pasted the code of a sign-in, or something that may be one: no AI sees it. */
+function pastedCode(e: Event): boolean {
+  const id = e.text?.match(/^\s*L-[A-Z]?\d{4,}\b[\s:：,，-]*/)?.[0], said = (e.text ?? "").slice(id?.length ?? 0);
+  return e.from === "owner" && (!!id || !!e.ref?.startsWith("L-")) && (typeof loginReply(said) === "object" || maybeCode(said));
+}
+
 /** The conversation before an owner message as plain lines, oldest first: what "no", "that one", "as I said" in it refer to.
  *  The message itself is left out, and so are those the owner wrote after it (`id`: its event; each has a turn of its own). */
 export function recentChat(text = "", opts: { channel?: string; task?: string; id?: string } = {}): string[] {
   const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString(), talk = (e: Event) => e.from === "owner" || !!e.assistant || !!e.re || !!e.answers;
-  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && (e.text?.trim() || filesOf(e)) && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
+  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && !pastedCode(e) && (e.text?.trim() || filesOf(e)) && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
   const at = opts.id ? evs.findIndex((e) => e.id === opts.id) : -1, last = evs.at(-1);
   if (at >= 0) evs = evs.filter((e, i) => i < at || e.from !== "owner");
   else if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);
@@ -229,38 +235,6 @@ export function storeMedia(path: string): string {
   const name = `${Date.now()}-${safeName(basename(path)) || "file"}`;
   writeFileSync(join(MEDIA, name), readFileSync(path));
   return `/media/${name}`;
-}
-
-/** Workers (not primary) upload media to the primary server. */
-export async function uploadMedia(path: string, cfg: Cfg): Promise<string | null> {
-  const url = cfg.server?.url;
-  if (!url) return null;
-  const fd = new FormData();
-  fd.append("file", Bun.file(path), basename(path));
-  try {
-    const r = await fetch(`${url.replace(/\/$/, "")}/api/media`, { method: "POST", body: fd, headers: { Authorization: `Bearer ${cfg.server?.token}` } });
-    if (!r.ok) { console.error(`uploadMedia ${url}: HTTP ${r.status}`); return null; }
-    return ((await r.json()) as any).url;
-  } catch (e) {
-    console.error(`uploadMedia ${url}: ${e}`);
-    return null;
-  }
-}
-
-/** Workers forward events to the primary so the chat timeline is complete. */
-export async function forwardEvent(e: Omit<Event, "id" | "ts">, cfg: Cfg) {
-  const url = cfg.server?.url;
-  if (!url) return false;
-  try {
-    const r = await fetch(`${url.replace(/\/$/, "")}/api/events`, {
-      method: "POST", body: JSON.stringify(e), headers: { Authorization: `Bearer ${cfg.server?.token}`, "Content-Type": "application/json" },
-    });
-    if (!r.ok) { console.error(`forwardEvent ${url}: HTTP ${r.status}`); return false; }
-    return true;
-  } catch (e) {
-    console.error(`forwardEvent ${url}: ${e}`);
-    return false;
-  }
 }
 
 /** The last journal lines, for each task's timeline. */
@@ -765,14 +739,18 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 /** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
 const arriving = turnsByKey();
 
-/** What a message says to a card, named in it or replied to. `answers`: it is that card's answer, and not words for the chat. */
-function toCard(text: string, reply_to?: string) {
+/** What a message says to a card, named in it or replied to. `answers`: it is that card's answer, and not words for the chat.
+ *  `typed`: the owner's words without the paths of their files, which a sign-in goes by. */
+function toCard(text: string, reply_to?: string, typed = text) {
   const m = text.match(ID);
   const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
-  const answer = (m ? m[2]! : text).trim();
+  const said = (typed.match(ID)?.[2] ?? typed).trim(), toLogin = !!id?.startsWith("L-") && (!ownerTask || !!loginReply(said) || maybeCode(said));
+  const answer = toLogin ? said : (m ? m[2]! : text).trim();
   // a proposals card takes the numbers of its items, all or none; words ("just the docs one", "all but 2") go to the brain, which sees the items
   const batch = id?.startsWith("P-") ? P("decisions", "open", `${id}.md`) : "";
-  const words = !!ownerTask && !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined);
+  // a sign-in takes the code, "done" or "cancel"; a question about it is for the chat, and the sign-in goes on. What may be a code goes to
+  // no AI: the sign-in says what it waits for
+  const words = !!ownerTask && (id?.startsWith("L-") ? !toLogin : !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined));
   return { id, answer, words, answers: id && !words && !wordsToAnsweredCard(id, answer) ? id : null };
 }
 
@@ -786,13 +764,13 @@ export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
   att: { settled?: string[]; paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; typed?: boolean } = {},
 ) {
-  const own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
+  const typed = text, own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
   const paths = att.paths ?? [], page = reply_to ?? "";
   if (paths.length || arriving.busy(page)) {
     const files = await arriving(page, async () => (paths.length ? saveAttachments(att.key ?? crypto.randomUUID(), paths, att.fetch) : []));
     if (paths.length) text = withAttachments(text, files, paths.length - files.length);
   }
-  const { id, answer, words, answers } = toCard(text, reply_to);
+  const { id, answer, words, answers } = toCard(text, reply_to, typed);
   // a reply to an agent's message about a task (or a message on its page): it goes to that task, whatever came just before
   const replyTask = !id && reply_to && /^T-[A-Z]?\d{4,}$/.test(reply_to) ? reply_to : undefined;
   const settled = att.settled ? { settled: att.settled } : {};
@@ -1078,7 +1056,11 @@ export function startServer(cfg: Cfg, onOwnerTask: OwnerTask) {
         try { for (let done = 0; done < bytes.length; ) done += writeSync(fd, bytes, done, bytes.length - done, at + done); } finally { closeSync(fd); }
         return json({ url: `/media/${part.id}` });
       }
-      if (url.pathname === "/api/events" && req.method === "POST") return json(appendEvent(await req.json() as Event));
+      if (url.pathname === "/api/events" && req.method === "POST") {
+        const e = await req.json() as Event;
+        // sent again by a machine that never saw the answer, as in the Worker
+        return json(e.id && feed("", 5000).some((x) => x.id === e.id) ? { duplicate: true } : appendEvent(e));
+      }
       if (url.pathname === "/api/messages" && req.method === "POST") {
         const { text = "", reply_to, attachments, thread: inThread, client_id, channel: inChannel, act: inAct } = (await req.json()) as { act?: unknown; text?: string; reply_to?: string; attachments?: unknown; thread?: unknown; client_id?: unknown; channel?: unknown };
         const channel = typeof inChannel === "string" && inChannel ? channels().find((c) => c.slug === inChannel)?.slug : undefined;

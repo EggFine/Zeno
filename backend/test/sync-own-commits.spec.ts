@@ -137,7 +137,7 @@ test("a claim that got no answer is undone here, and its own copy still arrives"
   put("tasks/inbox/T-0001.md", "work\n"); await sync.commitPush("new task"); await sync.pull();
   remove("tasks/inbox/T-0001.md"); put("tasks/active/T-0001.md", "work, claimed by a\n");
   const takenBack = ["tasks/active/T-0001.md", "tasks/inbox/T-0001.md"];
-  await unanswered("claim", { takenBack }); sync.revertLocal(takenBack); // what core.claim does on false
+  await unanswered("claim", { takenBack }); sync.revertLocal(takenBack); // the caller puts them back
   expect(has("tasks/inbox/T-0001.md")).toBe(true);
   await sync.pull(); // the claim was stored: the queued copy goes, as another machine may not start it
   expect([has("tasks/inbox/T-0001.md"), has("tasks/active/T-0001.md")]).toEqual([false, true]);

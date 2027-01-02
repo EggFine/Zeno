@@ -3,7 +3,7 @@
 // The machines (which run Claude/Codex) only make outbound HTTPS calls here; nothing needs to reach them.
 //
 // Client API (same shape as the local hub server):
-//   GET /api/feed?since=&after=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
+//   GET /api/feed?since=&after=&before=  · WS /api/stream?token=  · POST /api/messages {text, reply_to?, attachments?: ["/media/<id>"]}
 //   GET /api/status  · GET|PUT /api/settings  · POST /api/media (multipart) · GET /media/<id>
 //   POST /api/uploads (multipart `file`; the owner's files for a message: any type, ≤ 25 MB) → {url: "/media/<id>"}
 //   POST /api/uploads/part?n=&of= (the bytes; &name=&type= with the first, &id= with the others) → {url}: the same, in parts
@@ -108,6 +108,8 @@ function sameStr(a: string, b: string) { // constant-time for equal lengths
   let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+/** The tag on a login's open pages. */
+const sessionTag = (id: string) => `session:${id}`;
 const normEmail = (e: unknown) => typeof e === "string" ? e.trim().toLowerCase() : "";
 const validEmail = (e: string) => e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
@@ -600,14 +602,18 @@ export class Hub extends DurableObject<Env> {
     const r = this.sql.exec("SELECT last_seen, email, ua, scope FROM sessions WHERE id = ?", id).toArray()[0];
     if (!r) return null;
     const now = Date.now();
-    if (!this.ownerOk(r.email) || now - (r.last_seen as number) > SESSION_IDLE_MS) {
-      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
-      this.sql.exec("DELETE FROM push_subs WHERE session = ?", id);
-      return null;
-    }
+    if (!this.ownerOk(r.email) || now - (r.last_seen as number) > SESSION_IDLE_MS) { this.endSession(id); return null; }
     if (now - (r.last_seen as number) > SEEN_EVERY) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
     const scope = r.scope === "mcp" || (r.scope == null && String(r.ua ?? "").startsWith("mcp:")) ? "mcp" : "owner";
     return { session: id, scope, email: String(r.email) };
+  }
+
+  /** One login ends, with its notifications and all it has open: every window of it is asked to sign in when it comes back. */
+  endSession(id: string) {
+    this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+    this.sql.exec("DELETE FROM push_subs WHERE session = ?", id);
+    for (const ws of this.ctx.getWebSockets(sessionTag(id))) try { ws.close(1008, "signed out"); } catch {}
+    this.mcp.closeStreams(id);
   }
 
   async auth(p: string, req: Request): Promise<Response> {
@@ -669,10 +675,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/auth/logout") {
       const w = await this.who(req, new URL(req.url));
-      if (w && w !== "machine") {
-        this.sql.exec("DELETE FROM sessions WHERE id = ?", w.session);
-        this.sql.exec("DELETE FROM push_subs WHERE session = ?", w.session);
-      }
+      if (w && w !== "machine") this.endSession(w.session);
       return json({ ok: true });
     }
     return json({ error: "not found" }, 404);
@@ -977,9 +980,11 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/stream") {
       if (req.headers.get("upgrade") !== "websocket") return json({ error: "websocket expected" }, 426);
+      // signed out while this was on its way: from here on nothing waits
+      if (who !== "machine" && !this.sql.exec("SELECT 1 FROM sessions WHERE id = ?", who.session).toArray().length) return json({ error: "unauthorized" }, 401);
       const [client, server] = Object.values(new WebSocketPair());
       // ?v=2 clients take {"$status": …} frames, so they need not poll /api/status
-      this.ctx.acceptWebSocket(server, url.searchParams.get("v") === "2" ? ["owner", "v2"] : ["owner"]);
+      this.ctx.acceptWebSocket(server, ["owner", ...(url.searchParams.get("v") === "2" ? ["v2"] : []), ...(who !== "machine" ? [sessionTag(who.session)] : [])]);
       this.tellWatchers();
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -989,13 +994,19 @@ export class Hub extends DurableObject<Env> {
       // `after`: the `seq` of the client's last answer. What came in since then, whatever time it carries; without it (the first
       // call, an older client) or past the end (another hub), by time. With `after` too the newest by time come along: by `seq`
       // alone, 300 old events a machine uploads at once push out a message in time that came in just before them, and the client
-      // would never ask for it again. At most the newest 300 of each, off an index.
-      const since = url.searchParams.get("since") ?? "", after = url.searchParams.get("after");
+      // would never ask for it again. At most the newest 300 of each, off an index. Where more came in, `more` is the number the
+      // rest stands before: the client asks for that with `before`, the newest 300 of it at a time, while the owner is there.
+      const since = url.searchParams.get("since") ?? "", after = url.searchParams.get("after"), before = Number(url.searchParams.get("before"));
+      if (after && before) {
+        const part = this.sql.exec("SELECT seq, json FROM events WHERE seq > ? AND seq < ? ORDER BY seq DESC LIMIT 300", Number(after), before).toArray().reverse();
+        const first = Number(part[0]?.seq);
+        return json({ events: part.map((r) => JSON.parse(r.json as string)), ...(part.length === 300 && first > Number(after) + 1 ? { more: first } : {}) });
+      }
       const seq = Number(this.sql.exec("SELECT MAX(seq) AS n FROM events").toArray()[0]?.n ?? 0);
       const rows = after && Number(after) <= seq
         ? this.sql.exec("SELECT json FROM (SELECT * FROM (SELECT seq, json FROM events WHERE seq > ? ORDER BY seq DESC LIMIT 300) UNION SELECT * FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300)) ORDER BY seq", Number(after), since).toArray()
         : this.sql.exec("SELECT json FROM (SELECT seq, json FROM events WHERE ts > ? ORDER BY ts DESC LIMIT 300) ORDER BY seq", since).toArray();
-      return json({ events: rows.map((r) => JSON.parse(r.json as string)), seq });
+      return json({ events: rows.map((r) => JSON.parse(r.json as string)), seq, ...(after && Number(after) <= seq && seq - Number(after) > 300 ? { more: seq - 299 } : {}) });
     }
 
     if (p === "/api/feed/search") { // the owner looks for something said: a bounded step back by key, read row by row until enough is found
@@ -1323,7 +1334,8 @@ export class Hub extends DurableObject<Env> {
       return mediaResponse(req, new Blob(parts), rows[0].type as string, id);
     }
 
-    // ---- fleet side
+    // ---- fleet side: the computers' own routes, as docs/architecture.md lists them
+    if ((p === "/api/events" || p.startsWith("/api/host/")) && who !== "machine") return json({ error: "forbidden" }, 403);
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through

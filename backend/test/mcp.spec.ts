@@ -341,7 +341,9 @@ test("closeStreams ends every open stream and waiting call of a login; a client 
   };
   const login = await open({ session: "s1" }), machine = await open("machine");
   expect([mcp.streams.size, mcp.inflight.size]).toEqual([4, 2]);
-  mcp.closeStreams();
+  mcp.closeStreams("s2"); // another login signed out
+  expect([mcp.streams.size, mcp.inflight.size]).toEqual([4, 2]);
+  mcp.closeStreams("s1");
   expect(await login.g.text()).not.toContain("data:"); // both bodies end
   expect(await login.call.text()).not.toContain('"result"');
   expect([mcp.streams.size, mcp.inflight.size]).toEqual([2, 1]);

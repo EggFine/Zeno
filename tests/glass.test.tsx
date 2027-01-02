@@ -1,4 +1,5 @@
-import { describe, expect, open, test } from "nsh/test";
+import { describe, expect, test } from "nsh/test";
+import { open } from "./open";
 import { openChat } from "./open-chat";
 
 // The composer, the pills over a conversation and the Merge button are glass. A fill over the material, or a tint close to solid, turns them

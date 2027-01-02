@@ -47,6 +47,57 @@ test("a claim lost to a host that already moved the task on starts nothing and q
   }
 });
 
+test("a claim that does not get through leaves the owner's words on the task, sent or not", async () => {
+  sync.setSyncData(DATA, HOME_DIR);
+  mkdirSync(P("tasks", "inbox"), { recursive: true });
+  const src = P("tasks", "inbox", "T-9306.md"), text = "---\nid: T-9306\ntitle: queued\n---\nbody\n", words = (at: string) => `\n## Owner follow-up ${at}\n> words of ${at}\n`;
+  const t = await sync.fakeTransport(":memory:"), host = process.env.HUB_HOST;
+  process.env.HUB_HOST = "h1";
+  try {
+    sync.setTransport(t); writeFileSync(src, text);
+    expect(await sync.commitPush("queue", { force: true })).toBe(true);
+    writeFileSync(src, text + words("09:00")); // not sent yet
+    sync.setTransport(async () => null);
+    expect(await claim(src, "h1")).toBeNull();
+    expect(readFileSync(src, "utf8")).toContain("> words of 09:00");
+    // now the claim is stored and only its answer is lost; the owner writes on it from another computer, and it is tried again
+    sync.setTransport(async (p, i) => { const r = await t(p, i); return p === "/api/files/commit" && r?.status === 200 ? null : r; });
+    expect(await claim(src, "h1")).toBeNull();
+    const row = ((await t("/api/files/changes?since=0"))!.json.files as { path: string; version: number; content: string }[]).find((f) => f.path === "tasks/active/T-9306.md")!;
+    const content = Buffer.from(Buffer.from(row.content, "base64").toString() + words("09:10")).toString("base64");
+    expect((await t("/api/files/commit", { method: "POST", body: { msg: "words", changes: [{ path: row.path, base_version: row.version, content }] } }))!.status).toBe(200);
+    await new Promise((r) => setTimeout(r, 1100)); // claims are told apart by their second
+    expect(await claim(src, "h1")).toBeNull();
+    expect(readFileSync(src, "utf8")).toContain("> words of 09:00");
+    expect(readFileSync(src, "utf8")).toContain("> words of 09:10");
+  } finally {
+    sync.setTransport(null);
+    if (host === undefined) delete process.env.HUB_HOST; else process.env.HUB_HOST = host;
+    for (const d of ["inbox", "active"]) rmSync(P("tasks", d, "T-9306.md"), { force: true });
+    sync.resetSyncState();
+  }
+});
+
+test("a claim of a task that was cancelled a moment before starts nothing, and the task stays cancelled", async () => {
+  sync.setSyncData(DATA, HOME_DIR);
+  mkdirSync(P("tasks", "inbox"), { recursive: true });
+  const src = P("tasks", "inbox", "T-9305.md"), text = "---\nid: T-9305\ntitle: queued\n---\nbody\n";
+  const t = await sync.fakeTransport(":memory:");
+  sync.setTransport(t);
+  try {
+    writeFileSync(src, text);
+    expect(await sync.commitPush("queue", { force: true })).toBe(true);
+    const content = Buffer.from(text.replace("title", "cancelled: 2027-01-01T09:00:00Z\ntitle")).toString("base64");
+    expect((await t("/api/files/commit", { method: "POST", body: { msg: "cancel", changes: [{ path: "tasks/inbox/T-9305.md", base_version: 1, deleted: true }, { path: "tasks/rejected/T-9305.md", base_version: 0, content }] } }))!.status).toBe(200);
+    expect(await claim(src, "h1")).toBeNull();
+    expect(["inbox", "active", "rejected"].map((d) => existsSync(P("tasks", d, "T-9305.md")))).toEqual([false, false, true]);
+  } finally {
+    sync.setTransport(null);
+    rmSync(P("tasks", "rejected", "T-9305.md"), { force: true });
+    sync.resetSyncState();
+  }
+});
+
 test("an offline claim puts the task back at once, also while another process holds the sync lock", async () => {
   sync.setSyncData(DATA, HOME_DIR);
   mkdirSync(P("tasks", "inbox"), { recursive: true });

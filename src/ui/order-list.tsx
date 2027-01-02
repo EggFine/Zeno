@@ -49,8 +49,8 @@ export interface OrderListProps {
   known: readonly string[];
   /** Those on it, first choice first. */
   order: readonly string[];
-  /** Saves another order; the list goes back to `order` once it is done. */
-  onOrder: (order: string[]) => Promise<unknown>;
+  /** Saves another order, made of the one shown until then (`from`); the list goes back to `order` once it is done. */
+  onOrder: (order: string[], from: string[]) => Promise<unknown>;
   /** How many have to stay on it (1 by default). */
   least?: number;
   name: (id: string) => string;
@@ -87,10 +87,11 @@ export function OrderList(props: OrderListProps) {
   const would = signal<string[] | null>(null);
 
   function save(next: string[]) {
-    if (next.join() === untracked(used).join()) return;
+    const from = [...untracked(used)];
+    if (next.join() === from.join()) return;
     const mark = ++saves;
     mine.set(next);
-    void props.onOrder(next).catch(() => {}).then(() => { if (mark === saves) mine.set(null); });
+    void props.onOrder(next, from).catch(() => {}).then(() => { if (mark === saves) mine.set(null); });
   }
   // nothing else changes the list while a row is held: letting go saves the order as it was picked up
   const move = (id: string, by: number) => {
