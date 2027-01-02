@@ -8031,6 +8031,8 @@ const groupedCard = () => (isDark() ? colors.surface : colors.field);
 const isGrouped = (r: Route) => touch && !(r.name === "team" && isWide()) && ["team", "settings", "notify", "member", "routine", "rules"].includes(r.name);
 const pageColor = (r: Route) => (isGrouped(r) ? groupedPage() : colors.background);
 
+/** The column of sections on a grouped page, narrower than a page's text. */
+const GROUPED_COLUMN = 640;
 /** A page of sections on the grouped background. */
 function Grouped(props: { testID?: string; settings?: Settings; children: JSX.Element }) {
   return (
@@ -8040,7 +8042,7 @@ function Grouped(props: { testID?: string; settings?: Settings; children: JSX.El
         <SettingsLoadError settings={props.settings!} style={{ paddingHorizontal: 32, paddingVertical: 8 }} />
       </If>
       <Scroll testID={props.testID} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
+        <View style={{ width: "100%", maxWidth: GROUPED_COLUMN, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
       </Scroll>
     </View>
   );
@@ -10457,6 +10459,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   /** A phone's browser: the way back is an arrow, as in Android's own header. Beside the page's title, the title of the
    *  page it returns to read as part of it ("Tasks Task"); the arrow's accessible name still says where it goes. */
   const arrowOnly = () => touch && !wide();
+  /** On its side a phone is wider than the column a page's content stays in: the header starts and ends with that column. */
+  const besideColumn = (route: Route) => (wide() || hasWindow || ["prs", "pr"].includes(route.name) ? 0 : Math.max(0, (windowSize().width - (isGrouped(route) ? GROUPED_COLUMN : size.column)) / 2));
   /** The page header on desktops and the web; phones use the system header. */
   const Bar = (p: { route: Route }) => (
     <View
@@ -10468,9 +10472,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
         flexDirection: "row",
         alignItems: "center",
         gap: macHead() ? 4 : 6,
-        paddingLeft: wide() ? 32 : (hasWindow ? titleBar().left : 0) + 16,
+        paddingLeft: wide() ? 32 : (hasWindow ? titleBar().left : 0) + 16 + besideColumn(p.route),
         // the window's buttons sit in its corner: over the conversation, or over this bar where that is not shown
-        paddingRight: (hasWindow && !(wide() && aside()) ? Math.max(0, titleBar().right - (floating() ? paneInset : 0)) : 0) + (wide() ? 16 : 8),
+        paddingRight: (hasWindow && !(wide() && aside()) ? Math.max(0, titleBar().right - (floating() ? paneInset : 0)) : 0) + (wide() ? 16 : 8) + besideColumn(p.route),
         backgroundColor: seeThrough(p.route) ? "transparent" : pageColor(p.route),
       }}
     >
