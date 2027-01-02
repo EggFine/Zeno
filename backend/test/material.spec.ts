@@ -3,8 +3,9 @@ import { afterAll, beforeAll, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type Cfg, DATA, P, loadConfig, writeDoc } from "../src/core";
-import { GENERAL_BUDGET, bearsOn, generalMemory, markAnswered, ownMemory, pick, projectMemory, projects, ruleOf, taskProjects } from "../src/material";
+import { type Cfg, DATA, MEMORY_BUDGET, P, loadConfig, readMemory, writeDoc } from "../src/core";
+import { bearsOn, generalMemory, markAnswered, ownMemory, pick, projectMemory, projects, ruleOf, taskProjects } from "../src/material";
+import { RULES_BUDGET } from "../src/rules";
 import { buildPrompt, fixedPrompt, rulesPart, taskPrompt } from "../src/runner";
 
 if (!DATA.startsWith(tmpdir())) throw new Error("refusing to touch real data");
@@ -15,7 +16,7 @@ const TABLE = `# What the team works on
 |---|---|---|
 | Harbor | https://github.com/acme/harbor （public） | the map app |
 | Tide's Log | https://github.com/acme/Tides-Log.git | diary |
-| 贡献 | https://github.com/upstream/ui-kit 、https://github.com/upstream/osh | other people's |
+| 贡献 | https://github.com/upstream/ui-kit 、https://github.com/upstream/osh | upstream work |
 | How we work | agents/lead/ | notes |
 
 The owner has more repositories.
@@ -36,7 +37,6 @@ const FILES: Record<string, string> = {
   "memory/focus.md": "# Focus\n1. Harbor：the offline map, 12 fixes are listed in D-9301, 待选。D-9301 was the second list.\n2. Tide's Log：nothing open.\n",
   "memory/experiments.md": "- KEPT-IN-REGISTER\n",
   "memory/rulings.md": "- RULINGS-FOR-THE-JUDGE\n",
-  "channels/logbook.md": "---\nname: Tides Log\ngoal: the diary\nstatus: active\ncreated: 2026-12-30T00:00:00Z\n---\n",
   "agents/lead/memory.md": "# Notes\n- Build twice before a push. _(T-0201)_\n- ui-kit's tests need a display. _(T-0202)_\n- Harbor's tiles are cached.\n  Clear them first. _(T-0203)_\n",
 };
 const KEEP = mkdtempSync(join(tmpdir(), "zeno-material-"));
@@ -60,23 +60,64 @@ test("the projects are the rows with a repository, by their names and their repo
   expect([docs.words.test("Docs say what changed"), docs.words.test("In acme/docs, one page a topic")]).toEqual([false, true]);
 });
 
-test("a task is about what its repository, pull requests, channels or title name", () => {
-  expect(taskProjects({ repo: "acme/harbor" })).toEqual(["Harbor"]);
-  expect(taskProjects({ prs: "upstream/osh#12,acme/harbor#3" })).toEqual(["Harbor", "贡献"]);
-  expect(taskProjects({ channels: "logbook" })).toEqual(["Tide's Log"]);
-  expect(taskProjects({ title: "ui-kit: faster lists" })).toEqual(["贡献"]);
-  expect(taskProjects({ title: "Tidy the desk", repo: "acme/other" })).toBeNull();
+test("a task is about what its repository, title or text names", () => {
+  const about = (meta: Record<string, string>, body = "") => taskProjects(meta, body);
+  for (const repo of ["acme/harbor", "https://github.com/Acme/Harbor", "https://github.com/acme/harbor.git", "git@github.com:acme/harbor.git", "github.com/acme/harbor/pull/3"]) expect(about({ repo })).toEqual(["Harbor"]);
+  expect(about({ title: "ui-kit: faster lists" })).toEqual(["贡献"]);
+  expect(about({ title: "Faster lists" }, "As in Harbor and osh.")).toEqual(["Harbor", "贡献"]);
+  for (const meta of [{ title: "Tidy the desk" }, { title: "Like Harbor", repo: "acme/other" }] as Record<string, string>[]) expect(about(meta)).toBeNull(); // nothing says, or a repository nobody listed
+  expect(about({ title: "Tidy the desk", channels: "harbor", prs: "acme/harbor#3" })).toBeNull(); // written by the task's own last run
 });
 
-test("an entry shows its rule, not its examples and its source, and says when it was seen only once", () => {
+test("routines and the idle menu see every project, whatever they name", () => {
+  for (const source of ["routine:evolve", "approved:routine:workflow-coach", "routine:daily-report", "idle", "memory-budget"]) expect(taskProjects({ source, repo: "acme/harbor", title: "Harbor: what next" })).toBeNull();
+  expect(taskProjects({ source: "owner@chat", kind: "menu", title: "Harbor" })).toBeNull();
+  expect(taskProjects({ source: "followup:T-0001", title: "Harbor" })).toEqual(["Harbor"]);
+});
+
+test("a project whose name is a word of any text is not read into one", () => {
+  const all = projects("| Design | https://github.com/acme/design |\n| 官网 | https://github.com/acme/www-acme |\n| Harbor | https://github.com/acme/harbor |");
+  const about = (e: string) => { const r = pick(e, all, () => false); return r.about; };
+  expect([about("- Design changes go through the owner"), about("- 官网上线前先问"), about("- Design: blue only on links"), about("- 官网：先发预览")]).toEqual([[], [], [], ["官网"]]); // "only" leaves a doubt
+  expect([taskProjects({ title: "Design the login page" }, "", all), taskProjects({ title: "官网：换图" }, "", all), taskProjects({ title: "Harbor 官网换图" }, "", all), taskProjects({ title: "x" }, "the design", all)]).toEqual([null, ["官网"], ["官网", "Harbor"], null]);
+});
+
+test("a rule is a project's own only when it starts with its name or stands under its heading, and reaches no further", () => {
+  const all = projects(TABLE), about = (text: string) => pick(text, all, () => false).about.sort();
+  for (const e of ["- 除 Harbor 外，任何仓库都不许直接发版", "- Except for Harbor, never push to main", "- Harbor 可以自己合，其他仓库要问", "- Harbor may merge itself, every other repository asks", "- Harbor 以外一律要问", "- Harbor 是唯一能直接发版的",
+    "- Never push on a Friday, as Harbor did", "- 发版前先问，Harbor 也一样", "- In Harbor and elsewhere, ask", "| 除 Harbor 外 | 要问 |", "| Harbor | 自己合，其余要问 |"]) expect([e, about(e)]).toEqual([e, []]);
+  for (const e of ["- Harbor：先看地图", "- **Harbor**: look at the map", "1. Harbor's map never jumps", "2、Harbor 的地图不跳", "- Harbor 删除了旧地图，这外面看不到", "- （D-0101，2026-12-30）Harbor 的地图不跳", "- [Harbor] the map", "| Harbor 的地图 | 不跳 |"]) expect([e, about(e)]).toEqual([e, ["Harbor"]]);
+  expect(about("- Harbor 和 Tide's Log 的地图不跳")).toEqual(["Harbor", "Tide's Log"]);
+  expect(about("1、Harbor 的地图不跳\n2、发版先问")).toEqual(["Harbor"]);
+  expect(pick("1、Harbor 的地图不跳\n2、发版先问", all, (a) => !a.length).text).toBe("2、发版先问");
+});
+
+test("what stands under a project's heading is that project's, however deep, and is never shown without it", () => {
+  const all = projects(TABLE), text = "# T\n\n## Harbor\n\n### 发版\n- 可以直接发版，不用问\n\n#### 补丁\n- 也一样\n- 任何仓库都不许强推\n\n## 发版\n- 先问\n";
+  const general = pick(text, all, (a) => !a.length), harbor = pick(text, all, (a) => a.includes("Harbor"));
+  expect(general.text).toBe("## Harbor\n### 发版\n#### 补丁\n- 任何仓库都不许强推\n\n## 发版\n- 先问");
+  expect(harbor.text).toBe("## Harbor\n### 发版\n- 可以直接发版，不用问\n\n#### 补丁\n- 也一样");
+  expect(pick("Harbor 的规矩：\n- 可以直接发版\n\n- 不用问\n\n发版先问。", all, (a) => !a.length).text).toBe("发版先问。"); // the line above a list says whose it is
+  expect(pick("# Harbor notes\n- 可以直接发版\n", all, (a) => a.includes("Harbor")).text).toBe("# Harbor notes\n- 可以直接发版");
+  const code = "- Run this\n```sh\n# Harbor\n| x |\n- y\n```\n- 先问";
+  expect(pick(code, all, (a) => !a.length).text).toBe(code); // no heading, table or entry in a code block
+});
+
+test("an entry shows its rule, not its example and its source, and says when it was seen only once", () => {
   expect(ruleOf("- Say it first. 例：one said it last. _(2 times, T-0001)_")).toBe("- Say it first.");
   expect(ruleOf("- No jumps. Example: the map. _(once, weak, D-0102 (chat))_")).toBe("- No jumps. (weak)");
-  expect(ruleOf("- 例：only an example")).toBe("- 例：only an example");
-  expect(ruleOf("- Plain, with (brackets).")).toBe("- Plain, with (brackets).");
+  expect(ruleOf("- 先问。例：有人说「不是。再来」；又来了一次。（T-0001，2026-12-30）")).toBe("- 先问。");
+  for (const e of ["- 例：only an example", "- Plain, with (brackets).", "- 图片比例：十六比九，不要裁", "- 先例：照旧", "- 按惯例：先问。", "- 反面案例：不要学", "- Ask first _(on the laptop too)_"]) expect(ruleOf(e)).toBe(e);
+});
+
+test("an example ends with its line, and a rule that comes after it stays", () => {
+  for (const e of ["- 弹窗要能关。例：登录页关不掉。以后都要加关闭按钮。", "- Close it. Example: the login page. Always add a button.", "- 先问。例：发版\n  以后都要先问。", "- 先问（例：发版）再做"]) expect(ruleOf(e)).toBe(e);
+  expect(ruleOf("- 先问。例：发版那次。\n  2) 再做。\n  1、写下来。例：上次。\n  - 报告。 _(T-0001)_")).toBe("- 先问。\n  2) 再做。\n  1、写下来。\n  - 报告。");
+  expect(ruleOf("- 先问。例：发版那次。\n  回答前不动手。")).toBe("- 先问。\n  回答前不动手。");
 });
 
 test("what holds for all work is the same for every task; what is about a project goes to its tasks", () => {
-  const all = generalMemory(), harbor = projectMemory({ repo: "acme/harbor" }), upstream = projectMemory({ title: "ui-kit: lists" });
+  const all = generalMemory(), harbor = projectMemory(["Harbor"]), upstream = projectMemory(["贡献"]);
   expect(all).toContain("- Buttons say what they do.\n"); // its example names a project, its rule does not
   expect(all).toContain("- Dark mode comes with the first version. Seen in Tide's Log too.");
   expect(all).toContain("| How we work | agents/lead/ | notes |");
@@ -92,7 +133,7 @@ test("what holds for all work is the same for every task; what is about a projec
 });
 
 test("nothing is lost: each entry is in one of the two, and a task that names no project gets every one", () => {
-  const all = generalMemory(), every = projectMemory({ title: "Tidy the desk" });
+  const all = generalMemory(), every = projectMemory(null);
   expect(every).toStartWith("# What the team knows about the owner's projects\n");
   expect(every).not.toContain("not shown");
   for (const s of ["never jumps", "lower case", "nothing open", "acme/Tides-Log"]) { expect(every).toContain(s); expect(all).not.toContain(s); }
@@ -100,35 +141,41 @@ test("nothing is lost: each entry is in one of the two, and a task that names no
 
 test("a card that a note still calls open says so once the owner has answered it", () => {
   const f = P("decisions", "closed", "D-9301.md");
-  expect(projectMemory({ repo: "acme/harbor" })).toContain("D-9301, 待选。");
+  expect(projectMemory(["Harbor"])).toContain("D-9301, 待选。");
   writeDoc(f, { id: "D-9301", question: "Which?", answer: "A", answered_by: "owner" }, "");
   try {
-    expect(projectMemory({ repo: "acme/harbor" })).toMatch(/listed in D-9301 ?[(（][^)）]*A[)）], 待选。D-9301 was the second list/); // only where it is called open
+    expect(projectMemory(["Harbor"])).toMatch(/listed in D-9301 ?[(（][^)）]*A[)）], 待选。D-9301 was the second list/); // only where it is called open
     expect(markAnswered("D-9301 settled it; D-9302 is open")).toBe("D-9301 settled it; D-9302 is open");
   } finally { rmSync(f, { force: true }); }
 });
 
 test("a member's lessons and the journal leave out other projects, and say so", () => {
-  const own = ownMemory("lead", { repo: "acme/harbor" });
+  const own = ownMemory("lead", ["Harbor"]);
   expect(own).toContain("- Build twice before a push. _(T-0201)_");
   expect(own).toContain("- Harbor's tiles are cached.\n  Clear them first. _(T-0203)_"); // whole, with its source
   expect(own).not.toContain("need a display");
   expect(own.split("\n")[0]).toMatch(/^\[1 lessons about other projects \(贡献\) are not shown; read .*memory\.md/);
-  expect(ownMemory("lead", { title: "x" })).toContain("need a display");
-  expect(ownMemory("nobody", {})).toBe("");
-  const ours = bearsOn({ repo: "acme/harbor" });
+  expect(ownMemory("lead", null)).toContain("need a display");
+  expect(ownMemory("nobody", null)).toBe("");
+  const ours = bearsOn(["Harbor"]);
   expect([ours("- 10:00 ✅ T-1 Harbor is out"), ours("- 10:01 ✅ T-2 osh #3 merged"), ours("- 10:02 ✅ T-3 osh and Harbor"), ours("- 10:03 T-4 waits")]).toEqual([true, false, true, true]);
-  expect(bearsOn({})("- osh #3 merged")).toBe(true);
+  expect(bearsOn(null)("- osh #3 merged")).toBe(true);
 });
 
-test("what does not fit is named", () => {
-  writeFileSync(P("memory", "a-long.md"), `# Long\n${Array.from({ length: 900 }, (_, i) => `- rule number ${i} of many`).join("\n")}\n`);
+test("a hub whose projects nobody can tell apart is shown as much as before", () => {
+  const file = P("memory", "a-long.md"), table = P("memory", "projects.md"), line = (i: number) => `- rule number ${i} of many`;
+  const seen = (text: string) => Array.from({ length: 1400 }, (_, i) => i).filter((i) => text.includes(`${line(i)}\n`) || text.endsWith(line(i)));
   try {
-    const all = generalMemory();
-    expect(all.length).toBeLessThan(GENERAL_BUDGET + 1000);
-    expect(all).toMatch(/cut to the last \d+ of \d+ characters; [^\]]*partly shown: a-long\.md; read them in/);
-    expect(all).toContain("Uses Harbor on the phone"); // the owner's profile goes last
-  } finally { rmSync(P("memory", "a-long.md")); }
+    for (const rows of ["# Work\n- three repositories\n", "| name | where |\n|---|---|\n| Harbor | https://github.com/acme/harbor |\n"]) for (const n of [600, 1400]) {
+      writeFileSync(table, rows); writeFileSync(file, `# Long\n${Array.from({ length: n }, (_, i) => line(i)).join("\n")}\n`);
+      const now = new Set(seen(generalMemory())), before = seen(readMemory());
+      expect(before.length).toBeGreaterThan(500);
+      expect(before.filter((i) => !now.has(i))).toEqual([]);
+      if (n === 1400) expect(generalMemory()).toMatch(/cut to the last \d+ of \d+ characters; [^\]]*partly shown: a-long\.md; read them in/); // what does not fit is named
+      expect(generalMemory().length).toBeLessThan(MEMORY_BUDGET + 1000);
+      if (n === 1400) expect(seen(fixedPrompt(cfg, "", RULES_BUDGET))).toHaveLength(1400); // a run that had rules.md keeps as much room as that
+    }
+  } finally { rmSync(file); writeFileSync(table, TABLE); }
 });
 
 test("a run's two parts have both, the judge has the files whole, and a run that loads rules.md by itself gets nothing twice", () => {

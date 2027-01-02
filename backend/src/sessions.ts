@@ -259,8 +259,8 @@ Distill durable, actionable knowledge — how the owner works, judges and decide
 2. memory/principles.md — decision principles (what they approve/decline, trade-offs they repeatedly pick, risk appetite, when they
    want to be asked vs. not). Each entry: the rule, evidence count, latest date, source "session:<project>/<date>".
    In both files: one line that starts with "- " and the whole rule, then "${L("Example:", "例：")}" and the example, then _(count, source, date)_ at
-   the end. Tasks are shown the rule alone, so nothing that must be followed may stand after the example. A rule for one project
-   names it in the first sentence and goes to that project's tasks only; a rule for all work names no project there.
+   the end. Tasks are shown the rule alone, so the example is one sentence and nothing that must be followed stands after it. A rule
+   for one project starts with its name ("Name: …") and goes to that project's tasks only; a rule for all work starts otherwise.
 3. memory/focus.md — only if the digest clearly shows a shift in what they work on now (dated).
 4. memory/projects.md / memory/release-cadence.md / memory/owner.md — correct facts (repos, cadences, tools, people roles) the digest reveals.
 5. agents/<id>/memory.md — role-specific lessons (e.g. reviewer: what the owner checks in PRs; maintainer: build/test habits).

@@ -12,7 +12,7 @@ import { codexMessage, codexStep, codexTodos, codexTurnError } from "./codex-out
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readIf, unshim, readTail, recentJournal, signature,
+  type Cfg, type PlanItem, HOME_DIR, L, P, ROOT, agentActivity, agentName, atFollowupLimit, precedents, readPolicies, readMemory, readAll, POLICY_KEEP, readIf, unshim, readTail, recentJournal, signature,
   promptStdin, AGENT_CLIS, DEFAULT_CLAUDE_MODEL, cliOrder, teamClis,
 } from "./core";
 import { codexGateArgs, gateEnv } from "./gate";
@@ -24,7 +24,7 @@ import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, w
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
 import { claudeModel } from "../cloud/src/models";
 import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
-import { RULES_FILE, loadedRules, writeRules } from "./rules";
+import { RULES_BUDGET, RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
 import { slackDir } from "./slack";
 import { discordDir } from "./discord";
@@ -137,17 +137,18 @@ ${readMemory(rules, where)}`;
  *  cached: nothing here may name the task, the member, the host, the folder or the time (prompt-cache.ts;
  *  backend/test/prompt-cache.spec.ts holds it to that). The notes that name files left out give the hub's path, which
  *  differs from machine to machine: it reads <hub> here. `rules` is the rules.md that Claude loads by itself: what is in it is not
- *  repeated. Without it, memory/ comes as the rules for all work (material.ts); what is about a project is in `taskPrompt`. */
-export function fixedPrompt(cfg: Cfg, rules = ""): string {
+ *  repeated. Without it, memory/ comes as the rules for all work (material.ts); what is about a project is in `taskPrompt`.
+ *  `budget`: for policies/ and for memory/, more than usual where this takes the place of a rules.md that has more. */
+export function fixedPrompt(cfg: Cfg, rules = "", budget = 0): string {
   return `You are ${fleetOf(cfg)}. The task says which member you are, on which machine, and what to do.
 The fleet coordinates through the shared hub folder (tasks/, journal/, decisions/, agents/), written <hub> here; the task gives its path. You do not message other agents: they pick up the traces you leave (commits in project repos, journal lines, follow-up tasks).
 The hub folder is no git repository: what you write there (reports/, memory) is synced by the daemon after your run. Never git add/commit it, and never fail a task for its missing git metadata.
 
 ${rules ? rulesPart(rules) : `# Fleet-wide policy
-${readPolicies()}
+${budget ? readAll(P("policies"), budget, POLICY_KEEP) : readPolicies()}
 
 # Owner profile & principles
-${generalMemory()}`}
+${generalMemory(budget || undefined)}`}
 
 # Fleet roster (for follow-up routing)
 ${rosterLine()}
@@ -166,12 +167,12 @@ ${RESULT_SPEC()}`.replaceAll(ROOT, "<hub>");
 
 /** Everything a run is told that is not in `fixedPrompt`, what changes least first.
  *  `skills`: names Codex would load from a `$name` in this text (see `unmentionSkills`); the task itself keeps its `$`.
- *  `again`: the run goes on in the conversation of its last one. `rules`: as in `fixedPrompt`; it has all of memory/. */
+ *  `again`: the run goes on in the conversation of its last one. `rules` (it has all of memory/) and `budget`: as in `fixedPrompt`. */
 export function taskPrompt(meta: Record<string, string>, body: string, cfg: Cfg, resourceNote = "", limits = runLimits(cfg),
-  skills = new Set<string>(), again = false, rules = ""): string {
+  skills = new Set<string>(), again = false, rules = "", budget = 0): string {
   const agent = meta.agent || "lead";
   const line = signature(agent, cfg, meta.model), plain = signature(agent, cfg, meta.model, false);
-  const known = rules ? "" : projectMemory(meta);
+  const about = taskProjects(meta, body), known = rules ? "" : projectMemory(about, budget || undefined);
   const shared = `You are **${agentName(agent)}**, ${fleetOf(cfg)} on host \`${meta.claimed_by || "?"}\`. The hub folder is ${ROOT}.
 ${again ? `
 You have worked on this task before, in this conversation. This message is the task as it stands now, with what was said and what happened since, and takes the place of the earlier one. What you did above still stands: go on from there, look again only at what others may have changed meanwhile (CI, reviews, commits, answers), and don't redo the rest.
@@ -180,7 +181,7 @@ You have worked on this task before, in this conversation. This message is the t
 ${readTail(P("agents", agent, "profile.md"))}
 
 # Your memory
-${ownMemory(agent, meta) || "(empty)"}
+${ownMemory(agent, about) || "(empty)"}
 ${known ? `\n${known}\n` : ""}
 # External signature (MANDATORY)
 Anything you post outside the hub — GitHub PR/issue/review comments, PR descriptions, Slack, Discord, email, OKR entries — must end with this exact line, after a blank line:
@@ -194,8 +195,8 @@ Outside the hub you are Zeno: never use your agent name (${agentName(agent)}) or
 ${precedents(25) || "(none yet)"}
 
 # Recent fleet journal
-(The end of the last two days${taskProjects(meta) ? ", without other projects" : ""}; all of it is in ${P("journal")})
-${recentJournal(2, 1500, bearsOn(meta)) || "(empty)"}
+(The end of the last two days${about ? ", without other projects" : ""}; all of it is in ${P("journal")})
+${recentJournal(2, 1500, bearsOn(about)) || "(empty)"}
 
 # Resource budget
 ${resourceNote}
@@ -266,13 +267,13 @@ export async function startTask(cli: string, meta: Record<string, string>, body:
   const own = cli === "claude" && !Array.isArray(cfg.clis?.claude?.command), rules = own ? ownRules(env) : "";
   if (cli === "agy" && !Array.isArray(cfg.clis?.agy?.command)) return { prompt: `${fixedPrompt(cfg)}\n\n${AGY_PROGRESS}\n\n${taskPrompt(meta, body, cfg, resourceNote, limits)}` };
   if (!own || !await takesFixedPart()) return { prompt: buildPrompt(meta, body, cfg, resourceNote, limits, undefined, rules) };
-  const fixed = fixedPrompt(cfg), flags = fixedArgs(fixed, rules);
+  const budget = rules ? RULES_BUDGET : 0, fixed = fixedPrompt(cfg, "", budget), flags = fixedArgs(fixed, rules);
   const same = { agent: meta.agent || "lead", account, model: cfg.clis?.claude?.model || DEFAULT_CLAUDE_MODEL, effort: cfg.clis?.claude?.effort ?? "",
     cwd: meta.workspace || ROOT, fixed: fingerprint(fixed) };
   const id = crypto.randomUUID(), last = warmSession(meta.id, same, closing ? Infinity : RESUME_CONTEXT);
-  const fresh: Launch = { ...flags, prompt: taskPrompt(meta, body, cfg, resourceNote, limits), args: [...flags.args!, "--session-id", id], session: { ...same, id } };
+  const fresh: Launch = { ...flags, prompt: taskPrompt(meta, body, cfg, resourceNote, limits, undefined, false, "", budget), args: [...flags.args!, "--session-id", id], session: { ...same, id } };
   if (!last) return fresh;
-  return { ...flags, prompt: taskPrompt(meta, body, cfg, resourceNote, limits, undefined, true), args: [...flags.args!, "--resume", last], session: { ...same, id: last }, fresh };
+  return { ...flags, prompt: taskPrompt(meta, body, cfg, resourceNote, limits, undefined, true, "", budget), args: [...flags.args!, "--resume", last], session: { ...same, id: last }, fresh };
 }
 
 const FOLLOWUP_LIMIT_NOTE = `

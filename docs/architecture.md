@@ -105,10 +105,10 @@ sentence goes depends on how often it changes:
   dropped (an hour on a subscription, five minutes with an API key, as the run itself reported), after 150,000 tokens, after
   a stall or an error, and when the member, account, model, thinking level, folder or fixed part is another one.
 - `material.ts` decides what of `memory/`, the member's own memory and the journal a task is shown. The projects are the rows
-  of `memory/projects.md` that link to a GitHub repository; a task is about those its repository, pull requests, channels or
-  title name, and gets everything while they name none. An entry goes by its first sentence: one that names a project is shown
-  to that project's tasks only, any other to all. Its examples (after `例：` or `Example:`) and its source (`_(…)_` at the end) stay
-  in the file, so a rule stands before them. Registers (`experiments.md`, `review-evals.md`, `rulings.md`), logs and archives are
+  of `memory/projects.md` that link to a GitHub repository; a task is about those its repository, title or text name, and gets
+  everything while they name none; so do routines and the idle menu. An entry goes to one project's tasks only when it starts
+  with that name or stands under its heading, and has no word like "any", "other" or "except"; any doubt makes it general. Its
+  example (after `例：` or `Example:`) stays in the file when nothing but the source (`_(…)_`) comes after it. Registers (`experiments.md`, `review-evals.md`, `rulings.md`), logs and archives are
   named only, and a note says what else was left out and where it is. The judge and `rules.md` still get `memory/` whole.
 - Claude Code before 2.1.281, a custom `command`, Codex and Antigravity get one prompt with the fixed part first.
 - The judge works the same way: the owner's rules are its fixed part, past rulings and the question its message.
