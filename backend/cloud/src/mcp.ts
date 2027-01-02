@@ -123,7 +123,7 @@ const MCP_TOOLS = toolsFor("mcp");
 // so a client that reconnects with Last-Event-ID gets exactly what it missed on *that* stream:
 //   "g"      the session's standalone GET stream (one live connection per session; a new GET replaces the old one)
 //   "p<hex>" the SSE response to one POST (progress notifications, then the JSON-RPC response)
-type Live = { session: string; stream: string; write: (s: string) => void; close: () => void };
+type Live = { session: string; stream: string; who: Who; write: (s: string) => void; close: () => void };
 type Who = "machine" | { session: string; scope?: string };
 type Ctx = { signal?: AbortSignal; progress?: (progress: number, total?: number, message?: string) => void };
 
@@ -137,7 +137,7 @@ export class Mcp {
   streams = new Set<Live>();
   conns = new Map<string, Live>(); // `${session} ${stream}` → live connection
   waiters = new Set<() => void>();
-  inflight = new Map<string, { ac: AbortController; stream?: string }>(); // `${session} ${JSON(id)}`
+  inflight = new Map<string, { ac: AbortController; who: Who; stream?: string }>(); // `${session} ${JSON(id)}`
   keepAliveMs = 15_000;
   progressEveryMs = 5_000;
   private listSig: string | undefined;
@@ -189,12 +189,12 @@ export class Mcp {
   }
 
   /** Opens an SSE response bound to (session, stream). */
-  connect(session: string, stream: string, version: string, req: Request, replayAfter?: number): { live: Live; res: Response } {
+  connect(session: string, stream: string, who: Who, version: string, req: Request, replayAfter?: number): { live: Live; res: Response } {
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
     const w = writable.getWriter(), enc = new TextEncoder(), key = `${session} ${stream}`;
     let timer: ReturnType<typeof setInterval> | undefined, closed = false;
     const live: Live = {
-      session, stream,
+      session, stream, who,
       write: (s) => { if (!closed) w.write(enc.encode(s)).catch(() => live.close()); },
       close: () => {
         if (closed) return;
@@ -236,14 +236,15 @@ export class Mcp {
     for (const s of [...this.streams]) if (s.session === sid) s.close();
     for (const [k, f] of this.inflight) if (k.startsWith(`${sid} `)) f.ac.abort();
   }
-  /** Ends what every client has open (all logins were revoked): each needs a token again to come back. */
+  /** Ends what every login has open (all were revoked): each needs to sign in to come back. Clients with the machine key go on. */
   closeStreams() {
-    for (const s of [...this.streams]) s.close();
-    for (const f of this.inflight.values()) f.ac.abort();
+    for (const s of [...this.streams]) if (s.who !== "machine") s.close();
+    for (const f of this.inflight.values()) if (f.who !== "machine") f.ac.abort();
   }
 
   // -------- HTTP
-  async fetch(req: Request, who: Who | null): Promise<Response> {
+  /** `again` looks the login up once more when the body is in: it may have ended meanwhile. */
+  async fetch(req: Request, who: Who | null, again?: () => Promise<Who | null>): Promise<Response> {
     const url = new URL(req.url), base = url.origin;
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const p = url.pathname;
@@ -253,8 +254,9 @@ export class Mcp {
     if (p === "/oauth/authorize") return this.authorize(req, url);
     if (p === "/oauth/token" && req.method === "POST") return this.token(req);
     if (p !== "/mcp") return json({ error: "not found" }, 404);
-    if (!who) return json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "unauthorized" } }, 401,
+    const unauthorized = () => json({ jsonrpc: "2.0", id: null, error: { code: -32001, message: "unauthorized" } }, 401,
       { "www-authenticate": `Bearer resource_metadata="${base}/.well-known/oauth-protected-resource", scope="zeno"` });
+    if (!who) return unauthorized();
     if (!["GET", "POST", "DELETE"].includes(req.method)) return json({ error: "method not allowed" }, 405, { allow: "GET, POST, DELETE, OPTIONS" });
 
     const pv = req.headers.get("mcp-protocol-version");
@@ -264,6 +266,7 @@ export class Mcp {
     let msg: any;
     if (req.method === "POST") {
       try { msg = await req.json(); } catch { return rpcErr(400, -32700, "parse error"); }
+      if (again && !(await again())) return unauthorized();
       if (!Array.isArray(msg) && msg?.method === "initialize") return this.initialize(msg, who, base);
     }
     // Everything but initialize needs a live session (spec: 400 without the header, 404 once it's gone → re-initialize).
@@ -272,7 +275,7 @@ export class Mcp {
     if (!sess) return rpcErr(404, -32001, "session not found; initialize a new one");
     this.h.sql.exec("UPDATE mcp_sessions SET last = ? WHERE id = ?", Date.now(), sess.id);
 
-    if (req.method === "GET") return this.openStream(req, sess);
+    if (req.method === "GET") return this.openStream(req, sess, who);
     if (req.method === "DELETE") { this.endSession(sess.id); return new Response(null, { status: 204, headers: CORS }); }
 
     if (Array.isArray(msg)) { // JSON-RPC batches only exist in 2025-03-26
@@ -294,7 +297,7 @@ export class Mcp {
     }
     // SSE response: progress notifications for this request first, then its response; resumable via GET + Last-Event-ID.
     const stream = `p${rand(6)}`;
-    const { live, res } = this.connect(sess.id, stream, sess.version, req);
+    const { live, res } = this.connect(sess.id, stream, who, sess.version, req);
     let last = -1;
     const ctx: Ctx = {
       progress: token === undefined ? undefined : (progress, total, message) => {
@@ -323,28 +326,28 @@ export class Mcp {
   async handle(m: any, sid: string, who: Who, base: string, ctx: Ctx = {}, stream?: string): Promise<any | null> {
     if (!m || typeof m !== "object" || !("id" in m) || typeof m.method !== "string") return this.rpc(m, sid, who, base, ctx);
     const key = `${sid} ${JSON.stringify(m.id)}`, ac = new AbortController();
-    this.inflight.set(key, { ac, stream });
+    this.inflight.set(key, { ac, who, stream });
     try {
       const r = await this.rpc(m, sid, who, base, { ...ctx, signal: ac.signal });
       return ac.signal.aborted ? null : r;
     } finally { if (this.inflight.get(key)?.ac === ac) this.inflight.delete(key); }
   }
 
-  openStream(req: Request, sess: { id: string; version: string }): Response {
+  openStream(req: Request, sess: { id: string; version: string }, who: Who): Response {
     if (!(req.headers.get("accept") ?? "").includes("text/event-stream")) return json({ error: "Accept: text/event-stream required" }, 406);
     const lastId = req.headers.get("last-event-id");
     if (lastId) {
       const m = lastId.match(/^(g|p[0-9a-f]+)\.(\d+)$/);
       if (!m) return rpcErr(400, -32600, "bad Last-Event-ID");
       const [, stream, seq] = m;
-      const { live, res } = this.connect(sess.id, stream, sess.version, req, Number(seq));
+      const { live, res } = this.connect(sess.id, stream, who, sess.version, req, Number(seq));
       if (stream === "g") this.h.sql.exec("UPDATE mcp_sessions SET g_seen = ? WHERE id = ?", Date.now(), sess.id);
       // A finished POST stream: replay, then close (its response was the last message).
       else if (![...this.inflight.values()].some((f) => f.stream === stream)) queueMicrotask(() => live.close());
       return res;
     }
     this.h.sql.exec("UPDATE mcp_sessions SET g_seen = ? WHERE id = ?", Date.now(), sess.id);
-    return this.connect(sess.id, "g", sess.version, req).res;
+    return this.connect(sess.id, "g", who, sess.version, req).res;
   }
 
   // -------- JSON-RPC

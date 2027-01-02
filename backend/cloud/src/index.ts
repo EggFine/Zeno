@@ -784,12 +784,18 @@ export class Hub extends DurableObject<Env> {
     }
     // the browser lands here after signing in to an MCP server: no session, the one-time state is the credential
     if (p === "/api/mcp-oauth/callback" && m === "GET") return this.mcpOAuthCallback(url);
-    if (isMcpPath(p)) return this.mcp.fetch(req, await this.who(req, url));
+    if (isMcpPath(p)) return this.mcp.fetch(req, await this.who(req, url), () => this.who(req, url));
     const who = await this.who(req, url);
     if (!who) return json({ error: "unauthorized" }, 401);
     if (who === "machine") { const ip = req.headers.get("cf-connecting-ip"); if (ip) this.machineIps.set(ip, Date.now()); }
     // a connector's OAuth token is for /mcp only: never the owner API (settings, machine key via /api/host/join, …)
     if (who !== "machine" && who.scope === "mcp") return json({ error: "forbidden" }, 403);
+    // A body can take its time: it is read first and the login looked up again, so one that ended meanwhile does nothing
+    // more. Not the uploads: they only store a file, one too large to hold twice.
+    if (who !== "machine" && req.body && p !== "/api/uploads" && p !== "/api/media") {
+      req = new Request(req, { body: await req.arrayBuffer() });
+      if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
+    }
     if (p.startsWith("/api/push/")) return this.push(p, req, who);
     const ga = await guestsAdmin(this.sql, req, url, who === "machine" ? "machine" : "owner");
     if (ga) return ga;
@@ -887,7 +893,11 @@ export class Hub extends DurableObject<Env> {
       this.sql.exec("DELETE FROM oauth_refresh");
       this.sql.exec("DELETE FROM oauth_codes");
       this.sql.exec("DELETE FROM auth_codes");
-      this.sql.exec("DELETE FROM kv WHERE k = 'pair'"); this.mem.delete("pair"); // a pending pairing code as well
+      // and what still waits to be used: a pairing code, the code `zeno login` shows, a guest's join code (guests that
+      // joined stay), a sign-in to an MCP server
+      this.sql.exec("DELETE FROM kv WHERE k IN ('pair', 'cli_code')"); this.mem.delete("pair"); this.mem.delete("cli_code");
+      this.sql.exec("DELETE FROM guest_codes");
+      this.sql.exec("DELETE FROM mcp_oauth_pending");
       // open pages and MCP streams end with their login; on reconnecting they are asked to sign in
       for (const ws of this.ctx.getWebSockets("owner")) try { ws.close(1008, "signed out"); } catch {}
       this.mcp.closeStreams();

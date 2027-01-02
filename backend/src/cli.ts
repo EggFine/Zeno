@@ -2060,7 +2060,7 @@ const HELP = `Zeno — your own AI team
   zeno 2fa setup              bind (or re-bind) the authenticator app every sign-in requires; zeno 2fa confirm <code>, zeno 2fa status
   zeno guest join <url> <code> | run | install | uninstall   low-trust guest worker for shared machines (no memory, no machine key)
   zeno guest invite <label> | list | assign <G-id> <T-id> | results [--ack] | revoke <G-id>   (primary side)
-  zeno revoke-sessions        security valve: sign out every phone, browser and MCP connector at once (machines keep working)
+  zeno revoke-sessions        security valve: sign out every phone, browser and MCP connector at once and cancel codes not used yet (machines and guests keep working)
 `;
 
 async function main() {
