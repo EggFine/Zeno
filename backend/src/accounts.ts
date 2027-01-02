@@ -7,6 +7,7 @@ import { existsSync, statSync, mkdirSync, readFileSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { type Cfg, AGENT_CLIS, L, P, allowedClis, cliName, cliOrder, failoverAllowed, hm, hostName, journal, setBeatAccounts, teamClis, unshim, HOME_DIR } from "./core";
+import { loginReply } from "../../src/state/answers";
 import type { QuotaWindow } from "../../src/state/quota";
 import { notify } from "./notify";
 import { askQuota, keepQuota, keptQuotas, quotaDue, quotaOf } from "./quota";
@@ -643,7 +644,8 @@ async function alertIfAllExhausted(cfg: Cfg) {
 }
 
 // ------------------------------------------------------------------ remote-assisted login
-type Pending = { id: string; account: string; proc: ReturnType<typeof Bun.spawn>; started: number };
+type Pending = { id: string; account: string; proc: ReturnType<typeof Bun.spawn>; started: number; of: Account; needsCode: boolean;
+  /** What was last replied to it. */ reply?: string; /** The owner signed in another way: this one ends, and nothing failed. */ over?: boolean };
 const pending = new Map<string, Pending>();
 
 function loginCommand(a: Account): { cmd: string[]; needsCode: boolean } {
@@ -690,7 +692,7 @@ export async function startLogin(a: Account, cfg: Cfg) {
   const proc = pty
     ? Bun.spawn(argv, { env, terminal: { cols: 500, rows: 50, data: (_t, d) => void onData(dec.decode(d, { stream: true })) } })
     : Bun.spawn(argv, { env, stdin: "pipe", stdout: "pipe", stderr: "pipe" });
-  pending.set(id, { id, account: k, proc, started: Date.now() });
+  pending.set(id, { id, account: k, proc, started: Date.now(), of: a, needsCode });
   let buf = "";
   let sent = false;
   const host = hostName(cfg);
@@ -718,6 +720,7 @@ export async function startLogin(a: Account, cfg: Cfg) {
   };
   if (!pty) void Promise.all([pump(proc.stdout as ReadableStream), pump(proc.stderr as ReadableStream)]);
   proc.exited.then(async (code) => {
+    if (pending.get(id)?.over) return void pending.delete(id);
     const started = pending.get(id)?.started; // this attempt's own start, kept across a mid-flight backoff reset
     pending.delete(id);
     const st = load();
@@ -756,6 +759,24 @@ export function submitLoginCode(id: string, code: string): boolean {
   const stdin = p.proc.stdin as import("bun").FileSink;
   typeLoginCode((s) => { stdin.write(s); stdin.flush(); }, code, undefined, p.account.startsWith("agy-") ? "\n" : "\r"); // agy reads a line, it has no terminal
   return true;
+}
+
+/** What the owner's reply does to a sign-in that runs here. Only a code is typed into it, and only "done" or "cancel" ends it: a question
+ *  used to go in as the code, which spoiled the sign-in. Otherwise it goes on, and the line to tell them so comes back. Each reply
+ *  counts once, as Slack and Discord hand the last messages over at every look. */
+export function answerLogin(id: string, reply: string): { did: "code" | "ended" } | { did: "waits"; say: string } | undefined {
+  const p = pending.get(id);
+  if (!p || p.reply === reply) return undefined;
+  p.reply = reply;
+  const said = loginReply(reply);
+  if (typeof said === "object" && p.needsCode && submitLoginCode(id, said.code)) return { did: "code" };
+  if (said === "done" || said === "cancel") {
+    p.over = usable(p.of); // signed in on that computer meanwhile
+    if (p.over || said === "cancel") { p.proc.kill(); return { did: "ended" }; }
+  }
+  return { did: "waits", say: p.needsCode
+    ? L(`${id} still waits for the code from the sign-in page: reply with the code alone (\`${id} <code>\`), or \`${id} cancel\``, `${id} 还在等登录页给出的授权码：请只回复授权码（\`${id} <授权码>\`），不登录就回复 \`${id} 取消\``)
+    : L(`${id} finishes by itself once the device code is entered on the page. To stop it, reply \`${id} cancel\``, `${id} 在网页上输入设备码后会自动完成。不登录就回复 \`${id} 取消\``) };
 }
 
 /** Consecutive logins that did not finish. Both kinds back off: a command that dies before printing a link

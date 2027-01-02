@@ -104,6 +104,8 @@ function sameStr(a: string, b: string) { // constant-time for equal lengths
   let d = 0; for (let i = 0; i < a.length; i++) d |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return d === 0;
 }
+/** The tag on a login's open pages. */
+const sessionTag = (id: string) => `session:${id}`;
 const normEmail = (e: unknown) => typeof e === "string" ? e.trim().toLowerCase() : "";
 const validEmail = (e: string) => e.length <= 254 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
@@ -595,14 +597,18 @@ export class Hub extends DurableObject<Env> {
     const r = this.sql.exec("SELECT last_seen, email, ua, scope FROM sessions WHERE id = ?", id).toArray()[0];
     if (!r) return null;
     const now = Date.now();
-    if (!this.ownerOk(r.email) || now - (r.last_seen as number) > SESSION_IDLE_MS) {
-      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
-      this.sql.exec("DELETE FROM push_subs WHERE session = ?", id);
-      return null;
-    }
+    if (!this.ownerOk(r.email) || now - (r.last_seen as number) > SESSION_IDLE_MS) { this.endSession(id); return null; }
     if (now - (r.last_seen as number) > SEEN_EVERY) this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
     const scope = r.scope === "mcp" || (r.scope == null && String(r.ua ?? "").startsWith("mcp:")) ? "mcp" : "owner";
     return { session: id, scope, email: String(r.email) };
+  }
+
+  /** One login ends, with its notifications and all it has open: every window of it is asked to sign in when it comes back. */
+  endSession(id: string) {
+    this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+    this.sql.exec("DELETE FROM push_subs WHERE session = ?", id);
+    for (const ws of this.ctx.getWebSockets(sessionTag(id))) try { ws.close(1008, "signed out"); } catch {}
+    this.mcp.closeStreams(id);
   }
 
   async auth(p: string, req: Request): Promise<Response> {
@@ -664,10 +670,7 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/auth/logout") {
       const w = await this.who(req, new URL(req.url));
-      if (w && w !== "machine") {
-        this.sql.exec("DELETE FROM sessions WHERE id = ?", w.session);
-        this.sql.exec("DELETE FROM push_subs WHERE session = ?", w.session);
-      }
+      if (w && w !== "machine") this.endSession(w.session);
       return json({ ok: true });
     }
     return json({ error: "not found" }, 404);
@@ -947,9 +950,11 @@ export class Hub extends DurableObject<Env> {
     }
     if (p === "/api/stream") {
       if (req.headers.get("upgrade") !== "websocket") return json({ error: "websocket expected" }, 426);
+      // signed out while this was on its way: from here on nothing waits
+      if (who !== "machine" && !this.sql.exec("SELECT 1 FROM sessions WHERE id = ?", who.session).toArray().length) return json({ error: "unauthorized" }, 401);
       const [client, server] = Object.values(new WebSocketPair());
       // ?v=2 clients take {"$status": …} frames, so they need not poll /api/status
-      this.ctx.acceptWebSocket(server, url.searchParams.get("v") === "2" ? ["owner", "v2"] : ["owner"]);
+      this.ctx.acceptWebSocket(server, ["owner", ...(url.searchParams.get("v") === "2" ? ["v2"] : []), ...(who !== "machine" ? [sessionTag(who.session)] : [])]);
       this.tellWatchers();
       return new Response(null, { status: 101, webSocket: client });
     }
@@ -1291,7 +1296,8 @@ export class Hub extends DurableObject<Env> {
       return mediaResponse(req, new Blob(parts), rows[0].type as string, id);
     }
 
-    // ---- fleet side
+    // ---- fleet side: the computers' own routes, as docs/architecture.md lists them
+    if ((p === "/api/events" || p.startsWith("/api/host/")) && who !== "machine") return json({ error: "forbidden" }, 403);
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through
