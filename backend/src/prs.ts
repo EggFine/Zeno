@@ -1013,7 +1013,7 @@ let lastRefreshMs = 0;
 let rateLimitedUntilMs = 0;
 let diskLoaded = false;
 let testModeNoDisk = false;
-let inflightRefresh: Promise<PrSnapshot> | null = null;
+let inflightRefresh: { job: Promise<PrSnapshot>; repos: string[]; force: boolean } | null = null;
 /** When each repository was last asked about, answered or not: one that cannot be read must not take every turn. */
 const lastAsked = new Map<string, number>();
 const inflightDetails = new Map<string, Promise<PrItem | null>>();
@@ -1303,9 +1303,13 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
 /** Fetch fresh PR snapshot via 2-tier serial incremental GraphQL (per-repo scoped, deduped, rate-limit aware, local-first cached). */
 export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: boolean; repo?: string } = {}): Promise<PrSnapshot> {
   loadDiskCacheOnce();
-  if (inflightRefresh) return inflightRefresh;
   const repos = configuredPrRepos(cfg);
   const explicitRepo = typeof opts.repo === "string" && REPO_RE.test(opts.repo.trim().toLowerCase()) ? opts.repo.trim().toLowerCase() : "";
+  if (inflightRefresh) {
+    const { job, force, repos: reading } = inflightRefresh, wanted = explicitRepo ? [explicitRepo] : opts.force ? repos : [];
+    if ((force || !opts.force) && wanted.every((r) => reading.includes(r))) return job;
+    return job.then(() => {}, () => {}).then(() => refreshPrSnapshot(cfg, opts)); // it reads something else: this one comes after it
+  }
   // For non-forced background syncs with multiple repos, rotate 1 repo per tick (oldest synced first) so 8+ repos never burst GitHub rate limits.
   let targetRepo = explicitRepo;
   if (!targetRepo && !opts.force && repos.length > 1) {
@@ -1323,7 +1327,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     return snapshot;
   }
 
-  inflightRefresh = (async () => {
+  const queryRepos = targetRepo ? [targetRepo] : repos;
+  const job = (async () => {
     const defaultMergeMethod = defaultMergeMethodOf(cfg);
     if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs && !opts.force) {
       snapshot = { ...snapshot, repos, defaultMergeMethod, refreshing: false };
@@ -1332,7 +1337,6 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     }
 
     const before = new Map(snapshot.items.map((x) => [x.id, x]));
-    const queryRepos = targetRepo ? [targetRepo] : repos;
     // Strictly query configured repositories (never pull unrelated repos from global `author:@me` / `review-requested:@me` search when repos are configured)
     const queries = buildPrGraphqlQueries(queryRepos, queryRepos.length === 0);
     const ownerGithub = String(cfg.owner?.github ?? "").trim();
@@ -1442,7 +1446,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
     return snapshot;
   })().finally(() => { inflightRefresh = null; });
 
-  return inflightRefresh;
+  inflightRefresh = { job, repos: queryRepos, force: opts.force === true };
+  return job;
 }
 
 // ------------------------------------------------------------------ Owner explicit merge

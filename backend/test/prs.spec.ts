@@ -1083,6 +1083,17 @@ describe("several repositories", () => {
     expect(shown()).toEqual(repos.slice(1));
   });
 
+  test("Refresh of one is not lost while another is read in the background, and presses in a row are one read", async () => {
+    let open = () => {};
+    wait = new Promise<void>((r) => { open = r; });
+    const background = refreshPrSnapshot(cfg), presses = [1, 2, 3].map(() => refreshPrSnapshot(cfg, { force: true, repo: "acme/c" }));
+    const opened = refreshPrSnapshot(cfg, { repo: "acme/d" }), again = refreshPrSnapshot(cfg); // another repository chosen; one more turn in the background
+    open();
+    await Promise.all([background, ...presses, opened, again]);
+    expect(asked).toEqual([["acme/a"], ["acme/c"], ["acme/d"]]);
+    expect(shown()).toEqual(["acme/a", "acme/c", "acme/d"]);
+  });
+
   test("a read that fails for some takes nothing away", async () => {
     await refreshPrSnapshot(cfg, { force: true });
     expect(shown()).toEqual(repos);
