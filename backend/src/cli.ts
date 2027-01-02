@@ -28,7 +28,7 @@ import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { dropOldRequest, init, install, killTree, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
+import { catchUpWorker, dropOldRequest, init, install, killTree, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
 import { computeMetrics, evolutionMetrics } from "./metrics";
@@ -1978,6 +1978,7 @@ async function daemon(cfg: Cfg) {
       updating = true;
       const update = track(selfUpdate().catch(() => false).then((updated) => { // tracked: a stop waits, so untested code never stays
         updating = false;
+        if (!updated && !draining) void track(catchUpWorker().catch((e) => console.error("the Worker's update", e)));
         if (!updated || draining) return;
         journal(host, `⬆️ framework self-updated; restarting ${running ? `after ${running} running task(s)` : "now"}`);
         void drainAndExit("self-update", host); // service manager restarts us on the new code

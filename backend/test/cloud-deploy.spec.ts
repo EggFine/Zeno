@@ -1,6 +1,6 @@
 // `zeno cloud deploy` and the deploys after an update, on an install of its own: with a stand-in for wrangler, and no network.
 import { afterAll, describe, expect, test } from "bun:test";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { withCloud } from "../src/cloud";
@@ -28,12 +28,16 @@ case "$*" in
 esac
 `);
   chmodSync(join(bin, "bunx"), 0o755);
-  const run = (...args: string[]) => {
-    const r = Bun.spawnSync([process.execPath, ...args], { cwd: app, env: { HOME: join(dir, "home"), PATH: `${bin}:/usr/bin:/bin`, HUB_DATA: data, ZENO_HOME: zeno, HUB_SYNC: "local", HUB_NO_MEDIC: "1", DO_NOT_TRACK: "1", ZENO_CLIENT_BASE_URL: "http://127.0.0.1:1", ...env }, stdout: "pipe", stderr: "pipe" });
-    return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() };
+  const spawn = (...args: string[]) => Bun.spawn([process.execPath, ...args], { cwd: app, env: { HOME: join(dir, "home"), PATH: `${bin}:/usr/bin:/bin`, HUB_DATA: data, ZENO_HOME: zeno, HUB_SYNC: "local", HUB_NO_MEDIC: "1", DO_NOT_TRACK: "1", ZENO_CLIENT_BASE_URL: "http://127.0.0.1:1", ...env }, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const run = async (...args: string[]) => {
+    const p = spawn(...args);
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out: out + err };
   };
-  return { dir, app, data, zeno, run, zenoCli: (...a: string[]) => run(join(app, "backend/src/cli.ts"), ...a),
+  return { dir, app, data, zeno, run, start: () => spawn(join(app, "backend/src/cli.ts"), "start", "--foreground"), zenoCli: (...a: string[]) => run(join(app, "backend/src/cli.ts"), ...a),
     config: () => readFileSync(join(data, "config.toml"), "utf8"),
+    journal: () => readdirSync(join(data, "journal")).map((f) => readFileSync(join(data, "journal", f), "utf8")).join(""),
+    served: () => readFileSync(join(dir, "served"), "utf8"),
     asked: (what: string) => (existsSync(log) ? readFileSync(log, "utf8") : "").split("\n").filter((l) => l.startsWith(`wrangler ${what}`)).length };
 }
 
@@ -62,16 +66,130 @@ describe("[cloud] in config.toml", () => {
 
 describe.skipIf(process.platform === "win32")("on an installed primary", () => {
   const list = `[cloud]\nurl = "http://127.0.0.1:1"\nname = "zeno"\nallow_ips = ["203.0.113.0/24", "198.51.100.7"]\npoll_seconds = 5\n`;
-  test("a deploy leaves a config.toml that can be read, with the allow-list as a list", () => {
+  test("a deploy leaves a config.toml that can be read, with the allow-list as a list", async () => {
     const m = primary("list", list);
-    expect(m.zenoCli("cloud", "deploy").out).toContain("Deployed");
+    expect((await m.zenoCli("cloud", "deploy")).out).toContain("Deployed");
     expect((Bun.TOML.parse(m.config()) as any).cloud).toEqual({ url: "https://zeno.example.workers.dev", name: "zeno", allow_ips: ["203.0.113.0/24", "198.51.100.7"], poll_seconds: 5 });
-    expect(m.zenoCli("agents").code).toBe(0);
+    expect((await m.zenoCli("agents")).code).toBe(0);
   });
-  test("so does taking over a Worker that was made with the button", () => {
+  test("so does taking over a Worker that was made with the button", async () => {
     const m = primary("adopt", `${list}account = "a"\ndomain = "zeno.example.com"\n`);
-    expect(m.zenoCli("init", "--primary", "https://team.me.workers.dev", "--token", "t").code).toBe(0);
+    expect((await m.zenoCli("init", "--primary", "https://team.me.workers.dev", "--token", "t")).code).toBe(0);
     expect((Bun.TOML.parse(m.config()) as any).cloud).toEqual({ url: "https://team.me.workers.dev", name: "team", allow_ips: ["203.0.113.0/24", "198.51.100.7"], poll_seconds: 5 });
     expect(m.asked("")).toBe(0);
   });
+
+  const git = (cwd: string, ...args: string[]) => {
+    const r = Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd });
+    if (r.exitCode) throw new Error(`git ${args[0]}: ${r.stderr}`);
+    return r.stdout.toString().trim();
+  };
+  /** The same with a repository to update from. `bun install` and the release's tests are stand-ins: they are not the matter here. */
+  function updating(name: string, env?: Record<string, string>) {
+    const m = primary(name, `[cloud]\nurl = "http://127.0.0.1:1"\nname = "zeno"\n`, env), origin = join(m.dir, "origin.git"), dev = join(m.dir, "dev");
+    writeFileSync(join(m.dir, "bin", "bun"), "#!/bin/sh\nexit 0\n"); chmodSync(join(m.dir, "bin", "bun"), 0o755);
+    writeFileSync(join(m.app, ".gitignore"), "node_modules\ndist\n");
+    git(m.app, "init", "-q", "-b", "main"); git(m.app, "add", "-A"); git(m.app, "commit", "-qm", "one");
+    git(m.dir, "clone", "-q", "--bare", m.app, origin); git(m.dir, "clone", "-q", origin, dev);
+    git(m.app, "remote", "add", "origin", origin); git(m.app, "fetch", "-q", "origin"); git(m.app, "branch", "-q", "-u", "origin/main");
+    return { ...m, offline: join(m.dir, "offline"), signedOut: join(m.dir, "signed-out"),
+      /** A commit on main that changes `file`, and the update to it. */
+      update: async (file: string) => {
+        mkdirSync(join(dev, file, ".."), { recursive: true }); writeFileSync(join(dev, file), "// new\n");
+        git(dev, "add", "-A"); git(dev, "commit", "-qm", file); git(dev, "push", "-q", "origin", "main");
+        expect((await m.zenoCli("update")).out).toContain("self-updated");
+      },
+      /** The daemon's check that finds the code current, some hours from now. */
+      check: async (hours = 0) => { const r = await m.run("-e", `await (await import(${JSON.stringify(join(m.app, "backend/src/setup.ts"))})).catchUpWorker(Date.now() + ${hours} * 3600e3)`); expect(r).toMatchObject({ code: 0 }); },
+      told: () => m.journal().match(/⚠️[^\n]*/g) ?? [] };
+  }
+
+  test("a Worker that could not be updated with the code is told once and tried again, ever more seldom", async () => {
+    const m = updating("offline");
+    writeFileSync(m.offline, "");
+    await m.update("backend/cloud/src/new.ts");
+    expect([m.asked("deploy"), m.told().length]).toEqual([1, 1]);
+    expect(m.told()[0]).toContain("fetch failed");
+    await m.check(0.1);
+    expect(m.asked("deploy")).toBe(1); // not yet
+    for (let h = 1; h <= 24; h++) await m.check(h);
+    expect(m.asked("deploy")).toBeGreaterThan(3);
+    expect(m.asked("deploy")).toBeLessThan(8);
+    await m.update("backend/cloud/src/newer.ts"); // fails as well
+    expect(m.told().length).toBe(1);
+    rmSync(m.offline); // the network is back
+    const tries = m.asked("deploy");
+    await m.check(24 * 9);
+    await m.check(24 * 10); await m.check(24 * 11);
+    expect([m.asked("deploy") - tries, m.served()]).toEqual([1, "built here"]);
+    writeFileSync(m.offline, "");
+    await m.update("backend/cloud/src/newest.ts");
+    expect(m.told().length).toBe(2); // another failure
+  }, 120_000);
+
+  test("code that came without a deploy, by the installer or in an update that was cut off, goes up at the next check", async () => {
+    const m = updating("moved");
+    await m.zenoCli("cloud", "deploy");
+    await m.check();
+    expect(m.asked("deploy")).toBe(1);
+    for (const [file, deploys] of [["backend/src/new.ts", 1], ["src/new.ts", 2]] as const) {
+      writeFileSync(join(m.app, file), "// new\n"); git(m.app, "add", "-A"); git(m.app, "commit", "-qm", file); git(m.app, "push", "-q", "origin", "main");
+      await m.check(); await m.check();
+      expect([file, m.asked("deploy")]).toEqual([file, deploys]);
+    }
+  }, 120_000);
+
+  test("the daemon does so by itself", async () => {
+    const m = updating("daemon");
+    writeFileSync(join(m.zeno, "worker-deployed.json"), JSON.stringify({ rev: "0000000", client: "", failed: 1, next: 1 }));
+    writeFileSync(join(m.data, "config.local.toml"), `[host]\nname = "me"\ntick_seconds = 1\n`);
+    // not the primary, which would open the port that a Zeno of this computer has
+    writeFileSync(join(m.data, "config.toml"), m.config().replace(`primary = "me"`, `primary = "another"`).replace("[cloud]", `[cloud]\ndeploy_host = "me"`));
+    const daemon = m.start();
+    try {
+      for (const end = Date.now() + 60_000; Date.now() < end && !/"rev":"[0-9a-f]{40}"/.test(readFileSync(join(m.zeno, "worker-deployed.json"), "utf8")); ) await Bun.sleep(100);
+      expect([m.asked("deploy"), JSON.parse(readFileSync(join(m.zeno, "worker-deployed.json"), "utf8"))]).toEqual([1, { rev: git(m.app, "rev-parse", "HEAD"), client: "" }]);
+    } finally { daemon.kill("SIGKILL"); await daemon.exited; }
+  }, 120_000);
+
+  test("a computer that is not signed in to Cloudflare deploys nothing, and one that never deployed asks nobody", async () => {
+    const m = updating("signed-out");
+    await m.check();
+    expect(m.asked("")).toBe(0);
+    writeFileSync(m.signedOut, "");
+    await m.update("backend/cloud/src/new.ts");
+    for (let h = 1; h <= 24; h++) await m.check(h);
+    expect(m.asked("whoami")).toBeLessThan(8);
+    expect([m.asked("deploy"), m.told().length]).toEqual([0, 1]);
+    expect(m.told()[0]).toContain("bunx wrangler login");
+  }, 120_000);
+
+  test("the web client of a release goes up when it is published, which is after its code", async () => {
+    const files: Record<string, Uint8Array | string> = {}, requests: string[] = [];
+    const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (q) => { const f = new URL(q.url).pathname.slice(1); requests.push(f); return new Response(files[f] ?? null, { status: f in files ? 200 : 404 }); } });
+    const publish = (v: string) => {
+      const d = join(W, `client-${v}`); mkdirSync(d); writeFileSync(join(d, "index.html"), v);
+      Bun.spawnSync(["tar", "-czf", "../client.tar.gz", "."], { cwd: d });
+      files["zeno-web.tar.gz"] = new Uint8Array(readFileSync(join(W, "client.tar.gz")));
+      files.sha256sums = `${new Bun.CryptoHasher("sha256").update(files["zeno-web.tar.gz"]).digest("hex")}  zeno-web.tar.gz\n`;
+    };
+    try {
+      const m = updating("web", { ZENO_CLIENT_BASE_URL: `http://127.0.0.1:${server.port}` });
+      rmSync(join(m.app, "dist"), { recursive: true });
+      publish("1.0.0");
+      await m.update("src/version.ts"); // the code of 1.0.1, whose release is still being built
+      expect(m.served()).toBe("1.0.0");
+      requests.length = 0;
+      await m.check();
+      expect([requests, m.asked("deploy")]).toEqual([["sha256sums"], 1]);
+      publish("1.0.1"); requests.length = 0;
+      await m.check();
+      expect([requests, m.served(), m.asked("deploy")]).toEqual([["sha256sums", "zeno-web.tar.gz"], "1.0.1", 2]);
+      publish("1.0.2");
+      await m.run("-e", `await (await import(${JSON.stringify(join(m.app, "backend/src/webclient.ts"))})).ensureWebClient()`); // a daemon that starts takes it for itself
+      await m.check();
+      expect(m.served()).toBe("1.0.2");
+      expect(m.told()).toEqual([]);
+    } finally { server.stop(true); }
+  }, 120_000);
 });

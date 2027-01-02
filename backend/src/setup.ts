@@ -279,6 +279,38 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   return { ok: true, note: notes.join("; "), from };
 }
 
+/** What the Worker is made of: its own code, and the app, whose web client it serves. */
+const WORKER_FILES = /^(backend\/cloud\/|src\/|assets\/|App\.tsx$|theme\.json$|nsh\.(json|lock)$)/m;
+const DEPLOY_RETRY_MS = 30 * 60_000;
+/** Deploys after an update. A failure is told once, until a deploy works again or the owner `asked` for this one, and catchUpWorker tries
+ *  again: at the next check, then ever more seldom, at last once a day, as a deploy that fails at its last step still restarts the Worker. */
+async function deployWorker(c: Cfg, { asked = false, hasClient = false, now = Date.now() } = {}) {
+  const cloud = await import("./cloud");
+  const why = await cloud.cloudDeploy(c, hasClient).then((url) => (url ? "" : cloud.lastDeployError || "unknown"), (e) => String(e));
+  if (!why) return;
+  const last = cloud.lastDeploy(), failed = (last.failed ?? 0) + 1;
+  cloud.saveDeploy({ ...last, failed, next: now + Math.min(DEPLOY_RETRY_MS * 2 ** (failed - 1), 24 * 60 * 60_000) - 5 * 60_000 });
+  if (failed > 1 && !asked) return;
+  const { L, hostName, journal } = await import("./core"), said = why.replace(/\s+/g, " ").trim().slice(-300);
+  journal(hostName(c), L(`⚠️ the Worker and the web page are still the old version, updating them failed: ${said}. Zeno tries again by itself; to do it now, run \`zeno cloud deploy\``, `⚠️ 云端和网页还是旧版，更新失败：${said}。Zeno 会自己再试；想马上更新，运行 \`zeno cloud deploy\``));
+}
+
+let catchingUp = false;
+/** At a check that finds the code current: brings the Worker up to date when its last deploy failed, or when the code here (the installer, an
+ *  update that was cut off) or the released web client, which is published after its commit, has moved on since. One request to GitHub, none
+ *  to the Worker. Leaves the Worker alone on a machine that never deployed it. */
+export async function catchUpWorker(now = Date.now()) {
+  const c = (await import("./core")).loadConfig(), { lastDeploy } = await import("./cloud"), last = lastDeploy();
+  if (catchingUp || !c.cloud?.url || !isCloudDeployHost(c) || (!last.rev && !last.failed) || now < (last.next ?? 0)) return;
+  catchingUp = true;
+  try {
+    const { clientRelease, ensureWebClient } = await import("./webclient");
+    if (!(await ensureWebClient())) return;
+    const changed = async () => { const d = await $`git diff --name-only ${last.rev} HEAD`.cwd(CODE).quiet().nothrow(); return d.exitCode !== 0 || WORKER_FILES.test(d.stdout.toString()); };
+    if (last.failed || clientRelease() !== last.client || (await changed())) await deployWorker(c, { hasClient: true, now });
+  } finally { catchingUp = false; }
+}
+
 /** Why the last selfUpdate returned false: "" when the code was already the newest. */
 export let lastUpdateError: "" | "unreachable" | "refused" = "";
 /** Move framework code to origin's new commits if they pass tests, overriding local changes. Returns true if updated. */
@@ -363,9 +395,8 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
     const { loadConfig } = await import("./core");
     const c = loadConfig();
     const changed = (await g("diff", "--name-only", head, up)).stdout.toString();
-    if (c.cloud?.url && isCloudDeployHost(c) && (opts.deploy || /^(backend\/cloud\/|src\/|assets\/|App\.tsx$|theme\.json$|nsh\.(json|lock)$)/m.test(changed))) {
-      const { cloudDeploy } = await import("./cloud");
-      await cloudDeploy(c);
+    if (c.cloud?.url && isCloudDeployHost(c) && (opts.deploy || WORKER_FILES.test(changed))) {
+      await deployWorker(c, { asked: opts.deploy });
     }
   }
   try { unlinkSync(BLOCKED()); } catch {} // the next block is a new event, not a repeat of this one

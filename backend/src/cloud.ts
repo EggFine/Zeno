@@ -17,7 +17,7 @@ import { type Answer, createOutbox, uploadMs } from "./outbox";
 import { fingerprint } from "./prompt-cache";
 import { writeHubToml } from "./sync";
 import { build as telemetryBuild, telemetryUrl } from "./telemetry";
-import { ensureWebClient } from "./webclient";
+import { clientRelease, ensureWebClient } from "./webclient";
 import { checkSlack, slackStatus } from "./slack";
 import { discordStatus } from "./discord";
 import { type Event, FEED_DIR, MEDIA, appendEvent, applyOp, ownerCancels, ownerSaid, placeOf, saveSettings, sayUnhandled, setMirror, settingsView, status, typedInApp, setHostAuth, updateFleet } from "./server";
@@ -347,8 +347,15 @@ export async function applyAllowIps(cfg: Cfg, raw: string): Promise<string> {
 /** Why the last cloudDeploy returned false (for the journal: a daemon's console is out of the owner's sight). */
 export let lastDeployError = "";
 
-/** Deploy the Worker into the owner's Cloudflare account; set the token secret; record the URL (zeno.toml + shared config). */
-export async function cloudDeploy(cfg: Cfg) {
+/** This machine's last deploy that worked: the commit and the web client's release. And since then: how many failed, and when to try again. */
+export type Deployed = { rev?: string; client?: string; failed?: number; next?: number };
+const DEPLOYED = () => join(HOME_DIR, "worker-deployed.json");
+export const lastDeploy = (): Deployed => { try { return JSON.parse(readFileSync(DEPLOYED(), "utf8")); } catch { return {}; } };
+export const saveDeploy = (d: Deployed) => { try { writeFileSync(DEPLOYED(), JSON.stringify(d)); } catch (e) { console.error("worker-deployed.json", e); } };
+
+/** Deploy the Worker into the owner's Cloudflare account; set the token secret; record the URL (zeno.toml + shared config).
+ *  `hasClient`: the caller has just looked for a newer web client. */
+export async function cloudDeploy(cfg: Cfg, hasClient = false) {
   lastDeployError = "";
   const fail = (why: string) => { lastDeployError = why; console.log(why); return false as const; };
   const dir = join(CODE, "backend", "cloud");
@@ -361,7 +368,9 @@ export async function cloudDeploy(cfg: Cfg) {
     return fail(L("Log in to your own Cloudflare account first (the free plan is enough):\n  bunx wrangler login\nThen run again: hub cloud deploy", "先登录你自己的 Cloudflare 账号（免费版即可）：\n  bunx wrangler login\n然后重新运行：hub cloud deploy"));
   }
   if (!cfg.server?.token) return fail(L("[server] token is missing, run hub init first", "缺少 [server] token，先运行 hub init"));
-  if (!(await ensureWebClient())) return fail(L("Downloading the web client failed, the Worker was not deployed. Check the network and run again: zeno cloud deploy", "客户端网页下载失败，Worker 没有部署。请检查网络后重新运行：zeno cloud deploy"));
+  const rev = (await $`git rev-parse HEAD`.cwd(CODE).quiet().nothrow()).stdout.toString().trim();
+  if (!hasClient && !(await ensureWebClient())) return fail(L("Downloading the web client failed, the Worker was not deployed. Check the network and run again: zeno cloud deploy", "客户端网页下载失败，Worker 没有部署。请检查网络后重新运行：zeno cloud deploy"));
+  const client = clientRelease();
   const name = cfg.cloud?.name ?? "zeno";
   // IP allow-list: refuse a list that doesn't parse, or that would shut out the very machine deploying it
   const allow = allowIps(cfg);
@@ -432,6 +441,7 @@ export async function cloudDeploy(cfg: Cfg) {
     journal(hostName(cfg), `☁️ cloud hub deployed: ${url}`);
     await _commitPush(`cloud hub ${url}`);
   });
+  saveDeploy({ rev, client });
   console.log(L(`✓ Deployed: ${url}`, `✓ 已部署：${url}`));
   return url;
 }

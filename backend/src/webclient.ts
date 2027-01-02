@@ -14,6 +14,9 @@ const fetched = async (url: string, seconds: number) => {
   return res;
 };
 
+/** The release the client here is from, by its checksum; "" for one built locally. */
+export const clientRelease = (dir = WEB_DIR): string => { try { return readFileSync(join(dir, ".release"), "utf8").trim(); } catch { return ""; } };
+
 /**
  * Brings the web client up to the latest release's, verified against its sha256sums. A client built locally
  * (one with no record of a release) stays. Returns whether a client is in place: a failed download keeps the
