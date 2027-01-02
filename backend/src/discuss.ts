@@ -17,7 +17,7 @@ import { type Assistant, assistantFor, assistantOrder, claudeCommand, runs } fro
 import { ClaudeModel, FallbackModel, type Model, isAck, localStamp } from "./brain";
 import { type Cfg, DEFAULT_ASSISTANT_MODEL, DEFAULT_CLAUDE_MODEL, HOME_DIR, L, P, _commitPush, _pull, journal, list, loadConfig, locked, nextId, now, readDoc, turnsByKey, writeDoc } from "./core";
 import { type PrTalk, prForDiscussion } from "./prs";
-import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed, picturesIn } from "./server";
+import { ATTACH_DIR, type Event, MEDIA, appendEvent, feed, picturesIn, sayUnhandled } from "./server";
 import { discussionNote, GENERAL, splitDiscussions } from "../cloud/src/tools";
 import { localCheckout } from "./workspaces";
 import type { Ask } from "../cloud/src/models";
@@ -262,7 +262,7 @@ export function createDiscussions(o: {
   const keep = (tid: string, x: Parameters<typeof recordDiscussion>[1]) => locked(async () => {
     await _pull();
     if (recordDiscussion(tid, x)) await commit(`discussion ${tid}`);
-  });
+  }).catch((e) => console.error(`discussion ${tid} not recorded: ${e}`)); // it was answered: only its record is missing
   const ask = async (tid: string, text: string, more: { answerOnly?: boolean; question?: string; repo?: string } = {}): Promise<Talk> => {
     const pr = discussedPr(tid, `${text}\n${more.question ?? ""}`);
     return think(tid, text, { answerOnly: more.answerOnly, repo: more.repo || pr.split("#")[0] || undefined, pr: pr ? await prFacts(pr).catch(() => "") : undefined });
@@ -294,7 +294,7 @@ export function createDiscussions(o: {
     const tid = said.reply;
     // "ok, do it" alone says little to whoever does it: the step it agrees to, the last one they saw, goes along
     const agrees = isAck(text) || (text.length < 30 && AGREES.test(text.trim()));
-    const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re).at(-1)?.proposal : undefined;
+    const last = agrees ? feed("", 2000).filter((e) => e.ref === tid && e.from !== "owner" && e.re && !e.failed).at(-1)?.proposal : undefined;
     const toChat = () => o.chat(last ? `${text}\n\n(What was proposed just before, in case this agrees to it: ${last})` : text, said);
     const say = (t: string, proposal?: string) => appendEvent({ from: "hub", kind: "notice", assistant: true, ref: tid, thread: true, text: t,
       ...(said.id ? { re: said.id } : {}), ...(proposal ? { proposal } : {}), ...(said.channel ? { channel: said.channel } : {}) });
@@ -352,7 +352,7 @@ export function createDiscussions(o: {
           const went = await o.unanswered(text, err, said);
           appendEvent({ ...base, assistant: undefined, kind: "system", text: went.note, ...(went.id ? { ref: went.id } : {}) });
         }
-      })).catch((e) => console.error(`discuss ${tid}: ${e}`));
+      })).catch((e) => sayUnhandled(e, { ref: tid, re, ...(said.thread ? { thread: true } : {}), ...(said.channel ? { channel: said.channel } : {}) }));
       return tid;
     },
 
@@ -368,7 +368,7 @@ export function createDiscussions(o: {
         return made;
       });
       const ev = appendEvent({ from: "owner", kind: "owner", ref: tid, thread: true, text: pr.note });
-      void track(onTask(pr.note, { reply: tid, thread: true, id: ev.id, sentAt: ev.ts })).catch((e) => console.error(`discuss ${tid}: ${e}`));
+      void track(onTask(pr.note, { reply: tid, thread: true, id: ev.id, sentAt: ev.ts })).catch((e) => sayUnhandled(e, { ref: tid, thread: true, re: ev.id }));
       return tid;
     },
   };

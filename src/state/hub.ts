@@ -36,6 +36,8 @@ export type HubEvent = {
   act?: boolean;
   /** An answer is being prepared; the event with the same `re` replaces it. */
   thinking?: boolean;
+  /** The message `re` could not be handled: it can be sent again. */
+  failed?: boolean;
 };
 
 export type HostInfo = {
@@ -154,6 +156,8 @@ export type Status = {
   channels_revision?: string;
   /** The email this device is signed in with. Only in the answer to GET /api/status, not in what the hub pushes. */
   account?: string;
+  /** From the cloud: when it last heard from a machine (ms). */
+  hub?: { seen?: number };
   tasks: Record<"proposed" | "inbox" | "active" | "blocked" | "failed" | "done", number>;
   active: TaskInfo[];
   recent?: TaskInfo[];

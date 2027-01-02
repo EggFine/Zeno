@@ -1680,6 +1680,10 @@ type OwnerMessage = { text: string; chat: string[]; reply?: string; thread?: boo
 export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: typeof discuss; startSoon?: () => void } = {}) {
   // planned and started now, not after the next tick or two
   const startSoon = o.startSoon ?? (() => queueMicrotask(() => void planInbox(cfg, host).then(wakeDaemon).catch(() => {})));
+  /** The words are in the task's file by then: a commit that fails goes up with the next one, and is no reason to say them again. */
+  const record = async (m: string) => {
+    try { await _commitPush(`[${host}] ${m}`); } catch (e) { console.error(`${m}: ${e}`); }
+  };
   /** `answersCard`: written on the task itself, so it is the answer to the card it waits on; false adds nothing there. */
   const appendFollowUp = (tid: string, text: string, answersCard = true, atOnce = false, agreed = false) => locked(async () => {
     await _pull();
@@ -1698,14 +1702,14 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       if (dir === "blocked" || dir === "done" || dir === "failed") { // a task is a conversation: talking to a finished one continues it, under the same id
         reopenTask(f, text);
         journal(host, `💬 ${tid} reopened by owner: ${text.slice(0, 80)}`);
-        await _commitPush(`[${host}] reopen ${tid}`);
+        await record(`reopen ${tid}`);
         startSoon();
         return String(meta.title ?? tid);
       }
       addFollowUp(f, text, dir === "waiting"); // a waiting one is acted on now, not when its wait ends
       if (dir === "active" && atOnce) hearNow(f, host);
       journal(host, `💬 ${tid} owner added${dir === "waiting" ? " (woken from waiting)" : ""}: ${text.slice(0, 80)}`);
-      await _commitPush(`[${host}] chat follow-up ${tid}`);
+      await record(`chat follow-up ${tid}`);
       return String(meta.title ?? tid);
     }
     return "";
@@ -1813,12 +1817,12 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
       // other task. The owner is told where it went; the reason goes to the journal and brain.jsonl (stderr is not visible)
       console.error(`chat brain: ${err}`);
       const routed = await routeWithoutModel(store, { text, reply, why: err });
-      note(routed.note, routed.id);
+      note(routed.note, routed.id ?? (thread ? reply : undefined)); // on a task's page only what names the task shows
       await locked(async () => {
         await _pull();
         journal(host, L(`⚠️ chat assistant unavailable (${routed.why}); the owner's message went to ${routed.id ?? "no task"}`, `⚠️ 聊天助手不可用（${routed.why}）；owner 的消息已交给 ${routed.id ?? "无任务"}`));
         await _commitPush(`[${host}] chat assistant unavailable`);
-      });
+      }).catch((e) => console.error(`chat brain: ${e}`)); // the message has gone where the note says
       out = { reply: routed.note, calls: [{ tool: "fallback", args: {}, ok: routed.ok, error: routed.why, result: { id: routed.id, amended: routed.amended } }], rounds: 0, ms: { model: [], total: Date.now() - got }, fallback: true };
     }
     logBrain(m, out, got);

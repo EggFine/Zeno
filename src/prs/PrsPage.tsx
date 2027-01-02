@@ -24,7 +24,7 @@ import { parseHubMarkdown } from "../state/markdown";
 import { VIDEO } from "../state/markdown-media";
 import { MarkdownImage, MarkdownVideo } from "../ui/markdown-media";
 import { taskConversation, type HubEvent, type TaskInfo } from "../state/hub";
-import { ANSWER_MS, awaitingAnswer, openProposal } from "../state/discuss";
+import { ANSWER_MS, awaitingAnswer, openProposal, unanswered } from "../state/discuss";
 import { liquidGlassButton } from "../ui/glass";
 import type { IconName } from "../ui/icons";
 import { menuBox, menuEnter, MenuPanel, menuRow, menuRowCorner, menuRowHover, MenuRow, MenuSep } from "../ui/menu";
@@ -66,12 +66,15 @@ import {
   mono,
   SearchField,
   Segmented,
+  SendAgain,
   Spinner,
   Switch,
   ThinkingDots,
   tints,
   touch,
+  Unanswered,
   usesFormSheet,
+  WaitedFor,
 } from "../ui";
 import { cleanTitle, createPrMerge, fieldBox, fieldHint, markPrAction, mergeLabel, prActionOn, prActionOnLabel, prHeld, PrMergeDialog, prPending, sendPrAction, tellPrOp } from "./merge";
 
@@ -84,6 +87,8 @@ export type PrsHubBridge = {
   onRefresh: (force?: boolean, repo?: string) => Promise<void>;
   onLoadPrs?: () => Promise<void>;
   onLoadDetail?: (repo: string, number: number) => Promise<void>;
+  /** When the cloud last heard from a machine, in ms (undefined: not said). */
+  hostSeen?: () => number | undefined;
   /** `act`: an agreed step to carry out, not something to talk about. */
   onSendToTask?: (taskId: string, text: string, act?: boolean) => Promise<void>;
   pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
@@ -728,6 +733,12 @@ export function PrsPage(props: {
     if (!text || untracked(composerSending)) return;
     const act = untracked(acting);
     setDraft(pr.id, "");
+    await sendWords(pr, text, act);
+  }
+
+  /** Says `text` there. `again`: not from the box, which keeps what is in it. */
+  async function sendWords(pr: PrItem, text: string, act: boolean, again = false) {
+    if (untracked(composerSending)) return;
     composerSending.set(true);
     feedback.set(null);
     if (!untracked(talkAside)) detailTab.set("chat");
@@ -760,7 +771,7 @@ export function PrsPage(props: {
           note: text,
         });
         if (!r.ok) {
-          setDraft(pr.id, text);
+          if (!again) setDraft(pr.id, text);
           localChat.update((arr) => arr.filter((x) => x.id !== tempId));
           feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
@@ -772,8 +783,8 @@ export function PrsPage(props: {
         }
       }
     } catch (e) {
-      setDraft(pr.id, text);
-      if (untracked(current)?.id === pr.id) acting.set(act);
+      if (!again) setDraft(pr.id, text);
+      if (!again && untracked(current)?.id === pr.id) acting.set(act);
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -1475,16 +1486,20 @@ export function PrsPage(props: {
       return hist.id === tid && hist.task ? taskConversation(hist.task, said) : said;
     };
     const focusedTask = () => prTaskList().find((t) => t.id === focusedTaskId());
-    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now()); });
+    const heard = () => [...(b.events?.() ?? []), ...chatMessages()];
+    const waitingFor = computed(() => { clockTick(); return awaitingAnswer(chatMessages(), Date.now(), undefined, heard(), b.hostSeen?.()); });
     effect(() => {
       const e = waitingFor();
       if (!e) return;
       const t = setTimeout(() => clockTick.update((n) => n + 1), Math.max(0, Date.parse(e.ts) + ANSWER_MS - Date.now()) + 50);
       cleanup(() => clearTimeout(t));
     });
+    const lost = computed(() => { clockTick(); return unanswered(chatMessages(), Date.now(), undefined, heard(), b.hostSeen?.()); });
+    /** As on a task's page (App.tsx): sends the message that could not be handled once more. */
+    const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length && !composerSending() ? () => void sendWords(pr(), e.text, false, true) : undefined; };
     const proposal = computed(() => openProposal(chatMessages())?.id);
     // the dots and the answer that takes their place stay above the composer; read further up, the page stays there
-    const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${proposal()}`);
+    const chatEnd = computed(() => `${chatMessages().at(-1)?.id}:${waitingFor()?.id}:${lost()?.event.id}:${proposal()}`);
     effect(() => {
       chatEnd();
       // the sizes are still those from before the new message
@@ -1946,6 +1961,9 @@ export function PrsPage(props: {
                               </View>
                               <PrMarkdown text={m().text.trim()} compact />
                               <If when={m().attachments?.length}>{b.files?.(m().attachments!, false)}</If>
+                              <If when={lost()?.told?.id === m().id ? again() : undefined}>
+                                {(retry) => <View style={{ alignSelf: "flex-start", marginTop: 4 }}><SendAgain onPress={retry()} /></View>}
+                              </If>
                               <If when={proposal() === m().id}>
                                 <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
                                   <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!); acting.set(true); composer?.focus(); }} />
@@ -1986,9 +2004,10 @@ export function PrsPage(props: {
               <If when={waitingFor()}>
                 <View testID="pr-thinking" style={{ gap: 4, paddingVertical: 2 }}>
                   <Text style={{ fontSize: 15, fontWeight: "600", color: colors.text }}>{nameOf("hub")}</Text>
-                  <ThinkingDots />
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}><ThinkingDots /><WaitedFor since={waitingFor()?.ts ?? ""} /></View>
                 </View>
               </If>
+              <If when={!waitingFor() && lost() && !lost()!.told}><Unanswered why={lost()!.held?.text} /></If>
 
               <If when={pr().activeTask?.state === "active" && pr().activeTask?.step}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingTop: 4 }}>

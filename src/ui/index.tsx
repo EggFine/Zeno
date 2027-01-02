@@ -1,5 +1,5 @@
 import type { JSX, ViewStyle } from "nsh";
-import { effect, Text, token, View } from "nsh";
+import { cleanup, effect, signal, Text, token, View } from "nsh";
 import { reduceMotion } from "nsh";
 import { type AnimatedValue, createAnimatedValue } from "nsh";
 import { platform } from "nsh";
@@ -7,6 +7,7 @@ import { keymap } from "nsh";
 import { Button as BaseButton, Sheet as BaseSheet, Switch } from "nsh/base";
 import { safeArea } from "nsh";
 import { L } from "../state/i18n";
+import { Button } from "./controls";
 import { Icon, type IconName } from "./icons";
 import { createPresence, type PopupSide } from "./popup";
 import { alpha, colors, finish, focusRing, hovered, isDark, mono, motion, radius, tints, toneColor, toneTint, type Tone } from "./theme";
@@ -358,6 +359,29 @@ export function ThinkingDots(props: { size?: number; testID?: string }) {
     </View>
   );
 }
+
+/** Beside the dots once an answer takes longer: how long it has been, so that a slow one is not taken for a lost one. */
+export function WaitedFor(props: { since: string }) {
+  const now = signal(Date.now());
+  const clock = setInterval(() => now.set(Date.now()), 1000);
+  cleanup(() => clearInterval(clock));
+  const s = () => Math.floor((now() - Date.parse(props.since)) / 1000);
+  return (
+    <If when={s() >= 10}>
+      <Text testID="waited" style={{ fontSize: 13, lineHeight: 20, color: colors.faint, fontVariant: ["tabular-nums"] }}>
+        {s() < 60 ? L(`Still working on it, ${s()} s`, `还在处理，已等 ${s()} 秒`) : L(`Still working on it, ${Math.floor(s() / 60)} min ${s() % 60} s`, `还在处理，已等 ${Math.floor(s() / 60)} 分 ${s() % 60} 秒`)}
+      </Text>
+    </If>
+  );
+}
+
+/** In the place of the dots when no answer came so far: why, where the hub said it (`why`), else only that. */
+export function Unanswered(props: { why?: string }) {
+  return <Text testID="unanswered" style={{ paddingVertical: 6, fontSize: 15, lineHeight: 23, color: colors.muted }}>{props.why ?? L("No answer after 5 minutes. It may still be in the queue.", "过了 5 分钟还没有回复，可能还在排队。")}</Text>;
+}
+
+/** Sends the same words once more: nothing came of them. */
+export const SendAgain = (props: { onPress: () => void }) => <Button testID="send-again" size="sm" variant="secondary" label={L("Send again", "再发一次")} onPress={props.onPress} />;
 
 /** A titled section of controls (the demos' sections): `Card`'s look, `note` at its trailing edge. */
 export function Section(props: { title: string; note?: string; style?: ViewStyle; children: JSX.Element }) {

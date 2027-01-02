@@ -699,7 +699,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
 
   // ---------------------------------------------------------------- views
   const count = (s: string) => tasks.filter((t) => t.state === s).length;
-  function status(): Status & { hub: { online: boolean; seen: string } } {
+  function status(): Status & { hub: { online: boolean; seen: number } } {
     const active = tasks.filter((t) => t.state === "active");
     const host = (name: string, os: string, arch: string, clis: string[], primary: boolean) => ({
       host: name, caps: [`os:${os}`, `arch:${arch}`, ...clis.map((c) => `cli:${c}`)], primary, seen: iso(0),
@@ -716,7 +716,7 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
       recent: tasks.filter((t) => t.state === "done" || t.state === "paused" || t.state === "discussion").sort((a, b) => String(b.updated).localeCompare(String(a.updated))),
       decisions: cards.filter((c) => c.open).map(({ id, kind, question, held, task }) => ({ id, kind, question, held, ...(task ? { task } : {}) })),
       hosts: [host("studio", "macos", "arm64", ["claude", "codex"], true), host("linux-box", "linux", "x64", ["claude", "codex"], false)],
-      hub: { online: true, seen: iso(0) },
+      hub: { online: true, seen: now() },
       names: Object.fromEntries((settingsView?.effective.agents ?? []).filter((a) => a.custom || !["lead"].includes(a.id)).map((a) => [a.id, a.name ?? a.id])),
     };
   }
