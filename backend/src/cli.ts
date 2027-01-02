@@ -678,7 +678,7 @@ async function answerReplies(cfg: Cfg, host: string, queued: ReturnType<typeof p
       return told;
     }
     if (r.id.startsWith("L-")) {
-      const login = answerLogin(r.id, r.answer);
+      const login = answerLogin(r.id, r.answer, r.source);
       if (login?.did === "code") journal(host, `🔑 ${r.id} login code received via ${r.source}`);
       else if (login?.did === "ended") journal(host, `🔑 ${r.id} login ended by the owner via ${r.source}`);
       else if (login?.did === "waits") await say(login.say);

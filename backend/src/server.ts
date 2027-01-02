@@ -32,7 +32,7 @@ import { routineState, routineTimes } from "./routine-times";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
-import { isPick, loginReply } from "../../src/state/answers";
+import { isPick, loginReply, maybeCode } from "../../src/state/answers";
 import { localStore } from "./brain";
 import { type Brief, briefFeedback } from "./briefing";
 import { ensureWebClient } from "./webclient";
@@ -723,15 +723,18 @@ export async function localAttachments(text: string, fetchOne: FetchAttachment, 
 /** Messages of one page (or of the chat) keep their order: what is written after one with files waits until those are saved. */
 const arriving = turnsByKey();
 
-/** What a message says to a card, named in it or replied to. `answers`: it is that card's answer, and not words for the chat. */
-function toCard(text: string, reply_to?: string) {
+/** What a message says to a card, named in it or replied to. `answers`: it is that card's answer, and not words for the chat.
+ *  `typed`: the owner's words without the paths of their files, which a sign-in goes by. */
+function toCard(text: string, reply_to?: string, typed = text) {
   const m = text.match(ID);
   const id = m?.[1] ?? (reply_to && /^[DLP]-[A-Z]?\d{4}$/.test(reply_to) ? reply_to : null);
-  const answer = (m ? m[2]! : text).trim();
+  const said = (typed.match(ID)?.[2] ?? typed).trim(), toLogin = !!id?.startsWith("L-") && (!ownerTask || !!loginReply(said) || maybeCode(said));
+  const answer = toLogin ? said : (m ? m[2]! : text).trim();
   // a proposals card takes the numbers of its items, all or none; words ("just the docs one", "all but 2") go to the brain, which sees the items
   const batch = id?.startsWith("P-") ? P("decisions", "open", `${id}.md`) : "";
-  // a sign-in takes the code, "done" or "cancel"; a question about it is for the chat, and the sign-in goes on
-  const words = !!ownerTask && (id?.startsWith("L-") ? !loginReply(answer) : !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined));
+  // a sign-in takes the code, "done" or "cancel"; a question about it is for the chat, and the sign-in goes on. What may be a code goes to
+  // no AI: the sign-in says what it waits for
+  const words = !!ownerTask && (id?.startsWith("L-") ? !toLogin : !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined));
   return { id, answer, words, answers: id && !words && !wordsToAnsweredCard(id, answer) ? id : null };
 }
 
@@ -745,13 +748,13 @@ export async function handleOwnerMessage(
   text: string, reply_to?: string, noAmend = false,
   att: { settled?: string[]; paths?: string[]; key?: string; fetch?: FetchAttachment; sentAt?: string; thread?: boolean; channel?: string; ask?: Ask; now?: boolean; act?: boolean; typed?: boolean } = {},
 ) {
-  const own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
+  const typed = text, own = att.typed ? { own: text } : {}; // before a file or a pasted text joins it
   const paths = att.paths ?? [], page = reply_to ?? "";
   if (paths.length || arriving.busy(page)) {
     const files = await arriving(page, async () => (paths.length ? saveAttachments(att.key ?? crypto.randomUUID(), paths, att.fetch) : []));
     if (paths.length) text = withAttachments(text, files, paths.length - files.length);
   }
-  const { id, answer, words, answers } = toCard(text, reply_to);
+  const { id, answer, words, answers } = toCard(text, reply_to, typed);
   // a reply to an agent's message about a task (or a message on its page): it goes to that task, whatever came just before
   const replyTask = !id && reply_to && /^T-\d{4,}$/.test(reply_to) ? reply_to : undefined;
   const settled = att.settled ? { settled: att.settled } : {};

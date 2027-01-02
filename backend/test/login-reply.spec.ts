@@ -2,7 +2,7 @@
 import { expect, onTestFinished, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { loginReply } from "../../src/state/answers";
+import { loginReply, maybeCode } from "../../src/state/answers";
 import { type Account, pendingLoginIds, startLogin } from "../src/accounts";
 import { handleReplies } from "../src/cli";
 import { HOME_DIR, P } from "../src/core";
@@ -13,11 +13,18 @@ const CODE = "4f8Kq-example_Code91#xYz-state-22";
 
 test("a code, done and cancel are told from words", () => {
   for (const code of [CODE, "abc#def", "4/0Ab_example", `\`${CODE}\``]) expect([code, loginReply(code)]).toEqual([code, { code: code.replaceAll("`", "") }]);
-  expect(loginReply(`here it is: ${CODE}`)).toEqual({ code: CODE });
-  for (const t of ["done", "Done.", "登录好了", "已登录。"]) expect([t, loginReply(t)]).toEqual([t, "done"]);
-  for (const t of ["cancel", "Skip it", "取消", "算了。"]) expect([t, loginReply(t)]).toEqual([t, "cancel"]);
-  for (const t of ["why again?", "为什么又要登录？", "which account is this", "later", "", "done with what?", "cancel the other task", "T-0012", "https://example.com/page1", "is 2027 the right year?", "unfortunately", `${CODE} or ${CODE}x`])
+  for (const t of [`here it is: ${CODE}`, `授权码：${CODE}`, `code: ${CODE}`, `code=${CODE}`, `**${CODE}**`, `码是${CODE}`, `${CODE} thanks`, `${CODE}&scope=email`]) expect([t, loginReply(t)]).toEqual([t, { code: CODE }]);
+  const link = "https://login.example.com/callback?state=abc1&code=4%2F0Ab_example-Code91xYz22&scope=email";
+  for (const t of [link, `this page: ${link}`]) expect([t, loginReply(t)]).toEqual([t, { code: "4/0Ab_example-Code91xYz22" }]);
+  for (const t of ["done", "Done.", "登录好了", "已登录。", "登录成功", "done, thanks", "it's done"]) expect([t, loginReply(t)]).toEqual([t, "done"]);
+  for (const t of ["cancel", "Skip it", "取消", "算了。", "取消登录", "cancel login", "cancel the sign-in"]) expect([t, loginReply(t)]).toEqual([t, "cancel"]);
+  for (const t of ["why again?", "为什么又要登录？", "which account is this", "later", "", "done with what?", "cancel the other task", "T-0012", "https://example.com/page1", "is 2027 the right year?", "unfortunately", "code123?", "https://login.example.com/start?code=true&client_id=a1", "backend/src/accounts2.ts-and.ts", `${CODE.slice(0, 20)} ${CODE.slice(20)}`, `${CODE} or ${CODE}x`])
     expect([t, loginReply(t)]).toEqual([t, undefined]);
+});
+
+test("what may be a code is told from a question", () => {
+  for (const t of [`${CODE} or ${CODE}x`, `${CODE.slice(0, 20)}\n${CODE.slice(20)}`, `${CODE.slice(0, 12)} ${CODE.slice(12, 24)} ${CODE.slice(24)}`]) expect([t, maybeCode(t)]).toEqual([t, true]);
+  for (const t of ["why does it ask again?", "为什么又要登录？", "which account is this", "is 2027 the right year?", ""]) expect([t, maybeCode(t)]).toEqual([t, false]);
 });
 
 /** A sign-in that waits for its code, with what is typed into it. */
@@ -57,6 +64,35 @@ test("a question about a sign-in goes to the chat and leaves it open; the code t
   expect(heard).toHaveLength(2);
 });
 
+test("a code in any form reaches neither the chat nor the journal; an unclear one is asked for again", async () => {
+  const w = await waiting("shelf"), heard: string[] = [];
+  setOwnerTask(async (text) => { heard.push(text); });
+  await handleOwnerMessage(`${CODE.slice(0, 20)} ${CODE.slice(20)}`, w.id); await handleReplies({}, "pc");
+  expect([w.typed, w.said.length, w.open()]).toEqual([[], 1, true]);
+  await handleOwnerMessage(`授权码：${CODE}`, w.id); await handleReplies({}, "pc");
+  await handleOwnerMessage(`https://login.example.com/callback?code=4f8Kq-example_Code91&state=xYz-22`, w.id); await handleReplies({}, "pc");
+  expect(w.typed.filter((t) => t !== "\r")).toEqual([CODE, "4f8Kq-example_Code91#xYz-22"]);
+  expect(heard).toEqual([]);
+});
+
+test("a picture with a question is no code, and its path is not typed in; with a code, the code is", async () => {
+  const w = await waiting("frame"), heard: string[] = [], picture = { paths: ["/media/0123456789abcdef0123456789abcdef.png"], fetch: async () => new Uint8Array([1, 2, 3]) };
+  setOwnerTask(async (text) => { heard.push(text); });
+  await handleOwnerMessage("is this the page?", w.id, false, { ...picture, key: "m1" }); await handleReplies({}, "pc");
+  await handleOwnerMessage("", w.id, false, { ...picture, key: "m2" }); await handleReplies({}, "pc");
+  expect([w.typed, w.said, heard.length, w.open()]).toEqual([[], [], 2, true]);
+  await handleOwnerMessage(CODE, w.id, false, { ...picture, key: "m3" }); await handleReplies({}, "pc");
+  expect([w.typed, heard.length]).toEqual([[CODE], 2]);
+});
+
+test("a code from Slack is typed once, whatever is said after it", async () => {
+  const w = await waiting("porch"), slack = spyOn(notifications, "pollReplies");
+  onTestFinished(() => slack.mockRestore());
+  slack.mockResolvedValue([{ id: w.id, answer: CODE, source: "slack" }]);
+  await handleReplies({}, "pc"); await handleOwnerMessage(`${w.id} done`); await handleReplies({}, "pc"); await handleReplies({}, "pc");
+  expect(w.typed.filter((t) => t === CODE)).toHaveLength(1);
+});
+
 test("words from Slack are not typed in either, and are answered once, however often they are handed over", async () => {
   const w = await waiting("lamp");
   const slack = spyOn(notifications, "pollReplies");
@@ -75,6 +111,7 @@ test("cancel ends the sign-in; done does when the account is signed in by now", 
   await handleOwnerMessage(`${cancelled.id} cancel`);
   await handleReplies({}, "pc"); await Bun.sleep(5);
   expect([cancelled.killed(), cancelled.open(), cancelled.typed, cancelled.needsLogin()]).toEqual([true, false, [], true]);
+  expect(cancelled.said).toEqual([]); // not told that it failed
   const early = await waiting("two");
   await handleOwnerMessage(`${early.id} done`);
   await handleReplies({}, "pc");

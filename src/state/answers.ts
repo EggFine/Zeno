@@ -29,15 +29,29 @@ export function picksOf(answer: string, lines: number): Set<number> | undefined 
  *  makes a pick of them or leaves the card open. `lines`: how many items the card has, where that is known. */
 export const isPick = (answer: string, lines = 99): boolean => !/[:：]/.test(answer) && !!picksOf(answer, lines);
 
+/** The runs of code characters in a reply to a sign-in: of a link the value of its `code=`, and no label ("code=…"). */
+const codeRuns = (reply: string) => (reply
+  .replace(/\b[a-z][a-z\d+.-]*:\/\/\S+/gi, (link) => { const v = link.match(/[?&#]code=([\w/+=.~%-]+)/)?.[1] ?? ""; try { return ` ${decodeURIComponent(v)} `; } catch { return ` ${v} `; } })
+  .replace(/&\w+=\S*/g, " ").match(/[\w#/+=.~%-]+/g) ?? [])
+  .map((p) => p.replace(/^(?:[a-z_]*code)?=+|\.+$/gi, "")).filter((p) => /\w/.test(p) && !/^[A-Z]-[A-Z]?\d+$/.test(p));
+const plain = (p: string) => /^(?:[a-z]+(?:-[a-z]+)*|[A-Z][a-z]*|[A-Z]+)$/.test(p);
+
 /** What a reply to an AI account's sign-in (L-0001) asks for: the pasted code, or that it is done or cancelled, said as such. Anything else
- *  is words (undefined), a question or a remark: the sign-in goes on. A code is one piece of letters, digits and a few signs; within a
- *  sentence only a long one counts, and only when it is the only one. */
+ *  is words (undefined), a question or a remark: the sign-in goes on. A code may have a label or be in a link; within a sentence only a long
+ *  one counts, and only when nothing else there looks like a part of one. */
 export function loginReply(reply: string): { code: string } | "done" | "cancel" | undefined {
-  const t = reply.trim(), bare = t.replace(/[\s.。!！]+$/, "");
-  if (/^(?:done|signed in|logged in|all done|好了|登录好了|登好了|已登录|已经登录了?|登录了|完成了?|已完成|搞定了?)$/i.test(bare)) return "done";
-  if (/^(?:cancel|cancel it|skip|skip it|never ?mind|ignore|取消|忽略|跳过|算了|不用了|不登录了?)$/i.test(bare)) return "cancel";
-  const pieces = t.split(/\s+/).map((p) => p.replace(/^[`'"“”「（(<]+|[`'"“”」）)>.,;。，；!！?？]+$/g, ""));
-  const like = pieces.filter((p) => /^[\w#/+=.~%-]{6,}$/.test(p) && /[\d#]/.test(p) && !/^[A-Z]-[A-Z]?\d+$/.test(p));
-  const found = pieces.length === 1 ? like : like.filter((p) => p.length >= 20);
-  return found.length === 1 ? { code: found[0]! } : undefined;
+  const t = reply.trim(), bare = t.replace(/[\s.。!！]+$/, "").replace(/[\s,，]+(?:thanks|thank you|please|谢谢)$/i, "");
+  if (/^(?:(?:it['’]?s |i['’]?m |all )?done|(?:i['’]?m |i )?(?:signed|logged) in|好了|登录好了|登好了|已登录|已经登录了?|登录了|登录成功了?|登录完成了?|完成了?|已完成|搞定了?)$/i.test(bare)) return "done";
+  if (/^(?:cancel(?: it| (?:(?:the|this) )?(?:login|sign-?in))?|skip|skip it|never ?mind|ignore|取消|取消登录|忽略|跳过|算了|不用了|不登录了?)$/i.test(bare)) return "cancel";
+  const odd = codeRuns(t).filter((p) => !plain(p)), code = odd[0] ?? "";
+  if (odd.length !== 1 || code.length < 6 || !/[\d#]/.test(code) || /^[~/.]|\.[a-z]{2,5}$/i.test(code)) return undefined; // a path is none
+  const around = t.replace(code, "").replace(/授权码|验证码|[是为]|\b(?:code|is)\b/gi, "");
+  return code.length >= 20 || /:\/\//.test(t) || !/[\p{L}\p{N}?？]/u.test(around) ? { code } : undefined;
+}
+
+/** Whether a reply to a sign-in may hold a code that `loginReply` cannot tell for sure (broken by a space, two of them): it is shown to no
+ *  AI and kept in no journal. */
+export function maybeCode(reply: string): boolean {
+  const runs = codeRuns(reply);
+  return /[\w#/+=.~%-]{20}/.test(reply) || (!runs.some(plain) && runs.join("").length >= 20);
 }
