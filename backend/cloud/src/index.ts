@@ -87,7 +87,10 @@ const json = (d: unknown, status = 200) => Response.json(d, { status });
 const CHUNK = 1_000_000; // SQLite row limit is 2 MB
 const STALE_MS = 3 * 60_000;
 // Free-plan budget (backend/cloud/src/budget.ts): every request and every row read/written is metered below.
-const SHEDDABLE = new Set(["system", "daemon", "notice"]);
+/** Routine chatter, which a day over budget does without. Not `notice`: that is what machines say to the owner (the result of a task
+ *  they asked for, an error), some dozens a day at a few rows each; what a routine or a sub-step reports is `system`. Nor a
+ *  `system` line that belongs to something of theirs: an answer to their message, or a card withdrawn, whose buttons would stay. */
+const sheddable = (e: Partial<Ev>) => ["system", "daemon"].includes(String(e.kind ?? "")) && !e.assistant && !e.answers && !e.re && !e.withdrawn;
 const HOT = new Set(["status", "host_seen", "prs"]), HOT_PERSIST_MS = 5 * 60_000;
 const CODE_TTL = 10 * 60_000, CODE_TRIES = 5, RESEND_MS = 60_000, SENDS_PER_HOUR = 10, SEEN_EVERY = 3600_000;
 // Wrong code guesses are capped per UTC day across every code (authcode.ts: 31^8 codes), so guessing can't add up over
@@ -355,7 +358,7 @@ export class Hub extends DurableObject<Env> {
 
   // ---- free-plan budget. Past the daily allowance every DO operation of that kind errors until 00:00 UTC, so the Hub
   // meters itself (requests, and the rows each query really read and wrote) and gets frugal well before the cap:
-  // "lean" persists hot state rarely, "shed" refuses fleet chatter (heartbeats, journals, routine notices).
+  // "lean" persists hot state rarely, "shed" refuses fleet chatter (heartbeats, journals, what routines report).
   mem = new Map<string, string>();
   /** Public IPs machines called from lately (memory only, never billed): an allow-list edit that would shut one out asks twice. */
   machineIps = new Map<string, number>();
@@ -1312,7 +1315,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/events" && m === "POST") {
       const e = (await req.json()) as Partial<Ev>;
       // over budget, routine fleet chatter is dropped (still in the local journal); what the owner must see still goes through
-      if (this.level() === "shed" && SHEDDABLE.has(String(e.kind ?? "")) && !e.assistant) return json({ dropped: "write budget" });
+      if (this.level() === "shed" && sheddable(e)) return json({ dropped: "write budget" });
       // the event id is the idempotency key: a host that never saw the reply (timeout, Worker restart, a retry after a
       // dropped response) posts the same event again, and storing it twice shows the same message twice in the chat.
       // Same rule ownerMessage already applies to client_id. The check and the insert below run without an await in
