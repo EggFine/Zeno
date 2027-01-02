@@ -64,7 +64,7 @@ if ($env:ZENO_GUEST) {
   $have = @("claude", "codex") | Where-Object { Get-Command $_ -ErrorAction SilentlyContinue }
   if ($have) { Ok ($have -join ", ") } else { Write-Host "! install claude (or codex) and log in; the guest runs tasks with this account's own login" -ForegroundColor Yellow }
   Step "guest"
-  Run { bun "$App\backend\src\cli.ts" guest join $Guest[0] $Guest[1] }
+  try { Run { bun "$App\backend\src\cli.ts" guest join $Guest[0] $Guest[1] } } catch { Write-Host "$([char]0x2717) not joined (see $Log). A code works once and for ten minutes: get a new one on your first computer (zeno guest invite), then run the installer again." -ForegroundColor Red; return }
   Ok
   Step "background service"; Run { bun "$App\backend\src\cli.ts" guest install }; Ok
   Write-Host "`n  The guest now runs in the background and at every login of this account (log: ~\.zeno-guest\guest.log).`n  Stop it with: zeno guest uninstall`n"
@@ -78,6 +78,7 @@ Write-Host ""
 
 $env:ZENO_HOME = $HomeDir
 bun "$App\backend\src\cli.ts" init @args   # joins your Zeno; the first machine passes --primary
+if ($LASTEXITCODE) { Write-Host "`n  This computer is not set up yet, see above. A pairing link works once and for ten minutes: get a new one on your first computer (zeno pair), then run the installer again.`n"; return }
 Step "background service"; Run { bun "$App\backend\src\cli.ts" install }; Run { powercfg /change standby-timeout-ac 0 }; Ok
 Write-Host ""
 bun "$App\backend\src\cli.ts" status --brief

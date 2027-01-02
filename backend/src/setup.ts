@@ -65,9 +65,9 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
   if (!opts.primary && !primaryHere) {
     const given = (opts.worker || joined || (prompt("pairing link (run zeno pair on your first computer), or your Zeno address (set up the first computer with --primary):") ?? "")).trim();
     const pair = pairOf(given), url = pair?.url ?? given.replace(/\/$/, "");
-    if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 1; return; }
+    if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 2; return; } // 2: nothing is broken, a new link helps (install.sh)
     const token = opts.token ?? (url === joined && !pair ? readHubToml().server?.token : undefined) ?? await joinViaLogin(url, me, pair?.code);
-    if (!token) { process.exitCode = 1; return; }
+    if (!token) { process.exitCode = 2; return; }
     writeHubToml({ cloud: { url }, server: { token } });
     // The first pull mirrors all of the data and can take minutes: show it moving instead of a silent terminal.
     let shown = false;
