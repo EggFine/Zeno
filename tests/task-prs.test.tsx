@@ -15,7 +15,7 @@ const pr = {
 const WIDE = { width: 1280, height: 860, platform: "macos" } as const, PHONE = { width: 390, height: 844, platform: "ios" } as const;
 type App = Awaited<ReturnType<typeof open>>;
 const go = async (app: App, ...at: string[]) => { for (const x of at) { await app.waitFor(x); await app.press(x); } };
-const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unknown> } = {}) => {
+const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unknown>; pr?: Record<string, unknown>; said?: unknown[]; network?: Record<string, unknown> } = {}) => {
   const task = { ...done, ...o.task };
   return open("../App.tsx", {
     storage: { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" }, locale: "en-US", ...(o.size ?? WIDE),
@@ -24,12 +24,14 @@ const start = (o: { size?: typeof WIDE | typeof PHONE; task?: Record<string, unk
       [`GET ${URL}/api/feed?*`]: { body: { events: [] } },
       [`GET ${URL}/api/status`]: { body: { tasks: {}, active: [], decisions: [], recent: [task], hosts: [] } },
       [`GET ${URL}/api/settings`]: { status: 500 },
-      [`GET ${URL}/api/prs`]: { body: { items: [pr], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
+      [`GET ${URL}/api/prs`]: { body: { items: [{ ...pr, ...o.pr }], repos: ["acme/web"], updatedAt: at(1), ops: [] } },
       [`GET ${URL}/api/tasks?*`]: { body: { tasks: [task], total: 1 } },
       [`GET ${URL}/api/tasks/get?*`]: { body: { ...task, request: "Please fix the login page", runs: [{ ts: at(12), host: "studio", cli: "claude", status: "done", summary: "The login page works again." }], decisions: [], events: [
         { id: "x1", ts: at(40), from: "lead@studio", kind: "notice", ref: "T-0005", thread: true, text: "Found the cause.", attachments: ["/media/1731000000000-report.md", "/media/1731000000000-trace.log"] },
         { id: "x2", ts: at(30), from: "owner", kind: "owner", ref: "T-0005", thread: true, text: "", attachments: ["/media/1731000000000-login.pdf"] },
+        ...(o.said ?? []),
       ] } },
+      ...o.network,
     },
   } as any);
 };
@@ -77,4 +79,60 @@ test("a task without pull requests has no such part", async () => {
   await go(app, "id:page-tasks-open", "text:Sum up the week");
   await app.waitFor("id:task-title");
   expect(app.count("id:task-prs")).toBe(0);
+});
+
+/** Sends "Is it safe?" about the pull request; the server turns it down once `fail` is called. */
+async function failingMessage(to: string, linkedTasks: readonly unknown[]) {
+  let fail!: () => void, asked = 0;
+  const held = new Promise<void>((done) => (fail = done));
+  const app = await start({ pr: { linkedTasks }, network: { [`POST ${URL}/api/${to}`]: async () => { asked++; await held; return { status: 500, body: { error: "down" } }; } } });
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => asked === 1);
+  return { app, fail };
+}
+
+for (const [name, to, linkedTasks] of [["in its task's conversation", "messages", pr.linkedTasks], ["before it has a task", "prs/action", []]] as const)
+  test(`a message about a pull request that could not be sent (${name}) comes back above what was typed since`, async () => {
+    const { app, fail } = await failingMessage(to, linkedTasks);
+    await app.type("id:pr-composer-input", "And fast?");
+    fail();
+    await app.waitUntil(() => app.value("id:pr-composer-input") !== "And fast?");
+    expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
+  });
+
+test("a message about a pull request that could not be sent comes back also where the page was left and opened again", async () => {
+  const { app, fail } = await failingMessage("messages", pr.linkedTasks);
+  await go(app, "id:page-tasks-open");
+  await app.waitUntil(() => !app.shows("id:pr-composer-input"));
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "And fast?");
+  fail();
+  await app.waitUntil(() => app.value("id:pr-composer-input") !== "And fast?");
+  expect(app.value("id:pr-composer-input")).toBe("Is it safe?\nAnd fast?");
+});
+
+test("an agreed step keeps its hint on every page of the pull request, and emptied on one it is a question again on all", async () => {
+  const posts: any[] = [];
+  const app = await start({
+    said: [{ id: "x3", ts: at(5), from: "lead@studio", kind: "notice", ref: "T-0005", thread: true, re: "x2", text: "A retry would help.", proposal: "Add a retry." }],
+    network: { [`POST ${URL}/api/messages`]: (r: any) => { posts.push(JSON.parse(r.body)); return { status: 500, body: {} }; } },
+  });
+  await go(app, "id:page-prs-open", "text:Fix login", "id:pr-act");
+  await app.waitFor("id:pr-act-hint");
+  await go(app, "text:Open task", "id:msg-pr-open-web#7");
+  await app.waitUntil(() => app.value("id:pr-composer-input") === "Add a retry." && app.shows("id:pr-act-hint"));
+  await app.clear("id:pr-composer-input");
+  await app.waitUntil(() => !app.shows("id:pr-act-hint"));
+  await app.back(); await app.waitFor("id:task-prs");
+  await app.back(); await app.waitFor("id:pr-act");
+  expect(app.value("id:pr-composer-input")).toBe("");
+  expect(app.shows("id:pr-act-hint")).toBe(false);
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 1);
+  expect([posts[0].text, posts[0].act]).toEqual(["Is it safe?", undefined]);
 });

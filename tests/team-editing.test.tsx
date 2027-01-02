@@ -1,7 +1,9 @@
 /** The owner edits the team in the app: members, routines, rules and memory, how it works; and signs devices in with a link. */
-import { expect, open, test } from "nsh/test";
+import { expect, open as openApp, test } from "nsh/test";
 import { pairOf } from "../src/state/pair";
 
+/** The app once it has drawn: it reads its storage first. */
+const open = async (...args: Parameters<typeof openApp>) => { const app = await openApp(...args); await app.waitUntil(() => app.texts().length > 0); return app; };
 const URL = "http://hub.test:8787";
 const STORAGE = { "hub.url": URL, "hub.token": "tok", "hub.notifyAsked": "1" };
 const PROFILE = "# Lead — default owner of any task\n\nDo it well.\n";
@@ -26,8 +28,8 @@ function server(log: Log, o: { conflict?: string; older?: boolean; events?: unkn
     [`PUT ${URL}/api/settings`]: async (r: any) => { const p = body(r); log.puts.push(p); await log.hold; current = deep(current, p); return { body: view() }; },
     [`GET ${URL}/api/files/read?*`]: (r: any) => { const p = decodeURIComponent(r.url.split("path=")[1]); return files[p] === undefined ? { status: 404, body: { error: "not found" } } : { body: { path: p, content: files[p] } }; },
     [`GET ${URL}/api/files/list?*`]: (r: any) => { const pre = decodeURIComponent(r.url.split("prefix=")[1]); return { body: { files: Object.keys(files).filter((f) => f.startsWith(pre)).map((path) => ({ path, updated: "2026-12-01T00:00:00Z" })) } }; },
-    [`POST ${URL}/api/files/write`]: (r: any) => {
-      const w = body(r); log.writes.push(w);
+    [`POST ${URL}/api/files/write`]: async (r: any) => {
+      const w = body(r); log.writes.push(w); await log.hold;
       if (conflict !== undefined) { files[w.path] = conflict; conflict = undefined; return { status: 409, body: { error: "changed meanwhile", content: files[w.path] } }; }
       const id = w.path.match(/^agents\/([\w-]+)\/profile/)?.[1];
       if (w.content === null) { delete files[w.path]; agents = agents.filter((a) => a.id !== id); return { body: { ok: true } }; }
@@ -179,6 +181,43 @@ test("a primary from before this offers no edits it would drop", async () => {
   await app.press("id:settings-tab-routines");
   await app.waitFor("id:routine-daily-report");
   expect(app.count("id:routine-add")).toBe(0);
+  app.dispose();
+});
+
+/** Opens a memory file for editing, and presses Save on `text` without an answer until `release`. */
+async function savingRule(text: string) {
+  const log = newLog(), app = await settings(log, "rules");
+  await app.press("id:settings-rules"); await app.press("id:rule-memory/principles.md"); await app.press("id:rule-edit");
+  let release!: () => void;
+  log.hold = new Promise((done) => (release = done));
+  await app.clear("id:rule-text"); await app.type("id:rule-text", text);
+  await app.press("id:rule-save");
+  await app.waitUntil(() => log.writes.length === 1);
+  return { log, app, release };
+}
+
+test("what is typed in a memory file while it is being saved is kept, and saved next", async () => {
+  const { log, app, release } = await savingRule("- Mine.");
+  await app.type("id:rule-text", "\n- More.");
+  release();
+  await app.waitUntil(() => app.enabled("id:rule-save"));
+  expect(app.value("id:rule-text")).toBe("- Mine.\n- More.");
+  await app.press("id:rule-save");
+  await app.waitUntil(() => !app.shows("id:rule-text"));
+  expect(log.writes.map((w) => [w.content, w.was])).toEqual([["- Mine.", "# Principles\n\n- Be plain.\n"], ["- Mine.\n- More.", "- Mine."]]);
+  await app.waitFor("text:More.");
+  app.dispose();
+});
+
+test("Cancel while a memory file is being saved leaves the page on what was saved", async () => {
+  const { app, release } = await savingRule("- Mine.");
+  await app.press("id:rule-cancel");
+  expect(app.enabled("id:rule-edit")).toBe(false); // what it would start from is about to change
+  release();
+  await app.waitFor("text:Mine.");
+  expect(app.shows("id:rule-text")).toBe(false);
+  await app.press("id:rule-edit");
+  expect(app.value("id:rule-text")).toBe("- Mine.");
   app.dispose();
 });
 

@@ -379,8 +379,9 @@ const LAST_FILTER_KEY = "zeno.prs.lastFilter";
 const VALID_FILTERS = new Set<PrFilter>(["ready", "merging", "conflicts", "changes", "pending"]);
 let rememberedRepo = "";
 let rememberedFilter: PrFilter = "ready";
-/** What was typed for each PR and not sent: kept as its page closes, or as the detail moves beside the list. */
-const drafts = new Map<string, string>();
+/** What was typed for each PR and not sent, and whether it is an agreed step to carry out (`act`): kept as its page closes, or as
+ *  the detail moves beside the list. */
+const drafts = signal<ReadonlyMap<string, { text: string; act: boolean }>>(new Map());
 
 /** What a page on a phone shows in the navigation bar instead of in its own content. */
 export type PrsBar = {
@@ -448,8 +449,6 @@ export function PrsPage(props: {
   const feedback = signal<{ tone: "info" | "success" | "danger"; text: string } | null>(null);
 
   // Embedded PR Task Chat & persistent bottom composer state
-  const composerText = signal("");
-  const typedText = endsComposing(composerText, () => composer);
   const composerFocused = signal(false);
   const composerHeight = signal(66);
   const composerSending = signal(false);
@@ -467,8 +466,6 @@ export function PrsPage(props: {
     // the sizes are still those from before the keyboard moved
     if (untracked(detailTab) === "chat" && (Date.now() < endingUntil || detailAt.content - detailAt.offset - detailAt.viewport <= 24)) chatToEnd();
   });
-  /** The box holds an agreed step: sent, it is done rather than discussed. */
-  const acting = signal(false);
   const clockTick = signal(0);
   const activeChatTaskId = signal<string | null>(null);
   const taskHistory = signal<{ id: string; events: HubEvent[]; decisions: string[]; loading: boolean; task?: TaskInfo }>({
@@ -596,6 +593,11 @@ export function PrsPage(props: {
     }
     return list[0] ?? null;
   });
+  const draft = computed(() => drafts().get(current()?.id ?? ""));
+  const composerText = computed(() => draft()?.text ?? "");
+  /** The box holds an agreed step: sent, it is done rather than discussed. */
+  const acting = computed(() => !!draft()?.act);
+  const typedText = endsComposing(composerText, () => composer);
 
   // The room beside the list is gone (an iPad turned, a window narrowed): the PR picked there, if it is the one showing,
   // opens as its own page.
@@ -641,8 +643,6 @@ export function PrsPage(props: {
       ciExpanded.set(true);
       roundsExpanded.set(false);
       feedback.set(null);
-      composerText.set(drafts.get(pr.id) ?? "");
-      acting.set(false);
       activeChatTaskId.set(null);
       localChat.set([]);
       if (!untracked(merge.open)) merge.useDefaultMethod(pr);
@@ -683,10 +683,14 @@ export function PrsPage(props: {
     });
   });
 
-  const setDraft = (id: string, text: string) => {
-    if (text) drafts.set(id, text);
-    else drafts.delete(id);
-    if (untracked(current)?.id === id) { composerText.set(text); if (!text.trim()) acting.set(false); }
+  /** `act` left out, the draft stays what it was: an agreed step until the box is empty. */
+  const setDraft = (id: string, text: string, act?: boolean) => {
+    drafts.update((d) => {
+      const next = new Map(d);
+      if (text) next.set(id, { text, act: !!text.trim() && (act ?? d.get(id)?.act ?? false) });
+      else next.delete(id);
+      return next;
+    });
   };
 
   function openEditTitle(pr: PrItem) {
@@ -780,6 +784,11 @@ export function PrsPage(props: {
     };
     localChat.update((arr) => [...arr, optimistic]);
     chatToEnd();
+    /** It could not be sent: its words come back to the box, above what was typed since. */
+    const giveBack = () => {
+      const now = untracked(drafts).get(pr.id)?.text ?? "";
+      setDraft(pr.id, now.trim() ? `${text}\n${now}` : text, act || undefined);
+    };
 
     try {
       if (targetTaskId && b.onSendToTask) {
@@ -793,7 +802,7 @@ export function PrsPage(props: {
           note: text,
         });
         if (!r.ok) {
-          if (!again) setDraft(pr.id, text);
+          if (!again) giveBack();
           localChat.update((arr) => arr.filter((x) => x.id !== tempId));
           feedback.set({ tone: "danger", text: String(r.data.error ?? L("Failed to dispatch instruction.", "派发指令失败。")) });
           return;
@@ -805,8 +814,7 @@ export function PrsPage(props: {
         }
       }
     } catch (e) {
-      if (!again) setDraft(pr.id, text);
-      if (!again && untracked(current)?.id === pr.id) acting.set(act);
+      if (!again) giveBack();
       localChat.update((arr) => arr.filter((x) => x.id !== tempId));
       feedback.set({ tone: "danger", text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -1944,7 +1952,7 @@ export function PrsPage(props: {
                               </If>
                               <If when={proposal() === m().id}>
                                 <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
-                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!); acting.set(true); composer?.focus(); }} />
+                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!, true); composer?.focus(); }} />
                                 </View>
                               </If>
                             </View>
