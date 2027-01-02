@@ -1,5 +1,6 @@
 /** What a press of Merge sends to the host, and what the app says about how it went. */
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const at = (min: number) => new Date(Date.now() - min * 60_000).toISOString();

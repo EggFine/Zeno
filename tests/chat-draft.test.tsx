@@ -1,5 +1,6 @@
 // The chat's own box: what Undo puts back into it, and what a saved command typed there sends.
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 
 const URL = "http://hub.test:8787";
 const at = (min: number) => new Date(Date.now() + min * 60_000).toISOString();

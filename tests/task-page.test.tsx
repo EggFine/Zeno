@@ -1,6 +1,7 @@
 // What the owner writes on a task's page, and the result it shows while it is open.
 import { signal } from "nsh";
-import { expect, open, test } from "nsh/test";
+import { expect, test } from "nsh/test";
+import { open } from "./open";
 import { createDrafts } from "../src/state/drafts";
 
 const URL = "http://hub.test:8787";
