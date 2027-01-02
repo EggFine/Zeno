@@ -51,7 +51,7 @@ for (const [name, size] of [["wide", WIDE], ["phone", PHONE]] as const) {
 
   test(`${name}: a pull request shows its task's whole conversation: the request, what was said, the files and the result`, async () => {
     const app = await start({ size });
-    await go(app, name === "wide" ? "id:page-prs-open" : "id:today-prs", "text:Fix login");
+    await go(app, name === "wide" ? "id:page-prs-open" : "text:1 ready", "text:Fix login"); // what Today says of them, once they are there
     if (app.count("id:pr-tab-chat")) await app.press("id:pr-tab-chat");
     await app.waitFor("id:pr-chat-task-title");
     await app.waitFor("text:Please fix the login page");
