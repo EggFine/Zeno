@@ -7322,7 +7322,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
   );
 }
 
-const LICENSES_HINT = () => L("Zeno is open source; its code is at github.com/EggFine/Zeno. It includes the work of others listed here. Select one to read its license.", "Zeno 是开源软件，源码在 github.com/EggFine/Zeno。它包含下列第三方作品，点按可查看许可全文。");
+const LICENSES_HINT = () => L("Zeno is open source; its code is at github.com/EggFine/Zeno. It includes the work of others listed here. Select one to read its license.", "Zeno 是开源软件，源码在 github.com/EggFine/Zeno。它包含这里列出的第三方作品，点按可查看许可全文。");
 
 /** Settings → Open source licenses: the notices that have to travel with every copy (scripts/licenses.ts), one open at a time. */
 function LicenseRows() {

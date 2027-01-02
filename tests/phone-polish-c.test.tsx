@@ -73,7 +73,7 @@ test("a long task title takes a second line on a phone, and one line where there
 });
 
 test("phone on its side: a page's title starts where its column does", async () => {
-  const app = await open("../App.tsx", { network: {}, storage: store(), width: 844, height: 390 } as never);
+  const app = await open("../App.tsx", { network: {}, storage: store(), width: 844, height: 390, platform: "web" } as never);
   await app.waitFor("id:focus-title");
   expect(app.layout("id:page-title")!.x).toBe(58); // half of what 844 leaves beside 760, and the page's 16
 });

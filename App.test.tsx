@@ -1164,7 +1164,7 @@ describe("channel", () => {
     const app = await openChat("./App.tsx", { storage: STORAGE, network: hub([]), width: 1200, height: 800, platform: "macos" });
     await app.waitFor("id:today");
     await app.press("id:machine-linux-box");
-    await app.waitFor("Computer linux-box");
+    await app.waitFor("id:machine-page >> text:linux-box");
     await app.waitFor("Running");
     await app.waitFor("60% used");
     await app.waitFor("修复登录页");
@@ -3336,7 +3336,7 @@ describe("rules and memory", () => {
     expect(app.shows("text:先写测试再改代码")).toBe(true);
     expect(app.shows("text:id: fleet")).toBe(false);
     expect(reads).toEqual(["policies/fleet.md"]);
-    await app.press("label:Back to Memory");
+    await app.press("label:Back to Rules & memory");
     await app.waitFor("id:rules");
   });
 
@@ -4244,7 +4244,7 @@ test("Menu can mark all unread main chat messages as read", async () => {
   } });
   await app.waitFor("id:today");
   await app.press("id:machine-linux-box");
-  await app.waitFor("Computer linux-box");
+  await app.waitFor("id:machine-page >> text:linux-box");
   later.push({ id: "main-new", ts: ts(59.5), from: "agent", kind: "notice", text: "Main chat result" });
   await app.press("id:user-menu");
   await app.waitUntil(() => app.enabled("id:mark-all-read"), { timeout: 10000 });
