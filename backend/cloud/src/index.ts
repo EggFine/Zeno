@@ -703,7 +703,10 @@ export class Hub extends DurableObject<Env> {
     }
     return out;
   }
-  async mcpOAuthStart(name: string, origin: string): Promise<Response> {
+  /** How often everybody was signed out while this object is in memory, which it is as long as a request is under way. */
+  revokes = 0;
+  /** `signedIn`: asked again after the calls to the other server, which can take their time. */
+  async mcpOAuthStart(name: string, origin: string, signedIn: () => Promise<unknown>): Promise<Response> {
     const server = this.mcpHttpServer(name);
     if (!server?.url) return json({ error: L("No remote MCP server with that name", "没有这个名称的远程 MCP 服务") }, 404);
     const redirect = `${origin}/api/mcp-oauth/callback`;
@@ -715,6 +718,7 @@ export class Hub extends DurableObject<Env> {
     if (!client) return json({ error: L("This server does not allow registering Zeno as a client", "这个服务不允许 Zeno 自动注册为客户端") }, 422);
     const s: OAuthState = { meta: found.meta, resource: found.resource, client, ...(prev?.tokens ? { tokens: prev.tokens } : {}) };
     await this.mcpOAuthWrite(name, s);
+    if (!(await signedIn())) return json({ error: "unauthorized" }, 401);
     const state = randomToken(), verifier = randomToken(48);
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE created < ?", Date.now() - PENDING_TTL_MS);
     this.sql.exec("INSERT INTO mcp_oauth_pending (state, name, verifier, created) VALUES (?, ?, ?, ?)", state, name, verifier, Date.now());
@@ -722,7 +726,7 @@ export class Hub extends DurableObject<Env> {
   }
   async mcpOAuthCallback(url: URL): Promise<Response> {
     const fail = (text: string) => callbackPage(false, L("Sign-in failed", "登录失败"), text);
-    const state = url.searchParams.get("state") ?? "";
+    const state = url.searchParams.get("state") ?? "", revokes = this.revokes;
     const row = this.sql.exec("SELECT name, verifier, created FROM mcp_oauth_pending WHERE state = ?", state).toArray()[0];
     this.sql.exec("DELETE FROM mcp_oauth_pending WHERE state = ?", state); // one use
     if (!row || Date.now() - (row.created as number) > PENDING_TTL_MS) return fail(L("This sign-in link expired. Start again from Zeno.", "登录链接已失效，请回到 Zeno 重新开始。"));
@@ -733,6 +737,7 @@ export class Hub extends DurableObject<Env> {
     if (!s) return fail(L("Start again from Zeno.", "请回到 Zeno 重新开始。"));
     const tokens = await tokenRequest(fetch, s, { grant_type: "authorization_code", code, redirect_uri: `${url.origin}/api/mcp-oauth/callback`, code_verifier: row.verifier as string });
     if (!tokens) return fail(L("The server did not issue a token.", "服务没有签发令牌。"));
+    if (this.revokes !== revokes) return fail(L("This sign-in link expired. Start again from Zeno.", "登录链接已失效，请回到 Zeno 重新开始。"));
     await this.mcpOAuthWrite(name, { ...s, tokens });
     this.append({ from: "hub", kind: "notice", text: L(`Signed in to MCP server ${name}; every machine uses it from its next task.`, `已登录 MCP 服务 ${name}，各机器下一个任务起即可使用。`) });
     return callbackPage(true, L(`Signed in to ${name}`, `已登录 ${name}`), L("Every machine can use it now. You can close this page.", "所有机器都可以使用了，可以关闭这个页面。"));
@@ -791,8 +796,8 @@ export class Hub extends DurableObject<Env> {
     // a connector's OAuth token is for /mcp only: never the owner API (settings, machine key via /api/host/join, …)
     if (who !== "machine" && who.scope === "mcp") return json({ error: "forbidden" }, 403);
     // A body can take its time: it is read first and the login looked up again, so one that ended meanwhile does nothing
-    // more. Not the uploads: they only store a file, one too large to hold twice.
-    if (who !== "machine" && req.body && p !== "/api/uploads" && p !== "/api/media") {
+    // more. Uploads look again themselves: a file is too large to hold twice.
+    if (who !== "machine" && m !== "GET" && m !== "HEAD" && req.body && p !== "/api/uploads" && p !== "/api/media") {
       req = new Request(req, { body: await req.arrayBuffer() });
       if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
     }
@@ -897,7 +902,7 @@ export class Hub extends DurableObject<Env> {
       // joined stay), a sign-in to an MCP server
       this.sql.exec("DELETE FROM kv WHERE k IN ('pair', 'cli_code')"); this.mem.delete("pair"); this.mem.delete("cli_code");
       this.sql.exec("DELETE FROM guest_codes");
-      this.sql.exec("DELETE FROM mcp_oauth_pending");
+      this.sql.exec("DELETE FROM mcp_oauth_pending"); this.revokes++;
       // open pages and MCP streams end with their login; on reconnecting they are asked to sign in
       for (const ws of this.ctx.getWebSockets("owner")) try { ws.close(1008, "signed out"); } catch {}
       this.mcp.closeStreams();
@@ -976,6 +981,7 @@ export class Hub extends DurableObject<Env> {
     // The owner's files for a message (paste / drop / pick in the app): any type, ≤ 25 MB, kept with the media.
     if (p === "/api/uploads" && m === "POST") {
       const f = (await req.formData().catch(() => null))?.get("file") as File | null;
+      if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
       if (!f || typeof f === "string") return json({ error: "file required" }, 400);
       const bytes = new Uint8Array(await f.arrayBuffer());
       const type = sniffImage(bytes.subarray(0, 16), f.type);
@@ -1133,7 +1139,7 @@ export class Hub extends DurableObject<Env> {
     if (p === "/api/mcp-oauth/start" && m === "POST") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
       const { name } = (await req.json().catch(() => ({}))) as { name?: unknown };
-      return this.mcpOAuthStart(String(name ?? ""), url.origin);
+      return this.mcpOAuthStart(String(name ?? ""), url.origin, () => this.who(req, url));
     }
     if (p === "/api/mcp-oauth" && m === "DELETE") {
       if (who === "machine") return json({ error: "forbidden" }, 403);
@@ -1234,6 +1240,7 @@ export class Hub extends DurableObject<Env> {
 
     if (p === "/api/media" && m === "POST") {
       const f = (await req.formData()).get("file") as File | null;
+      if (!(await this.who(req, url))) return json({ error: "unauthorized" }, 401);
       if (!f) return json({ error: "file required" }, 400);
       if (f.size > MAX_MEDIA) return json({ error: "file too large" }, 413);
       const id = `${Date.now()}-${safeName(f.name) || "file"}`;
