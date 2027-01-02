@@ -55,6 +55,29 @@ describe("shared MCP servers", () => {
     expect(h.args[1]).toContain('env_http_headers={"X-Key"="ZENO_MCP_0_X_H0"}');
     expect(h.env).toEqual({ ZENO_MCP_0_X_BEARER: "pre-s", ZENO_MCP_0_X_H0: "k-s" });
   });
+  const own = (name: string, key: string) => ({ name, type: "stdio", command: process.execPath, args: ["-e", "console.log(process.env.API_KEY, process.argv.at(-1))", "--", `${name}'s own "folder"`], env: { API_KEY: key, LOG: "warn" } });
+  const work = own("work", "${WORK_KEY}"), home = own("home", "${HOME_KEY}"), keys = { WORK_KEY: "w-1", HOME_KEY: 'h 2 "x"' };
+  test.skipIf(process.platform === "win32")("Codex starts two servers that name their key alike each with its own", () => {
+    const { args, env } = codexMcpLaunch(mcpServers([work, home, { ...work, name: "again" }]), keys);
+    expect(args.join(" ")).not.toContain("w-1");
+    const servers = args.filter((a) => a !== "-c").map((a) => Object.entries<any>((Bun.TOML.parse(a) as any).mcp_servers)[0]!);
+    // as Codex does it: a server gets the variables it lists from Codex's own environment, and no others
+    const said = servers.map(([name, s]) => [name, Bun.spawnSync([s.command, ...s.args], { env: { PATH: process.env.PATH!, ...Object.fromEntries(s.env_vars.map((k: string) => [k, env[k]])), ...s.env } }).stdout.toString().trim()]);
+    expect(said).toEqual([["work", `w-1 work's own "folder"`], ["home", `h 2 "x" home's own "folder"`], ["again", `w-1 work's own "folder"`]]);
+  });
+  test("where Codex cannot give a server its own key it does not start it, and says which", () => {
+    const { args, env, clash } = codexMcpLaunch(mcpServers([work, home]), keys, false);
+    expect([args.length, env, clash]).toEqual([2, { API_KEY: "w-1" }, ["home"]]);
+  });
+  test("a remote server's token is not another server's variable of that name", () => {
+    const both = [{ name: "tool", type: "stdio", command: "x", env: { DOCS_TOKEN: "${OTHER}" } }, remote];
+    for (const list of [both, [...both].reverse()]) {
+      const { args, env } = codexMcpLaunch(mcpServers(list), { DOCS_TOKEN: "d", OTHER: "o" });
+      const of = (name: string) => args.find((a) => a.startsWith(`mcp_servers.${name}=`))!;
+      expect(env[of("docs").match(/bearer_token_env_var="(\w+)"/)![1]!]).toBe("d");
+      expect(env[of("tool").match(/env_vars=\["(\w+)"\]/)![1]!]).toBe("o");
+    }
+  });
   test("editing helpers", () => {
     expect(splitCommand(`npx -y "a b" 'c'`)).toEqual(["npx", "-y", "a b", "c"]);
     const line = 'npx -y mcp-remote https://mcp.example.com --header="Authorization: Bearer ${TOKEN}" --note=\'a "b"\'';

@@ -473,7 +473,11 @@ export async function mcpLaunch(cli: string, cfg: Cfg, secrets?: Record<string, 
   const env = { ...process.env, ...(secrets ?? await sharedSecrets(cfg)) };
   const list = sharedMcp(cfg, env);
   if (!list.length) return { args: [], env: {} };
-  if (cli === "codex") return codexMcpLaunch(list, env);
+  if (cli === "codex") {
+    const { clash, ...launch } = codexMcpLaunch(list, env, process.platform !== "win32");
+    if (clash.length) console.warn(`[mcp] not started for Codex: ${clash.join(", ")}. Another server has a different key under the same variable name.`);
+    return launch;
+  }
   const dir = join(HOME_DIR, "run");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   sweepRun(dir);

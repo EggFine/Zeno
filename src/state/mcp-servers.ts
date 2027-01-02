@@ -164,10 +164,14 @@ const hasVar = (v: string) => /\$\{[A-Za-z_]\w*\}/.test(v);
 
 /** Codex `-c mcp_servers.<name>=…` overrides, and the environment Codex must be started with. A value that names a
  *  variable never lands in the arguments: it goes through Codex's env indirections (`env_vars`, `bearer_token_env_var`,
- *  `env_http_headers`), filled into `env`. Plain values stay inline. */
-export function codexMcpLaunch(list: McpServer[], env: Record<string, string | undefined>): { args: string[]; env: Record<string, string> } {
-  const out: Record<string, string> = {};
+ *  `env_http_headers`), filled into `env`. Plain values stay inline.
+ *  `env_vars` hands a variable on under its own name only. Where two servers want different values under one name, the later one
+ *  starts through `sh`, which names it; without one (`sh` false: Windows) it is left out (`clash`), not given the other's key. */
+export function codexMcpLaunch(list: McpServer[], env: Record<string, string | undefined>, sh = true): { args: string[]; env: Record<string, string>; clash: string[] } {
+  const out: Record<string, string> = {}, clash: string[] = [];
   const via = (name: string, v: string) => { out[name] = fill(v, env); return name; };
+  /** Another server has this variable already, with another value. */
+  const taken = (name: string, v: string) => name in out && out[name] !== fill(v, env);
   const args = list.flatMap((s, si) => {
     const parts: string[] = [];
     const tag = `ZENO_MCP_${si}_${s.name.replace(/\W/g, "_").toUpperCase()}`;
@@ -178,20 +182,28 @@ export function codexMcpLaunch(list: McpServer[], env: Record<string, string | u
         const bearer = k.toLowerCase() === "authorization" ? v.match(/^Bearer (.*)$/) : null;
         if (bearer && hasVar(v)) {
           const m = bearer[1]!.match(/^\$\{([A-Za-z_]\w*)\}$/);
-          parts.push(`bearer_token_env_var=${toml(m ? via(m[1]!, bearer[1]!) : via(`${tag}_BEARER`, bearer[1]!))}`);
+          parts.push(`bearer_token_env_var=${toml(m && !taken(m[1]!, bearer[1]!) ? via(m[1]!, bearer[1]!) : via(`${tag}_BEARER`, bearer[1]!))}`);
         } else if (hasVar(v)) viaEnv[k] = via(`${tag}_H${Object.keys(viaEnv).length}`, v);
         else plain[k] = v;
       }
       if (Object.keys(plain).length) parts.push(`http_headers=${tomlTable(plain)}`);
       if (Object.keys(viaEnv).length) parts.push(`env_http_headers=${tomlTable(viaEnv)}`);
     } else {
-      parts.push(`command=${toml(fill(s.command!, env))}`, `args=[${(s.args ?? []).map((a) => toml(fill(a, env))).join(",")}]`);
+      const vars = Object.entries(s.env ?? {}), renamed = vars.filter(([k, v]) => hasVar(v) && taken(k, v)).map(([k]) => k);
+      if (renamed.length && (!sh || renamed.some((k) => !/^[A-Za-z_]\w*$/.test(k)))) { clash.push(s.name); return []; }
       const pass: string[] = [], set: Record<string, string> = {};
-      for (const [k, v] of Object.entries(s.env ?? {})) hasVar(v) ? pass.push(via(k, v)) : (set[k] = v);
+      let names = "";
+      for (const [k, v] of vars) {
+        if (!hasVar(v)) set[k] = v;
+        else if (!renamed.includes(k)) pass.push(via(k, v));
+        else { const held = via(`${tag}_E${renamed.indexOf(k)}`, v); pass.push(held); names += `export ${k}="$${held}"; `; }
+      }
+      const [command, ...args] = [...(names ? ["sh", "-c", `${names}exec "$0" "$@"`] : []), fill(s.command!, env), ...(s.args ?? []).map((a) => fill(a, env))];
+      parts.push(`command=${toml(command!)}`, `args=[${args.map(toml).join(",")}]`);
       if (pass.length) parts.push(`env_vars=[${pass.map(toml).join(",")}]`);
       if (Object.keys(set).length) parts.push(`env=${tomlTable(set)}`);
     }
     return ["-c", `mcp_servers.${s.name}={${parts.join(",")}}`];
   });
-  return { args, env: out };
+  return { args, env: out, clash };
 }
