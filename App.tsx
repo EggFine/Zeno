@@ -3165,7 +3165,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   }
   // kept outside of the page: leaving it loses neither the words nor what could not be sent
   const drafts = props.hub.drafts, text = computed(() => drafts.of(props.id)?.text ?? "");
-  const setText = (v: string, act?: boolean) => drafts.set(props.id, v, act);
+  const setText = (v: string) => drafts.set(props.id, v);
   let left = false;
   cleanup(() => { left = true; });
   // an answer still to come, looked at again when it would be overdue
@@ -3191,7 +3191,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const acting = computed(() => !!drafts.of(props.id)?.act);
   let wantsCaret = false;
   const confirmAct = (what: string) => {
-    setText(what, true);
+    drafts.step(props.id, what);
     hint.set("");
     wantsCaret = true;
     taskComposer?.focus();
@@ -3216,9 +3216,9 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     const sent = files.list(), act = acting();
     if (!v && !sent.length) return;
     const { id } = drafts.leaving(props.id, v, act, sent);
-    setText("");
     files.note.set(null);
     files.list.set([]);
+    setText(""); // after the files: what waited beside a step comes back with its own
     await deliver(v, sent, act, id);
   }
   /** Says `v` here. `again`: not from the box, which keeps what is in it. */

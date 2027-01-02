@@ -155,6 +155,25 @@ test("words that could not be sent to one task go to the other one when that is 
   expect([posts.map((m) => m.reply_to), posts[1].client_id === posts[0].client_id]).toEqual([["T-0005", "T-0009"], false]);
 });
 
+test("an agreed step leaves what was being written about the pull request as it was", async () => {
+  const posts: any[] = [];
+  const app = await start({
+    said: [{ id: "x3", ts: at(5), from: "lead@studio", kind: "notice", ref: "T-0005", thread: true, re: "x2", text: "A retry would help.", proposal: "Add a retry." }],
+    network: { [`POST ${URL}/api/messages`]: (r: any) => { const m = JSON.parse(r.body); posts.push(m); return { body: { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, thread: true, client_id: m.client_id } }; } },
+  });
+  await go(app, "id:page-prs-open", "text:Fix login");
+  await app.waitFor("id:pr-composer-input");
+  await app.type("id:pr-composer-input", "Is it safe?");
+  await go(app, "id:pr-act", "id:pr-act-hint >> text:Cancel");
+  expect(app.value("id:pr-composer-input")).toBe("Is it safe?");
+  await app.press("id:pr-act");
+  await app.waitFor("id:pr-act-hint");
+  await app.press("id:pr-composer-send");
+  await app.waitUntil(() => posts.length === 1);
+  expect([posts[0].text, posts[0].act]).toEqual(["Add a retry.", true]);
+  expect([app.value("id:pr-composer-input"), app.shows("id:pr-act-hint")]).toEqual(["Is it safe?", false]);
+});
+
 const second = { ...pr, id: "acme/web#8", number: 8, title: "Other thing", headRef: "other", linkedTasks: [] };
 for (const [name, linkedTasks] of [["in its task's conversation", pr.linkedTasks], ["before it has a task", []]] as const)
   test(`a reply that comes once another pull request is open (${name}) does not turn that one's words to the first one's task`, async () => {

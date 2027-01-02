@@ -107,7 +107,7 @@ export type PrsHubBridge = {
   /** When the cloud last heard from a machine, in ms (undefined: not said). */
   hostSeen?: () => number | undefined;
   /** What is being written about each PR, by its id: kept as its page closes, or as the detail moves beside the list. */
-  drafts: Pick<ReturnType<typeof createDrafts>, "of" | "set" | "leaving" | "giveBack">;
+  drafts: Pick<ReturnType<typeof createDrafts>, "of" | "set" | "step" | "leaving" | "giveBack">;
   /** `id`: the message's own, by which the server takes it once. `act`: an agreed step to carry out, not something to talk about. */
   onSendToTask?: (taskId: string, text: string, id: string, act?: boolean) => Promise<void>;
   pendingPrOps?: () => Record<string, { kind: "merge" | "override"; at: number; opId?: string }>;
@@ -1961,7 +1961,7 @@ export function PrsPage(props: {
                               </If>
                               <If when={proposal() === m().id}>
                                 <View style={{ alignSelf: "flex-start", marginTop: 4 }}>
-                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { setDraft(pr().id, m().proposal!, true); composer?.focus(); }} />
+                                  <Button testID="pr-act" size="sm" variant="secondary" label={L("Do this", "就这么做")} onPress={() => { b.drafts.step(pr().id, m().proposal!); composer?.focus(); }} />
                                 </View>
                               </If>
                             </View>
