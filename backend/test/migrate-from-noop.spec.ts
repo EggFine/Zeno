@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { afterAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inZenosWords, keepWorkerName, migrate, ownRepairs, renameIn, type Services, swaps } from "../../scripts/migrate-from-noop";
@@ -264,4 +264,93 @@ test("files that check themselves stay as they are: programs of a Mac, a rollbac
   const app = readFileSync(join(zeno, at("app")));
   expect(Buffer.concat(pages(app)).equals(app.subarray(16384))).toBe(true); // what macOS looks at before it runs a page
   expect(readFileSync(join(zeno, at("Main.class"))).includes(`${zeno}/work/T-1`)).toBe(true);
+});
+
+test("a work folder on another disk, linked in, is changed there; another linked folder is only named", () => {
+  const { home, old } = machine(), disk = join(home, "disk2"), kind = win ? "junction" : undefined, sdk = `export SDK=${old}/work/sdk\n`;
+  put(join(disk, "accounts", "env.sh"), sdk); put(join(disk, "photos", "env.sh"), sdk);
+  rmSync(join(old, "accounts"), { recursive: true });
+  for (const name of ["accounts", "photos"]) symlinkSync(join(disk, name), join(old, name), kind);
+  expect(run(home, false).text).toContain(join(disk, "accounts"));
+  expect(read(disk, "accounts", "env.sh")).toBe(sdk);
+  const r = run(home, true);
+  expect(read(disk, "accounts", "env.sh")).toBe(sdk.replace(".noop", ".zeno"));
+  expect(statSync(join(disk, "accounts", "env.sh")).mtimeMs).toBe(OLD.getTime());
+  expect(read(disk, "photos", "env.sh")).toBe(sdk); // may be anybody's
+  expect(r.text).toContain(`not looked into: photos → ${join(disk, "photos")}`);
+});
+
+test("edits that Noop's installer stashed in its code are kept", () => {
+  const { home, old, zeno } = machine(), app = join(old, "app"), origin = join(home, "origin");
+  git(app, "init", "-q", "-b", "main"); git(app, "add", "."); git(app, "commit", "-qm", "a");
+  git(home, "clone", "-q", "--bare", app, origin); git(app, "remote", "add", "origin", origin); git(app, "fetch", "-q", "origin");
+  put(join(app, "bin", "noop"), "my fix"); git(app, "stash", "push", "-q", "-m", "install: local edits before update");
+  expect(run(home, true).text).toContain("unpublished work");
+  expect(git(join(zeno, "work", "noop-code"), "stash", "show", "-p")).toContain("+my fix");
+});
+
+test("a Mac is known by the name its owner gave it, whatever the network calls it today", () => {
+  const { home, zeno } = machine();
+  put(join(home, ".noop", "data", "config.local.toml"), "");
+  const p = Bun.spawnSync([process.execPath, "-e", `
+    const { mock } = await import("bun:test"), os = { ...await import("node:os") }, spawn = Bun.spawnSync;
+    mock.module("node:os", () => ({ ...os, hostname: () => "dhcp-17.local" }));
+    Object.defineProperty(process, "platform", { value: "darwin" });
+    Bun.spawnSync = (cmd, o) => String(cmd[0]).endsWith("scutil") ? { exitCode: 0, stdout: Buffer.from("mac\\n") } : spawn(cmd, o);
+    const { migrate } = await import(${JSON.stringify(join(import.meta.dir, "../../scripts/migrate-from-noop.ts"))});
+    migrate({ home: ${JSON.stringify(home)}, env: {}, apply: true, services: { running: () => [], remove: () => [] }, log: console.log });`], { env: { ...process.env, HOME: home }, stdout: "pipe", stderr: "pipe" });
+  expect(p.stdout.toString() + p.stderr.toString()).not.toContain("changed on the primary");
+  expect(read(zeno, "data", "policies", "autonomy.md")).toContain("zeno pr merge");
+});
+
+test.skipIf(win)("a Noop that still finishes its tasks counts as running", () => {
+  const home = newHome(), bin = join(home, "bin");
+  put(join(home, ".config", "systemd", "user", "noop.service"), "[Service]\n");
+  put(join(home, "Library", "LaunchAgents", "dev.noop.daemon.plist"), "");
+  const says = (file: string, text: string, code: number) => { put(join(bin, file), `#!/bin/sh\nprintf '${text}'\nexit ${code}\n`, 0o755); chmodSync(join(bin, file), 0o755); };
+  // in a process of its own: this one looks programs up where it did when it started, and would ask the real systemd
+  const running = (platform: NodeJS.Platform) => { const p = Bun.spawnSync([process.execPath, "-e", `console.log(JSON.stringify((await import(${JSON.stringify(join(import.meta.dir, "../../scripts/migrate-from-noop.ts"))})).systemServices("${platform}", ${JSON.stringify(home)}).running()))`], { env: { HOME: home, PATH: bin } }); return JSON.parse(p.stdout.toString()) as string[]; };
+  for (const [state, code, there] of [["active", 0, true], ["deactivating", 3, true], ["activating", 3, true], ["inactive", 3, false], ["failed", 3, false]] as const) {
+    says("systemctl", `${state}\\n`, code);
+    expect([state, running("linux").length > 0]).toEqual([state, there]);
+  }
+  for (const [text, there] of [["\\tstate = running\\n\\tpid = 7\\n", true], ["\\tstate = SIGTERMed\\n\\tpid = 7\\n", true], ["\\tstate = not running\\n", false]] as const) {
+    says("launchctl", text, 0);
+    expect([text, running("darwin").length > 0]).toEqual([text, there]);
+  }
+});
+
+test("everything of Zeno's that is in the way is named at once, before anything moves", () => {
+  const { home, old, zeno } = machine(), before = snapshot(old);
+  for (const f of ["zeno.toml", "data/config.toml", "sync.json", "sync-base/config.toml", "app/bin/zeno", "web/x"]) put(join(zeno, f), "zeno's");
+  const first = run(home, true);
+  expect(first.code).toBe(1);
+  expect(first.text.match(/\((.*)\)\. Move/)![1]!.split(", ").sort()).toEqual(["data", "sync-base", "sync.json", "zeno.toml"]);
+  rmSync(join(zeno, "data"), { recursive: true }); rmSync(join(zeno, "zeno.toml"));
+  expect(run(home, true)).toMatchObject({ code: 1, calls: [] }); // the rest is still there
+  expect(snapshot(old)).toEqual(before);
+  rmSync(join(zeno, "sync-base"), { recursive: true }); rmSync(join(zeno, "sync.json"));
+  expect(run(home, true).code).toBe(0);
+  expect([existsSync(old), read(zeno, "app", "bin", "zeno"), read(zeno, "web", "x"), read(zeno, "sync-base", "config.toml")]).toEqual([false, "zeno's", "zeno's", "~/.noop/work\n"]);
+});
+
+test("a move that stands half way with a folder on both sides says so, and goes on once one is gone", () => {
+  const { home, old, zeno } = machine();
+  put(join(zeno, "moving-to-zeno"), "x"); put(join(zeno, "work", "theirs"), "x");
+  const r = run(home, true);
+  expect(r).toMatchObject({ code: 1, calls: [] });
+  expect(r.text).toContain("both have work");
+  expect(existsSync(join(old, "work", "shared-tools"))).toBe(true);
+  rmSync(join(zeno, "work"), { recursive: true });
+  expect(run(home, true).code).toBe(0);
+  expect([existsSync(old), existsSync(join(zeno, "work", "shared-tools"))]).toEqual([false, true]);
+});
+
+test.skipIf(win)("a Noop folder that is itself a link joins what Zeno's installer made", () => {
+  const { home, old, zeno } = machine(), real = join(home, "disk2");
+  Bun.spawnSync([process.execPath, "-e", "require('fs').renameSync(process.argv[1], process.argv[2])", old, real]);
+  symlinkSync(real, old);
+  put(join(zeno, "app", "bin", "zeno"), "new code");
+  expect(run(home, true).code).toBe(0);
+  expect([lstatSync(old, { throwIfNoEntry: false }), existsSync(join(zeno, "data", "config.toml")), existsSync(join(zeno, "moving-to-zeno"))]).toEqual([undefined, true, false]);
 });
