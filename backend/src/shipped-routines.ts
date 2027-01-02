@@ -7,7 +7,7 @@ import { BUILTIN_ROUTINES } from "./builtin-routines";
 /** What may differ from the routine Zeno ships without making it another one: whether and when it runs, and what it is called. */
 const FREE = new Set(["enabled", "every", "title", "desc"]);
 const DAY = 24 * 60;
-/** Every routine that comes with Zeno: the ones above, and those a new install gets in its config.toml. */
+/** Every routine that comes with Zeno: the built-in ones, and those a new install gets in its config.toml. */
 let shipped: Record<string, unknown>[] | undefined;
 function shippedRoutines(): Record<string, unknown>[] {
   if (shipped) return shipped;

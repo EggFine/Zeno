@@ -110,7 +110,7 @@ async function askTokens(f: F, s: OAuthState, params: Record<string, string>, no
   if (s.client.client_secret) body.set("client_secret", s.client.client_secret);
   const r = await f(s.meta.token_endpoint, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" }, body, signal: AbortSignal.timeout(15_000) }).catch(() => null);
   const j = r ? ((await r.json().catch(() => null)) as Record<string, unknown> | null) : null;
-  if (r && !r.ok && r.status < 500 && REFUSED.has(String(j?.error))) return "refused";
+  if (r && r.status < 500 && typeof j?.access_token !== "string" && REFUSED.has(String(j?.error))) return "refused"; // some say it with a 200
   if (!r?.ok || typeof j?.access_token !== "string") return null;
   return {
     access_token: j.access_token,

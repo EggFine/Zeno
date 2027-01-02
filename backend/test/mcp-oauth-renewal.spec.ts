@@ -62,8 +62,8 @@ test("two machines asking for the keys at once renew the sign-in once, and both 
 });
 
 test("a sign-in the service refuses to renew is shown as signed out, and not tried again", async () => {
-  for (const error of ["invalid_grant", "invalid_client"]) {
-    const asked = service(() => refused(error)), { keys, shown } = await hubWith(ENDED);
+  for (const [error, status] of [["invalid_grant", 400], ["invalid_client", 401], ["invalid_grant", 200]] as const) { // some say it with a 200
+    const asked = service(() => Response.json({ error }, { status })), { keys, shown } = await hubWith(ENDED);
     expect(await keys()).toBeUndefined();
     expect(await shown()).toBe(false);
     await keys();
@@ -77,7 +77,7 @@ test("a sign-in the service refuses to renew is shown as signed out, and not tri
 });
 
 test("a service that is out of reach keeps the sign-in, and the next request renews it", async () => {
-  for (const down of [() => { throw new Error("no network"); }, () => new Response("busy", { status: 503 }), () => Response.json({ error: "temporarily_unavailable" }, { status: 400 })]) {
+  for (const down of [() => { throw new Error("no network"); }, () => new Response("busy", { status: 503 }), () => Response.json({ error: "temporarily_unavailable" }, { status: 400 }), () => Response.json({ error: "slow_down" }), () => Response.json({ error: "invalid_grant" }, { status: 502 })]) {
     service(down);
     const { keys, shown } = await hubWith(ENDED);
     expect(await keys()).toBeUndefined();
