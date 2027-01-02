@@ -224,6 +224,55 @@ test("Discord end to end: connected, watched messages → one standing task → 
   expect(digest(false)).toContain("No new"); // the reply itself is not spooled (bot's own message)
 }, 30_000);
 
+test("a ping of a role made or renamed after Zeno connected reaches it", async () => {
+  const ping = (role: string) => { const id = String(++nid); dispatch("MESSAGE_CREATE", { id, channel_id: CH, guild_id: G, type: 0, author: { id: "u7", username: "dev7" }, content: `<@&${role}> how do I build it?`, mentions: [], mention_roles: [role], timestamp: "2026-12-16T02:00:00Z" }); return id; };
+  dispatch("GUILD_ROLE_CREATE", { guild_id: G, role: { id: "7701", name: "NSH Helpers" } });
+  dispatch("GUILD_ROLE_CREATE", { guild_id: G, role: { id: "7702", name: "new role" } });
+  dispatch("GUILD_ROLE_UPDATE", { guild_id: G, role: { id: "7702", name: "NSH" } });
+  const asked = [ping("7701"), ping("7702")];
+  await until(() => asked.every((id) => !!readState().seen[id]), 3000);
+});
+
+test("a reply Discord did not confirm is not posted twice, and is sent after all when it never arrived", async () => {
+  const live = { discord: { ...cfg.discord, daily_limit: 5 } }, text = "Run the build script: https://nsh.dev/docs/build", evidence = "https://nsh.dev/docs/build";
+  let channel: any[] = [], how: "late" | "lost" | "refused" | "ok" = "ok"; // what happens to a post
+  const fake = (async (u: string, init: any) => {
+    if (init.method === "GET") { expect(u).toContain("/messages?after="); return Response.json(channel); }
+    const b = JSON.parse(init.body), m = { id: String(7000 + channel.length), author: { id: BOT }, content: b.content, message_reference: b.message_reference };
+    if (how === "refused") return Response.json({ message: "You are being rate limited." }, { status: 429 });
+    if (how !== "lost") channel.push(m);
+    if (how !== "ok") throw new DOMException("The operation timed out.", "TimeoutError");
+    return Response.json(m);
+  }) as unknown as typeof fetch;
+  const ask = (id: string) => { const s = readState(); s.self = BOT; spool({ guild: G, channel: CH, parent: CH, id, author: "u7", name: "dev7", bot: false, text: "@NSH how do I build?", at: "2026-12-16T02:00:00Z" }, s); writeState(s); channel = []; };
+  const reply = (id: string, o: object = {}) => replyCmd(live, { channel: CH, message: id, text, evidence, ...o }, "test-host", fake);
+  const wait = (id: string) => { const s = readState(); s.seen[id]!.replied = s.seen[id]!.replied!.replace(/\d+/, (at) => String(Number(at) - 180_000)); writeState(s); };
+  const sent = () => Object.values(readState().sent).reduce((a, b) => a + b, 0), before = sent();
+
+  ask("8001"); how = "late"; // it is there, only the answer was slow
+  await expect(reply("8001")).rejects.toThrow("timed out");
+  how = "ok";
+  await expect(reply("8001")).rejects.toThrow("may be on its way");
+  wait("8001");
+  await expect(reply("8001")).rejects.toThrow("already answered this message (7000)");
+  expect(channel).toHaveLength(1);
+
+  ask("8002"); how = "lost"; // it never got there; the owner's card for it is free again too
+  mkdirSync(P("decisions", "closed"), { recursive: true });
+  writeFileSync(P("decisions", "closed", "D-8.md"), `---\nid: D-8\nanswer: A\nanswered_by: owner(chat)\n---\n`);
+  await expect(reply("8002", { decision: "D-8" })).rejects.toThrow("timed out");
+  how = "ok"; wait("8002");
+  await reply("8002", { decision: "D-8" });
+  expect(channel).toHaveLength(1);
+
+  ask("8003"); how = "refused"; // turned down: at once again
+  await expect(reply("8003")).rejects.toThrow("rate limited");
+  how = "ok";
+  await reply("8003");
+  expect(channel).toHaveLength(1);
+  expect(sent()).toBe(before + 2);
+});
+
 test("the Discord task stays with the machine that keeps its messages, also after that machine was renamed", () => {
   const more = (id: string) => { const s = readState(); spool({ guild: G, channel: CH, parent: CH, id, author: "u7", name: "dev7", bot: false, text: "@NSH hi", at: "2026-12-16T02:00:00Z" }, s); writeState(s); flush("test-host"); };
   more("9001"); // (queued, if the test above left nothing)
