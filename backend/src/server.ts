@@ -720,8 +720,9 @@ export async function handleOwnerMessage(
   // a reply to an agent's message about a task (or a message on its page): it goes to that task, whatever came just before
   const replyTask = !id && reply_to && /^T-\d{4,}$/.test(reply_to) ? reply_to : undefined;
   const answer = (m ? m[2] : text).trim();
-  // a proposals card takes item numbers, all or none; words ("just the docs one", "1 no 2 yes") go to the brain, which sees the items
-  const words = !!ownerTask && !!id?.startsWith("P-") && !isPick(answer);
+  // a proposals card takes the numbers of its items, all or none; words ("just the docs one", "all but 2") go to the brain, which sees the items
+  const batch = id?.startsWith("P-") ? P("decisions", "open", `${id}.md`) : "";
+  const words = !!ownerTask && !!batch && !isPick(answer, existsSync(batch) ? (readDoc(batch).meta.items ?? "").split(",").length : undefined);
   if (id && !words && !wordsToAnsweredCard(id, answer)) {
     enqueue({ id, answer, source: "chat" });
     if (id.startsWith("D-")) lastAnswer = { id, at: Date.now() };

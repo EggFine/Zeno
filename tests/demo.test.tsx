@@ -45,6 +45,10 @@ describe("demo server", () => {
     expect(hub.status().decisions.map((d) => d.id)).toEqual(["D-0041", "P-0007"]);
     await hub.handle("POST", "/api/messages", { text: "D-0041 A", reply_to: "D-0041" });
     expect(hub.status().decisions.map((d) => d.id)).toEqual(["P-0007"]);
+    await hub.handle("POST", "/api/messages", { text: "All right, but what is 2 about?", reply_to: "P-0007" }); // a question leaves the proposals open
+    expect(hub.status().decisions.map((d) => d.id)).toEqual(["P-0007"]);
+    await hub.handle("POST", "/api/messages", { text: "2", reply_to: "P-0007" });
+    expect(hub.status().decisions).toEqual([]);
   });
 
   test("history, task detail, channels, files and settings answer", async () => {

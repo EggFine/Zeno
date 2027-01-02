@@ -206,7 +206,7 @@ test("numbers followed by words, or a word that only starts like all/none, keep 
   task("proposed", "T-0002", "followup:T-0000");
   task("proposed", "T-0003", "followup:T-0000");
   // a Slack/Discord/CLI reply skips the chat brain: "1、不做 2、做" means do 2, not a pick of 1
-  for (const words of ["1、不做 2、做", "1 no 2 yes", "allow 2", "nonetheless 1"])
+  for (const words of ["1、不做 2、做", "1 no 2 yes", "allow 2", "nonetheless 1", "all but 2", "none of these, or maybe 1", "7", "12: that one"])
     expect(A.resolveProposals("P-0001", words, "owner(slack)")).toBe(false);
   expect(files("decisions", "open")).toEqual(["P-0001.md"]);
   expect(files("tasks", "proposed")).toEqual(["T-0002.md", "T-0003.md"]);

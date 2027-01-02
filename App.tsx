@@ -8612,7 +8612,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     return answeredIds(merge(hub.events(), lost.size ? shown().filter((e) => !lost.has(e.id)) : shown()), hub.status()?.decisions);
   });
   // every view's pending replies, not just this one's: the Today page takes cards from all channels
-  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined }))], hub.status()?.decisions));
+  const answeredAll = computed(() => answeredIds([...hub.events(), ...[...outbox().filter((o) => o.state !== "failed"), ...delivered()].map((o) => ({ id: o.id, ts: o.ts, from: "owner", kind: "owner" as const, text: o.text, ref: o.ref ?? undefined, attachments: o.files.map((f) => f.preview) }))], hub.status()?.decisions));
   // a different hub or a sign-out starts with no reports kept from the last one
   cleanup(clearDocCache);
   const readerWide = signal(false);

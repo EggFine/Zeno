@@ -194,14 +194,17 @@ export const choiceLabel = (c: string) => (c === "all" ? L("All", "全部") : c 
 /** The ids with nothing left to answer: the owner answered them (from the owner's own messages), or the team withdrew them. Words to a
  *  proposals card settle it only once the hub's own list (`open`) has it no more: they may have been a question about it. */
 export function answeredIds(events: HubEvent[], open: readonly { id: string }[] | undefined): Set<string> {
-  const settles = (ref: string, text: string) => !ref.startsWith("P-") || isPick(text.replace(LEADING_ID, "").replace(/^[\s:：,，-]+/, "")) || !open?.some((d) => d.id === ref);
+  const lines = (ref: string) => { const card = events.find((e) => e.kind === "proposals" && e.ref === ref); return (card && choicesOf(card).filter((c) => /^\d/.test(c)).length) || undefined; };
+  // files go to the assistant with the words, as the hub does it
+  const settles = (ref: string, e: HubEvent) => !ref.startsWith("P-") || !open?.some((d) => d.id === ref)
+    || (!e.attachments?.length && isPick(e.text.replace(/^\s*[DLP]-[A-Z]?\d{4}\b[\s:：,，-]*/, ""), lines(ref)));
   const done = new Set<string>();
   for (const e of events) {
     if (e.withdrawn && e.ref) done.add(e.ref);
     if (e.kind !== "owner") continue;
-    if (e.ref && settles(e.ref, e.text)) done.add(e.ref);
+    if (e.ref && settles(e.ref, e)) done.add(e.ref);
     const m = e.text.match(LEADING_ID);
-    if (m && settles(m[1], e.text)) done.add(m[1]);
+    if (m && settles(m[1], e)) done.add(m[1]);
   }
   return done;
 }
