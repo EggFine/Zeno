@@ -176,8 +176,8 @@ export function flush(cfg: Cfg, host: string): string | null {
     return null;
   }
   let id: string;
-  if (!dir) {
-    id = newTask(title(events.length), batchBody(events, cfg), { agent: "lead", source: "routine:slack-watch", priority: "normal", extra: { origin: "owner" } });
+  if (!dir) { // pinned: `zeno slack reply` goes by the record of the threads that only this (primary) machine has
+    id = newTask(title(events.length), batchBody(events, cfg), { agent: "lead", source: "routine:slack-watch", priority: "normal", host, extra: { origin: "owner" } });
   } else {
     id = s.task!;
     const f = P("tasks", dir, `${id}.md`);
@@ -185,10 +185,10 @@ export function flush(cfg: Cfg, host: string): string | null {
     if (dir === "inbox" || dir === "proposed" || dir === "blocked") {
       // a blocked one keeps its card: the owner's answer resumes it with these messages too
       const n = Number(meta.title?.match(/(\d+) 条/)?.[1] ?? 0) + events.length;
-      writeDoc(f, { ...meta, title: title(n), cli: "auto" }, `${body}\n\n## More Slack messages ${now()}\n${rows(events).join("\n")}\n`);
+      writeDoc(f, { ...meta, host, title: title(n), cli: "auto" }, `${body}\n\n## More Slack messages ${now()}\n${rows(events).join("\n")}\n`);
     } else {
       // done, failed or waiting: back to the queue under the same id, with only the new messages as its request
-      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
+      writeDoc(P("tasks", "inbox", `${id}.md`), { ...meta, host, title: title(events.length), cli: "auto", claimed_by: undefined, status: undefined, finished: undefined, wake_at: undefined, decision: undefined, attempt: undefined, killed_runs: undefined, resumed: "yes" },
         `${batchBody(events, cfg)}\n\nThis is the standing Slack task: its earlier runs handled earlier messages. Handle only the messages above.\n`);
       unlinkSync(f);
     }

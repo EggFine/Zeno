@@ -3,10 +3,10 @@
 // Covers what the owner checks in a real workspace: the status turns connected, DMs and @mentions go to one standing task,
 // a fact reply goes out once per thread, and nothing is posted where the owner already answered.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { P } from "../src/core";
-import { postCmd, readState, updateState, replyCmd, sendCmd, slackDir, slackStatus, superviseSlack } from "../src/slack";
+import { matches, P, readDoc, writeDoc } from "../src/core";
+import { flush, postCmd, readState, updateState, replyCmd, sendCmd, slackDir, slackStatus, spool, superviseSlack } from "../src/slack";
 
 const OWNER = "U1", PEER = "U2";
 const threads: Record<string, { ts: string; user: string; text: string }[]> = {};
@@ -244,6 +244,25 @@ test("later messages go to the same Slack task instead of a new one each time", 
   const body = readFileSync(batchTask(), "utf8");
   expect(body).not.toContain("look at #14");
   expect(body).toContain("title: Slack：1 条消息待看");
+});
+
+test("the Slack task runs only on the machine that has the record of its threads, also one made before that was so", async () => {
+  const cfg = { slack: { enabled: true, channels: ["C1"], daily_limit: 5 } };
+  const unpin = () => { const { meta, body } = readDoc(batchTask()); writeDoc(batchTask(), { ...meta, host: "any" }, body); };
+  const more = (text: string) => { const ts = `${++n}.0`; updateState((s) => spool({ channel: "D3", ts, thread: ts, user: PEER, dm: true, mention: false, self: false, text }, s)); flush(cfg, "test-host"); };
+  const mayTake = (host: string) => matches(readDoc(batchTask()).meta, [`host:${host}`, "os:linux", "cli:claude"]);
+  // still queued, then reopened after it was done
+  for (const folder of ["inbox", "done"]) {
+    unpin();
+    expect(mayTake("laptop")).toBe(true);
+    if (folder === "done") renameSync(batchTask(), P("tasks", "done", `${readState().task}.md`));
+    more(`a question while it is in ${folder}`);
+    expect([mayTake("laptop"), mayTake("test-host")]).toEqual([false, true]);
+  }
+  // a new one
+  rmSync(batchTask());
+  more("the first question");
+  expect([mayTake("laptop"), mayTake("test-host")]).toEqual([false, true]);
 });
 
 test("zeno slack send opens a DM with a listed contact and posts once, signed; anyone else is refused", async () => {

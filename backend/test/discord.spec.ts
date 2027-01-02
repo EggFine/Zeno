@@ -3,12 +3,12 @@
 // protocol (Hello, Identify, READY, GUILD_CREATE, MESSAGE_CREATE, heartbeats). Covers spool → standing task →
 // digest → a gated reply.
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { P } from "../src/core";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { P, readDoc, writeDoc } from "../src/core";
 import { BUILTIN_ROUTINES } from "../src/builtin-routines";
 import {
-  checkReply, classify, digest, discordRules, discordStatus, DISCORD_PERMISSIONS, INTENTS, inviteUrl, readState, replyCmd,
-  replyContent, signature, superviseDiscord, type DiscordState,
+  checkReply, classify, digest, discordRules, discordStatus, DISCORD_PERMISSIONS, flush, INTENTS, inviteUrl, readState, replyCmd,
+  replyContent, signature, spool, superviseDiscord, writeState, type DiscordState,
 } from "../src/discord";
 
 const G = "100000000000000001", CH = "200000000000000001", FORUM = "200000000000000002", OTHER = "200000000000000009", BOT = "900000000000000001";
@@ -223,3 +223,16 @@ test("Discord end to end: connected, watched messages → one standing task → 
   await until(() => heartbeats > 0);
   expect(digest(false)).toContain("No new"); // the reply itself is not spooled (bot's own message)
 }, 30_000);
+
+test("the Discord task stays with the machine that keeps its messages, also after that machine was renamed", () => {
+  const more = (id: string) => { const s = readState(); spool({ guild: G, channel: CH, parent: CH, id, author: "u7", name: "dev7", bot: false, text: "@NSH hi", at: "2026-12-16T02:00:00Z" }, s); writeState(s); flush("test-host"); };
+  more("9001"); // (queued, if the test above left nothing)
+  mkdirSync(P("tasks", "done"), { recursive: true });
+  for (const folder of ["inbox", "done"]) {
+    const { meta, body } = readDoc(batchTask());
+    writeDoc(batchTask(), { ...meta, host: "old-name" }, body);
+    if (folder === "done") renameSync(batchTask(), P("tasks", "done", `${meta.id}.md`));
+    more(`9002${folder.length}`);
+    expect(readDoc(batchTask()).meta.host).toBe("test-host");
+  }
+});
