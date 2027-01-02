@@ -5,6 +5,8 @@ import { afterAll, beforeEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { noteSetAside } from "../src/cli";
+import { P } from "../src/core";
 import * as sync from "../src/sync";
 
 const W = mkdtempSync(join(tmpdir(), "folder-gone-")), timing = { ...sync.syncTiming };
@@ -130,4 +132,26 @@ test("a clean-up that leaves little more than the settings goes up as it is", as
   expect(await cloud()).toEqual(["agents/lead/profile.md", "config.toml"]);
   as("b"); await sync.pull();
   expect(readdirSync(home, { recursive: true, withFileTypes: true }).filter((e) => e.isFile() && !e.name.startsWith(".")).map((e) => e.name).sort()).toEqual(["config.toml", "profile.md"]);
+});
+
+test("a card that was answered here and not sent yet is not open again when other files are gone", async () => {
+  put("decisions/open/D-0001.md", "Ship it?\n"); await sync.commitPush("asked"); await sync.pull();
+  put("decisions/closed/D-0001.md", "Ship it? A\n"); unlinkSync(join(home, "decisions/open/D-0001.md")); unlinkSync(join(home, "config.toml"));
+  await sync.commitPush("answered"); await sync.pull();
+  expect([get("decisions/open/D-0001.md"), get("decisions/closed/D-0001.md"), get("config.toml")]).toEqual([null, "Ship it? A\n", "config.toml\n"]);
+  expect((await cloud()).filter((f) => f.startsWith("decisions/"))).toEqual(["decisions/closed/D-0001.md"]);
+});
+
+test("files that were set aside are told of by name, tasks first, once", async () => {
+  const other = join(homes.a, "..", "other");
+  put("memory/shared.md", "changed, never sent\n"); put("tasks/done/T-0001.md", "done, never sent\n"); unlinkSync(join(home, "tasks/inbox/T-0001.md"));
+  renameSync(homes.a, other); await sync.pull(); put("reports/r.md", "1\n"); await sync.commitPush("on"); await sync.pull();
+  rmSync(homes.a, { recursive: true }); renameSync(other, homes.a); await sync.pull();
+  expect(sync.setAside()).toEqual([{ dir: expect.stringContaining("sync-replaced"), files: expect.arrayContaining(["tasks/done/T-0001.md", "memory/shared.md"]) }]);
+  const told: string[] = [];
+  mkdirSync(P("journal"), { recursive: true });
+  for (let i = 0; i < 2; i++) noteSetAside({} as never, "pc", (text) => told.push(text));
+  expect(told.length).toBe(1);
+  expect(told[0]).toMatch(/[:：]\n- tasks\/done\/T-0001\.md\n- memory\/shared\.md$/);
+  expect(sync.setAside()).toEqual([]);
 });

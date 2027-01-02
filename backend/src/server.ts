@@ -191,11 +191,17 @@ const fileName = (path: string) => basename(path).replace(/^\d+-(?:[0-9a-f]{8}-)
 /** The owner's files by their names: "this picture" means one of them. */
 const filesOf = (e: Event) => (e.from === "owner" && e.attachments?.length ? L(`[attached: ${e.attachments.map(fileName).join(", ")}]`, `[附件：${e.attachments.map(fileName).join("、")}]`) : "");
 
+/** The owner pasted the code of a sign-in, or something that may be one: no AI sees it. */
+function pastedCode(e: Event): boolean {
+  const id = e.text?.match(/^\s*L-[A-Z]?\d{4,}\b[\s:：,，-]*/)?.[0], said = (e.text ?? "").slice(id?.length ?? 0);
+  return e.from === "owner" && (!!id || !!e.ref?.startsWith("L-")) && (typeof loginReply(said) === "object" || maybeCode(said));
+}
+
 /** The conversation before an owner message as plain lines, oldest first: what "no", "that one", "as I said" in it refer to.
  *  The message itself is left out, and so are those the owner wrote after it (`id`: its event; each has a turn of its own). */
 export function recentChat(text = "", opts: { channel?: string; task?: string; id?: string } = {}): string[] {
   const ago = (hours: number) => new Date(Date.now() - hours * 3600_000).toISOString(), talk = (e: Event) => e.from === "owner" || !!e.assistant || !!e.re || !!e.answers;
-  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && (e.text?.trim() || filesOf(e)) && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
+  let evs = feed(ago(TALK.hours), 5000).filter((e) => e.kind !== "login" && !pastedCode(e) && (e.text?.trim() || filesOf(e)) && !e.thinking && (!e.thread || !opts.task || e.ref === opts.task) && (e.channel ?? "") === (opts.channel ?? ""));
   const at = opts.id ? evs.findIndex((e) => e.id === opts.id) : -1, last = evs.at(-1);
   if (at >= 0) evs = evs.filter((e, i) => i < at || e.from !== "owner");
   else if (last?.from === "owner" && last.text.trim() === text.trim()) evs = evs.slice(0, -1);

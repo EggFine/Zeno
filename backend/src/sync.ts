@@ -289,6 +289,12 @@ function reached(st: State, rev: number) {
   st.at = Math.max(st.at ?? 0, rev);
   if (folderRev() !== st.at) writeAtomic(REV(), new TextEncoder().encode(`${st.at}`));
 }
+/** A task or a decision card keeps its name as it goes from folder to folder. */
+const MOVES = /^(?:tasks|decisions)\/[^/]+\/([TD]-[^/]+)\.md$/;
+/** What `folderReady` set aside and the owner was not told of: it may hold work that no other computer has. */
+const ASIDE = () => join(HOME(), "sync-replaced.json");
+export function setAside(): { dir: string; files: string[] }[] { try { return JSON.parse(readFileSync(ASIDE(), "utf8")); } catch { return []; } }
+export const asideTold = () => rmSync(ASIDE(), { force: true });
 /** The data folder was deleted, whole or in part, its disk is not there or came back, or a backup was put in its place. By the record
  *  next to it, what is missing would go up as deleted for the whole team, and what is older as new. The folder gets back what was
  *  synced last (sync-base); a file there that is replaced is kept in sync-replaced/. Somebody's own deletions, however many, leave
@@ -302,23 +308,25 @@ function folderReady(st: State): boolean {
   const copy = another && (rev !== undefined || !lost); // not one that was made anew here
   try { writeAtomic(`${REV()}-try`, new Uint8Array()); rmSync(`${REV()}-try`); } catch (e) { console.error(`sync: ${D()} cannot be written, not syncing: ${e}`); return false; }
   const aside = join(HOME(), "sync-replaced", new Date().toISOString().replace(/[:.]/g, "-"));
-  let back = 0, kept = 0;
+  const kept: string[] = [];
+  let back = 0;
   const replace = (rel: string, local: Uint8Array | null, by: Uint8Array | null) => {
-    if (local && !periodic(rel)) { writeAtomic(join(aside, rel), local); kept++; }
+    if (local && !periodic(rel)) { writeAtomic(join(aside, rel), local); kept.push(rel); }
     if (by) writeAtomic(join(D(), rel), by); else rmFile(join(D(), rel));
     if (++back % 100 === 0) try { utimesSync(LOCK(), new Date(), new Date()); } catch {} // thousands of files take a while
   };
-  const local = walk(), moved = new Set(local.filter((p) => !st.files[p]).map((p) => TASK.exec(p)?.[1])); // tasks that were moved here and not sent yet
+  const local = walk(), moved = new Set(local.filter((p) => !st.files[p]).map((p) => MOVES.exec(p)?.[1])); // moved here and not sent yet
   if (copy) for (const rel of local) if (!st.files[rel] && statSync(join(D(), rel)).size <= MAX_FILE) replace(rel, readLocal(rel), null); // maybe long gone in the cloud
   for (const rel of synced.sort((a, b) => Number(ALWAYS.includes(a)) - Number(ALWAYS.includes(b)))) { // those last: what tells that this is not done yet
-    const base = getBase(rel), now = readLocal(rel), id = TASK.exec(rel)?.[1];
+    const base = getBase(rel), now = readLocal(rel), id = MOVES.exec(rel)?.[1];
     if (now && (!another || hash(now) === st.files[rel]!.h)) continue;
     if (!now && !copy && id && moved.has(id)) continue;
     if (!base) { delete st.files[rel]; st.rev = 0; } // no copy here: the next pull looks through everything again
     if (now && rel.startsWith("journal/")) { if (base) writeAtomic(join(D(), rel), new TextEncoder().encode(unionLines(text(now) ?? "", text(base) ?? ""))); continue; }
     replace(rel, now, base);
   }
-  console.error(`sync: ${D()} was ${copy ? "replaced by another copy" : "deleted, at least in part"}; ${back} files are back as they were synced last${kept ? `, ${kept} that were different are in ${aside}` : ""}`);
+  console.error(`sync: ${D()} was ${copy ? "replaced by another copy" : "deleted, at least in part"}; ${back} files are back as they were synced last${kept.length ? `, ${kept.length} that were different are in ${aside}` : ""}`);
+  if (kept.length) writeAtomic(ASIDE(), new TextEncoder().encode(JSON.stringify([...setAside(), { dir: aside, files: kept }])));
   if (st.at !== undefined) writeAtomic(REV(), new TextEncoder().encode(`${st.at}`));
   saveState(st);
   return true;

@@ -7,7 +7,7 @@ import { type Account, pendingLoginIds, startLogin } from "../src/accounts";
 import { handleReplies } from "../src/cli";
 import { HOME_DIR, P } from "../src/core";
 import * as notifications from "../src/notify";
-import { ackInbound, handleOwnerMessage, pendingInbound, setOwnerTask } from "../src/server";
+import { ackInbound, appendEvent, handleOwnerMessage, pendingInbound, recentChat, setOwnerTask } from "../src/server";
 
 const CODE = "4f8Kq-example_Code91#xYz-state-22";
 
@@ -18,6 +18,7 @@ test("a code, done and cancel are told from words", () => {
   for (const t of [link, `this page: ${link}`]) expect([t, loginReply(t)]).toEqual([t, { code: "4/0Ab_example-Code91xYz22" }]);
   for (const t of ["done", "Done.", "登录好了", "已登录。", "登录成功", "done, thanks", "it's done"]) expect([t, loginReply(t)]).toEqual([t, "done"]);
   for (const t of ["cancel", "Skip it", "取消", "算了。", "取消登录", "cancel login", "cancel the sign-in"]) expect([t, loginReply(t)]).toEqual([t, "cancel"]);
+  for (const name of ["some-model-4-5-20990101", "Example/some-project-v2-backend", "fix-messages-branch-number-6"]) expect([name, loginReply(`is it for ${name}?`), maybeCode(name)]).toEqual([name, undefined, true]);
   for (const t of ["why again?", "为什么又要登录？", "which account is this", "later", "", "done with what?", "cancel the other task", "T-0012", "https://example.com/page1", "is 2027 the right year?", "unfortunately", "code123?", "https://login.example.com/start?code=true&client_id=a1", "backend/src/accounts2.ts-and.ts", `${CODE.slice(0, 20)} ${CODE.slice(20)}`, `${CODE} or ${CODE}x`])
     expect([t, loginReply(t)]).toEqual([t, undefined]);
 });
@@ -127,4 +128,10 @@ test("a sign-in by device code takes nothing from a reply", async () => {
   await handleOwnerMessage(`${w.id} ABCD-12345`);
   await handleReplies({}, "pc");
   expect([w.typed, w.open(), w.said.length]).toEqual([[], true, 1]);
+});
+
+test("a code that was pasted before is not in what the chat reads of the conversation", () => {
+  const say = (text: string, ref?: string) => appendEvent({ from: "owner", kind: "owner", text, channel: "sign-in", ...(ref ? { ref } : {}) });
+  say(`L-0001 ${CODE}`); say(CODE, "L-0001"); say(`${CODE.slice(0, 20)} ${CODE.slice(20)}`, "L-0001"); say("L-0001 which account is this?"); say("how is the build?");
+  expect(recentChat("how is the build?", { channel: "sign-in" }).map((l) => l.slice(8))).toEqual(["owner: L-0001 which account is this?"]);
 });

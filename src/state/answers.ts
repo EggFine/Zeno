@@ -34,11 +34,13 @@ const codeRuns = (reply: string) => (reply
   .replace(/\b[a-z][a-z\d+.-]*:\/\/\S+/gi, (link) => { const v = link.match(/[?&#]code=([\w/+=.~%-]+)/)?.[1] ?? ""; try { return ` ${decodeURIComponent(v)} `; } catch { return ` ${v} `; } })
   .replace(/&\w+=\S*/g, " ").match(/[\w#/+=.~%-]+/g) ?? [])
   .map((p) => p.replace(/^(?:[a-z_]*code)?=+|\.+$/gi, "")).filter((p) => /\w/.test(p) && !/^[A-Z]-[A-Z]?\d+$/.test(p));
+/** A name, not a code: a model, a repository or a branch ("some-model-4-5", "Team/web-app-v2"). */
+const named = (p: string) => p.split(/[-/._]/).every((x) => /^(?:(?:[A-Z]?[a-z]+)+|[A-Z]+|v?\d+)?$/.test(x));
 const plain = (p: string) => /^(?:[a-z]+(?:-[a-z]+)*|[A-Z][a-z]*|[A-Z]+)$/.test(p);
 
 /** What a reply to an AI account's sign-in (L-0001) asks for: the pasted code, or that it is done or cancelled, said as such. Anything else
  *  is words (undefined), a question or a remark: the sign-in goes on. A code may have a label or be in a link; within a sentence only a long
- *  one counts, and only when nothing else there looks like a part of one. */
+ *  one that is no name counts, and only when nothing else there looks like a part of one. */
 export function loginReply(reply: string): { code: string } | "done" | "cancel" | undefined {
   const t = reply.trim(), bare = t.replace(/[\s.。!！]+$/, "").replace(/[\s,，]+(?:thanks|thank you|please|谢谢)$/i, "");
   if (/^(?:(?:it['’]?s |i['’]?m |all )?done|(?:i['’]?m |i )?(?:signed|logged) in|好了|登录好了|登好了|已登录|已经登录了?|登录了|登录成功了?|登录完成了?|完成了?|已完成|搞定了?)$/i.test(bare)) return "done";
@@ -46,7 +48,7 @@ export function loginReply(reply: string): { code: string } | "done" | "cancel" 
   const odd = codeRuns(t).filter((p) => !plain(p)), code = odd[0] ?? "";
   if (odd.length !== 1 || code.length < 6 || !/[\d#]/.test(code) || /^[~/.]|\.[a-z]{2,5}$/i.test(code)) return undefined; // a path is none
   const around = t.replace(code, "").replace(/授权码|验证码|[是为]|\b(?:code|is)\b/gi, "");
-  return code.length >= 20 || /:\/\//.test(t) || !/[\p{L}\p{N}?？]/u.test(around) ? { code } : undefined;
+  return (code.length >= 20 && !named(code)) || /:\/\//.test(t) || !/[\p{L}\p{N}?？]/u.test(around) ? { code } : undefined;
 }
 
 /** Whether a reply to a sign-in may hold a code that `loginReply` cannot tell for sure (broken by a space, two of them): it is shown to no

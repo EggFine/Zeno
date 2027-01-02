@@ -48,7 +48,7 @@ import { type WriteOp, addTaskPrs, isWrite, runTool, undoes } from "../cloud/src
 import { closeOutbox, cloudDeploy, cloudMedia, commandOutbox, startCloudBridge, startOutbox } from "./cloud";
 import { setPrDiscuss, setPrTaskTalk, startMergeQueue } from "./prs";
 import { type Discussions, type Said, createDiscussions, type discuss, isGeneral, recordDiscussion } from "./discuss";
-import { adoptCloudUrl, clockSkewMs, readHubToml } from "./sync";
+import { adoptCloudUrl, asideTold, clockSkewMs, readHubToml, setAside } from "./sync";
 import { judgeAccuracy, level, needsApproval, newerParkedCopy, newestParkedCopies, noteStuckRoutine, proposeBatch, resolveProposals, retireParkedCopy, retireUnrunnableCopy, retireUnrunnableProposed, routineParkedOnDecision, routineQueued, routinesAwaitingApproval, supersedeProposed } from "./autonomy";
 import type { Stall } from "../../src/state/queue";
 import { CODE, inflight, track, turnsByKey, runConfig, setStalled, defaultClis, DEFAULT_CLAUDE_MODEL, L, UPDATE_REQUEST, type UpdateState, setUpdateState, updateState, allowedClis, cliPolicy, failoverAllowed, cliHintPatch, fleetClis, idTagFor, isPrimary, isCloudDeployHost, knownHostCaps, knownWorkers, pausedTags, unrunnableReason, whyUnservable, runningRev, setApprovalGate, setIdTag, normalizeRequires, TAG_GLOSSARY } from "./core";
@@ -1367,6 +1367,21 @@ function cardAsks(id: string): string {
   return JSON.stringify([meta.question, meta.options, meta.recommendation, body]);
 }
 
+/** The data folder was another copy for a while, and files of this computer that differ from the team's were put aside (sync.ts). */
+export function noteSetAside(cfg: Cfg, host: string, tellOwner: (text: string) => unknown = (text) => notify(text, cfg, { kind: "notice" })) {
+  const aside = setAside(), lines: string[] = [];
+  for (const { dir, files } of aside) {
+    const first = (f: string) => Number(!/^(tasks|decisions)\//.test(f)), names = files.toSorted((a, b) => first(a) - first(b)), more = names.length - 5;
+    const list = names.slice(0, 5).map((f) => `- ${f}`).join("\n"), dots = more > 0 ? L(`\n- and ${more} more`, `\n- 还有 ${more} 个`) : "";
+    const text = L(`The data folder on ${host} was replaced by another copy. What was synced is back. These files there were different and may hold results that were never sent, so they are kept in ${dir}:`,
+      `${host} 上的数据文件夹被换成了另一份，同步过的内容已经补回来。下面这些文件和同步的不一样，里面可能有还没传出去的结果，原样留在 ${dir}：`) + `\n${list}${dots}`;
+    void tellOwner(text);
+    lines.push(text.replace(/\n- /g, " "));
+  }
+  if (aside.length) asideTold();
+  for (const line of lines) journal(host, line);
+}
+
 export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(background)) {
   const host = hostName(cfg);
   // first thing: a measurement whose process died (or overran) must not leave the other agents paused (backend/src/bench.ts)
@@ -1385,6 +1400,7 @@ export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(b
     heartbeat(cfg, running, sample(cfg));
     warnClockSkew(host);
     await noticeStops(host, primary);
+    noteSetAside(cfg, host);
     const back = takeBack(host);
     if (primary) {
       runRoutines(cfg, host, primary);
