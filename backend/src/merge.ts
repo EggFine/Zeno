@@ -2,6 +2,7 @@
 // `gh pr merge` stays hard-gated for every repo (gates.ts). The owner lists the repos whose green PRs agents may merge
 // in config.toml `[gates] agent_merge = ["owner/repo", …]`; this command checks the repo and the PR in code, then
 // merges pinned to the head SHA it checked. Repos not listed (e.g. longbridge/nsh) still need an owner decision.
+import type { PrLedgerEntry } from "../../src/state/prs";
 import type { Cfg } from "./core";
 
 export type PrState = {
@@ -56,8 +57,9 @@ function replacedRuns(runs: WorkflowRun[]): { old: Map<string, string>; by: Work
   return { old, by };
 }
 
-/** Every reason the PR may not be merged by an agent; empty = allowed. Pure, so it is tested without GitHub. */
-export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null): string[] {
+/** Every reason the PR may not be merged by an agent; empty = allowed. `review` is the last verdict in the review ledger.
+ *  Pure, so it is tested without GitHub. */
+export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null, review?: PrLedgerEntry): string[] {
   const allowed = agentMergeRepos(cfg);
   if (!allowed.includes(repo.toLowerCase()))
     return [`${repo} is not in [gates] agent_merge (${allowed.join(", ") || "empty"}): the owner merges it, ask with needs_decision`];
@@ -67,6 +69,7 @@ export function mergeRefusals(cfg: Cfg, repo: string, pr: PrState | null): strin
   if (pr.isDraft) why.push("PR is a draft");
   if (pr.mergeable === "CONFLICTING") why.push("PR has merge conflicts");
   if (pr.reviewDecision === "CHANGES_REQUESTED") why.push("a review requested changes");
+  if (review?.verdict === "changes_requested") why.push(`the last verdict in the review ledger is Request Changes (${review.date}): it needs a review that approves`);
   if (pr.mergeStateStatus === "BLOCKED") why.push("branch protection blocks it (a required check or review is missing)");
   const checks = pr.statusCheckRollup ?? [];
   // direct_push repos have no CI by design: a PR there is merged as soon as it is conflict-free
@@ -114,7 +117,8 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
     const runs = await gh(["api", `repos/${target.repo}/actions/runs?head_sha=${pr.headRefOid}&per_page=100`, "--jq", "[.workflow_runs[] | {id, name, workflow_id, event, status, conclusion, run_started_at}]"]);
     if (runs.code === 0) pr.runs = JSON.parse(runs.out) as WorkflowRun[];
   }
-  const why = mergeRefusals(cfg, target.repo, pr);
+  const { ledgerVerdict } = await import("./prs"); // prs.ts imports this file
+  const why = mergeRefusals(cfg, target.repo, pr, ledgerVerdict(target.repo, target.number));
   if (why.length) throw new Error(`refused to merge ${label}:\n- ${why.join("\n- ")}`);
   if (o.dryRun) return `would merge ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method}): allowed`;
   const r = await gh(["pr", "merge", String(target.number), "-R", target.repo, `--${method}`, "--match-head-commit", pr!.headRefOid]);

@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, join } from "node:path";
+import { P } from "../src/core";
 import { agentMergeRepos, mergePrompt, mergeRefusals, parsePrRef, pushCmd, repoFromRemote, type PrState, type WorkflowRun } from "../src/merge";
+import { ledgerPath, parseReviewLedger } from "../src/prs";
 
 const cfg = { gates: { agent_merge: ["huacnlee/omamail", "eggfine/Zeno"] } };
 const green: PrState = {
@@ -89,7 +94,35 @@ describe("mergeRefusals", () => {
     const bad = { ...green, state: "MERGED", isDraft: true, mergeable: "CONFLICTING", reviewDecision: "CHANGES_REQUESTED" };
     expect(mergeRefusals(cfg, "huacnlee/omamail", bad)).toHaveLength(4);
   });
+  test("a Request Changes in the review ledger refuses until a later round approves", () => {
+    const why = (...rounds: string[]) => mergeRefusals(cfg, "EggFine/Zeno", green, parseReviewLedger(`# eggfine/zeno#7\n${rounds.map((r) => `## ${r}\n- text\n`).join("")}`, green.headRefOid).entry);
+    const asked = "2026-12-30 · T-0012 · head 1111111 · ❌ comment (own PR)";
+    expect(why(asked)).toEqual([expect.stringContaining("Request Changes (2026-12-30)")]);
+    expect(why(asked, "2026-12-31 · owner override · head abc123d · ❌ Request Changes")).toEqual([expect.stringContaining("Request Changes (2026-12-31)")]);
+    expect(why(asked, "2026-12-31 · T-0013 · head abc123d · ✅ Approve")).toEqual([]);
+  });
 });
+
+test.skipIf(process.platform === "win32")("zeno pr merge reads the ledger before it merges", async () => {
+  const repo = "eggfine/ledger-check", dir = mkdtempSync(join(tmpdir(), "zeno-merge-")), log = join(dir, "merged"), ledger = ledgerPath(repo, 7), config = P("config.toml");
+  // a stand-in for gh: an open, green PR, and a note of every merge
+  writeFileSync(join(dir, "gh"), `#!/bin/sh\ncase "$1 $2" in\n"pr view") echo '${JSON.stringify(green)}';;\n"pr merge") echo "$@" >> '${log}';;\napi*) echo '[]';;\nesac\n`);
+  chmodSync(join(dir, "gh"), 0o755);
+  mkdirSync(P("reviews"), { recursive: true });
+  writeFileSync(config, `[gates]\nagent_merge = ["${repo}"]\n`);
+  const merge = async () => {
+    const p = Bun.spawn([process.execPath, join(import.meta.dir, "../src/cli.ts"), "pr", "merge", `${repo}#7`], { env: { ...process.env, PATH: `${dir}${delimiter}${process.env.PATH}` }, stdout: "pipe", stderr: "pipe" });
+    const said = (await new Response(p.stdout).text()) + (await new Response(p.stderr).text());
+    await p.exited;
+    return { said, merged: existsSync(log) };
+  };
+  try {
+    writeFileSync(ledger, "# eggfine/ledger-check#7\n## 2026-12-30 · T-0012 · head abc123d · ❌ comment (own PR)\n- It loses data on save.\n");
+    expect(await merge()).toEqual({ said: expect.stringContaining("refused to merge"), merged: false });
+    writeFileSync(ledger, "# eggfine/ledger-check#7\n## 2026-12-31 · T-0013 · head abc123d · ✅ Approve\n- Saves again.\n");
+    expect(await merge()).toEqual({ said: expect.stringContaining("merged eggfine/ledger-check#7"), merged: true });
+  } finally { for (const f of [dir, ledger, config]) rmSync(f, { recursive: true, force: true }); }
+}, 60_000);
 
 test("prompt names the repos only when some are listed", () => {
   expect(mergePrompt({})).toBe("");

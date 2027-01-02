@@ -1412,12 +1412,12 @@ function pressOf(id: string, input: PrSeen & { opId?: string }): Pick<MergeEntry
   };
 }
 
-/** `prLedgerRejection` of the ledger file as it is now. The only place such a review shows on the owner's own PRs, where
- *  GitHub refuses a formal one. */
+/** The ledger's last verdict as the file is now. The only place a Request Changes shows on the owner's own PRs, where GitHub
+ *  refuses a formal one. */
+export const ledgerVerdict = (repo: string, number: number): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", "").entry;
 function ledgerRejection(id: string): string {
   const [repo, number] = id.split("#");
-  const file = ledgerPath(repo, Number(number));
-  return existsSync(file) ? prLedgerRejection(parseReviewLedger(readFileSync(file, "utf8"), "").entry) : "";
+  return prLedgerRejection(ledgerVerdict(repo, Number(number)));
 }
 
 type LiveReview = { author?: { login?: string } | null; state?: string; submittedAt?: string | null };
