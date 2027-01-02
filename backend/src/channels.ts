@@ -37,7 +37,8 @@ export function resolveChannels(picks: unknown): string[] {
   for (const p of picks.slice(0, 4)) {
     const name = typeof p === "string" ? p : p && typeof p === "object" && typeof (p as any).name === "string" ? (p as any).name : "";
     if (!name.trim()) continue;
-    const hit = all.find((c) => c.slug === name.trim() || c.slug === slugify(name) || c.name.toLowerCase() === name.trim().toLowerCase());
+    const slug = slugify(name);
+    const hit = all.find((c) => c.slug === name.trim()) ?? all.find((c) => c.name.toLowerCase() === name.trim().toLowerCase() || slugify(c.name) === slug) ?? all.find((c) => c.slug === slug);
     if (hit) { if (hit.status === "active") out.add(hit.slug); continue; }
     const goal = typeof p === "object" ? String((p as any).goal ?? "") : "";
     if (!goal.trim()) continue; // a new channel needs its goal, so a typo doesn't open one

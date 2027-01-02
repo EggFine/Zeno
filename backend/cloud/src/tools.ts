@@ -611,11 +611,15 @@ export type ChannelItem = { id: string; kind: "task" | "decision" | "report"; ti
 export const CHANNEL_SLUG = /^[a-z0-9][a-z0-9-]{0,47}$/;
 export const STALE_DAYS = 7;
 
+/** The file name a new channel gets. Letters it cannot hold become a stable short id, so that "Orbit 文档" and "Orbit 表格" are two;
+ *  channels from before that have only the Latin part of their name as slug ("orbit") keep it. */
 export function slugify(name: string): string {
-  const ascii = name.toLowerCase().normalize("NFKD").replace(/[^\x00-\x7f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 48).replace(/-+$/, "");
-  if (ascii) return ascii;
-  let h = 0; for (const c of name) h = (h * 31 + c.codePointAt(0)!) >>> 0; // all CJK: a stable short id
-  return `ch-${h.toString(36)}`;
+  const plain = name.toLowerCase().normalize("NFKD"), cut = (s: string, max: number) => s.slice(0, max).replace(/-+$/, "");
+  const ascii = plain.replace(/[^\x00-\x7f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const lost = plain.replace(/[^\p{L}\p{N}\p{M}]|[\x00-\x7f]/gu, ""); // without what lies between words: names are spaced in more ways than one
+  if (ascii && !/[\p{L}\p{N}]/u.test(lost)) return cut(ascii, 48); // at most accents
+  let h = 0; for (const c of ascii ? lost : name) h = (h * 31 + c.codePointAt(0)!) >>> 0;
+  return `${ascii ? cut(ascii, 40) : "ch"}-${h.toString(36)}`;
 }
 
 export const taskChannels = (meta: Record<string, string>) => (meta.channels ?? "").split(",").map((s) => s.trim()).filter(Boolean);
