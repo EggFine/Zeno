@@ -131,6 +131,18 @@ test("D: the judge never answers a merge card, even when allowed to decide", asy
   expect(sent.at(-1)!.split("\n")[0]).toBe("https://github.com/huacnlee/omamail/pull/457 需要你点合并");
 });
 
+test("a merge notice targets the proposed PR even when the summary starts with earlier work", async () => {
+  const old = "https://github.com/example/paper/pull/102", next = "https://github.com/example/paper/pull/115";
+  const id = dec.openDecision({ id: "T-6789", agent: "reviewer" }, {
+    status: "needs_decision", summary: `Already shipped: ${old}\nPending: ${next}`,
+    question: "Merge the print fix?", recommendation: "A", options: [`A: Merge ${next}`, "B: Wait"],
+  }, "h");
+  await dec.routeDecision(id, { judge: { enabled: false } } as any, "h");
+  const notice = sent.at(-1)!;
+  expect(notice.split("\n")[0]).toBe(`${next} 需要你点合并`);
+  expect(notice).toContain(old);
+});
+
 test("D: the judge does not answer a neutral question with an option that merges a PR (D-1774)", async () => {
   const trusted = { judge: { enabled: true }, autonomy: { level: "trusted" } } as any;
   const ask = async (answer: string) => {
