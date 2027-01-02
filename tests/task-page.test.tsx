@@ -10,8 +10,8 @@ const task = { id: "T-0007", title: "Check the gallery", agent: "lead", host: "p
 const other = { ...task, id: "T-0008", title: "Write the guide", runs: [] };
 
 /** The app and its server, which takes a message with a known id as the same one. `reply`: what becomes of each POST. */
-async function start(reply: (n: number) => "ok" | "lost" | "refused" | Promise<"refused"> = () => "ok", o: object = {}) {
-  const s = { stored: [] as any[], posts: 0, now: task as any };
+async function start(reply: (n: number) => "ok" | "lost" | "refused" | Promise<"refused"> = () => "ok", o: object = {}, now: any = task) {
+  const s = { stored: [] as any[], posts: 0, now };
   const app = await open("../App.tsx", { storage: { "hub.url": URL, "hub.token": "tok", "hub.lang": "en" }, ...WIDE, ...o, network: {
     [`GET ${URL}/api/feed`]: { body: { events: [
       { id: "e1", ts: at(-19), from: "lead@pc", kind: "decision", ref: "D-0101", text: "Release it now?", options: ["A: Yes", "B: No"] },
@@ -92,11 +92,12 @@ test("a message changed, or emptied out of the box, after it failed is another o
   expect(s.stored.map((m) => m.text)).toEqual(["Go on", "Go on, but slowly", "Go on"]);
 });
 
-test("a task that ends while its page is open shows the last run's result, not an earlier one's", async () => {
-  const { app, s } = await start(undefined, { clock: {} });
+// a task has the last five of its runs only, so that a sixth does not make them more
+for (const [name, before] of [["", [first]], [" after many runs", Array.from({ length: 5 }, (_, i) => ({ ...first, ts: at(i - 60), summary: `Waiting for your word ${i}` }))]] as const) test(`a task that ends${name} while its page is open shows the last run's result, not an earlier one's`, async () => {
+  const { app, s } = await start(undefined, { clock: {} }, { ...task, runs: before });
   await app.waitFor("id:task-decisions");
   expect(app.shows("id:task-result")).toBe(false); // it runs: no result yet
-  s.now = { ...task, state: "failed", finished: at(-1), updated: at(-1), runs: [first, last] };
+  s.now = { ...task, state: "failed", finished: at(-1), updated: at(-1), runs: [...before, last].slice(-5) };
   await app.clock!.fastForward(121_000); // no socket in a test: the status is read every two minutes instead
   await app.waitFor("id:task-result");
   await app.waitFor("id:task-result >> text:/no access/");

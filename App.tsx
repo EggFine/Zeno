@@ -3128,8 +3128,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   /** Its pull requests: what it reported, and the open ones that name it (by their branch, before its first result). */
   const prIds = computed(() => [...new Set([...(older()?.prs ?? []), ...(t()?.prs ?? []),
     ...props.hub.prs().items.filter((p) => p.linkedTasks?.some((x) => x.id === props.id)).map((p) => p.id.toLowerCase())])]);
-  /** Its runs: as read when the page opened, or as the status has them once there are more. */
-  const runs = () => { const read = older()?.runs ?? [], now = t()?.runs ?? []; return now.length > read.length ? now : read; };
+  /** Its runs: as read when the page opened, or as the status has them once a later one is there. Each has the last few only, so their number does not tell. */
+  const runs = () => { const read = older()?.runs ?? [], now = t()?.runs ?? [], ended = (l: typeof now) => Date.parse(l.at(-1)?.ts ?? "") || 0; return ended(now) > ended(read) ? now : read; };
   const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: runs() }, talk()));
   /** The questions this task put to the owner, oldest first, each with its answer (or that it still waits), and the last run's
    *  result: the head sums up what was decided and where it ended, so the owner need not read the whole conversation. */
