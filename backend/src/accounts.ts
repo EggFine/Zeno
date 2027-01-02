@@ -400,11 +400,12 @@ export async function onAccounts<T>(cfg: Cfg, cli: string, attempt: (a: Account)
   const tries = list.filter(usable);
   if (!tries.length && !tryParked) return null;
   for (const a of tries.length ? tries : list.slice(0, 1)) {
+    const login = loginOf(a);
     const { result, output } = await attempt(a);
     if (result !== null) return result;
     const kind = classifyFor(a, output);
     if (!kind) break;
-    await reportFailure(a, kind, output, cfg);
+    await reportFailure(a, kind, output, cfg, login);
   }
   return null;
 }
@@ -594,8 +595,21 @@ function backAt(iso: string): string {
   return day + until.toLocaleTimeString(loc, { hour: "2-digit", minute: "2-digit" });
 }
 
-export async function reportFailure(a: Account, kind: Failure, output: string, cfg: Cfg) {
+/** Whose sign-in an account runs with now, as a fingerprint or a name, never the secret: to tell whether a reading of its quota, or
+ *  the end of a run that started a while ago, is still about the same one. */
+export function loginOf(a: Account): string {
+  const claude = a.cli === "claude" && a.auth !== "api", token = claude ? claudeOAuthToken(a) : undefined;
+  return sharedKeyId(a) || (token ? Bun.hash(token).toString(36) : (claude ? machineLogin(a) : accountIdentity(a)) ?? "");
+}
+
+/** `login`: loginOf when the run started. Two runs may be refused at once, or one end long after the owner signed in as somebody
+ *  else: what an earlier login ran into says nothing about the one the account has now. */
+export async function reportFailure(a: Account, kind: Failure, output: string, cfg: Cfg, login = loginOf(a)) {
   if (!kind) return;
+  if (login !== loginOf(a)) {
+    journal(hostName(cfg), `${key(a)}: a run on its earlier login ${kind === "quota" ? "hit the usage limit" : "was refused"}; it has another one by now`);
+    return;
+  }
   const s = load();
   const st = (s.accounts[key(a)] ??= {});
   const host = hostName(cfg);
@@ -939,12 +953,6 @@ export const signedOut = (a: Account) => !!a.default && !a.shared && a.auth !== 
 
 export type AccountInfo = { cli: string; name: string; label?: string; priority?: number; auth: "oauth" | "api"; mode: AuthMode; identity?: string; active?: boolean;
   state: "ok" | "cooldown" | "login" | "off"; until?: string; model?: string; quota?: QuotaWindow[] };
-
-/** Whose sign-in an account runs with, to tell whether a reading of its quota is still about the same one. */
-const loginOf = (a: Account) => {
-  const token = a.cli === "claude" && a.auth !== "api" ? claudeOAuthToken(a) : undefined;
-  return `${sharedKeyId(a) || (token ? Bun.hash(token).toString(36) : "")} ${accountIdentity(a) ?? ""}`;
-};
 
 let asking = false;
 /** The account whose CLI is being asked, and when its login was written before that. The CLI may renew the login to answer: that

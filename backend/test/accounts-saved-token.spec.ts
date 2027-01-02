@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type Account, accountEnv, pendingLoginIds, reportFailure, startLogin, usable } from "../src/accounts";
+import { type Account, accountEnv, loginOf, onAccounts, pendingLoginIds, reportFailure, startLogin, usable } from "../src/accounts";
 import { HOME_DIR, P } from "../src/core";
 import * as notifications from "../src/notify";
 import { _resetSecretCache } from "../src/secrets";
@@ -105,4 +105,56 @@ test("the token is kept: it is used again once the machine's login is refused or
   expect<unknown>([usable(a), token()]).toEqual([true, null]);
   rmSync(join(a.dir, ".credentials.json")); // claude /logout
   expect(token()).toBe("sk-ant-oat01-first");
+});
+
+test("two runs refused at once on the machine's login do not use up the token nobody has tried", async () => {
+  await viaLink("sk-ant-oat01-first");
+  await limit();
+  write("ann");
+  expect(usable(a)).toBe(true);
+  const login = loginOf(a), late = () => reportFailure(a, "auth", "API Error: 401 OAuth token has expired", cfg, login);
+  await late(); await late();
+  expect<unknown>([usable(a), token(), links]).toEqual([true, "sk-ant-oat01-first", 1]);
+});
+
+test("a limit that a run on the earlier login hits late does not park the login the owner has just made", async () => {
+  await viaLink("sk-ant-oat01-first");
+  const first = loginOf(a);
+  expect(first).not.toContain("sk-ant");
+  await limit();
+  write("ann");
+  expect(usable(a)).toBe(true);
+  await reportFailure(a, "quota", "You've hit your weekly limit, try again in 90h", cfg, first);
+  expect(usable(a)).toBe(true);
+  // nor one on the machine's login before this one; its own limit counts
+  const ann = loginOf(a);
+  write("ben");
+  await reportFailure(a, "quota", "You've hit your weekly limit, try again in 90h", cfg, ann);
+  expect(usable(a)).toBe(true);
+  await limit();
+  expect(usable(a)).toBe(false);
+});
+
+test("a ruling that started before the owner signed in counts for the login it ran on", async () => {
+  await viaLink("sk-ant-oat01-first");
+  await onAccounts(cfg, "claude", async () => {
+    await limit(); // another run is faster
+    write("ann");
+    expect(usable(a)).toBe(true);
+    return { result: null, output: "You've hit your weekly limit, try again in 90h" };
+  });
+  expect(usable(a)).toBe(true);
+});
+
+test("Codex: a late limit of the account that was signed in before does not park the one there is now", async () => {
+  a = { cli: "codex", name: "mine", dir: mkdtempSync(join(DIR, "codex-")), auth: "oauth" };
+  cfg = { clis: { preference: ["codex"] }, accounts: [a] };
+  const signIn = (who: string) => writeFileSync(join(a.dir, "auth.json"), JSON.stringify({ tokens: { id_token: `h.${Buffer.from(JSON.stringify({ email: `${who}@example.com` })).toString("base64url")}.s` } }));
+  signIn("ann");
+  const ann = loginOf(a);
+  signIn("ben");
+  await reportFailure(a, "quota", "You've hit your usage limit, try again in 90h", cfg, ann);
+  expect(usable(a)).toBe(true);
+  await limit();
+  expect(usable(a)).toBe(false);
 });
