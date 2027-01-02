@@ -8,6 +8,7 @@ import { join, resolve } from "node:path";
 const W = mkdtempSync(join(tmpdir(), "zeno-install-")), SRC = resolve(import.meta.dir, "../.."), origin = join(W, "origin");
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", async fetch(req) {
   const path = new URL(req.url).pathname, code = (await req.json().catch(() => ({})) as any).code;
+  if (code === "DOWNDOWN") return Response.json({ error: "try later" }, { status: 503 });
   if (code === "GOODCODE") return Response.json({ session: "s" });
   if (path === "/api/auth/pair" || path === "/api/guest/join") return Response.json({ error: "wrong or expired code" }, { status: 401 });
   return path === "/api/host/join" ? Response.json({ token: "m" }) : new Response("down", { status: 503 }); // the sync breaks
@@ -46,6 +47,14 @@ describe.skipIf(process.platform === "win32")("install.sh", () => {
     expect(r).toMatchObject({ code: 1, ai: false, service: false });
     expect(r.out).toContain("wrong or expired code");
     expect(r.out).toContain("zeno guest invite");
+  });
+  test("a server that is down is no used-up link, nor is no server at all", async () => {
+    const r = await install("down", `${url}/#pair=DOWNDOWN`);
+    expect(r.out).toContain("verification failed (503)");
+    expect([r.code, /new one/.test(r.out), r.service]).toEqual([1, false, false]);
+    const none = await install("none", "--guest", "http://127.0.0.1:1", "AB12CD34");
+    expect(none.out).toContain("join failed");
+    expect([none.code, /new one/.test(none.out), none.ai, none.service]).toEqual([1, false, false, false]);
   });
   test("an installation that breaks still gets the medic", async () => {
     const r = await install("broken", `${url}/#pair=GOODCODE`);

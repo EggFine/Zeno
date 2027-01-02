@@ -27,6 +27,8 @@ function seedTemplates() {
   for (const d of STATE_DIRS) { mkdirSync(P(d), { recursive: true }); if (!readdirSync(P(d)).length) writeFileSync(P(d, ".gitkeep"), ""); }
 }
 
+/** Whether the last joinViaLogin failed for the link, the code or the lack of one, so that a new one helps; not for the network or the server. */
+export let joinRefused = false;
 /** A machine that joins: the owner signs in here, with a pairing link (`zeno pair` on the first machine, or Settings on a device
  *  that is signed in) or by email → POST /api/host/join → this machine's token. */
 export async function joinViaLogin(url: string, host: string, pairCode?: string, ask: (q: string) => string | null = prompt): Promise<string | null> {
@@ -35,20 +37,22 @@ export async function joinViaLogin(url: string, host: string, pairCode?: string,
       headers: { "Content-Type": "application/json", ...(auth ? { Authorization: `Bearer ${auth}` } : {}) } }).catch(() => null);
     return { ok: !!r?.ok, status: r?.status ?? 0, json: (await r?.json().catch(() => ({}))) as any };
   };
+  const failed = (status: number, line: string) => { console.error(line); joinRefused = status >= 400 && status < 500; return null; };
+  joinRefused = true;
   const answer = pairCode ?? (ask("pairing link or code (run zeno pair on your first computer), or the owner's email:") ?? "").trim();
   if (!answer) return null;
   let v: Awaited<ReturnType<typeof post>>;
   if (answer.includes("@")) {
     const s = await post("/api/auth/start", { email: answer });
-    if (!s.ok) { console.error(`login failed (${s.status}): ${s.json?.error ?? ""}`); return null; }
+    if (!s.ok) return failed(s.status, `login failed (${s.status}): ${s.json?.error ?? ""}`);
     const code = (ask("code from the email:") ?? "").trim();
     const totp = (ask("6-digit code from the authenticator app:") ?? "").replace(/\s/g, "");
     v = await post("/api/auth/verify", { email: answer, code, totp });
   } else v = await post("/api/auth/pair", { code: pairOf(answer)?.code ?? answer });
-  if (!v.ok || !v.json?.session) { console.error(`verification failed (${v.status}): ${v.json?.error ?? ""}`); return null; }
+  if (!v.ok || !v.json?.session) return failed(v.status, `verification failed (${v.status}): ${v.json?.error ?? ""}`);
   const j = await post("/api/host/join", { host }, v.json.session);
   await post("/api/auth/logout", {}, v.json.session); // the session was only needed to mint the machine token
-  if (!j.ok || !j.json?.token) { console.error(`join failed (${j.status}): ${j.json?.error ?? ""}; or use: zeno init ${url} --token <machine-token>`); return null; }
+  if (!j.ok || !j.json?.token) return failed(j.status, `join failed (${j.status}): ${j.json?.error ?? ""}; or use: zeno init ${url} --token <machine-token>`);
   return String(j.json.token);
 }
 
@@ -67,7 +71,7 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
     const pair = pairOf(given), url = pair?.url ?? given.replace(/\/$/, "");
     if (!url) { console.error("no zeno URL: run init <zeno-url>, or init --primary on the machine that hosts it"); process.exitCode = 2; return; } // 2: nothing is broken, a new link helps (install.sh)
     const token = opts.token ?? (url === joined && !pair ? readHubToml().server?.token : undefined) ?? await joinViaLogin(url, me, pair?.code);
-    if (!token) { process.exitCode = 2; return; }
+    if (!token) { process.exitCode = joinRefused ? 2 : 1; return; }
     writeHubToml({ cloud: { url }, server: { token } });
     // The first pull mirrors all of the data and can take minutes: show it moving instead of a silent terminal.
     let shown = false;

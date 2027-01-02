@@ -58,7 +58,7 @@ if [ "${1:-}" = "--guest" ]; then
   [ $# -eq 3 ] || { printf "%s✗%s usage: install.sh --guest <zeno-url> <code>\n" "$R" "$N"; exit 1; }
   have=(); for c in claude codex; do command -v "$c" >/dev/null && have+=("$c"); done
   step "AI tools"; if [ ${#have[@]} -gt 0 ]; then ok "${have[*]}"; else warn "install claude (or codex) and log in; the guest runs tasks with this account's own login"; fi
-  step "guest"; run "$APP/bin/zeno" guest join "$2" "$3" || { printf "%s✗%s %s\n" "$R" "$N" "$(tail -n 1 "$LOG")"; not_joined "zeno guest invite <label>"; }; ok
+  step "guest"; run "$APP/bin/zeno" guest join "$2" "$3" || { code=$?; printf "%s✗%s %s\n" "$R" "$N" "$(tail -n 1 "$LOG")"; [ "$code" != 2 ] || not_joined "zeno guest invite <label>"; exit 1; }; ok
   step "background service"; run "$APP/bin/zeno" guest install; ok
   printf "\n  The guest now runs in the background and at every login (stop it with: zeno guest uninstall).\n\n"
   exit 0

@@ -107,9 +107,10 @@ export async function guestCmd(rest: string[], loadCfg: () => any) {
       const code = a[1] ?? (process.stdin.isTTY ? prompt("join code:") : (await Bun.stdin.text()).trim());
       if (!url || !code) { process.exitCode = 1; return void console.log("usage: zeno guest join <url> [code]   (code from stdin when omitted)"); }
       const base = url.replace(/\/$/, "");
-      const r = await fetch(`${base}/api/guest/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+      const r = await fetch(`${base}/api/guest/join`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) }).catch((e) => e as Error);
+      if (r instanceof Error) { process.exitCode = 1; return void console.log(`join failed: ${r.message}`); }
       const b = (await r.json().catch(() => ({}))) as any;
-      if (!r.ok) { process.exitCode = 1; return void console.log(`join failed: ${b.error ?? r.status}`); }
+      if (!r.ok) { process.exitCode = r.status < 500 ? 2 : 1; return void console.log(`join failed: ${b.error ?? r.status}`); } // 2: refused, a new code helps (the installers)
       mkdirSync(HOME(), { recursive: true });
       const f = join(HOME(), "guest.json");
       writeFileSync(f, JSON.stringify({ url: base, id: b.id, token: b.token }, null, 2));
