@@ -1059,7 +1059,9 @@ export class Hub extends DurableObject<Env> {
           : L("Too many entries (200 at most)", "条目太多（最多 200 项）");
         return json({ error: msg, code: r.code, ips: r.ips }, r.code === "machines" ? 409 : 400);
       }
-      if (r.value === normalizeAllowList(this.env.HUB_ALLOW_IPS)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); return json(this.allowView(req)); }
+      // the list in force already; but when another one is on its way to the primary, this one has to follow it there
+      const on = this.get("allow_pending");
+      if (r.value === normalizeAllowList(this.env.HUB_ALLOW_IPS) && (!on || on.error)) { this.sql.exec("DELETE FROM kv WHERE k = 'allow_pending'"); this.mem.delete("allow_pending"); return json(this.allowView(req)); }
       this.set("allow_pending", { value: r.value, at: Date.now() });
       this.toInbox({ type: "allow_ips", value: r.value });
       const n = r.value ? r.value.split(",").length : 0;

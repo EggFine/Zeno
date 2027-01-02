@@ -6,23 +6,31 @@ const URL = "http://hub.test:8787";
 const mcp = (name: string) => ({ name, type: "http", url: `https://${name}.example.com/mcp`, headers: {}, enabled: true });
 const command = (name: string) => ({ name, text: `Write the ${name} report` });
 
-/** The server's settings and allow-list. `down`: they cannot be read. */
+const watched = (...channels: string[]) => [{ id: "g1", name: "Acme", channels }];
+/** What is changed (`c`) laid over the saved (`a`), as the server does it: a list replaces the saved one. */
+const over = (a: any, c: any): any => { const o = { ...a }; for (const [k, v] of Object.entries(c)) o[k] = v && typeof v === "object" && !Array.isArray(v) ? over(o[k], v) : v; return o; };
+
+/** The server's settings and allow-list. `down`: they cannot be read; `empty`: no computer has reported any yet; `slow`: a saved
+ *  allow-list waits for the primary to apply it, and until then the server's entries are the old ones. */
 function server(down = false) {
-  const s = { down, current: { commands: [command("daily")], mcp_servers: [mcp("linear")], github: { repos: ["acme/app"] } } as any, allowed: ["203.0.113.7"], saves: 0 };
-  const view = () => ({ current: s.current, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, github: { repos: s.current.github.repos, default_merge_method: "squash" } }, options: { clis: [], autonomy: [] } });
-  const allow = () => ({ entries: s.allowed.map((value) => ({ value, mine: false })), on: true, ip: "", allowed: true, machines: [], pending: null });
+  const s = { down, empty: false, slow: false, current: { commands: [command("daily")], mcp_servers: [mcp("linear")], github: { repos: ["acme/app"] }, slack: { channels: ["C0000DAILY1"] }, discord: { guilds: watched("help") } } as any, allowed: ["203.0.113.7"], pending: null as null | { value: string; at: number }, saves: 0 };
+  const view = () => s.empty ? { current: {}, effective: {}, options: {} } : ({ current: s.current, effective: { agents: [], autonomy: "onboarding", routines: [], max_parallel: 2, github: { repos: s.current.github.repos, default_merge_method: "squash" },
+    slack: { state: "connected", received: 0, replied: 0, waiting: 0, manifest: {}, rules: { enabled: true, channels: [], daily_limit: 5, signature: "" } },
+    discord: { state: "connected", app: "1", permissions: "0", received: 0, replied: 0, waiting: 0, rules: { enabled: true, guilds: [], daily_limit: 5, signature: "", keywords: [] }, guilds: [{ id: "g1", name: "Acme", channels: ["help", "bugs", "ideas"].map((id) => ({ id, name: id })) }] } }, options: { clis: [], autonomy: [] } });
+  const allow = () => ({ entries: s.allowed.map((value) => ({ value, mine: false })), on: true, ip: "", allowed: true, machines: [], pending: s.pending });
   const busy = { status: 503, body: { error: "busy" } };
   const network = {
     [`GET ${URL}/api/feed`]: { body: { events: [] } }, [`GET ${URL}/api/feed?*`]: { body: { events: [] } },
     [`GET ${URL}/api/settings`]: () => (s.down ? busy : { body: view() }),
-    [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { const p = JSON.parse(r.body!); s.saves++; s.current = { ...s.current, ...p, github: { ...s.current.github, ...p.github } }; return { body: view() }; },
+    [`PUT ${URL}/api/settings`]: (r: { body?: string | null }) => { const p = JSON.parse(r.body!); s.saves++; s.current = over(s.current, p); return { body: view() }; },
     [`GET ${URL}/api/allow-ips`]: () => (s.down ? busy : { body: allow() }),
-    [`PUT ${URL}/api/allow-ips`]: (r: { body?: string | null }) => { s.saves++; s.allowed = JSON.parse(r.body!).entries; return { body: allow() }; },
+    [`PUT ${URL}/api/allow-ips`]: (r: { body?: string | null }) => { s.saves++; const { entries } = JSON.parse(r.body!); if (s.slow) s.pending = { value: entries.join(","), at: Date.now() }; else s.allowed = entries; return { body: allow() }; },
   };
   return { s, network };
 }
 const settings = async (network: any, tab: string) => {
   const app = await open("../App.tsx", { storage: { "hub.url": URL, "hub.token": "tok" }, width: 1200, height: 800, platform: "macos", network });
+  await app.waitFor("id:user-menu");
   await app.press("id:user-menu"); await app.press("id:settings"); await app.press(`id:settings-tab-${tab}`);
   return app;
 };
@@ -39,8 +47,14 @@ const pages: { tab: string; shown: string; add: (app: App) => Promise<void>; nam
   { tab: "account", shown: "id:allow-row-203.0.113.7", before: "203.0.113.7", added: "192.0.2.44", other: "198.51.100.0/24", names: (s) => s.allowed, elsewhere: (s) => { s.allowed = [...s.allowed, "198.51.100.0/24"]; },
     add: async (app) => { await app.press("id:allow-add"); await app.type("id:allow-entry", "192.0.2.44"); await app.press("id:allow-confirm"); await app.press("id:allow-save"); } },
 ];
+const channels: typeof pages = [
+  { tab: "slack", shown: "id:slack-channel-C0000DAILY1", before: "C0000DAILY1", added: "C0000STAND1", other: "C0000WEEKLY1", names: (s) => s.current.slack.channels, elsewhere: (s) => { s.current = over(s.current, { slack: { channels: [...s.current.slack.channels, "C0000WEEKLY1"] } }); },
+    add: async (app) => { await app.press("id:slack-channel-add"); await app.type("id:slack-channel-entry", "C0000STAND1"); await app.press("id:slack-channel-confirm"); } },
+  { tab: "discord", shown: "id:discord-channel-help", before: "help", added: "ideas", other: "bugs", names: (s) => s.current.discord.guilds[0].channels, elsewhere: (s) => { s.current = over(s.current, { discord: { guilds: watched("help", "bugs") } }); },
+    add: async (app) => { await app.press("id:discord-add-g1"); await app.press("id:discord-add-ideas"); } },
+];
 
-for (const p of pages) {
+for (const p of [...pages, ...channels]) {
   test(`${p.tab}: what is added goes beside what another device added since`, async () => {
     const { s, network } = server(), app = await settings(network, p.tab);
     await app.waitFor(p.shown);
@@ -49,7 +63,8 @@ for (const p of pages) {
     await app.waitUntil(() => s.saves > 0);
     expect(p.names(s)).toEqual([p.before, p.other, p.added]);
   });
-
+}
+for (const p of pages) {
   test(`${p.tab}: nothing is saved while the list cannot be read, and it says so`, async () => {
     const { s, network } = server(true), app = await settings(network, p.tab);
     await p.add(app);
@@ -65,4 +80,75 @@ test("a command or server that another device gave the same name meanwhile is no
   await pages[0]!.add(app);
   await app.waitFor("text:/already exists|已经有一条/");
   expect([s.saves, s.current.commands.map((c: any) => c.text)]).toEqual([0, ["Write the daily report", "Theirs"]]);
+});
+
+test("an address saved while another is still being applied goes beside it, and one taken off stays off", async () => {
+  const { s, network } = server(), app = await settings(network, "account");
+  s.slow = true;
+  await app.waitFor("id:allow-row-203.0.113.7");
+  const add = async (ip: string) => { await app.press("id:allow-add"); await app.type("id:allow-entry", ip); await app.press("id:allow-confirm"); await app.press("id:allow-save"); };
+  await add("192.0.2.44");
+  await app.waitUntil(() => s.saves === 1);
+  await app.waitFor("id:allow-pending");
+  await add("192.0.2.55");
+  await app.waitUntil(() => s.saves === 2);
+  expect(s.pending!.value).toBe("203.0.113.7,192.0.2.44,192.0.2.55");
+  await app.waitUntil(() => !app.shows("id:allow-save"));
+  await app.press("id:allow-remove-192.0.2.44");
+  await app.press("id:allow-save");
+  await app.waitUntil(() => s.saves === 3);
+  expect(s.pending!.value).toBe("203.0.113.7,192.0.2.55");
+});
+
+test("a notification switch changes that one only: quiet hours set on another device stay", async () => {
+  const { s, network } = server(), app = await settings(network, "notify");
+  await app.waitFor("id:notify-result");
+  const quiet_hours = { start: "22:00", end: "08:00" };
+  s.current = { ...s.current, notify_prefs: { kinds: { menu: false }, quiet_hours, tz: "UTC" } };
+  await app.press("id:notify-result");
+  await app.waitUntil(() => s.saves > 0);
+  expect(s.current.notify_prefs).toEqual({ kinds: { menu: false, result: false }, quiet_hours, tz: "UTC" });
+});
+
+test("a command deleted on another device is not put back by an edit; what was typed can be added as a new one", async () => {
+  const { s, network } = server(), app = await settings(network, "commands");
+  await app.press("id:command-row-daily");
+  await app.waitFor("id:command-save");
+  s.current = { ...s.current, commands: [command("day")] };
+  await app.clear("id:command-text"); await app.type("id:command-text", "Mine");
+  await app.press("id:command-save");
+  await app.waitFor("id:command-note");
+  expect([s.saves, app.texts().some((t) => /was deleted or renamed on another device/.test(t)), app.value("id:command-text")]).toEqual([0, true, "Mine"]);
+  await app.press("id:command-save");
+  await app.waitUntil(() => s.saves === 1);
+  expect(s.current.commands.map((c: any) => c.name)).toEqual(["day", "daily"]);
+});
+
+test("an MCP server deleted on another device is not put back by its switch or an edit", async () => {
+  const { s, network } = server(), app = await settings(network, "mcp");
+  await app.waitFor("id:mcp-row-linear");
+  await app.press("label:Edit MCP server linear");
+  await app.waitFor("id:mcp-save");
+  s.current = { ...s.current, mcp_servers: [mcp("figma")] };
+  await app.press("id:mcp-save");
+  await app.waitFor("id:mcp-note");
+  await app.keyboard.press("escape");
+  await app.waitFor("id:mcp-row-figma");
+  s.current = { ...s.current, mcp_servers: [mcp("sentry")] };
+  await app.press("id:mcp-enabled-figma");
+  await app.waitFor("id:mcp-row-sentry");
+  expect([s.saves, app.shows("id:settings-toast-failed"), s.current.mcp_servers.map((c: any) => c.name)]).toEqual([0, true, ["sentry"]]);
+});
+
+test("before any computer has reported, a change says so, and can be made once one has", async () => {
+  const { s, network } = server();
+  s.empty = true;
+  const app = await settings(network, "commands");
+  await pages[0]!.add(app);
+  await app.waitFor("text:/Nothing was changed/");
+  expect(s.saves).toBe(0);
+  s.empty = false;
+  await app.press("id:command-save");
+  await app.waitUntil(() => s.saves === 1);
+  expect(pages[0]!.names(s)).toEqual(["daily", "standup"]);
 });
