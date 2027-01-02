@@ -27,7 +27,8 @@ import { timingSafeEqual } from "node:crypto";
 import { memberFiles, ownerWrite, readable, validPath } from "../cloud/src/files";
 import { describeMember } from "../../src/state/roles";
 import { cleanSignature } from "../../src/state/signature";
-import { validEvery } from "../../src/state/schedule";
+import { utcOffset, validEvery } from "../../src/state/schedule";
+import { routineState, routineTimes } from "./routine-times";
 import { searchStep } from "../../src/state/chat-search";
 import { channelDigest, channelsView, parseTaskBody, runTexts, TASK_ACTS, taskHistory, taskInfo, taskPrs } from "../cloud/src/tools";
 import { channels, updateChannel } from "./channels";
@@ -395,10 +396,10 @@ const ROUTINE_INFO: Record<string, [en: string, zh: string, descEn: string, desc
 /** A routine as the app lists and edits it. `prompt` only where there is one to edit (the usage report is code, learning is fixed).
  *  Never without `agent` or `every`: the 1.0.0 apps show an error instead of the list. A task without a member goes to the lead
  *  (core.ts newTask); learning and the usage report have none to pick, which "" says. */
-function routineView(r: any) {
+function routineView(r: any, times: ReturnType<typeof routineTimes>) {
   const info = ROUTINE_INFO[r.name], en = isEnglish();
   const desc = r.desc || (info ? info[en ? 2 : 3] : String(r.prompt ?? "").split(/(?<=[.。])\s/)[0].slice(0, 120));
-  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: String(r.every ?? ""), agent: r.agent || (r.kind ? "" : "lead"), enabled: r.enabled !== false,
+  return { name: r.name, title: r.title || info?.[en ? 0 : 1] || r.name, desc: String(desc ?? "").trim() || undefined, every: String(r.every ?? ""), agent: r.agent || (r.kind ? "" : "lead"), enabled: r.enabled !== false, ...times,
     ...(r.kind ? { kind: r.kind } : {}), ...(r.custom ? { custom: true } : {}), ...(!r.kind && r.prompt ? { prompt: String(r.prompt) } : {}) };
 }
 /** The changes to routines the app may save (core.ts ROUTINE_FIELDS), and new ones (`custom`), each cleaned. "" gives a field back
@@ -444,6 +445,7 @@ export function settingsView() {
   const current = existsSync(P("settings.json")) ? JSON.parse(readFileSync(P("settings.json"), "utf8")) : {};
   // a member back on the order for all keeps an empty list of its own: an app from before that order would show no AI at all
   if (current.clis?.agents) current.clis.agents = Object.fromEntries(Object.entries(current.clis.agents).filter(([, v]) => !Array.isArray(v) || v.length));
+  const me = hostName(cfg), turns = (() => { try { return routineState(); } catch { return {}; } })(); // half written: the next push has it
   const agents = readdirSync(P("agents"), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(P("agents", d.name, "profile.md"))).map((d) => d.name);
   return {
     current,
@@ -457,7 +459,8 @@ export function settingsView() {
       use: Object.fromEntries(AGENT_CLIS.map((c) => [c, runWithPatch(c, cfg.clis?.[c])])),
       assistant: assistantView(cfg),
       autonomy: cfg.autonomy?.level ?? "onboarding",
-      routines: (cfg.routine ?? []).map(routineView),
+      // `every` is by this computer's clock, which another device may not share
+      routines: (cfg.routine ?? []).map((r: any) => routineView(r, routineTimes(cfg, me, r, turns))), utc_offset: utcOffset(),
       language: isEnglish() ? "en" : "zh",
       // the owner's own text under what Zeno posts ("" = Zeno's), and the name it stands for there
       signature: { text: cleanSignature(cfg.owner?.signature), owner: ownerLogin(cfg) },

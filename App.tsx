@@ -252,6 +252,9 @@ import {
   intervalsWith,
   activityLine,
   everyLabel,
+  routineTimes,
+  scheduleHere,
+  scheduleLabel,
   patches,
   slackChannels,
   settingsShown,
@@ -4883,7 +4886,7 @@ async function switchRoutine(settings: Settings, r: Routine, on: boolean) {
 
 const DAY_LABEL = (d: string) => ({ MON: L("Monday", "周一"), TUE: L("Tuesday", "周二"), WED: L("Wednesday", "周三"), THU: L("Thursday", "周四"), FRI: L("Friday", "周五"), SAT: L("Saturday", "周六"), SUN: L("Sunday", "周日") })[d] ?? d;
 /** When it runs: every so often, or on some days at a time. */
-function ScheduleFields(props: { value: Schedule; onChange: (s: Schedule) => void }) {
+function ScheduleFields(props: { value: Schedule; offset?: number; onChange: (s: Schedule) => void }) {
   const v = () => props.value;
   const kinds = () => [["interval", L("Every so often", "每隔一段时间")], ["daily", L("Every day", "每天")], ["weekdays", L("On weekdays", "工作日")], ["weekly", L("Once a week", "每周")]] as const;
   const at = () => { const s = v(); return s.kind === "interval" ? "09:00" : s.at; };
@@ -4908,6 +4911,7 @@ function ScheduleFields(props: { value: Schedule; onChange: (s: Schedule) => voi
           </View>
         </If>
       </View>
+      <If when={scheduleHere(v(), props.offset)}>{(t) => <View testID="routine-here"><FieldHint text={t()} /></View>}</If>
     </View>
   );
 }
@@ -4956,7 +4960,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
         <LongField label={L("What to do", "做什么")} value={prompt()} onChange={(v) => { prompt.set(v); note.set(""); }} testID="routine-prompt" height={150}
           placeholder={L("e.g. Read our three competitors’ changelogs. Tell me what is new in five lines, most important first.", "例如：看三家竞品的更新日志，用五行告诉我有什么新东西，最重要的放前面。")} />
       </If>
-      <ScheduleFields value={when()} onChange={(s) => { when.set(s); note.set(""); }} />
+      <ScheduleFields value={when()} offset={st.view()?.effective.utc_offset} onChange={(s) => { when.set(s); note.set(""); }} />
       <If when={!fixed()}>
         <View style={{ gap: 6, alignItems: "flex-start" }}>
           <FieldLabel label={L("Who does it", "谁来做")} />
@@ -4968,6 +4972,18 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
 }
 
 const ROUTINES_HINT = () => L("What the team does by itself on a schedule. Nothing runs until you turn it on; what you turn on runs without asking each time. Click one to change what it does.", "团队按时间自己做的事。你不打开就不会运行；打开的不会每次都来问你。点一下某项，可以改它做什么。");
+/** When it runs next and ran last, by this device's clock. */
+function RoutineTimes(props: { routine: Routine }) {
+  return (
+    <If when={routineTimes(props.routine).length}>
+      <View testID={`routine-times-${props.routine.name}`} style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 12 }}>
+        <Each of={routineTimes(props.routine)} key={(_, i) => i}>
+          {(t) => <Text style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, fontVariant: ["tabular-nums"] }}>{t()}</Text>}
+        </Each>
+      </View>
+    </If>
+  );
+}
 /** Settings → Routines on a wide window: on or off, when, and a press on the name to change what it does. */
 function RoutineRows(props: { settings: Settings }) {
   const st = props.settings;
@@ -4987,12 +5003,13 @@ function RoutineRows(props: { settings: Settings }) {
               <If when={r().desc}>
                 <Text testID={`routine-desc-${r().name}`} style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted, numberOfLines: 2 }}>{r().desc}</Text>
               </If>
+              <RoutineTimes routine={r()} />
             </View>
             <Dropdown
               testID={`every-${r().name}`}
               label={L("Runs", "运行")}
-              value={everyLabel(r().every)}
-              options={intervalsWith(r().every).map((iv) => ({ id: iv, label: everyLabel(iv), testID: `every-${r().name}-${iv}` }))}
+              value={scheduleLabel(r().every, st.view()?.effective.utc_offset)}
+              options={intervalsWith(r().every).map((iv) => ({ id: iv, label: scheduleLabel(iv, st.view()?.effective.utc_offset), testID: `every-${r().name}-${iv}` }))}
               selected={r().every}
               onPick={(iv) => st.save(patches.routine(r().name, { every: iv }))}
             />
@@ -7864,7 +7881,7 @@ function SaveNote(props: { settings: Settings }) {
   );
 }
 
-const routineValue = (r: { enabled: boolean; every: string }) => (r.enabled ? everyLabel(r.every) : L("Off", "已关闭"));
+const routineValue = (r: Routine, offset?: number) => (r.enabled ? scheduleLabel(r.every, offset) : L("Off", "已关闭"));
 
 /** The pages the phone's settings index pushes: the wide page's tabs, plus 通用 (appearance and language). */
 type PhoneSection = SettingsTab | "general";
@@ -7995,7 +8012,9 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                         first={i() === 0}
                         label={r().title ?? r().name}
                         detail={routineMember(r())}
-                        value={routineValue(r())}
+                        value={routineValue(r(), e().utc_offset)}
+                        below={<RoutineTimes routine={r()} />}
+                        accessibilityLabel={[r().title ?? r().name, routineValue(r(), e().utc_offset), ...routineTimes(r())].filter(Boolean).join("，")}
                         chevron
                         onPress={() => props.onOpen({ name: "routine", routine: r().name })}
                         testID={`routine-row-${r().name}`}
@@ -8200,7 +8219,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
       <If when={routine()} else={<Empty text={L("No such routine", "没有这个例行任务")} />}>
         {(r) => (
           <>
-            <Section hint={[r().desc, routineMember(r()) && L(`Done by ${routineMember(r())}.`, `由「${routineMember(r())}」执行。`)].filter(Boolean).join("\n")}>
+            <Section hint={[r().desc, routineMember(r()) && L(`Done by ${routineMember(r())}.`, `由「${routineMember(r())}」执行。`), routineTimes(r()).join(L(", ", "，"))].filter(Boolean).join("\n")}>
               <SetRow
                 first
                 label={L("Enabled", "启用")}
@@ -8211,7 +8230,7 @@ function PhoneRoutine(props: { name: string; settings: Settings }) {
             <Section title={L("Interval", "运行间隔")}>
               <Choices
                 label={L("Interval", "运行间隔")}
-                choices={intervalsWith(r().every).map((iv) => ({ id: iv, label: everyLabel(iv), testID: `every-${props.name}-${iv}` }))}
+                choices={intervalsWith(r().every).map((iv) => ({ id: iv, label: scheduleLabel(iv, view()?.effective.utc_offset), testID: `every-${props.name}-${iv}` }))}
                 selected={r().every}
                 onPick={(iv) => save(patches.routine(props.name, { every: iv }))}
               />

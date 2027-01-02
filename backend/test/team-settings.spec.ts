@@ -60,9 +60,18 @@ test("routines that come with Zeno are off until the owner turns them on, and th
   await saveSettings({ routines: { "daily-report": { prompt: "" } } }); // back to its own
   expect(loadConfig().routine.find((r: any) => r.name === "daily-report").prompt).toBe("Write the report.");
   // the template a new team starts from
-  const fresh = Bun.TOML.parse(readFileSync(`${import.meta.dir}/../templates/config.toml`, "utf8")) as any;
+  const template = readFileSync(`${import.meta.dir}/../templates/config.toml`, "utf8"), fresh = Bun.TOML.parse(template) as any;
   expect(fresh.routine.filter((r: any) => r.enabled !== false)).toEqual([]);
   expect(fresh.idle.enabled).toBe(false);
+  // switched on in that file they need none either, as long as they are what Zeno ships
+  rmSync(P("settings.json"), { force: true });
+  put("config.toml", template.replaceAll("enabled = false", "enabled = true"));
+  for (const r of loadConfig().routine.filter((r: any) => !r.builtin)) expect([r.name, r.enabled, needsApproval(loadConfig(), `routine:${r.name}`)]).toEqual([r.name, true, false]);
+  // a word the app changed is a change too, until the owner's switch there settles it
+  await saveSettings({ routines: { "workflow-coach": { prompt: "Something else." } } });
+  expect(needsApproval(loadConfig(), "routine:workflow-coach")).toBe(true);
+  await saveSettings({ routines: { "workflow-coach": { enabled: true } } });
+  expect(needsApproval(loadConfig(), "routine:workflow-coach")).toBe(false);
 });
 
 test("the owner writes, changes and deletes a routine of their own", async () => {

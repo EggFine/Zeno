@@ -2,6 +2,7 @@
 // the judge only shadows. Graduation is proposed by the architect from metrics, decided by the owner.
 import { existsSync, unlinkSync } from "node:fs";
 import { type Cfg, L, P, fileId, journal, list, nextId, now, readDoc, writeDoc } from "./core";
+import { isShipped } from "./builtin-routines";
 import { notify } from "./notify";
 
 export type Level = "onboarding" | "assisted" | "autonomous";
@@ -19,6 +20,10 @@ export function needsApproval(cfg: Cfg, source: string): boolean {
   // read-only routines ([[routine]] readonly = true, or [autonomy] auto_routines) only observe; whatever they
   // want changed comes back as followups, which are still gated
   const rn = source.match(/^routine:(.+)$/)?.[1];
+  // one that came with Zeno, unchanged, does what Zeno says it does, whoever switched it on. Only if it is the one entry of
+  // that name: the scheduler runs them all, so a second could say something else, or add another time of the day
+  const named = rn ? (cfg.routine ?? []).filter((r: any) => r.name === rn) : [];
+  if (named.length === 1 && isShipped(named[0])) return false;
   if (rn && ((cfg.autonomy?.auto_routines ?? []).includes(rn) || (cfg.routine ?? []).some((r: any) => r.name === rn && (r.readonly === true || r.by_owner === true)))) return false;
   // onboarding: everything self-generated, except the hub's own housekeeping. Match the exact source, not a prefix:
   // `routine:evolve` used to pass `routine:evolve-deep` (and `learn` would pass any `learn-*` routine), so a new

@@ -7,6 +7,7 @@ import { searchStep } from "./chat-search";
 import { withMemberFile } from "./roles";
 import type { Ask, HubEvent, Status, TaskInfo, SettingsView } from "./hub";
 import type { Channel } from "./channels";
+import { nextRun } from "./schedule";
 import { sortPrs, type PrActionKind, type PrItem, type PrSnapshot } from "./prs";
 
 /** normalizeUrl("demo"): the address that selects the demo. */
@@ -655,8 +656,8 @@ export function createDemoHub(opts: { now?: () => number; pace?: number } = {}) 
         use: { claude: {}, codex: {}, agy: {} },
         assistant: { clis: ["claude", "codex"], use: { claude: {}, codex: {}, agy: {} } },
         routines: [
-          { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true },
-          { name: "triage", custom: true, title: L("Triage new issues", "整理新 issue"), desc: L("Labels new issues and asks for what is missing", "给新 issue 打标签，缺信息就追问"), prompt: L("Label the new issues, ask for missing details, and tell me about urgent ones.", "给新 issue 打标签，缺信息的追问，紧急的告诉我。"), every: "2h", agent: "lead", enabled: true },
+          { name: "deps", custom: true, title: L("Dependency audit", "依赖检查"), desc: L("Outdated and vulnerable packages, once a week", "每周看一次过期和有漏洞的依赖包"), prompt: L("Check the outdated and vulnerable packages and open a pull request for the safe updates.", "检查过期和有漏洞的依赖，把安全的升级提成 PR。"), every: "weekly MON 09:00", agent: "dev", enabled: true, next: nextRun("weekly MON 09:00", iso())?.toISOString() },
+          { name: "triage", custom: true, title: L("Triage new issues", "整理新 issue"), desc: L("Labels new issues and asks for what is missing", "给新 issue 打标签，缺信息就追问"), prompt: L("Label the new issues, ask for missing details, and tell me about urgent ones.", "给新 issue 打标签，缺信息的追问，紧急的告诉我。"), every: "2h", agent: "lead", enabled: true, last: iso(50), next: iso(-70) },
         ],
         max_parallel: 3,
         media_days: 30,
