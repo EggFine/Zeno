@@ -120,6 +120,21 @@ test("where the owner already answered, only a card that showed them the thread 
   expect(cardShows({ ...r, channel: "D5" }, card)).toBe(false);
 });
 
+test("a line the owner wrote in the DM itself closes the message to Zeno, unless they picked the reply on a card after it", () => {
+  const sec = (time: string) => String(Date.parse(`2027-01-01T${time}Z`) / 1000);
+  const s: SlackState = { ...st({ "D7:1.1": { task: "T-1", asked: sec("10:00:00") } }), said: { D7: sec("10:05:00") } };
+  const fact = { channel: "D7", thread: "1.1", text: "It is merged.", kind: "fact", evidence: "#12" }, chosen = { ...fact, decision: "D-1" };
+  const card = (answered: string): Answered => ({ answer: "A", task: "T-1", by: "owner(chat)", created: "2027-01-01T10:02:00Z", answered: `2027-01-01T${answered}Z` });
+  expect(checkReply(fact, s, cfg, today)).toContain("owner already replied");
+  expect(checkReply(fact, { ...s, said: { D7: sec("09:55:00") } }, cfg, today)).toBeNull(); // about something earlier
+  expect(checkReply(chosen, s, cfg, today, card("10:08:00"))).toBeNull(); // "let me look", then the pick
+  expect(checkReply(chosen, s, cfg, today, card("10:03:00"))).toContain("owner already replied"); // the pick, then their own words
+  // told to put it on a card: one that shows this thread and text has its say, also from another task
+  const shown: Answered = { ...card("10:08:00"), task: "T-2", created: "2027-01-01T10:06:00Z", options: "A: 由 Zeno 发送 | C: 不回复", body: "https://w.slack.com/archives/D7/p11\n\nIt is merged.\n" };
+  expect(checkReply(chosen, s, cfg, today, shown)).toBeNull();
+  expect(checkReply(chosen, { ...s, said: { D7: sec("09:55:00") } }, cfg, today, shown)).toContain("another task");
+});
+
 test("a channel message goes out only as a card showed it: channel, text, image, and the option the owner picked (D-1743)", () => {
   const text = "其实也是经历了这样失败的过程的", image = "/tmp/a/1.png", at = Date.parse("2026-12-23T09:09:58Z");
   const body = `## Context\n图还没发到 #general。\n\n收件频道：#nsh\n\n拟发原文（配这张图）：\n\n${text}\n\n选 A 的话要重新授权。\n\n## Options\n- A\n\n## Answer (owner(chat))\nA\n`;

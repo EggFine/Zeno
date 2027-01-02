@@ -146,6 +146,28 @@ test("the owner answering after the watch saw the thread is caught right before 
   expect(posted).toHaveLength(1);
 });
 
+test("a DM the owner answered with a new line, not in the message's thread, gets no second answer from Zeno", async () => {
+  const cfg = { slack: { channels: ["C1"], daily_limit: 50 } }, before = posted.length;
+  const ask = (text: string) => push({ channel: "D4", channel_type: "im", user: PEER, text });
+  const reply = (thread: string, o: object = {}) => replyCmd(cfg, { channel: "D4", thread, kind: "fact", evidence: "#31", text: "#31 is merged.", ...o }, "test-host");
+  const at = ask("Is #31 merged?");
+  await until(() => !!readState().threads[`D4:${at}`]?.task); // the Slack task has it
+  const line = push({ channel: "D4", channel_type: "im", user: OWNER, text: "Yes, this morning" });
+  await until(() => readState().said?.D4 === line);
+  await expect(reply(at)).rejects.toThrow("owner already replied");
+  // a newer question is open again
+  const next = ask("And #32?");
+  await until(() => !!readState().threads[`D4:${next}`]?.task);
+  await reply(next, { evidence: "#32", text: "#32 is merged too." });
+  expect(posted).toHaveLength(before + 1);
+  // the listener was away while the owner wrote: only Slack itself knows
+  const last = ask("And #33?");
+  await until(() => !!readState().threads[`D4:${last}`]?.task);
+  history.D4 = [{ ts: `${++n}.0`, user: OWNER, text: "Not yet", files: [] }, { ts: last, user: PEER, text: "And #33?", files: [] }];
+  await expect(reply(last, { evidence: "#33", text: "#33 is open." })).rejects.toThrow("owner already replied");
+  expect(posted).toHaveLength(before + 1);
+});
+
 test("a card that showed the exact reply sends it where the owner already answered, once (D-J0382)", async () => {
   const cfg = { slack: { channels: ["C1"], daily_limit: 5 } };
   const at = push({ channel: "D7", channel_type: "im", user: PEER, text: "Where was that site?" });
