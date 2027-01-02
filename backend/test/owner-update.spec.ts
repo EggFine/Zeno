@@ -50,6 +50,8 @@ function install(name: string, auto = false) {
     /** The release that runs here, by the heartbeat. */
     runs: () => json(join(data, "fleet/hosts/me.json")).rev,
     journal: () => readdirSync(join(data, "journal")).map((f) => readFileSync(join(data, "journal", f), "utf8")).join(""),
+    /** The local edits that updates had to remove. */
+    patches: () => { const d = join(zeno, "update-discarded"); return existsSync(d) ? readdirSync(d).map((f) => readFileSync(join(d, f), "utf8")) : []; },
     /** Presses "update every machine" and waits for what comes of it. */
     ask: async function () {
       const at = press();
@@ -94,22 +96,29 @@ test.skipIf(process.platform === "win32")("an update that is stopped while it te
   let daemon = m.start();
   m.press();
   await until(() => m.head() === broken);
+  const mine = (line: string) => writeFileSync(join(m.app, ".gitignore"), `node_modules\ndist\n${line}\n`), patches = () => m.patches().join("");
+  mine("# while it tested");
   daemon.kill("SIGTERM"); // `zeno stop`, a shutdown
   await Bun.sleep(1000);
   expect([daemon.exitCode, m.head()]).toEqual([null, broken]);
   m.finish();
   expect(await daemon.exited).toBe(0);
   expect([m.head(), m.state().state]).toEqual([m.works, "failed"]);
+  expect(patches()).toContain("+# while it tested"); // a local edit is never just gone
 
   rmSync(join(m.dir, "gate"));
   daemon = m.start();
   m.press();
   await until(() => m.head() === broken);
-  daemon.kill("SIGKILL"); // a power cut
+  mine("# before the power cut");
+  daemon.kill("SIGKILL");
   await daemon.exited;
   daemon = m.start(); // on the untested release
   expect(await new Response(daemon.stdout as ReadableStream).text()).toContain("run: zeno start --foreground"); // for who started it in a terminal
   expect(await daemon.exited).toBe(0);
+  expect(readFileSync(join(m.app, ".gitignore"), "utf8")).not.toContain("# before the power cut");
+  expect(patches()).toContain("+# before the power cut");
+  expect(m.journal()).toMatch(/interrupted before its tests were over[^\n]*\.gitignore \(saved to [^\n]*update-discarded[^\n]*\.patch\)/);
   expect(m.head()).toBe(m.works);
   expect(m.state()).toMatchObject({ state: "failed", detail: expect.stringContaining("interrupted") });
   daemon = m.start();
