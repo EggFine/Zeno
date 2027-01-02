@@ -2,6 +2,8 @@
 // Shared by the Worker and the local hub server (backend/src/server.ts) so both accept the same files.
 
 export const MAX_UPLOAD = 25 * 1024 * 1024;
+/** The fleet's own files, for a message to the owner. */
+export const MAX_MEDIA = 30_000_000;
 export const MAX_ATTACHMENTS = 10;
 
 /** The image's real type from its first bytes. Phone clients often send no type, "image/jpg" or

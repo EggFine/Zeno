@@ -28,6 +28,7 @@ import { newSecret, otpauthUri, totpMatch } from "./totp";
 import { mediaResponse, ownerAttachments, safeName, sniffImage, uploadId, uploadProblem } from "./uploads";
 import { sendMail, type SmtpCfg } from "./smtp";
 import { loginCodeMail, mimeBody } from "./codemail";
+import { MAX_MEDIA } from "./uploads"; // the fleet's files; the owner's are above
 import { EmailMessage } from "cloudflare:email";
 
 import { GUEST_TOKEN, guestApi, guestJoin, guestWho, guestsAdmin, initGuestSchema } from "./guests";
@@ -81,7 +82,6 @@ interface Env {
 
 const json = (d: unknown, status = 200) => Response.json(d, { status });
 const CHUNK = 1_000_000; // SQLite row limit is 2 MB
-const MAX_MEDIA = 30_000_000;
 const STALE_MS = 3 * 60_000;
 // Free-plan budget (backend/cloud/src/budget.ts): every request and every row read/written is metered below.
 const SHEDDABLE = new Set(["system", "daemon", "notice"]);
