@@ -9224,7 +9224,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   // An update restarts the app: what looks sent leaves first, and what is being typed comes back.
   async function restartToUpdate() {
     await Promise.allSettled(deliverHeld());
-    if (draft()) await Storage.setItem(KEYS.draft, draft());
+    const typed = [draft(), ...setAside.map((x) => x.text).reverse()].filter((x) => x.trim()).join("\n");
+    if (typed) await Storage.setItem(KEYS.draft, typed);
     await updates.install();
     await Storage.removeItem(KEYS.draft); // the install failed: this run still holds the draft
   }
@@ -9232,6 +9233,22 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (!v) return;
     if (!untracked(draft)) draft.set(v);
     void Storage.removeItem(KEYS.draft);
+  });
+  /** What was being written to somebody else when a message came back to the box by Undo, the latest last: here again once the box is empty. */
+  const setAside: { text: string; ref: string | null; note: string | null; files: Attachment[]; ask: Ask; on: string | null }[] = [];
+  effect(() => {
+    if (draft() || attachments().length) return;
+    queueMicrotask(() => { // not while a message is still leaving the box
+      if (untracked(draft) || untracked(attachments).length) return;
+      const x = setAside.pop();
+      if (!x) return;
+      draft.set(x.text);
+      replyNote.set(x.note);
+      replyTo.set(x.ref);
+      attachments.set(x.files);
+      ask.set(x.ask);
+      begunOn = x.on;
+    });
   });
   function undo(id?: string) {
     const o = id ? outbox().find((x) => x.id === id) : [...outbox()].reverse().find((x) => x.state === "held");
@@ -9242,9 +9259,17 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     outbox.update((list) => list.filter((x) => x.id !== o.id));
     if (o.card) chosen.set(o.card.ref); // back on the page, wherever it stood in the queue
     if (!/^[DLP]-[A-Z]?\d{4} \S+$/.test(o.text) || o.ref || o.files.length) {
-      const since = draft(); // typed after it: stays, under it
+      if (speech() !== "off") stopDictation(true); // its next words would take the box over
+      // typed after it: stays, under it; but not where one of them is a reply, which the other words are no part of
+      if ((draft().trim() || attachments().length) && replyTo() !== o.ref) {
+        setAside.push({ text: draft(), ref: replyTo(), note: replyNote(), files: attachments(), ask: ask(), on: begunOn });
+        draft.set("");
+        attachments.set([]);
+        ask.set({});
+      }
+      const since = draft();
       draft.set(since.trim() ? `${o.text}\n${since}` : o.text);
-      if (o.ref || !since.trim()) { replyNote.set(null); replyTo.set(o.ref); }
+      if (replyTo() !== o.ref) { replyNote.set(null); replyTo.set(o.ref); }
       attachments.update((a) => [...o.files, ...a]);
       if (o.ask) ask.set(o.ask);
       composer?.focus();

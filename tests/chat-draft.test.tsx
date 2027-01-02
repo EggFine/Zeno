@@ -21,6 +21,41 @@ test("Undo puts a message back above what was typed since", async () => {
   expect(app.value("id:composer")).toBe("Release it today\nAnd tell the customers");
 });
 
+const RESULT = (n: number) => `Result number ${n}`;
+for (const [name, first, then] of [["a message while a reply is being written", 0, 1], ["a reply while a message is being written", 1, 0], ["a reply while one to somebody else is being written", 1, 2], ["a reply while another to the same is being written", 1, 1]] as const)
+  test(`Undo of ${name} gives each its own words`, async () => {
+    const posts: [string, string?][] = [];
+    const app = await start({
+      [`GET ${URL}/api/feed`]: { body: { events: [1, 2].map((n) => ({ id: `n${n}`, ts: at(n - 9), from: "lead@studio", kind: "notice", ref: `T-000${n}`, text: RESULT(n) })) } },
+      [`POST ${URL}/api/messages`]: (r: { body?: string | null }) => { const m = JSON.parse(r.body!); posts.push([m.text, m.reply_to]); return { body: { id: `o${posts.length}`, ts: at(0), from: "owner", kind: "owner", text: m.text, ref: m.reply_to, client_id: m.client_id } }; },
+    });
+    const write = async (words: string, to: number) => {
+      if (to) { await app.hover(`id:msg-n${to}`); await app.waitFor(`id:reply-n${to}`); await app.press(`id:reply-n${to}`); await app.waitFor("id:reply-chip"); }
+      await app.type("id:composer", words);
+    };
+    const box = () => [app.value("id:composer"), app.texts("id:reply-chip >> text:/Result/").join()], holds = (words: string, to: number) => app.waitUntil(() => box().join("|") === `${words}|${to ? RESULT(to) : ""}`);
+    await app.waitFor(`text:${RESULT(2)}`);
+    await write("Not today", first);
+    await app.submit("id:composer");
+    await app.waitFor("id:recall-send");
+    await write("And tell the customers", then);
+    await app.press("id:recall-send");
+    if (first === then) return holds("Not today\nAnd tell the customers", first);
+    await holds("Not today", first);
+    await app.clear("id:composer"); // thought better of it
+    await holds("And tell the customers", then);
+    await app.submit("id:composer");
+    await app.waitFor("id:recall-send");
+    await write("Or tomorrow", first);
+    await app.press("id:recall-send");
+    await holds("And tell the customers", then);
+    await app.submit("id:composer");
+    await holds("Or tomorrow", first);
+    await app.submit("id:composer");
+    await app.waitUntil(() => posts.length === 2, { timeout: 9000 });
+    expect(posts.map(([text, to]) => [text, to ?? ""])).toEqual([["And tell the customers", then ? `T-000${then}` : ""], ["Or tomorrow", first ? `T-000${first}` : ""]]);
+  });
+
 /** The team's settings with one saved command, which another device can change. */
 function saved(text: string) {
   const s = { text, reads: 0, slow: 0, down: false, posts: [] as string[] };
