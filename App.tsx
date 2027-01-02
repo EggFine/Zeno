@@ -615,15 +615,17 @@ function createHub(cfg: Config) {
   /** The server's newest event at the last catch-up (`seq`). An event keeps the time of the computer that wrote it, whose clock may
    *  be slow or whose message late: asked for by time alone, it would never come. */
   let reached: number | undefined;
-  /** Told what came in since the feed was read: live, or fetched after a break. `above`: the newest time there was before. */
-  const arrivals = new Set<(fresh: HubEvent[], above: string) => void>();
-  const onArrival = (told: (fresh: HubEvent[], above: string) => void) => { arrivals.add(told); cleanup(() => arrivals.delete(told)); };
-  function take(incoming: HubEvent[], above: string) {
+  /** Told what came in since the feed was read: live, or fetched after a break. `above`: the newest time there was before. `rest`: part
+   *  of a gap, which was told of already as the newest of it came in. */
+  type Arrival = (fresh: HubEvent[], above: string, rest: boolean) => void;
+  const arrivals = new Set<Arrival>();
+  const onArrival = (told: Arrival) => { arrivals.add(told); cleanup(() => arrivals.delete(told)); };
+  function take(incoming: HubEvent[], above: string, rest = false) {
     const have = new Set(untracked(events).map((e) => e.id)), fresh = incoming.filter((e) => !have.has(e.id));
     if (!fresh.length) return;
     batch(() => {
       events.update((evs) => merge(evs, fresh));
-      for (const told of arrivals) told(fresh, above);
+      for (const told of arrivals) told(fresh, above, rest);
     });
   }
   /** What came in between two looks is more than one answer holds: the server gives the newest, and says where the rest begins. */
@@ -638,7 +640,7 @@ function createHub(cfg: Config) {
         const gap = gaps.at(-1)!, r = await hubFetch(`${cfg.url}/api/feed?after=${gap.after}&before=${gap.before}`, { headers });
         const body = (await r.json()) as { events: HubEvent[]; more?: number };
         if (!r.ok || !Array.isArray(body.events) || disposed) return;
-        take(body.events, gap.above);
+        take(body.events, gap.above, true);
         if (body.more && body.more < gap.before) gap.before = body.more;
         else gaps.splice(gaps.indexOf(gap), 1);
       }
@@ -9084,8 +9086,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     const t = setTimeout(() => reads.seen(all.slice(Math.max(0, on.rows[0]), on.rows[1] + 1).flatMap((r) => ("event" in r ? [r.event] : []))), VIEWED_MS + 400);
     cleanup(() => clearTimeout(t));
   });
-  const pending = computed(() => hub.events().filter((e) => isAsk(e) && !answered().has(e.ref!)));
     scope();
+  const pending = computed(() => hub.events().filter((e) => isAsk(e) && !answered().has(e.ref!)));
   /** The badge and the tray count the hub's open cards, as the Today page does (see badge.ts). */
   const waitingCount = computed(() => badgeCount(hub.status(), answered(), pending().length));
   /** What waits for the owner, newest first, as the Today page takes it one by one. The hub's list of open cards knows best: a
@@ -9644,13 +9646,15 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       if (lifecycle() === "active") void push.refresh();
     });
     // While the app is not in front, what would reach a browser as Web Push shows as a system notification. What comes in together
-    // (the app was away, or a computer sends all it has) is told once, however much it is.
+    // (the app was away, or a computer sends all it has) is told once, however much it is; only a card that waits for an answer has a
+    // notification of its own, which opens it and goes when it is answered.
     const MANY = "zeno:many";
     let came: HubEvent[] = [], many = 0, telling: ReturnType<typeof setTimeout> | undefined;
-    hub.onArrival((fresh) => {
-      if (untracked(lifecycle) === "active" || !untracked(push.info)?.subscribed) return;
+    hub.onArrival((fresh, _, rest) => {
+      if (rest || untracked(lifecycle) === "active" || !untracked(push.info)?.subscribed) return;
       came.push(...fresh);
       telling ??= setTimeout(() => void tell(), TELL_MS);
+    type Told = { id: string; title: string; body: string };
     });
     cleanup(() => clearTimeout(telling));
     effect(() => { if (lifecycle() === "active") { many = 0; closeNotification(MANY); } });
@@ -9661,11 +9665,21 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       if (!left.length) return;
       const r = await hub.api("GET", "/api/settings"), prefs = (r.data.current as { notify_prefs?: NotifyRules } | undefined)?.notify_prefs ?? {};
       if (untracked(lifecycle) === "active") return;
-      const notes = new Map(left.flatMap((e) => { const note = notificationFor(e, { ...prefs, lang: lang() }); return note ? [[e.ref ?? e.id, { ...note, id: e.ref ?? `zeno:${e.kind}`, card: isAsk(e) }] as const] : []; }));
-      const said = [...notes.values()], one = said.findLast((n) => n.card) ?? said.at(-1);
-      if (!one) return;
-      if (said.length > 1) many += said.length;
-      const { id, title, body } = said.length > 1 ? { id: MANY, title: hub.behind() ? L(`${many}+ new messages`, `${many}+ 条新消息`) : L(`${many} new messages`, `${many} 条新消息`), body: one.title === "Zeno" ? one.body : L(`${one.title}: ${one.body}`, `${one.title}：${one.body}`) } : one;
+      const settled = untracked(answered), rules = { ...prefs, lang: lang() }, cards = new Map<string, Told>(), others = new Map<string, Told>();
+      for (const e of left) {
+        const note = notificationFor(e, rules);
+        if (!note) continue;
+        if (!isAsk(e)) others.set(e.ref ?? e.id, { ...note, id: e.ref ?? `zeno:${e.kind}` });
+        else if (!settled.has(e.ref!)) cards.set(e.ref!, { ...note, id: e.ref! });
+      }
+      const said = [...others].flatMap(([ref, n]) => (cards.has(ref) ? [] : [n])), one = said.at(-1); // about a card that is told itself
+      if (said.length > 1) {
+        many += said.length;
+        show({ id: MANY, title: hub.behind() ? L(`${many}+ new messages`, `${many}+ 条新消息`) : L(`${many} new messages`, `${many} 条新消息`), body: one!.title === "Zeno" ? one!.body : L(`${one!.title}: ${one!.body}`, `${one!.title}：${one!.body}`) });
+      } else if (one) show(one);
+      for (const card of cards.values()) show(card);
+    }
+    function show({ id, title, body }: Told) {
       showing.add(id);
       void Notifications.show({ id, title, body, silent: true }); // Zeno is quiet: the notification alone, no sound
     }

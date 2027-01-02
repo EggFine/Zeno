@@ -121,19 +121,22 @@ test("a message from before everything was marked as read, but sent on only whil
   await again.waitUntil(() => unread(again) === "1");
 });
 
-test("what came in while the app was not in front makes one notification, without what was answered or read elsewhere", async () => {
+test("what came in while the app was not in front makes one notification, without what was answered or read elsewhere; an open card has its own", async () => {
   const s = server([notice("one", -30)]), { app, shown, closed } = await start(s);
   await app.waitFor("text:Message one");
   await app.setLifecycle("background");
   const card = (ref: string, min: number): Event => ({ ...notice(ref, min, { ref }), kind: "decision", text: `Ship ${ref}?`, options: ["A: Yes", "B: No"] });
   s.log.push(notice("read", -45), { ...notice("o1", -3), from: "owner", kind: "owner", text: "Thanks" }, card("D-0001", -44), { ...notice("o2", -2), from: "owner", kind: "owner", text: "D-0001 A", ref: "D-0001" },
     notice("late", -40), card("D-0002", -39), notice("new", -1));
-  await app.waitUntil(() => shown.length > 0, { timeout: 15_000 });
-  await app.wait(4000); // another look at the server has been
-  expect(shown.map(({ id, title, body }) => [id, title, body])).toEqual([["zeno:many", "3 new messages", "Needs your call: Ship D-0002?"]]);
-  s.log.push(notice("late2", -41)); // one by itself, late too
   await app.waitUntil(() => shown.length > 1, { timeout: 15_000 });
-  expect(shown[1]).toMatchObject({ id: "zeno:notice", title: "Zeno", body: "Message late2" });
+  await app.wait(4000); // another look at the server has been
+  expect(shown.map(({ id, title, body }) => [id, title, body])).toEqual([["zeno:many", "2 new messages", "Message new"], ["D-0002", "Needs your call", "Ship D-0002?"]]);
+  s.log.push({ ...notice("o3", -1), from: "owner", kind: "owner", text: "D-0002 B", ref: "D-0002" }); // answered on another device
+  await app.waitUntil(() => closed.includes("D-0002"), { timeout: 15_000 });
+  expect(closed).toEqual(["D-0002"]);
+  s.log.push(notice("late2", -41)); // one by itself, late too
+  await app.waitUntil(() => shown.length > 2, { timeout: 15_000 });
+  expect(shown[2]).toMatchObject({ id: "zeno:notice", title: "Zeno", body: "Message late2" });
   await app.setLifecycle("active");
   await app.waitUntil(() => closed.includes("zeno:many"));
 });
@@ -169,4 +172,22 @@ test("more than one answer holds came in: the rest is fetched step by step, once
   for (const id of ["old-4", "gap-0"]) await app.waitFor(`text:Message ${id}`);
   await app.scroll("id:timeline", 1200);
   await app.waitFor("text:/Message gap-1[0-9]/");
+});
+
+test("the app leaves the front while the rest is fetched: what was told is not told again", async () => {
+  const s = server(long(5, -400), 10), feed = (s.network as any)[`GET ${URL}/api/feed?*`];
+  let parts = 0, away: () => Promise<unknown> = async () => {};
+  (s.network as any)[`GET ${URL}/api/feed?*`] = async (r: { url: string }) => { if (r.url.includes("before=") && ++parts === 1) await away(); return feed(r); };
+  const { app, shown } = await start(s);
+  away = () => app.setLifecycle("background");
+  await app.waitFor("text:Message old-4");
+  await app.waitUntil(() => record(app).ids?.length === 5);
+  await app.setLifecycle("background");
+  s.log.push(...Array.from({ length: 34 }, (_, i) => notice(`gap-${i}`, -300 + i)));
+  await app.waitUntil(() => shown.length > 0, { timeout: 15_000 });
+  await app.setLifecycle("active");
+  await app.waitUntil(() => parts > 0, { timeout: 15_000 });
+  await app.wait(3000);
+  expect(shown.map((n) => n.title)).toEqual(["10+ new messages"]);
+  expect(unread(app)).toBe("20"); // the newest ten and the part that came
 });
