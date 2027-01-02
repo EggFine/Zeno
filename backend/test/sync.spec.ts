@@ -321,3 +321,31 @@ test("a lock created before this boot is cleared at once instead of waiting a mi
   expect(Date.now() - t0).toBeLessThan(5_000);
   expect(existsSync(lock)).toBe(false);
 });
+
+test("a lock that cannot be made is an error at once, and the next try works when there is room again", async () => {
+  // in a process of its own: asking for the lock over and over, without a pause, left no turn for anything else in it
+  const dir = join(W, "full"), script = join(dir, "run.ts");
+  mkdirSync(join(dir, "data"), { recursive: true });
+  writeFileSync(script, `
+import { mock } from "bun:test";
+const fs = { ...(await import("node:fs")) };
+let full = true;
+mock.module("node:fs", () => ({ ...fs, mkdirSync: (p: string, o?: any) => {
+  if (full && String(p).endsWith("sync.lock")) throw Object.assign(new Error("ENOSPC: no space left on device, mkdir"), { code: "ENOSPC" });
+  return fs.mkdirSync(p, o);
+} }));
+(globalThis as any)[Symbol.for("zeno.test.isolated")] = true;
+const sync = await import(${JSON.stringify(join(import.meta.dir, "../src/sync.ts"))});
+sync.setSyncData(${JSON.stringify(join(dir, "data"))});
+sync.setTransport(async () => ({ status: 200, json: { rev: 0, files: [] } }));
+console.log(await sync.pull({ force: true }).catch((e: any) => e.code));
+full = false;
+console.log(await sync.pull({ force: true }));
+process.exit(0);
+`);
+  const p = Bun.spawn([process.execPath, script], { stdout: "pipe", stderr: "inherit" });
+  const timer = setTimeout(() => p.kill(9), 20_000);
+  const out = await new Response(p.stdout).text();
+  clearTimeout(timer);
+  expect(out).toBe("ENOSPC\ntrue\n");
+});
