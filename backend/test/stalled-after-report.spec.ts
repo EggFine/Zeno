@@ -35,6 +35,7 @@ tickCases({
   `,
   "an example of a result is none: the task is taken up again": `${quiet}
     for (const cli of ["claude", "codex", "agy"]) {
+      assert.equal(await stalls(cli, [says[cli](example)]), "inbox", cli);
       assert.equal(await stalls(cli, [says[cli](example), step[cli]]), "inbox", cli);
       assert.equal(await stalls(cli, [says[cli](example), step[cli], says[cli]("The tests run.")]), "inbox", cli);
       assert.equal(await stalls(cli, [says[cli](block("delegated", "split", { followups: [{ title: "Part A", body: "a" }] })), step[cli]]), "inbox", cli);
