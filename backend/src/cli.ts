@@ -1744,6 +1744,8 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   /** What was done for the latest messages, by their events: one that goes through the chat again (`answerReplies`) must not
    *  order it twice. Noted as each write succeeds; the answer to a card is left out, as that is why it comes again. */
   const doneFor = new Map<string, string[]>();
+  /** What the owner pressed after a message, for when it goes through the chat again (answerReplies `asMessage`). */
+  const pressedSince = new Map<string, readonly string[]>();
   const storeFor = (m: OwnerMessage | null) => {
     const st = { ...actsFor(m), settled: m?.settled };
     return !m ? st : { ...st, act: async (op: WriteOp) => {
@@ -1803,6 +1805,8 @@ export function ownerChat(cfg: Cfg, host: string, o: { model?: Model; discuss?: 
   };
   /** One message through the chat brain. `said`: the message as it came (startServer's handler). */
   const chatTurn = async (words: string, said: Said) => {
+    if (said.id && said.settled) { pressedSince.set(said.id, said.settled); if (pressedSince.size > 200) pressedSince.delete(pressedSince.keys().next().value!); }
+    else if (said.id) said = { ...said, settled: pressedSince.get(said.id) };
     const { reply, answered, sentAt, thread, channel, ask, id: re } = said;
     // here again: its first turn is over by now, so this is all that came of it
     const done = (re && doneFor.get(re)) || [], text = done.length ? `${words}\n\n(Already done for this message, do not do it again: ${done.join("; ")}.)` : words;

@@ -7,7 +7,7 @@ import { awaitingReply } from "../../src/state/discuss";
 import { handleReplies, ownerChat } from "../src/cli";
 import { P, list, readDoc, writeDoc } from "../src/core";
 import type { Talk } from "../src/discuss";
-import { answerFromChat, appendEvent, applyOp, feed, setApplyOp, setOwnerTask } from "../src/server";
+import { answerFromChat, appendEvent, applyOp, feed, ownerCancels, ownerSaid, setApplyOp, setOwnerTask } from "../src/server";
 
 beforeAll(() => { for (const d of ["journal", "tasks/inbox"]) mkdirSync(P(d), { recursive: true }); });
 afterEach(() => { for (const d of ["inbox", "active", "done"]) for (const f of list(P("tasks", d))) rmSync(f, { force: true }); });
@@ -220,4 +220,25 @@ test("an answer handed in again after a restart is not called unchanged", async 
   answerFromChat("D-9823", "A", false, { message: id });
   await handleReplies({}, "pc");
   expect(answersTo(id)).toEqual([expect.stringMatching(/^D-9823 (is settled: |已经定为：)A$/)]);
+});
+
+test("what the owner pressed after a message stands also when the message goes through the chat again", async () => {
+  writeDoc(P("decisions", "closed", "D-9825.md"), { id: "D-9825", task: "T-9825", answer: "B" }, "ctx"); // its task is gone: the answer comes back as a message
+  writeDoc(P("tasks", "inbox", "T-9826.md"), { id: "T-9826", title: "Import", agent: "dev" }, "> Import the rows\n");
+  const first = held(); let turns = 0;
+  const chat = ownerChat({}, "pc", { startSoon: () => {}, model: brain(async () => {
+    if (turns++) return turn("amend_task", { id: "T-9826", text: "skip empty rows" });
+    await first.wait;
+    return turn("answer_decision", { id: "D-9825", answer: "A" });
+  }) });
+  chat.listen(); setOwnerTask(chat.onMessage);
+  const text = "the first port after all, and the import should skip empty rows", { id } = appendEvent({ from: "owner", kind: "owner", text });
+  const over = ownerSaid(text, undefined, { key: id });
+  await until(() => turns === 1);
+  await ownerCancels("T-9826", true);
+  first.free(); await over;
+  for (let i = 0; i < 3; i++) await handleReplies({}, "pc");
+  expect(turns).toBe(2);
+  expect(inbox()).toEqual([]);
+  expect(answersTo(id).at(-1)).toContain("T-9826");
 });
