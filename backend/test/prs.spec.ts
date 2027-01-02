@@ -929,6 +929,7 @@ describe("what the list keeps and what it reads again", () => {
   const turn = async () => { delete getPrSnapshot().repoUpdatedAt; await refreshPrSnapshot(cfg, { repo }); };
   const check = (status: string, conclusion: string | null = null) => ({ state: conclusion ?? "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "test", status, conclusion }] } });
   const gate = () => { let open = () => {}; const wait = new Promise<void>((r) => { open = r; }); return { wait, open: () => open() }; };
+  let conflicts = "", asked = 0, unknownFor = 0; // the question about conflicts, and how often GitHub does not know yet
   let node: any, ci: any, wait: { list?: Promise<void>; details?: Promise<void> };
 
   beforeEach(() => {
@@ -945,6 +946,7 @@ describe("what the list keeps and what it reads again", () => {
         await wait.details;
         return { code: 0, out, err: "" };
       }
+      if (q.includes("number mergeable")) { asked++; return { code: 0, err: "", out: JSON.stringify({ data: { r0: { pullRequests: { nodes: [{ number: 7, mergeable: asked > unknownFor ? conflicts : "UNKNOWN", headRefOid: node.headRefOid }] } } } }) }; }
       if (q) { const out = JSON.stringify({ data: { r0: { pullRequests: { nodes: node.state === "OPEN" ? [node] : [] } } } }); await wait.list; return { code: 0, out, err: "" }; }
       if (args[1] === "view") return { code: 0, err: "", out: JSON.stringify({ state: node.state, isDraft: false, mergeable: "MERGEABLE", headRefOid: node.headRefOid, title: node.title, baseRefName: "main", reviews: [], author: { login: "alice" } }) };
       if (args[1] === "merge") node.state = "MERGED";
@@ -966,5 +968,28 @@ describe("what the list keeps and what it reads again", () => {
     ci = check("COMPLETED", "SUCCESS"); // run once more on GitHub
     await read(); // Refresh
     expect(appAsks(shown())).toBe(true);
+  });
+
+  test("conflicts are those of the commit at hand, and asked for again until GitHub knows", async () => {
+    resetPrCacheForTest({ conflictWaits: [1, 1] });
+    const settled = async (is: string) => { for (const end = Date.now() + 10_000; shown().mergeable !== is && Date.now() < end; ) await Bun.sleep(2); return shown().mergeable; };
+    conflicts = "CONFLICTING"; asked = unknownFor = 0;
+    await read();
+    expect(await settled("CONFLICTING")).toBe("CONFLICTING");
+    await read(); // the same commit: known already
+    expect(shown().mergeable).toBe("CONFLICTING");
+    // resolved and pushed
+    node = { ...node, headRefOid: next, updatedAt: "2026-12-31T00:00:00Z" };
+    conflicts = "MERGEABLE"; asked = 0; unknownFor = 2;
+    await read();
+    expect(filterPrs([shown()], { filter: "conflicts" })).toEqual([]);
+    expect(shown().mergeable).toBe("UNKNOWN");
+    expect(await settled("MERGEABLE")).toBe("MERGEABLE");
+    expect(asked).toBe(3);
+    // opened after one more push, before the list knows of it
+    node = { ...node, headRefOid: head };
+    conflicts = "CONFLICTING"; asked = unknownFor = 0;
+    expect((await hydratePrDetail(cfg, repo, 7))!.mergeable).toBe("UNKNOWN");
+    expect(await settled("CONFLICTING")).toBe("CONFLICTING");
   });
 });

@@ -1104,8 +1104,11 @@ export function syncPrReposWithConfig(cfg = loadConfig()): PrSnapshot {
   return snapshot;
 }
 
-export function resetPrCacheForTest() {
+/** `conflictWaits`: also ask for conflicts in the background, again after so many ms. */
+export function resetPrCacheForTest(o: { conflictWaits?: number[] } = {}) {
   resetMergeQueueForTest();
+  noConflictCheck = !o.conflictWaits;
+  conflictWaitsMs = o.conflictWaits ?? conflictWaitsMs;
   testModeNoDisk = true;
   diskLoaded = true;
   snapshot = { items: [], repos: [], updatedAt: "", ops: [] };
@@ -1170,7 +1173,7 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
   const headCommittedAt = commitNode?.committedDate && detailNode.headRefOid ? String(commitNode.committedDate) : undefined;
   const ownerAccepted = ownerAnswerOn(item.repo, item.number, ledger.approvedOn, headCommittedAt);
   const mRaw = String(detailNode.mergeable ?? "").toUpperCase();
-  const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : item.mergeable;
+  const mergeable: PrItem["mergeable"] = mRaw === "MERGEABLE" || mRaw === "CONFLICTING" ? mRaw : pushed ? "UNKNOWN" : item.mergeable;
   return {
     ...item,
     headSha,
@@ -1192,32 +1195,39 @@ function applyDetailNode(item: PrItem, detailNode: any): PrItem {
 
 const inflightMergeable = new Set<string>();
 
+/** GitHub works out a new commit's conflicts only once asked, and says UNKNOWN until it has: asked again after this long. */
+let conflictWaitsMs = [5_000, 20_000];
+let noConflictCheck = false;
+
 /** Non-blocking background refresh of GitHub `mergeable` (conflict status) so the fast list never waits 3s on git test-merge. */
-function refreshMergeableInBackground(repos: string[]) {
-  if (testModeNoDisk || !repos.length) return;
+function refreshMergeableInBackground(repos: string[], tries = 0) {
+  if (noConflictCheck || !repos.length) return;
   if (rateLimitedUntilMs && Date.now() < rateLimitedUntilMs) return;
   for (const repo of repos) {
     if (inflightMergeable.has(repo)) continue;
     const [owner, name] = repo.split("/");
     if (!owner || !name) continue;
     inflightMergeable.add(repo);
-    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable } } } }`;
+    const q = `query { rateLimit { remaining resetAt } r0: repository(owner: ${JSON.stringify(owner)}, name: ${JSON.stringify(name)}) { pullRequests(states: OPEN, first: 50, orderBy: { field: UPDATED_AT, direction: DESC }) { nodes { number mergeable headRefOid } } } }`;
     void runGraphql(q)
       .then((res) => {
         if (!res.ok) return;
         const rl = trackRateLimit(res.data?.rateLimit);
         const nodes: any[] = res.data?.r0?.pullRequests?.nodes ?? [];
-        const byNum = new Map<number, PrItem["mergeable"]>();
+        const byHead = new Map<string, PrItem["mergeable"]>(); // the answer is for one commit
+        let open = false;
         for (const n of nodes) {
-          const m = String(n?.mergeable ?? "").toUpperCase();
-          if (m === "MERGEABLE" || m === "CONFLICTING") byNum.set(Number(n.number), m);
+          const m = String(n?.mergeable ?? "").toUpperCase(), key = `${n?.number}@${n?.headRefOid}`;
+          if (m === "MERGEABLE" || m === "CONFLICTING") byHead.set(key, m);
+          else open ||= snapshot.items.some((x) => x.repo === repo && `${x.number}@${x.headSha}` === key && x.mergeable === "UNKNOWN");
         }
-        if (!byNum.size) return;
+        if (open && tries < conflictWaitsMs.length) setTimeout(() => refreshMergeableInBackground([repo], tries + 1), conflictWaitsMs[tries]).unref?.();
+        if (!byHead.size) return;
         let changed = false;
         const nextItems = sortPrs(
           snapshot.items.map((x) => {
             if (x.repo !== repo) return x;
-            const nextM = byNum.get(x.number);
+            const nextM = byHead.get(`${x.number}@${x.headSha}`);
             if (!nextM || nextM === x.mergeable) return x;
             changed = true;
             return { ...x, mergeable: nextM };
@@ -1273,6 +1283,7 @@ export async function hydratePrDetail(cfg = loadConfig(), repoInput: string, num
       ...(rl ? { rateLimit: rl } : {}),
     };
     notifyPrListeners(true);
+    if (updated.mergeable === "UNKNOWN") refreshMergeableInBackground([repo]);
     return updated;
   })().finally(() => { inflightDetails.delete(prId); });
 
@@ -1340,7 +1351,7 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
             headDate: (id, head) => { const p = prevById.get(id); return p?.headSha === head ? p.headCommittedAt : undefined; } });
           if (!item) continue;
           const prev = prevById.get(item.id);
-          const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : (prev?.mergeable ?? "UNKNOWN");
+          const mergeable: PrItem["mergeable"] = item.mergeable !== "UNKNOWN" ? item.mergeable : prev?.headSha === item.headSha ? prev.mergeable : "UNKNOWN";
           // Carry forward cached Tier-2 discussions & CI checks whenever (updatedAt, headSha) are unchanged!
           const hasInlineDetail = Boolean(n.reviews?.nodes || n.comments?.nodes);
           const merged: PrItem = hasInlineDetail
