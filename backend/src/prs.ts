@@ -511,6 +511,8 @@ export function normalizeCi(rollup: any): PrItem["ci"] {
   return { state, total, passed, failed, pending, checks };
 }
 
+const testsEnded = (ci: PrItem["ci"]) => (ci.state === "passed" || ci.state === "failed") && !ci.pending;
+
 /** Latest meaningful review or Zeno verdict comment from GitHub. */
 function pickLatestReview(node: any): PrReviewComment | undefined {
   const candidates: PrReviewComment[] = [];
@@ -1003,6 +1005,8 @@ export function normalizePrNode(
 // ------------------------------------------------------------------ live snapshot cache, local disk persistence & listeners
 
 const RATE_LIMIT_FLOOR = 400;
+/** Details marked with it stay on screen, and the app asks for new ones when the PR is open. */
+const LONG_AGO = new Date(0).toISOString();
 
 let snapshot: PrSnapshot = { items: [], repos: [], updatedAt: "", ops: [] };
 let lastRefreshMs = 0;
@@ -1027,7 +1031,7 @@ function loadDiskCacheOnce() {
     if (parsed && Array.isArray(parsed.items)) {
       snapshot = {
         // details from before they came with the commit's date or with who counts are old: kept, and fetched again when the PR is opened
-        items: parsed.items.map((x) => ((x.headCommittedAt && x.countedReviewers) || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: new Date(0).toISOString() })),
+        items: parsed.items.map((x) => ((x.headCommittedAt && x.countedReviewers) || !x.detailFetchedAt ? x : { ...x, detailFetchedAt: LONG_AGO })),
         repos: Array.isArray(parsed.repos) ? parsed.repos : [],
         updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
         ...(parsed.repoUpdatedAt && typeof parsed.repoUpdatedAt === "object" ? { repoUpdatedAt: parsed.repoUpdatedAt } : {}),
@@ -1351,7 +1355,8 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
                   latestReview: prev.latestReview,
                   unresolvedThreads: prev.unresolvedThreads,
                   ci: prev.ci.checks.length ? prev.ci : item.ci,
-                  detailFetchedAt: prev.detailFetchedAt,
+                  // tests start and end without moving `updatedAt`
+                  detailFetchedAt: opts.force || !testsEnded(prev.ci) ? LONG_AGO : prev.detailFetchedAt,
                 }
               : prev
                 ? {

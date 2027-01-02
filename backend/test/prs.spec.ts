@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, type PrLedgerEntry, sortPrs } from "../../src/state/prs";
+import { filterPrs, isPrReadyToMerge, isStaleRc, prCounts, prExcerpt, type PrItem, type PrLedgerEntry, sortPrs } from "../../src/state/prs";
 import { githubItem } from "../src/brain";
 import { list, newTask, P, readDoc, writeDoc } from "../src/core";
 import {
@@ -915,5 +915,56 @@ describe("ownerMergePr, ownerOverridePr & dispatchPrAction", () => {
     const afterPrune = syncPrReposWithConfig({ github: { repos: ["longbridge/nsh"] } });
     expect(afterPrune.repos).toEqual(["longbridge/nsh"]);
     expect(afterPrune.items.some((x) => x.repo === "longbridge/gpui-kit")).toBe(false);
+  });
+});
+
+describe("what the list keeps and what it reads again", () => {
+  const repo = "acme/tables", id = `${repo}#7`, cfg = { owner: { github: "owner" }, github: { repos: [repo] } } as any;
+  const head = "a".repeat(40), next = "b".repeat(40);
+  /** When the app asks for a PR's details. */
+  const appAsks = (pr: PrItem) => !pr.detailFetchedAt || pr.detailFetchedAt < pr.updatedAt;
+  const shown = () => getPrSnapshot().items.find((x) => x.id === id)!;
+  const read = () => refreshPrSnapshot(cfg, { force: true, repo });
+  /** A read in the background: not sooner than 15 seconds after the last. */
+  const turn = async () => { delete getPrSnapshot().repoUpdatedAt; await refreshPrSnapshot(cfg, { repo }); };
+  const check = (status: string, conclusion: string | null = null) => ({ state: conclusion ?? "PENDING", contexts: { nodes: [{ __typename: "CheckRun", name: "test", status, conclusion }] } });
+  const gate = () => { let open = () => {}; const wait = new Promise<void>((r) => { open = r; }); return { wait, open: () => open() }; };
+  let node: any, ci: any, wait: { list?: Promise<void>; details?: Promise<void> };
+
+  beforeEach(() => {
+    node = { number: 7, url: `https://github.com/${repo}/pull/7`, state: "OPEN", title: "Faster rows", body: "Why", createdAt: "2026-12-30T00:00:00Z", updatedAt: "2026-12-30T00:00:00Z", baseRefName: "main", headRefName: "rows",
+      headRefOid: head, reviewDecision: "APPROVED", author: { login: "alice" }, repository: { nameWithOwner: "Acme/Tables" }, latestOpinionatedReviews: { nodes: [{ state: "APPROVED", submittedAt: "2026-12-30T00:00:00Z", author: { login: "bob" }, commit: { oid: head } }] } };
+    ci = check("IN_PROGRESS"); wait = {};
+    rmSync(ledgerPath(repo, 7), { force: true });
+    setPrRunners({ gh: async (args) => {
+      const q = args.find((a) => a.startsWith("query=")) ?? "";
+      // what GitHub knows as it is asked; the answer may take a while
+      if (q.includes("pullRequest(number:")) {
+        const out = JSON.stringify({ data: { d0: { pullRequest: { state: node.state, body: "Why", headRefOid: node.headRefOid, comments: { nodes: [{ body: "Looks good", createdAt: "2026-12-30T00:00:00Z", author: { login: "bob" } }] },
+          commits: { nodes: [{ commit: { committedDate: "2026-12-29T00:00:00Z", statusCheckRollup: ci } }] } } } } });
+        await wait.details;
+        return { code: 0, out, err: "" };
+      }
+      if (q) { const out = JSON.stringify({ data: { r0: { pullRequests: { nodes: node.state === "OPEN" ? [node] : [] } } } }); await wait.list; return { code: 0, out, err: "" }; }
+      if (args[1] === "view") return { code: 0, err: "", out: JSON.stringify({ state: node.state, isDraft: false, mergeable: "MERGEABLE", headRefOid: node.headRefOid, title: node.title, baseRefName: "main", reviews: [], author: { login: "alice" } }) };
+      if (args[1] === "merge") node.state = "MERGED";
+      return { code: 0, out: "{}", err: "" };
+    } });
+  });
+  afterEach(() => rmSync(ledgerPath(repo, 7), { force: true }));
+
+  test("tests that end after the PR was opened are read again", async () => {
+    await read();
+    await hydratePrDetail(cfg, repo, 7); // the owner opens the PR while its tests run
+    expect([shown().ci.state, appAsks(shown())]).toEqual(["pending", false]);
+    ci = check("COMPLETED", "FAILURE");
+    await turn(); // the next one in the background
+    expect([shown().ci.state, appAsks(shown())]).toEqual(["pending", true]);
+    await hydratePrDetail(cfg, repo, 7);
+    await turn();
+    expect([shown().ci.state, appAsks(shown())]).toEqual(["failed", false]); // over: not asked at every turn
+    ci = check("COMPLETED", "SUCCESS"); // run once more on GitHub
+    await read(); // Refresh
+    expect(appAsks(shown())).toBe(true);
   });
 });
