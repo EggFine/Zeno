@@ -89,18 +89,20 @@ async function resolveGithubToken(): Promise<string> {
   return "";
 }
 
-async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok: false; error: string }> {
+/** `errors`: why parts of `data` are null. */
+type GraphqlAnswer = { ok: true; data: any; errors?: { type?: string; path?: (string | number)[]; message?: string }[] } | { ok: false; error: string };
+
+async function graphqlByGh(gh: GhRunner, query: string): Promise<GraphqlAnswer> {
+  const r = await gh(["api", "graphql", "-f", `query=${query}`]);
+  let parsed: any;
+  try { parsed = JSON.parse(r.out); } catch {}
+  if (r.code !== 0 && !parsed?.data) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) }; // it also fails when only a part is missing
+  return parsed ? { ok: true, data: parsed.data ?? {}, errors: parsed.errors } : { ok: false, error: "invalid GraphQL JSON" };
+}
+
+async function runGraphql(query: string): Promise<GraphqlAnswer> {
   // In unit tests with a custom runner, always go through ghExec.
-  if (ghExec !== defaultGh) {
-    const r = await ghExec(["api", "graphql", "-f", `query=${query}`]);
-    if (r.code !== 0) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) };
-    try {
-      const parsed = JSON.parse(r.out);
-      return { ok: true, data: parsed?.data ?? {} };
-    } catch {
-      return { ok: false, error: "invalid GraphQL JSON" };
-    }
-  }
+  if (ghExec !== defaultGh) return graphqlByGh(ghExec, query);
 
   const token = await resolveGithubToken();
   if (token) {
@@ -123,7 +125,7 @@ async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok
         }
         if (res.ok) {
           const parsed = (await res.json()) as { data?: any; errors?: Array<{ message?: string }> };
-          if (parsed?.data) return { ok: true, data: parsed.data };
+          if (parsed?.data) return { ok: true, data: parsed.data, errors: parsed.errors };
           lastErr = (parsed?.errors?.[0]?.message ?? "GraphQL returned no data").slice(0, 200);
           return { ok: false, error: lastErr };
         }
@@ -145,14 +147,7 @@ async function runGraphql(query: string): Promise<{ ok: true; data: any } | { ok
   }
 
   // Fallback to `gh api graphql` if no token could be resolved directly.
-  const r = await defaultGh(["api", "graphql", "-f", `query=${query}`]);
-  if (r.code !== 0) return { ok: false, error: (r.err || r.out || "gh graphql failed").trim().slice(0, 200) };
-  try {
-    const parsed = JSON.parse(r.out);
-    return { ok: true, data: parsed?.data ?? {} };
-  } catch {
-    return { ok: false, error: "invalid GraphQL JSON" };
-  }
+  return graphqlByGh(defaultGh, query);
 }
 export function setPrRunners(r: { gh?: GhRunner; git?: GitRunner }) {
   ghExec = r.gh ?? defaultGh;
@@ -1371,9 +1366,11 @@ export async function refreshPrSnapshot(cfg = loadConfig(), opts: { force?: bool
       if (rl) lastRateLimit = rl;
       answers.push(data);
       for (const [n, r] of chunk.entries()) {
-        read.add(r);
         const repository = data[`r${n}`], name = String(repository?.nameWithOwner ?? r);
-        if (repository === null) lost.set(r, L(`GitHub shows no ${r}: it was deleted, or this account cannot see it`, `GitHub 上找不到 ${r}：可能已删除，或这个账号看不到它`));
+        const why = res.errors?.find((e) => e.path?.[0] === `r${n}`), gone = !repository && /^(NOT_FOUND|FORBIDDEN)$/.test(why?.type ?? "");
+        if (!gone && !repository?.pullRequests) { errors.push(`${r}: ${why?.message?.slice(0, 200) ?? L("no answer from GitHub", "GitHub 没有返回数据")}`); continue; } // for now
+        read.add(r);
+        if (gone) lost.set(r, L(`GitHub shows no ${r}: it was deleted, or this account cannot see it`, `GitHub 上找不到 ${r}：可能已删除，或这个账号看不到它`));
         else if (name.toLowerCase() !== r) lost.set(r, L(`${r} is now called ${name}. Change it in Settings, GitHub`, `${r} 已改名为 ${name}，请在 设置 的 GitHub 里改一下`));
         else lost.delete(r);
       }

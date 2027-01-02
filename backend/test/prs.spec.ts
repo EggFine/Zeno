@@ -1098,13 +1098,36 @@ describe("several repositories", () => {
     setPrRunners({ gh: async (args) => {
       const name = args.at(-1)!.match(/name: "(\w)"/)![1];
       const r0 = name === "b" ? null : { nameWithOwner: name === "a" ? "Acme/Tables" : `Acme/${name.toUpperCase()}`, pullRequests: { nodes: [node(name === "a" ? "Acme/Tables" : `acme/${name}`)] } };
-      return { code: 0, err: "", out: JSON.stringify({ data: { r0 } }) };
+      const errors = r0 ? undefined : [{ type: "NOT_FOUND", path: ["r0"], message: "Could not resolve to a Repository" }];
+      return { code: errors ? 1 : 0, err: errors ? "gh: Could not resolve to a Repository" : "", out: JSON.stringify({ data: { r0 }, errors }) }; // as `gh` does
     } });
     for (let i = 0; i < repos.length; i++) await refreshPrSnapshot(cfg);
     expect(shown()).toEqual(["acme/c", "acme/d", "acme/e"]);
     expect(getPrSnapshot().error).toContain("Acme/Tables");
     expect(getPrSnapshot().error).toContain("acme/b");
     expect(syncPrReposWithConfig({ github: { repos: ["acme/tables", ...repos.slice(2)] } }).error).toBeUndefined();
+  });
+
+  test("one that GitHub has no answer for this time is not called gone, and keeps its pull requests", async () => {
+    await refreshPrSnapshot(cfg, { force: true });
+    const read = { ...getPrSnapshot().repoUpdatedAt };
+    await Bun.sleep(1100); // times are in whole seconds
+    const answer = (b: unknown, errors?: object[]) => setPrRunners({ gh: async (args) => {
+      const names = [...args.at(-1)!.matchAll(/repository\(owner: "acme", name: "(\w)"\)/g)].map((m) => `acme/${m[1]}`);
+      return { code: errors ? 1 : 0, err: errors ? "gh: failed" : "", out: JSON.stringify({ data: Object.fromEntries(names.map((n, i) => [`r${i}`, n === "acme/b" ? b : { pullRequests: { nodes: [node(n)] } }])), errors }) };
+    } });
+    for (const [b, errors] of [[null, [{ type: "SERVICE_UNAVAILABLE", path: ["r1"], message: "Try later" }]], [null, undefined], [{ nameWithOwner: "acme/b", pullRequests: null }, [{ path: ["r1", "pullRequests"], message: "Try later" }]]] as const) {
+      answer(b, errors as object[] | undefined);
+      const snap = await refreshPrSnapshot(cfg, { force: true });
+      expect(shown()).toEqual(repos);
+      expect(snap.error).toContain("acme/b");
+      expect(snap.error).not.toContain("可能已删除");
+      expect(snap.repoUpdatedAt!["acme/b"]).toBe(read["acme/b"]!);
+      expect(snap.repoUpdatedAt!["acme/a"]).not.toBe(read["acme/a"]!);
+    }
+    answer(null, [{ type: "FORBIDDEN", path: ["r1"], message: "Not for this account" }]);
+    expect((await refreshPrSnapshot(cfg, { force: true })).error).toContain("可能已删除");
+    expect(shown()).toEqual(["acme/a", "acme/c", "acme/d", "acme/e"]);
   });
 
   test("a read that fails for some takes nothing away", async () => {
