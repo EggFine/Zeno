@@ -278,19 +278,39 @@ export function allowIps(cfg: Cfg): string | undefined {
   return (Array.isArray(v) ? v.map(String) : String(v ?? "").split(/[\s,]+/)).map((x) => x.trim()).filter(Boolean).join(",");
 }
 
-/** config.toml text with `[cloud] allow_ips` set to `value` (the line replaced in place, else added to the block). */
-export function withAllowIps(toml: string, value: string): string {
-  const line = `allow_ips = ${JSON.stringify(value)}`;
-  const m = /^\[cloud\][ \t]*\r?\n?/m.exec(toml);
-  if (!m) return `${toml.trimEnd()}\n\n[cloud]\n${line}\n`;
-  const start = m.index + m[0].length;
-  const next = toml.slice(start).search(/^\s*\[/m);
-  const end = next < 0 ? toml.length : start + next;
-  const block = toml.slice(start, end);
-  if (/^allow_ips\s*=.*$/m.test(block)) return toml.slice(0, start) + block.replace(/^allow_ips\s*=.*$/m, line) + toml.slice(end);
-  const body = block.replace(/\s*$/, "");
-  return toml.slice(0, start) + (body ? `${body}\n` : "") + `${line}\n` + (end < toml.length ? "\n" : "") + toml.slice(end).replace(/^\s*\n/, "");
+/** A TOML text cut after each statement: a header, a `key = value` whose list or string may hold brackets, # and line breaks, or a line
+ *  with a comment or nothing. */
+function statements(toml: string): string[] {
+  const out: string[] = [];
+  let from = 0, depth = 0;
+  for (const { 0: t, index } of toml.matchAll(/"""(?:\\[^]|[^\\])*?"""|'''[^]*?'''|"(?:\\.|[^"\\\n])*"|'[^'\n]*'|#[^\n]*|[[\]{}\n]/g)) {
+    if (t === "[" || t === "{") depth++;
+    else if (t === "]" || t === "}") depth--;
+    else if (t === "\n" && depth <= 0) { out.push(toml.slice(from, index + 1)); from = index + 1; depth = 0; }
+  }
+  return from < toml.length ? [...out, toml.slice(from)] : out;
 }
+
+/** config.toml text with these keys of [cloud] set (null: taken out). What already says so, every other key, comment and table stays. */
+export function withCloud(toml: string, values: Record<string, string | null | undefined>): string {
+  const eol = toml.includes("\r\n") ? "\r\n" : "\n", all = statements(toml);
+  let at = all.findIndex((s) => /^\s*\[\s*(["']?)cloud\1\s*\]/.test(s));
+  if (at < 0) { all.splice(0, all.length, ...(toml.trim() ? [toml.trimEnd() + eol, eol] : []), `[cloud]${eol}`); at = all.length - 1; }
+  const next = all.findIndex((s, i) => i > at && /^\s*\[/.test(s)), section = all.splice(at + 1, (next < 0 ? all.length : next) - at - 1);
+  for (const [key, value] of Object.entries(values)) {
+    if (value === undefined) continue;
+    const i = section.findIndex((s) => new RegExp(`^\\s*(["']?)${key}\\1\\s*=`).test(s));
+    if (i >= 0 && (Bun.TOML.parse(section[i]!) as Cfg)[key] === value) continue;
+    const line = value === null ? [] : [`${key} = ${JSON.stringify(value)}${eol}`];
+    if (i >= 0) section.splice(i, 1, ...line);
+    else section.splice(section.findLastIndex((s) => !/^\s*(#|$)/.test(s)) + 1, 0, ...line); // after the last key, before the blank line
+  }
+  const whole = [...all.slice(0, at + 1), ...section, ...all.slice(at + 1)];
+  return whole.map((s, i) => (i < whole.length - 1 && !s.endsWith("\n") ? s + eol : s)).join("");
+}
+
+/** config.toml text with `[cloud] allow_ips` set to `value`. */
+export const withAllowIps = (toml: string, value: string): string => withCloud(toml, { allow_ips: value });
 
 /** The owner edited the allow-list in the app (the Worker already checked it): set the Worker's HUB_ALLOW_IPS secret,
  *  then record it in the shared config.toml so the next deploy keeps it. Returns "" when done, else why not. */
@@ -406,11 +426,8 @@ export async function cloudDeploy(cfg: Cfg) {
   await locked(async () => {
     await _pull();
     const f = P("config.toml");
-    let s = readFileSync(f, "utf8");
-    // keep the account too: without it the primary's next redeploy (on every update) may land in another account
-    const block = `[cloud]\n${cfg.cloud?.deploy_host ? `deploy_host = ${JSON.stringify(cfg.cloud.deploy_host)}\n` : ""}url = "${url}"\nname = "${name}"\n${account ? `account = "${account}"\n` : ""}${domain ? `domain = "${domain}"\n` : ""}${allow !== undefined ? `allow_ips = "${allow}"\n` : ""}`;
-    s = /^\[cloud\]/m.test(s) ? s.replace(/^\[cloud\][^\[]*/m, `${block}\n`) : `${s.trimEnd()}\n\n${block}`;
-    writeFileSync(f, s);
+    // the account too: without it the primary's next redeploy (on every update) may land in another account
+    writeFileSync(f, withCloud(readFileSync(f, "utf8"), { url, name, account, domain: domain || undefined }));
     writeFileSync(P("README.md"), L(`# zeno data\n\nPrivate data (kept in your own Cloudflare Worker): tasks, decisions, memory, logs.\n\n## Client\n\nAddress: **${url}**\n\nOpen it and paste the token to connect (or log in with an email code; the machine token is in ~/.zeno/zeno.toml on the host). This address is deployed in your own Cloudflare account and does not change.\n`, `# zeno data\n\n私有数据（保存在你自己的 Cloudflare Worker 里）：任务、决策、记忆、日志。\n\n## 客户端\n\n地址：**${url}**\n\n打开后粘贴 token 连接（或用邮箱验证码登录；机器 token 在主机的 ~/.zeno/zeno.toml 里）。这个地址部署在你自己的 Cloudflare 账号里，固定不变。\n`));
     journal(hostName(cfg), `☁️ cloud hub deployed: ${url}`);
     await _commitPush(`cloud hub ${url}`);

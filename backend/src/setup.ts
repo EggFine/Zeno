@@ -96,8 +96,8 @@ export async function init(opts: { worker?: string; token?: string; primary?: bo
   const cfgPath = P("config.toml");
   let cfg = readFileSync(cfgPath, "utf8");
   if (adopt) { // record it in the shared config too, as `zeno cloud deploy` does
-    const block = `[cloud]\nurl = "${adopt.cloud.url}"\nname = "${adopt.cloud.name}"\n`;
-    cfg = /^\[cloud\]/m.test(cfg) ? cfg.replace(/^\[cloud\][^\[]*/m, `${block}\n`) : `${cfg.trimEnd()}\n\n${block}`;
+    const { withCloud } = await import("./cloud"), same = (Bun.TOML.parse(cfg) as Cfg).cloud?.url === adopt.cloud.url;
+    cfg = withCloud(cfg, { ...adopt.cloud, ...(same ? {} : { account: null, domain: null }) }); // those of another Worker lead elsewhere
     writeFileSync(cfgPath, cfg);
   }
   if (cfg.includes('"__LANGUAGE__"')) { cfg = cfg.replace('"__LANGUAGE__"', `"${/^zh/i.test(Intl.DateTimeFormat().resolvedOptions().locale) ? "zh" : "en"}"`); writeFileSync(cfgPath, cfg); }
