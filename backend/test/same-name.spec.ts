@@ -10,12 +10,14 @@ import { machineId } from "../src/machine";
 const W = mkdtempSync(join(tmpdir(), "zeno-same-name-")), SRC = resolve(import.meta.dir, "..");
 afterAll(() => rmSync(W, { recursive: true, force: true }));
 /** Runs on one of two computers of the same name; both sync with one real Worker file store (HUB_SYNC_FAKE). */
-let hub = "hub.sqlite", typed = "";
-function on(computer: string, ...cmd: string[]) {
+let hub = "hub.sqlite";
+const envOf = (computer: string) => {
   const home = join(W, computer), { HUB_SYNC: _, NODE_ENV: __, HUB_HOST: ___, ...env } = process.env;
   mkdirSync(home, { recursive: true });
-  const r = Bun.spawnSync([process.execPath, ...cmd], { cwd: SRC, stdin: Buffer.from(typed),
-    env: { ...env, HOME: home, ZENO_HOME: join(home, ".zeno"), HUB_DATA: join(home, ".zeno/data"), HUB_SYNC_FAKE: join(W, hub), ZENO_MACHINE_ID: computer } });
+  return { ...env, HOME: home, ZENO_HOME: join(home, ".zeno"), HUB_DATA: join(home, ".zeno/data"), HUB_SYNC_FAKE: join(W, hub), ZENO_MACHINE_ID: computer };
+};
+function on(computer: string, ...cmd: string[]) {
+  const r = Bun.spawnSync([process.execPath, ...cmd], { cwd: SRC, stdin: "ignore", env: envOf(computer) });
   const out = (r.stdout.toString() + r.stderr.toString()).trim();
   if (r.exitCode) throw new Error(out);
   return out;
@@ -23,6 +25,10 @@ function on(computer: string, ...cmd: string[]) {
 const beat = `const core = await import("./src/core"), fs = await import("node:fs"); fs.mkdirSync(core.P("journal"), { recursive: true });
   const cfg = core.loadConfig(), host = core.hostName(cfg); await core.pull({ force: true }); core.heartbeat(cfg, 1); await core.commitPush("beat", { force: true });`;
 const join_ = (computer: string) => on(computer, "./src/cli.ts", "init", "https://zeno.example", "--token", "t");
+/** The same with somebody at the terminal, who answers so. */
+const joinAt = (computer: string, answer: string) => on(computer, "-e", `Object.defineProperty(process.stdin, "isTTY", { value: true });
+  globalThis.prompt = (q) => { console.log(q); return ${JSON.stringify(answer)}; };
+  await (await import("./src/setup")).init({ worker: "https://zeno.example", token: "t" });`);
 /** Its name, whether it is the primary and whether it sees the team's work; it reports in, as its daemon does. */
 const role = (computer: string) => JSON.parse(on(computer, "-e", `${beat} console.log(JSON.stringify({ host, primary: core.isPrimary(cfg, host), work: fs.existsSync(core.P("tasks/active/T-0001.md")) }));`).split("\n").at(-1)!);
 
@@ -52,27 +58,25 @@ test("a second computer with the primary's name gets its own, and neither loses 
   }
 }, 60_000);
 
-test("a computer that replaces the primary can take its name, and is told what to do when nobody can be asked", () => {
+test("a computer that replaces the primary can take its name, and is told what to do when nobody can be asked", async () => {
   hub = "replaced.sqlite";
   const name = on("old", "-e", `const { machineName } = await import("./src/machine"), { P, writeDoc } = await import("./src/core"), { readFileSync, writeFileSync } = await import("node:fs");
     writeDoc(P("tasks/active/T-0001.md"), { id: "T-0001", title: "work", agent: "lead" }, "work");
     writeFileSync(P("config.toml"), '[fleet]\\nprimary = "' + machineName() + '"\\n');
     ${beat} const f = P("fleet/hosts", host + ".json"), day = new Date(Date.now() - 86_400_000).toISOString();
     writeFileSync(f, JSON.stringify({ ...JSON.parse(readFileSync(f, "utf8")), seen: day, lan: "10.9.9.9" })); await core.commitPush("a day ago", { force: true }); console.log(host);`).split("\n").at(-1)!;
-  const unasked = join_("new");
+  // started by a program that keeps the input open and never types: no question, or it would wait for ever
+  const p = Bun.spawn([process.execPath, "./src/cli.ts", "init", "https://zeno.example", "--token", "t"], { cwd: SRC, env: envOf("new"), stdin: "pipe", stdout: "pipe", timeout: 20_000 });
+  const unasked = await new Response(p.stdout).text();
   expect(unasked).toContain(`so this one is now called ${name}-2`);
   expect(unasked).toContain(`no primary runs until you set name = "${name}" under [host]`);
   expect(role("new")).toEqual({ host: `${name}-2`, primary: false, work: true });
-  typed = "y\n";
-  const asked = join_("newer");
-  typed = "";
+  const asked = joinAt("newer", "y");
   expect(asked).toContain("Does this computer replace it?");
   expect(asked).toContain(`joined https://zeno.example as ${name}`);
   expect(role("newer")).toEqual({ host: name, primary: true, work: true });
   // at work again: nobody is asked, and each that joins sees the one before, whose service never ran
-  typed = "y\n";
-  for (const n of [3, 4]) { const said = join_(`more${n}`); expect(said).not.toContain("replace it?"); expect(said).toContain(`now called ${name}-${n}`); }
-  typed = "";
+  for (const n of [3, 4]) { const said = joinAt(`more${n}`, "y"); expect(said).not.toContain("replace it?"); expect(said).toContain(`now called ${name}-${n}`); }
 }, 60_000);
 
 test("a computer whose first join was cut off, or which was a second primary until now, gets its own name by joining again", () => {
