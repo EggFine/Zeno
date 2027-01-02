@@ -20,10 +20,22 @@ export type McpServer = {
 
 export const MCP_NAME = /^[A-Za-z0-9][\w-]{0,39}$/;
 const VAR = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
-/** Tokens with a well-known shape, and long opaque strings: never stored, reference a variable instead. */
-const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|glpat-[\w-]{16,})\b|^(Bearer|Basic|token)\s+(?!\$\{)\S{12,}$|^[A-Za-z0-9+/_=.-]{32,}$/i;
+/** Tokens with a well-known shape: never stored, reference a variable instead. So are long opaque strings. */
+const SECRET = /\b(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|sk-[A-Za-z0-9_-]{16,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|AIza[\w-]{30,}|glpat-[\w-]{16,})\b|^(Bearer|Basic|token)\s+(?!\$\{)\S{12,}$/i;
+const OPAQUE = /^[A-Za-z0-9+/_=.-]{32,}$/;
+/** Long, but made of words (`--some-long-flag`), or the path of a file or folder, by itself or given to a flag. A key in base64 may
+ *  have slashes too, even in front, but then none of `.`, `_` and `-`. */
+const readable = (v: string) => {
+  const it = v.replace(/^--?[\w-]+=/, "");
+  if (/[/_.-]/.test(it) && !/\d/.test(it)) return true;
+  const path = /^\/([a-z]+|Users|Volumes|Applications|Library|System)\//.test(it) || (it.includes("/") && /[_.-]/.test(it));
+  return path && !it.split("/").some((part) => /^[\w+-]{32,}$/.test(part));
+};
 
-export const looksSecret = (value: string) => SECRET.test(value.replace(VAR, "").trim() === "" ? "" : value.trim());
+export const looksSecret = (value: string) => {
+  const v = value.replace(VAR, "").trim() === "" ? "" : value.trim();
+  return SECRET.test(v) || (OPAQUE.test(v) && !readable(v));
+};
 
 /** The settings' list, with anything malformed left out. */
 export function mcpServers(list: unknown): McpServer[] {

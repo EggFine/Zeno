@@ -18,6 +18,14 @@ describe("shared MCP servers", () => {
     expect(mcpProblem(gh as any, [gh as any])).toEqual({ code: "duplicate" });
     expect(mcpProblem(gh as any)).toBeNull();
   });
+  test("a long path or flag is no secret, a key in one is", () => {
+    const problem = (line: string) => { const [command = "", ...args] = splitCommand(line); return mcpProblem({ name: "files", type: "stdio", command, args, env: {} }); };
+    for (const fine of ["npx -y @modelcontextprotocol/server-filesystem /Users/sam/Documents/Projects/site2", "node /home/sam/code/weather-mcp/build/index.js", "node packages/v2/weather-server/build/index.js",
+      "node ../weather-server/packages/v2/index.js", "uv --directory=/srv/mcp/weather2/server/current run main.py", "server --allow-reading-outside-of-the-folder"]) expect([fine, problem(fine)]).toEqual([fine, null]);
+    const hex = "9f8e7d6c5b4a39281706f5e4d3c2b1a0ffeeddcc", base64 = "/k9Xw/Ab3dEf7hIjKlMn0pQrStUvWxYz+12345678=";
+    for (const key of [hex, base64, `k9Xw/Ab3dEf7hIjKlMn0pQrStUvWxYz+12345678=`, `--api-key=${hex}`, `--api-key=${base64}`, `/home/sam/${hex}/x`, "abcdefghijklmnopqrstuvwxyzabcdefgh"])
+      expect([key, problem(`node server.js ${key}`)]).toEqual([key, { code: "secret", field: "arg 2" }]);
+  });
   test("a machine without a variable leaves the server out", () => {
     const list = mcpServers([gh, remote, { ...gh, name: "off", enabled: false }]);
     const r = usableMcp(list, { GITHUB_TOKEN: "t" });
