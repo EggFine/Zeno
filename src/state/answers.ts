@@ -10,14 +10,17 @@ export function answerOf(events: { kind: string; text: string; ref?: string }[],
   return null;
 }
 
+/** The pick an answer to a proposals card begins with: its numbers, all or none, as people write them. */
+export const PICK = /^\s*(?:(?:(all|全部|都要)|none|全不要|都不要|不要)(?:\s+of\s+(?:them|these|the above))?(?:[\s,，]*(?:please|thanks|thank you|for now))?[\s.。!！]*|(\d[\d\s,，、和]*)[.。]?\s*)(?:$|[:：])/i;
+
 /** The lines an answer to a proposals card (P-0001) of `lines` items takes: their numbers, all, or none (an empty set). The pick stands
  *  alone or before a colon and the owner's words ("1,3: skip the rest"). Anything else is words (undefined): "all but 2" is not all, and
  *  a number that is on no line takes nothing. */
 export function picksOf(answer: string, lines: number): Set<number> | undefined {
-  const m = answer.trim().match(/^(?:(all|none)[\s.。!！]*|(\d[\d\s,，]*))(?:$|[:：])/i);
+  const m = answer.match(PICK);
   if (!m) return undefined;
-  if (m[1]) return new Set(m[1].toLowerCase() === "all" ? Array.from({ length: lines }, (_, i) => i + 1) : []);
-  const on = m[2].split(/[\s,，]+/).map(Number).filter((n) => n >= 1 && n <= lines);
+  if (!m[2]) return new Set(m[1] ? Array.from({ length: lines }, (_, i) => i + 1) : []);
+  const on = m[2].split(/[\s,，、和]+/).map(Number).filter((n) => n >= 1 && n <= lines);
   return on.length ? new Set(on) : undefined;
 }
 
