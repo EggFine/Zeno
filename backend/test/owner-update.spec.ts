@@ -45,6 +45,12 @@ test.skipIf(process.platform === "win32")("a release that failed its tests is re
     env: { HOME: home, PATH: [dirname(process.execPath), dirname(Bun.which("git")!), "/usr/bin", "/bin"].join(":"), HUB_DATA: data, ZENO_HOME: zeno, HUB_SYNC: "local", HUB_NO_MEDIC: "1" } });
   expect(await ask()).toEqual({ state: "current", said: expect.stringContaining(`already at ${works.slice(0, 7)}`) });
 
+  // a branch name that became a folder: `git fetch` complains each time, and main came through all the same
+  git(app, "push", "-q", "origin", "main:refs/heads/topic");
+  git(origin, "branch", "-D", "topic"); git(origin, "branch", "topic/two", "main");
+  expect(Bun.spawnSync(["git", "fetch", "-q", "origin"], { cwd: app }).exitCode).not.toBe(0);
+  expect(await ask()).toMatchObject({ state: "current" });
+
   release("expect(1).toBe(2)");
   git(dev, "push", "-q", origin, "main");
   expect(await ask()).toEqual({ state: "failed", said: expect.stringContaining("failing tests") });

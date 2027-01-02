@@ -26,7 +26,7 @@ import { benchCmd, leaseHeld, recoverLease, resetAgents } from "./bench";
 import { allowedParallel, budget, canRunHeavy, ensureDisk, heldForOwner, openTaskIds, pressureOf, sample, settling } from "./resources";
 import { homedir } from "node:os";
 import { basename, dirname, resolve } from "node:path";
-import { dropOldRequest, init, install, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
+import { dropOldRequest, init, install, lastUpdateError, RESTART_FLAG, selfUpdate, serviceState, startService, stopService, takeStop } from "./setup";
 import { bridgeRestart, stayAwake } from "./awake";
 import { WakeWatch } from "./stall";
 import { computeMetrics, evolutionMetrics } from "./metrics";
@@ -970,14 +970,10 @@ async function ownerUpdate(c: Cfg, host: string) {
     void drainAndExit("self-update", host);
     return;
   }
-  const git = (...args: string[]) => Bun.spawnSync(["git", "-C", CODE, ...args], { stdout: "pipe", stderr: "ignore" }).stdout.toString().trim();
-  const reached = (await Bun.spawn(["git", "-C", CODE, "fetch", "-q", "origin"], { stdin: "ignore", stdout: "ignore", stderr: "ignore", timeout: 60_000, env: { ...process.env, GIT_TERMINAL_PROMPT: "0" } }).exited) === 0;
-  // what selfUpdate goes by: the main branch, also from another branch somebody left the install on
-  const main = git("rev-parse", "-q", "--verify", "origin/main"), onMain = !main || git("rev-parse", "--abbrev-ref", "HEAD") === "main";
-  const head = git("rev-parse", "-q", "--verify", "HEAD"), newest = onMain ? git("rev-parse", "-q", "--verify", "@{u}") : main, now7 = head.slice(0, 7) || before;
-  const refused = !!newest && newest !== head; // it failed its tests and was taken back, or git could not move to it
+  const refused = lastUpdateError === "refused";
+  const now7 = Bun.spawnSync(["git", "-C", CODE, "rev-parse", "HEAD"], { stdout: "pipe" }).stdout.toString().trim().slice(0, 7) || before;
   const stale = refused || now7 !== before;
-  if (!reached) {
+  if (lastUpdateError === "unreachable") {
     journal(host, `⬆️ not updated: could not reach GitHub to look for a newer version (still running ${before})`);
     await report("failed", L("Couldn't reach GitHub to look for a newer version", "连不上 GitHub，没能检查有没有新版本"));
   } else if (!refused && isCloudDeployHost(c, host) && c.cloud?.url) {
