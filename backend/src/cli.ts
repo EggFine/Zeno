@@ -2003,8 +2003,8 @@ async function daemon(cfg: Cfg) {
       updating = true;
       const update = track(selfUpdate().catch(() => false).then(async (updated) => { // tracked: a stop waits, so untested code never stays
         const waits = !updated && await codeWaits(); // no news, but this process is older than what is here
-        updating = false;
-        if (!updated && !waits && !draining) void track(catchUpWorker().catch((e) => console.error("the Worker's update", e)));
+        if (!updated && !waits && !draining) await catchUpWorker().catch((e) => console.error("the Worker's update", e));
+        updating = false; // only now: an update would change the code below the deploy
         if (!(updated || waits) || draining) return;
         journal(host, `⬆️ framework ${updated ? "self-updated" : "was updated by hand"}; restarting ${running ? `after ${running} running task(s)` : "now"}`);
         void drainAndExit("self-update", host); // service manager restarts us on the new code

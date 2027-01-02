@@ -280,7 +280,8 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
 }
 
 const TESTING = () => join(HOME_DIR, "update-testing"); // machine-local: "<from> <to> <pid>", from before a release is put in place until its tests are over
-/** The release that is in place without having passed its tests; `busy`: another process is testing it right now. */
+/** The release that is in place without having passed its tests, or the code that is being deployed (from = to); `busy`: another process
+ *  is at it right now. */
 function untested(): { from: string; to: string; busy: boolean } | null {
   try {
     const [from, to, pid] = readFileSync(TESTING(), "utf8").trim().split(" "), at = statSync(TESTING()).mtimeMs, t = Date.now();
@@ -289,12 +290,35 @@ function untested(): { from: string; to: string; busy: boolean } | null {
     return from && to ? { from, to, busy } : null;
   } catch { return null; }
 }
-function noteUntested(from: string, to: string) {
+/** False when another process has just taken the code for an update or a deploy of its own. */
+function noteUntested(from: string, to: string): boolean {
   try {
     mkdirSync(HOME_DIR, { recursive: true });
-    const fd = openSync(TESTING(), "w");
+    let fd: number;
+    try { fd = openSync(TESTING(), "wx"); } catch { if (untested()) return false; fd = openSync(TESTING(), "w"); }
     try { writeFileSync(fd, `${from} ${to} ${process.pid}`); fsyncSync(fd); } finally { closeSync(fd); } // it has to outlive a power cut
   } catch {}
+  return true;
+}
+/** Waits until no other process updates or deploys the code here: `zeno update` and `zeno cloud deploy` in a terminal share one checkout
+ *  with the daemon. False: an update was cut off before its tests were over, and git could not take it back. */
+async function codeIsFree(): Promise<boolean> {
+  if (untested()?.busy) console.log("another update or deploy is under way on this machine; waiting for it");
+  do {
+    while (untested()?.busy) await Bun.sleep(1000);
+    await takeBackUntested();
+  } while (untested()?.busy);
+  return !untested();
+}
+/** Runs a deploy on code that has passed its tests and that no update replaces meanwhile. Null: there is none, see codeIsFree. */
+export async function onSteadyCode<T>(deploy: () => Promise<T>): Promise<T | null> {
+  for (;;) {
+    if (!(await codeIsFree())) return null;
+    const head = (await $`git rev-parse HEAD`.cwd(CODE).quiet().nothrow()).stdout.toString().trim();
+    if (!head) return deploy(); // not a checkout: nothing updates it
+    if (noteUntested(head, head)) break;
+  }
+  try { return await deploy(); } finally { rmSync(TESTING(), { force: true }); }
 }
 
 /** A release is in place, and the process that tested it is gone: a crash, a power cut, Ctrl+C in the terminal. Back to the
@@ -303,6 +327,7 @@ function noteUntested(from: string, to: string) {
 export async function takeBackUntested(): Promise<boolean> {
   const u = untested();
   if (!u || u.busy) return false;
+  if (u.from === u.to) { rmSync(TESTING(), { force: true }); return false; } // it was only deployed
   const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
   const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
   if (!head) return false;
@@ -351,20 +376,16 @@ async function deployWorker(c: Cfg, { asked = false, hasClient = false, now = Da
   journal(hostName(c), L(`⚠️ the Worker and the web page are still the old version, updating them failed: ${said}. Zeno tries again by itself; to do it now, run \`zeno cloud deploy\``, `⚠️ 云端和网页还是旧版，更新失败：${said}。Zeno 会自己再试；想马上更新，运行 \`zeno cloud deploy\``));
 }
 
-let catchingUp = false;
-/** At a check that finds the code current: brings the Worker up to date when its last deploy failed, or when the code here (the installer, an
+/** At a check that finds the code current, and before any other update can begin: brings the Worker up to date when its last deploy failed, or when the code here (the installer, an
  *  update that was cut off) or the released web client, which is published after its commit, has moved on since. One request to GitHub, none
  *  to the Worker. Leaves the Worker alone on a machine that never deployed it. */
 export async function catchUpWorker(now = Date.now()) {
   const c = (await import("./core")).loadConfig(), { lastDeploy } = await import("./cloud"), last = lastDeploy();
-  if (catchingUp || !c.cloud?.url || !isCloudDeployHost(c) || (!last.rev && !last.failed) || now < (last.next ?? 0)) return;
-  catchingUp = true;
-  try {
-    const { clientRelease, ensureWebClient } = await import("./webclient");
-    if (!(await ensureWebClient())) return;
-    const changed = async () => { const d = await $`git diff --name-only ${last.rev} HEAD`.cwd(CODE).quiet().nothrow(); return d.exitCode !== 0 || WORKER_FILES.test(d.stdout.toString()); };
-    if (last.failed || clientRelease() !== last.client || (await changed())) await deployWorker(c, { hasClient: true, now });
-  } finally { catchingUp = false; }
+  if (untested() || !c.cloud?.url || !isCloudDeployHost(c) || (!last.rev && !last.failed) || now < (last.next ?? 0)) return;
+  const { clientRelease, ensureWebClient } = await import("./webclient");
+  if (!(await ensureWebClient())) return;
+  const changed = async () => { const d = await $`git diff --name-only ${last.rev} HEAD`.cwd(CODE).quiet().nothrow(); return d.exitCode !== 0 || WORKER_FILES.test(d.stdout.toString()); };
+  if (last.failed || clientRelease() !== last.client || (await changed())) await deployWorker(c, { hasClient: true, now });
 }
 
 /** Why the last selfUpdate returned false: "" when the code was already the newest. */
@@ -377,11 +398,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   const g = (...a: string[]) => $`git ${a}`.cwd(CODE).quiet().nothrow();
   if (!existsSync(join(CODE, ".git"))) return false;
   lastUpdateError = "";
-  // `zeno update` in a terminal and the daemon share one checkout
-  if (untested()?.busy) console.log("another update is being tested on this machine; waiting for it");
-  while (untested()?.busy) await Bun.sleep(1000);
-  await takeBackUntested();
-  if (untested()) { lastUpdateError = "refused"; return false; } // git could not
+  if (!(await codeIsFree())) { lastUpdateError = "refused"; return false; }
   // a full fetch also fails on a stale branch name that is in the way of a new one, with main fetched all the same
   if ((await g("fetch", "-q", "origin")).exitCode !== 0 && (await g("fetch", "-q", "origin", "main")).exitCode !== 0) lastUpdateError = "unreachable";
   // The install must track main. A task that branched inside it (e.g. an evolve PR) leaves it following that
@@ -395,7 +412,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   if (!opts.force && updateRejected(up)) return false; // already failed its tests here; wait for the next release
   // Updating always wins over local changes (owner, 2026-12-02): a hand edit or a medic fix left in the install
   // froze a host for days ("self-update blocked — local edits"). Save them first, then follow origin.
-  noteUntested((onOtherBranch && (await g("rev-parse", "--verify", "-q", "refs/heads/main")).stdout.toString().trim()) || head, up);
+  if (!noteUntested((onOtherBranch && (await g("rev-parse", "--verify", "-q", "refs/heads/main")).stdout.toString().trim()) || head, up)) return selfUpdate(opts); // look again after that one
   const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, join(HOME_DIR, "update-discarded"));
   if (!forced.ok) { // never test, report and restart on code that was not actually switched
     rmSync(TESTING(), { force: true });

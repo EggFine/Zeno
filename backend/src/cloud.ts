@@ -355,7 +355,13 @@ export const saveDeploy = (d: Deployed) => { try { writeFileSync(DEPLOYED(), JSO
 
 /** Deploy the Worker into the owner's Cloudflare account; set the token secret; record the URL (zeno.toml + shared config).
  *  `hasClient`: the caller has just looked for a newer web client. */
-export async function cloudDeploy(cfg: Cfg, hasClient = false) {
+export async function cloudDeploy(cfg: Cfg, hasClient = false): Promise<string | false> {
+  const { onSteadyCode } = await import("./setup"), url = await onSteadyCode(() => deployHere(cfg, hasClient));
+  if (url !== null) return url;
+  console.log(lastDeployError = L("An update on this machine was interrupted before its tests were over, and it could not be taken back. Run zeno update, then again: zeno cloud deploy", "这台机器上的更新还没测完就被打断了，也没能退回去。先运行 zeno update，再运行：zeno cloud deploy"));
+  return false;
+}
+async function deployHere(cfg: Cfg, hasClient: boolean) {
   lastDeployError = "";
   const fail = (why: string) => { lastDeployError = why; console.log(why); return false as const; };
   const dir = join(CODE, "backend", "cloud");
