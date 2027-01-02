@@ -158,7 +158,8 @@ import {
   LoadError,
   Empty,
   connections,
-  Separator,
+  RowLine,
+  rowInset,
   size,
   statusColor,
   Switch,
@@ -4370,7 +4371,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
                 <View style={{ paddingHorizontal: 16 }}><AppearanceSegments glass testID="theme" /></View>
                 <Section glass>
                   <SetRow first label={L("Settings", "设置")} leading={icon("settings")} inset={48} chevron onPress={then(props.onSettings)} testID="settings" />
-                  <SetRow label={L("Memory", "记忆")} leading={icon("scroll")} inset={48} chevron onPress={then(props.onRules)} testID="menu-memory" />
+                  <SetRow label={L("Rules & memory", "规则与记忆")} leading={icon("scroll")} inset={48} chevron onPress={then(props.onRules)} testID="menu-memory" />
                   <SetRow glass label={L("Language", "语言")} leading={icon("globe")} inset={48} value={LANGS.find((l) => l.id === lang())?.label} chevron onPress={() => page.set("language")} testID="menu-language" />
                   <If when={unread()}>
                     <SetRow label={L("Mark all as read", "全部已读")} leading={icon("check")} inset={48} onPress={then(props.reads.all)} testID="mark-all-read" />
@@ -4442,7 +4443,7 @@ function UserMenu(props: { /** In the narrow column of pages: a picture over a w
           {lead("check")}{label(L("Mark all as read", "全部已读"))}
         </MenuItem>
         <MenuItem testID="menu-memory" onSelect={props.onRules} hoverStyle={menuRowHover()} activeStyle={menuRowHover()} style={row()}>
-          {lead("scroll")}{label(L("Memory", "记忆"))}
+          {lead("scroll")}{label(L("Rules & memory", "规则与记忆"))}
         </MenuItem>
         <MenuItem testID="settings" onSelect={props.onSettings} hoverStyle={menuRowHover()} activeStyle={menuRowHover()} style={row()}>
           {lead("settings")}
@@ -4878,7 +4879,7 @@ function LongField(props: { label: string; value: string; onChange: (v: string) 
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={props.label} />
-      <View style={{ ...fieldLook(), paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" }}>
+      <View style={longFieldLook()}>
         <Input ref={(r) => (input = r)} autoComplete="off" autoFocus={props.autoFocus} testID={props.testID} multiline value={props.value} onChange={({ value }) => { typed(value); props.onChange(value); }} placeholder={props.placeholder} class="placeholder:text-faint"
           style={{ width: "100%", height: props.height, paddingHorizontal: 0, paddingVertical: 0, borderWidth: 0, backgroundColor: "transparent", fontSize: controlFont, lineHeight: 21, color: colors.text }} />
       </View>
@@ -4958,7 +4959,7 @@ function MemberEditor(props: { settings: Settings; id: string | null; onClose: (
             options={[{ id: "", label: L("Blank", "空白"), testID: "member-from-blank" }, ...presets().map((m) => ({ id: m.id, label: m.name, detail: m.about, testID: `member-from-${m.id}` }))]}
             onPick={(id) => { from.set(id); const p = presets().find((m) => m.id === id); if (p) fill(id, p.text); else { base = { title: "", about: "", name: "", body: "" }; about.set(""); body.set(""); } }} />} />
       </If>
-      <Field label={L("Name", "名字")} value={name()} onChange={(v) => { name.set(v); note.set(""); }} testID="member-name" maxLength={40}
+      <Field label={L("Name", "名字")} value={name()} onChange={(v) => { name.set(v); note.set(""); }} testID="member-name" maxLength={40} autoFocus={isNew()}
         placeholder={isNew() && !from() ? L("e.g. Data analyst", "例如：数据分析") : presets().find((m) => m.id === from())?.name ?? displayName(props.id || "")}
         hint={isNew() && !from() ? undefined : L("Leave it empty to call it by what it does.", "留空就按它的职责来称呼。")} />
       <Field label={L("What it is for", "负责什么")} value={about()} onChange={(v) => { about.set(v); note.set(""); }} testID="member-about-field" maxLength={300} placeholder={L("One sentence", "一句话说清楚")} />
@@ -5012,17 +5013,17 @@ function ScheduleFields(props: { value: Schedule; offset?: number; onChange: (s:
     <View style={{ gap: 6 }}>
       <FieldLabel label={L("When", "什么时候")} />
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-        <Dropdown testID="routine-when" label={L("When", "什么时候")} value={kinds().find((k) => k[0] === v().kind)![1]} selected={v().kind} options={kinds().map(([id, label]) => ({ id, label, testID: `routine-when-${id}` }))} onPick={pick} />
+        <Dropdown field testID="routine-when" label={L("When", "什么时候")} value={kinds().find((k) => k[0] === v().kind)![1]} selected={v().kind} options={kinds().map(([id, label]) => ({ id, label, testID: `routine-when-${id}` }))} onPick={pick} />
         <If when={v().kind === "interval"}>
-          <Dropdown testID="routine-every" label={L("How often", "多久一次")} value={everyLabel(every())} selected={every()} options={intervalsWith(every()).map((id) => ({ id, label: everyLabel(id), testID: `routine-every-${id}` }))} onPick={(id) => props.onChange({ kind: "interval", every: id })} />
+          <Dropdown field testID="routine-every" label={L("How often", "多久一次")} value={everyLabel(every())} selected={every()} options={intervalsWith(every()).map((id) => ({ id, label: everyLabel(id), testID: `routine-every-${id}` }))} onPick={(id) => props.onChange({ kind: "interval", every: id })} />
         </If>
         <If when={v().kind === "weekly"}>
-          <Dropdown testID="routine-day" label={L("Day", "星期几")} value={DAY_LABEL(day())} selected={day()} options={WEEKDAYS.map((id) => ({ id, label: DAY_LABEL(id), testID: `routine-day-${id}` }))} onPick={(id) => props.onChange({ kind: "weekly", day: id, at: at() })} />
+          <Dropdown field testID="routine-day" label={L("Day", "星期几")} value={DAY_LABEL(day())} selected={day()} options={WEEKDAYS.map((id) => ({ id, label: DAY_LABEL(id), testID: `routine-day-${id}` }))} onPick={(id) => props.onChange({ kind: "weekly", day: id, at: at() })} />
         </If>
         <If when={v().kind !== "interval"}>
           <View style={{ width: 92 }}>
             <Input testID="routine-at" autoComplete="off" value={at()} maxLength={5} placeholder="09:00" accessibilityLabel={L("Time", "时间")} class="placeholder:text-faint"
-              onChange={({ value }) => { const s = v(), t = value.replace("：", ":"); if (s.kind !== "interval") props.onChange({ ...s, at: t }); }} style={{ ...fieldLook(), height: touch ? size.field : 30, paddingHorizontal: 10, fontSize: controlFont, color: colors.text }} />
+              onChange={({ value }) => { const s = v(), t = value.replace("：", ":"); if (s.kind !== "interval") props.onChange({ ...s, at: t }); }} style={{ ...fieldLook(), height: FIELD_HEIGHT, fontSize: controlFont, color: colors.text }} />
           </View>
         </If>
       </View>
@@ -5071,7 +5072,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
       action={{ label: isNew() ? L("Add", "添加") : L("Save", "保存"), disabled: !ok(), onPress: () => void submit(), testID: "routine-save" }}
       note={note() || (clock() ? undefined : L("Write the time as 09:00", "时间写成 09:00 这样"))}>
       <If when={!fixed()}>
-        <Field label={L("Name", "名称")} value={title()} onChange={(v) => { title.set(v); note.set(""); }} testID="routine-title" maxLength={60} placeholder={L("e.g. Watch the competition", "例如：看竞品动态")} />
+        <Field label={L("Name", "名称")} value={title()} onChange={(v) => { title.set(v); note.set(""); }} testID="routine-title" maxLength={60} autoFocus={isNew()} placeholder={L("e.g. Watch the competition", "例如：看竞品动态")} />
         <LongField label={L("What to do", "做什么")} value={prompt()} onChange={(v) => { prompt.set(v); note.set(""); }} testID="routine-prompt" height={150}
           placeholder={L("e.g. Read our three competitors’ changelogs. Tell me what is new in five lines, most important first.", "例如：看三家竞品的更新日志，用五行告诉我有什么新东西，最重要的放前面。")} />
       </If>
@@ -5079,7 +5080,7 @@ function RoutineEditor(props: { settings: Settings; name: string | null; onClose
       <If when={!fixed()}>
         <View style={{ gap: 6, alignItems: "flex-start" }}>
           <FieldLabel label={L("Who does it", "谁来做")} />
-          <Dropdown testID="routine-agent" label={L("Who does it", "谁来做")} value={displayName(agent())} selected={agent()} options={agents().map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about, testID: `routine-agent-${a.id}` }))} onPick={(id) => agent.set(id)} />
+          <Dropdown field testID="routine-agent" label={L("Who does it", "谁来做")} value={displayName(agent())} selected={agent()} options={agents().map((a) => ({ id: a.id, label: displayName(a.id), detail: a.about, testID: `routine-agent-${a.id}` }))} onPick={(id) => agent.set(id)} />
         </View>
       </If>
     </FormDialog>
@@ -5133,7 +5134,7 @@ function RoutineRows(props: { settings: Settings }) {
         )}
       </Each>
       <If when={canEditTeam(st)}>
-        <SetRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "添加例行任务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="routine-add" />
+        <AddRow first={!st.view()?.effective.routines.length} label={L("Add a routine", "添加例行任务")} onPress={() => editing.set("")} testID="routine-add" />
       </If>
       <RoutineEditor settings={st} name={editing()} onClose={() => editing.set(null)} />
     </>
@@ -5260,7 +5261,7 @@ function MemberRows(props: { settings: Settings }) {
       )}
     </Each>
     <If when={canEditTeam(st)}>
-      <SetRow label={L("Add a member", "添加成员")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => editing.set("")} testID="member-add" />
+      <AddRow label={L("Add a member", "添加成员")} onPress={() => editing.set("")} testID="member-add" />
     </If>
     <MemberEditor settings={st} id={editing()} onClose={() => editing.set(null)} />
     </>
@@ -5273,9 +5274,11 @@ const canEditTeam = (st: Settings) => !!st.view()?.effective.work;
 
 type DropdownOption = { id: string; label: string; detail?: string; testID?: string };
 
-/** A labelled value that opens a menu of its choices (each with a line saying what it means). */
-/** Nex-style borderless pop-up select: clean value and a subtle 20pt round chevron badge, with compact right-sized glass menu. */
-function Dropdown(props: { label: string; value: string; options: DropdownOption[]; selected: string; onPick: (id: string) => void; testID?: string }) {
+/**
+ * A labelled value that opens a menu of its choices (each with a line saying what it means). At the end of a settings row
+ * it is the bare value with a round chevron; among the fields of a form (`field`) it looks and lines up like one of them.
+ */
+function Dropdown(props: { field?: boolean; label: string; value: string; options: DropdownOption[]; selected: string; onPick: (id: string) => void; testID?: string }) {
   const open = signal(false);
   dialogLayer(open, () => open.set(false));
   const hasDetail = () => props.options.some((o) => !!o.detail);
@@ -5285,7 +5288,7 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
     <Menu
       open={open()}
       onOpenChange={({ open: v }) => open.set(v)}
-      align="end"
+      align={props.field ? "start" : "end"}
       offset={6}
       margin={8}
       popupStyle={menuBox()} popupStartingStyle={menuEnter()} popupEndingStyle={menuLeave}
@@ -5294,14 +5297,19 @@ function Dropdown(props: { label: string; value: string; options: DropdownOption
           role="button"
           testID={props.testID}
           accessibilityLabel={`${props.label}${L(": ", "：")}${props.value}`}
-          hoverStyle={{ backgroundColor: colors.glassHover }}
+          hitSlop={touch && !props.field ? { top: 4, bottom: 4, left: 0, right: 0 } : 0}
+          hoverStyle={props.field ? fieldHover() : { backgroundColor: colors.glassHover }}
           activeStyle={{ backgroundColor: colors.glassPressed }}
-          style={{ flexDirection: "row", alignItems: "center", gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: corner.item, borderCurve: "circular", cursor: "default", ...eases("background-color") }}
+          style={{ flexDirection: "row", alignItems: "center", cursor: "default",
+            ...(props.field ? { ...(fieldLook() as ViewStyle), gap: 10, height: FIELD_HEIGHT, paddingRight: 10, minWidth: 96 }
+              : { gap: 6, height: touch ? 36 : 28, paddingLeft: 8, paddingRight: 4, borderRadius: corner.item, borderCurve: "circular", ...eases("background-color") }) }}
         >
-          <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
-          <View style={{ width: 20, height: 20, borderRadius: corner.round, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
-            <Icon name="chevron-down" size={11} tint={colors.muted} />
-          </View>
+          <Text style={{ flexGrow: props.field ? 1 : 0, fontSize: props.field ? controlFont : textSize.note, fontWeight: props.field ? "400" : "500", color: colors.text, numberOfLines: 1 }}>{props.value}</Text>
+          <If when={!props.field} else={<Icon name="chevron-down" size={14} tint={colors.muted} />}>
+            <View style={{ width: 20, height: 20, borderRadius: corner.round, backgroundColor: alpha(colors.text, isDark() ? 0.11 : 0.07), alignItems: "center", justifyContent: "center" }}>
+              <Icon name="chevron-down" size={11} tint={colors.muted} />
+            </View>
+          </If>
         </View>
       }
     >
@@ -5452,7 +5460,7 @@ function NotifySettings(props: { push: Push; view: SettingsView | null; save: (p
           <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <Indicator status={push.info()?.subscribed ? "online" : push.info()?.permission === "denied" ? "error" : "idle"} />
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text }}>{push.info()?.device ?? L("This device", "本设备")}</Text>
+              <Text style={{ fontSize: textSize.note, fontWeight: "500", color: colors.text }}>{deviceName(push)}</Text>
               <Text testID="push-state" style={{ fontSize: textSize.small, lineHeight: 16, color: colors.muted }}>{state()}</Text>
             </View>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -6245,7 +6253,6 @@ function Section(props: { title?: string; hint?: string; testID?: string; glass?
   );
 }
 
-/** A row of a section, at least 48 pt tall: a label (and a line under it), then a value, a control or a chevron. */
 /** The code a machine runs: the short commit, a link to it on GitHub. */
 function RevLink(props: { host: HostInfo }) {
   const short = () => (props.host.rev ?? "").slice(0, 7);
@@ -6311,17 +6318,11 @@ function CommandRows(props: { settings: Settings }) {
             label={`/${c().name}`}
             description={c().text}
             onPress={() => open(c())}
-            control={<Icon name="chevron" size={14} tint={colors.faint} />}
+            control={<Icon name="chevron" size={12} tint={colors.faint} />}
           />
         )}
       </Each>
-      <SettingsRow
-        label={L("New command", "添加指令")}
-        leading={<Icon name="plus" size={15} tint={colors.info} />}
-        onPress={() => open()}
-        testID="command-new"
-        control={<Icon name="chevron" size={14} tint={colors.faint} />}
-      />
+      <AddRow label={L("New command", "添加指令")} onPress={() => open()} testID="command-new" />
       <CommandEditor settings={props.settings} />
     </>
   );
@@ -6391,7 +6392,7 @@ function CommandEditor(props: { settings: Settings }) {
       <Field label={L("Name", "名称")} value={ed.name()} onChange={(v) => { ed.name.set(v); ed.note.set(""); }} placeholder={L("e.g. daily-report", "例如：日报")} testID="command-name" autoFocus={ed.isNew()} hint={ed.clean() ? L(`Type /${ed.clean()} in the message box to use it`, `在输入框里输入 /${ed.clean()} 选用`) : L("Type / and the name in the message box to use it", "在输入框里输入 / 加名称选用")} />
       <View style={{ gap: 6 }}>
         <FieldLabel label={L("Message to the team", "发给团队的话")} />
-        <View style={{ ...fieldLook(), paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" }}>
+        <View style={longFieldLook()}>
           <Input
             autoComplete="off"
             testID="command-text"
@@ -6655,7 +6656,7 @@ function AccountRows(props: { settings: Settings }) {
           <SettingsItem first={i() === 0} testID={`account-${r().pref}`} onPress={() => edit(r())} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
             <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
               <View style={{ flexDirection: "row", alignItems: "baseline", gap: 8, minWidth: 0 }}>
-                <Text style={{ fontSize: textSize.note, fontWeight: "500", color: on(r()) ? colors.text : colors.muted, flexShrink: 1, numberOfLines: 1 }}>{shown(r())}</Text>
+                <Text style={{ fontSize: controlFont, fontWeight: "500", color: on(r()) ? colors.text : colors.muted, flexShrink: 1, numberOfLines: 1 }}>{shown(r())}</Text>
                 <If when={peekOf(r())}>
                   <Text testID={`account-peek-${r().pref}`} style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint, flexShrink: 1, numberOfLines: 1, userSelect: "none" }}>{peekOf(r())}</Text>
                 </If>
@@ -6677,11 +6678,11 @@ function AccountRows(props: { settings: Settings }) {
                 )}
               </Each>
             </View>
-            <Icon name="chevron" size={14} tint={colors.faint} />
+            <Icon name="chevron" size={12} tint={colors.faint} />
           </SettingsItem>
         )}
       </Each>
-      <SetRow first={!list().length} label={L("Add account", "添加账号")} tone="accent" leading={<Icon name="plus" size={14} tint={colors.info} />} onPress={() => { reset(); open.set(true); }} testID="account-new" />
+      <AddRow first={!list().length} label={L("Add account", "添加账号")} onPress={() => { reset(); open.set(true); }} testID="account-new" />
       <FormDialog
         testID="account-editor"
         scroll
@@ -6809,7 +6810,7 @@ function SetSecretMark() {
   return (
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <Text style={{ fontFamily: MONO, fontSize: textSize.note, color: colors.faint }}>••••••</Text>
-      <Icon name="chevron" size={14} tint={colors.faint} />
+      <Icon name="chevron" size={12} tint={colors.faint} />
     </View>
   );
 }
@@ -6903,7 +6904,7 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
           </SettingsItem>
         )}
       </Each>
-      <SetRow first={!view()} label={L("Add IP or range", "添加 IP 或网段")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} disabled={busy()} onPress={openAdd} testID="allow-add" />
+      <AddRow first={!view()} label={L("Add IP or range", "添加 IP 或网段")} disabled={busy()} onPress={openAdd} testID="allow-add" />
       <If when={pending()}>
         <SetRow
           label={pending()?.error ? L("Not applied", "没有生效") : L("Applying…", "正在生效…")}
@@ -6914,8 +6915,8 @@ function AllowIpRows(props: { hub: Hub; settings: Settings }) {
         />
       </If>
       <If when={dirty() || note()}>
-        <View style={{ gap: 8, paddingHorizontal: 16, paddingVertical: 12 }}>
-          <Separator top />
+        <View style={{ gap: 8, paddingHorizontal: rowInset, paddingVertical: 12 }}>
+          <RowLine />
           <If when={note()}>
             <Text testID="allow-note" style={{ fontSize: textSize.note, color: colors.danger, userSelect: "text" }}>{note()}</Text>
           </If>
@@ -7014,7 +7015,7 @@ function McpRows(props: { settings: Settings }) {
           </SettingsItem>
         )}
       </Each>
-      <SetRow first={!list().length} label={L("Add MCP server", "添加 MCP 服务")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => open()} testID="mcp-new" />
+      <AddRow first={!list().length} label={L("Add MCP server", "添加 MCP 服务")} onPress={() => open()} testID="mcp-new" />
       <McpEditor settings={props.settings} />
     </>
   );
@@ -7025,7 +7026,7 @@ function PairsField(props: { label: string; value: string; onChange: (v: string)
   return (
     <View style={{ gap: 6 }}>
       <FieldLabel label={props.label} />
-      <View style={{ ...fieldLook(), paddingHorizontal: 10, paddingVertical: 4, overflow: "hidden" }}>
+      <View style={longFieldLook()}>
         <Input
           autoComplete="off"
           autoCorrect={false}
@@ -7151,7 +7152,7 @@ function SecretRows(props: { settings: Settings }) {
           </SettingsItem>
         )}
       </Each>
-      <SetRow first={!list().length} label={L("Add key", "添加密钥")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={() => open()} testID="secret-new" />
+      <AddRow first={!list().length} label={L("Add key", "添加密钥")} onPress={() => open()} testID="secret-new" />
       <SecretEditor settings={st} />
     </>
   );
@@ -7233,7 +7234,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
   const client = ota ? L(`${ota.version} (OTA build ${ota.build})`, `${ota.version}（OTA 构建 ${ota.build}）`) : CLIENT_VERSION;
   // The installed app around that code (on iOS its CFBundleShortVersionString / CFBundleVersion) and its NSH runtime.
   const info = (nshUpdater as { shellInfo?: () => ShellInfo }).shellInfo?.();
-  const shell = shellLine(info, platform.os);
+  const shell = shellLine(info, platform.os, lang() === "zh");
   // Settings' manual check: the same OTA flow as the hourly one, with an answer either way.
   const checking = signal(false);
   const checked = signal<"" | "ready" | "shell" | "latest" | "failed">("");
@@ -7250,7 +7251,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
     const v = checked() === "shell" ? (u.kind === "link" ? u.version : shellUpdate()?.version ?? "") : u.kind === "none" ? "" : u.version;
     switch (checked()) {
       case "ready": return phone ? L(`${v} is downloaded. Reopen Zeno to use it.`, `${v} 已下载，重新打开 Zeno 即可使用。`) : L(`${v} is downloaded. Press Restart at the foot of the left column to use it.`, `${v} 已下载，在左栏底部点重启即可更新。`);
-      case "shell": return L(`The code is up to date. A new app shell ${v} is available below.`, `代码已是最新；有新外壳 ${v}，可在下方更新。`);
+      case "shell": return L(`This is the latest code. A new version of the installed app, ${v}, is available below.`, `代码已是最新。安装包有新版本 ${v}，可在下方更新。`);
       case "latest": return L("You’re up to date.", "已是最新版本。");
       case "failed": return L("Couldn’t check for updates. Check your network and try again.", "检查更新失败，请检查网络后重试。");
       default: return "";
@@ -7264,7 +7265,7 @@ function VersionRows(props: { hub: Hub; onMachine?: (host: string) => void }) {
         trailing={<Button label={checking() ? L("Checking…", "检查中…") : L("Check for updates", "检查更新")} size="sm" variant="secondary" loading={checking()} disabled={checking()} onPress={() => void checkNow()} testID="check-update" />}
         below={<If when={checked()}><Text testID="check-update-result" style={{ fontSize: textSize.note, lineHeight: 18, color: checked() === "failed" ? colors.danger : colors.muted }}>{checkedText()}</Text></If>} />
       <If when={shell}>
-        <SetRow label={L("App shell", "外壳")} value={shell?.tone === "ok" ? shellText : undefined} detail={shell?.tone === "bad" ? shellText : undefined} tone={shell?.tone === "bad" ? "danger" : undefined} testID="version-shell" below={<ShellUpdate state={shellUpdate()} onUpdate={() => void (promptForUpdate ? askForUpdate(false) : updates.installShell())} />} />
+        <SetRow label={L("Installed app", "安装包")} value={shell?.tone === "ok" ? shellText : undefined} detail={shell?.tone === "bad" ? shellText : undefined} tone={shell?.tone === "bad" ? "danger" : undefined} testID="version-shell" below={<ShellUpdate state={shellUpdate()} onUpdate={() => void (promptForUpdate ? askForUpdate(false) : updates.installShell())} />} />
       </If>
       <Each of={hosts()} key={(h) => h.host}>
         {(h) => {
@@ -7317,14 +7318,14 @@ function LicenseRows() {
           <SetRow
             first={i() === 0}
             label={l().name}
-            detail={l().by}
-            value={l().license}
+            detail={l().license.length > 12 ? `${l().license}\n${l().by}` : l().by}
+            value={l().license.length > 12 ? undefined : l().license}
             chevron
             onPress={() => open.set(open() === l().name ? "" : l().name)}
             testID={`license-${i()}`}
           />
           <If when={open() === l().name}>
-            <View selectable testID="license-text" style={{ paddingHorizontal: touch ? 16 : 14, paddingBottom: 14 }}><Text style={{ fontSize: textSize.small, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
+            <View selectable testID="license-text" style={{ paddingHorizontal: rowInset, paddingBottom: 14 }}><Text style={{ fontSize: textSize.small, lineHeight: 18, color: colors.muted }}>{`${l().url}\n\n${l().text}`}</Text></View>
           </If>
         </>
       )}
@@ -7332,6 +7333,12 @@ function LicenseRows() {
   );
 }
 
+/** The last row of a list that adds to it: a plus and what it adds, the same on every page. */
+function AddRow(props: { label: string; first?: boolean; disabled?: boolean; onPress: () => void; testID: string }) {
+  return <SetRow first={props.first} label={props.label} tone="accent" leading={<Icon name="plus" size={16} tint={props.disabled ? colors.faint : colors.info} />} disabled={props.disabled} onPress={props.onPress} testID={props.testID} />;
+}
+
+/** A row of a section, at least 48 pt tall: a label (and a line under it), then a value, a control or a chevron. */
 function SetRow(props: {
   label: string;
   /** A tag right after the label (the primary machine). */
@@ -7363,10 +7370,10 @@ function SetRow(props: {
       accessibilityState={props.onPress ? { disabled: !!props.disabled } : undefined}
       onPress={press()}
       activeStyle={props.onPress && !props.disabled ? hovered() : undefined}
-      style={{ minHeight: touch ? 46 : 40, flexDirection: "row", alignItems: "center", gap: touch ? 12 : 8, paddingHorizontal: touch ? 16 : 14, paddingVertical: touch ? 9 : 8 }}
+      style={{ minHeight: touch ? 46 : 40, flexDirection: "row", alignItems: "center", gap: touch ? 12 : 8, paddingHorizontal: rowInset, paddingVertical: touch ? 9 : 8 }}
     >
       <If when={!props.first}>
-        <Separator top inset={props.inset} />
+        <RowLine inset={props.inset} />
       </If>
       {props.leading}
       <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
@@ -7410,7 +7417,7 @@ function WatchAgentRow(props: { id: "slack" | "discord"; settings: Settings; ord
   return (
     <If when={view() && props.order}>
       <SettingsItem testID={`${props.id}-agent`} style={{ gap: 6 }}>
-        <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
+        <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{ORDER_TITLE()}</Text>
         <Text style={{ fontSize: textSize.small, color: colors.faint }}>{props.hint}</Text>
         <AiOrder id={props.id} order={props.order!} known={knownClis(view()!)} onOrder={props.save} least={0}
           none={L(`Same as ${displayName("lead")}${lead().length ? `: ${cliLabel(lead())}` : ""}`, `跟随${displayName("lead")}${lead().length ? `：${cliLabel(lead())}` : ""}`)} />
@@ -7464,7 +7471,7 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
     <>
       <SettingsItem first testID="slack-channel-dm" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Direct messages", "私信")}</Text>
+          <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("Direct messages", "私信")}</Text>
           <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L("Always allowed", "始终允许")}</Text>
         </View>
       </SettingsItem>
@@ -7475,7 +7482,7 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
               <Text testID={`slack-channel-name-${c()}`} style={{ flex: 1, minWidth: 0, fontFamily: MONO, fontSize: textSize.small, color: colors.text, numberOfLines: 1 }}>{`#${c()}`}</Text>
             }>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text testID={`slack-channel-name-${c()}`} style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`#${props.names![c()]}`}</Text>
+                <Text testID={`slack-channel-name-${c()}`} style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{`#${props.names![c()]}`}</Text>
                 <Text style={{ fontFamily: MONO, fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{c()}</Text>
               </View>
             </If>
@@ -7483,7 +7490,7 @@ function SlackChannelRows(props: { channels: string[]; names?: Record<string, st
           </SettingsItem>
         )}
       </Each>
-      <SetRow label={L("Add channel", "添加频道")} tone="accent" leading={<Icon name="plus" size={16} tint={colors.info} />} onPress={openAdd} testID="slack-channel-add" />
+      <AddRow label={L("Add channel", "添加频道")} onPress={openAdd} testID="slack-channel-add" />
       <FormDialog
         testID="slack-channel-editor"
         open={adding()}
@@ -7555,7 +7562,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
     <>
       <SettingsItem testID="slack-check" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
         <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-          <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Check permissions", "检查权限")}</Text>
+          <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("Check permissions", "检查权限")}</Text>
           <Text testID="slack-check-note" style={{ fontSize: textSize.small, color: note() ? colors.danger : colors.faint, numberOfLines: 2 }}>
             {note() || L("Asks Slack whether the tokens, permissions and channels work", "向 Slack 确认令牌、权限和频道是否正常")}
           </Text>
@@ -7568,7 +7575,7 @@ function SlackCheckRows(props: { hub: Hub; view: () => SlackView; reload: () => 
             <SettingsItem testID="slack-check-summary" onPress={() => open.set(!expanded())} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <Indicator status={bad().some((i) => i.status === "fail") ? "error" : bad().length ? "waiting" : "online"} />
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text testID="slack-check-result" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
+                <Text testID="slack-check-result" style={{ fontSize: controlFont, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>
                   {bad().length ? L(`${bad().length} of ${c().items.length} checks need attention`, `${c().items.length} 项检查中 ${bad().length} 项有问题`) : L(`All ${c().items.length} checks passed`, `${c().items.length} 项检查全部通过`)}
                 </Text>
                 <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{L(`Checked at ${time(c().at)}`, `检查于 ${time(c().at)}`)}</Text>
@@ -7661,7 +7668,7 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
   });
   const Wrap = props.Wrap;
   return (
-    <View style={{ gap: 22 }}>
+    <View style={{ gap: touch ? GROUP_GAP : 22 }}>
       <Wrap
         title={L("Repositories", "关联仓库")}
         hint={L("Only open PRs from these repositories are tracked and shown in the Pull Requests switcher (in this order).", "只看这些仓库里打开的 PR，并按这个顺序排在 PR 页的仓库菜单里。")}
@@ -7688,9 +7695,9 @@ function GithubSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title
         </Each>
       </Wrap>
 
-      <Wrap title={L("Pull Requests", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Zeno.", "在 Zeno 中直接合并已通过 PR 时的默认合并方式。")}>
+      <Wrap title={L("Merging", "合并偏好")} hint={L("Default merge method used when merging approved PRs from Zeno.", "在 Zeno 中直接合并已通过 PR 时的默认合并方式。")}>
         <SettingsItem first style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
-          <Text style={{ fontSize: textSize.note, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
+          <Text style={{ fontSize: controlFont, color: colors.text }}>{L("Default merge method", "默认合并方式")}</Text>
           <Segmented<"squash" | "merge" | "rebase">
             accessibilityLabel={L("Default merge method", "默认合并方式")}
             value={mergeMethod()}
@@ -7747,7 +7754,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <Indicator status={DISCORD_STATE(v(), saved()).status} />
-                  <Text testID="discord-state" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
+                  <Text testID="discord-state" style={{ fontSize: controlFont, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{DISCORD_STATE(v(), saved()).label}</Text>
                 </View>
                 <If when={v().state === "connected" && v().bot}>
                   <Text testID="discord-account" style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 1 }}>{`@${v().bot}${L(", ", "，")}${L(`${(v().guilds ?? []).length} ${(v().guilds ?? []).length === 1 ? "server" : "servers"}`, `${(v().guilds ?? []).length} 个服务器`)}`}</Text>
@@ -7773,7 +7780,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
               {(s, i) => (
                 <SettingsItem first={i() === 0} testID={`discord-step-${s().id}`} onPress={s().run} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{s().title}</Text>
+                    <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{s().title}</Text>
                     <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{s().hint}</Text>
                   </View>
                   <Button label={s().action} size="sm" variant="secondary" onPress={s().run} testID={`discord-step-${s().id}-open`} />
@@ -7782,7 +7789,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
             </Each>
             <SettingsItem testID="discord-key-DISCORD_BOT_TOKEN" onPress={() => openKey("DISCORD_BOT_TOKEN")} style={{ flexDirection: "row", alignItems: "center" }}>
               <View accessibilityLabel={L("Bot token", "Bot 令牌")} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
+                <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("3. Bot token", "3. Bot 令牌")}</Text>
                 <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{has("DISCORD_BOT_TOKEN") ? L(`Set ${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}`, `${dayLabel(dayKey(has("DISCORD_BOT_TOKEN")!.updated))}设置`) : DISCORD_KEYS[0]!.hint()}</Text>
               </View>
               <If when={has("DISCORD_BOT_TOKEN")} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey("DISCORD_BOT_TOKEN")} testID="discord-key-set" />}>
@@ -7791,7 +7798,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
             </SettingsItem>
             <SettingsItem testID="discord-step-invite" onPress={invite} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("4. Invite the bot to your servers", "4. 邀请 Bot 加入服务器")}</Text>
+                <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("4. Invite the bot to your servers", "4. 邀请 Bot 加入服务器")}</Text>
                 <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{v().app ? L("Opens Discord with the minimum permissions filled in: pick a server, then Authorize", "打开 Discord，最小权限已填好：选择服务器，点 Authorize") : L("Available once the bot is connected", "Bot 连上之后可用")}</Text>
               </View>
               <Button label={L("Invite", "邀请")} size="sm" variant="secondary" disabled={!v().app} onPress={invite} testID="discord-invite" />
@@ -7808,7 +7815,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
                   <>
                     <SettingsItem first={gi() === 0} testID={`discord-guild-${g().id}`} style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
                       <Icon name="layers" size={16} tint={colors.muted} />
-                      <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{g().name}</Text>
+                      <Text style={{ flex: 1, minWidth: 0, fontSize: controlFont, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{g().name}</Text>
                       <Dropdown
                         testID={`discord-add-${g().id}`}
                         label={L("Watch", "关注")}
@@ -7821,7 +7828,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
                     <Each of={watchedIn(g().id)} key={(c) => c}>
                       {(c) => (
                         <SettingsItem testID={`discord-channel-${c()}`} style={{ flexDirection: "row", alignItems: "center", gap: 10, paddingLeft: 40 }}>
-                          <Text style={{ flex: 1, minWidth: 0, fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`#${chName(g(), c())}`}</Text>
+                          <Text style={{ flex: 1, minWidth: 0, fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{`#${chName(g(), c())}`}</Text>
                           <IconButton testID={`discord-channel-remove-${c()}`} icon="close" label={L(`Stop watching #${chName(g(), c())}`, `不再关注 #${chName(g(), c())}`)} size="sm" onPress={() => setChannel(g(), c(), false)} />
                         </SettingsItem>
                       )}
@@ -7837,7 +7844,7 @@ function DiscordSettings(props: { settings: Settings; Wrap: (p: { title?: string
           )}>
             <SettingsItem first testID="discord-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Answers per day", "每天解答上限")}</Text>
+                <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("Answers per day", "每天解答上限")}</Text>
                 <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, questions wait for the digest", "超过上限后，问题留到每日汇总")}</Text>
               </View>
               <Dropdown
@@ -7900,7 +7907,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
                 <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                   <Indicator status={SLACK_STATE(v(), saved()).status} />
-                  <Text testID="slack-state" style={{ fontSize: textSize.note, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{SLACK_STATE(v(), saved()).label}</Text>
+                  <Text testID="slack-state" style={{ fontSize: controlFont, fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{SLACK_STATE(v(), saved()).label}</Text>
                 </View>
                 {/* Connected: who on one line (the handle first, a long workspace name truncates), today's count on the next, so neither wraps mid-phrase. */}
                 <If when={v().state === "connected"}>
@@ -7928,7 +7935,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
           )}>
             <SettingsItem first testID="slack-step-create" onPress={create} style={{ flexDirection: "row", alignItems: "center" }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("1. Create the Slack app", "1. 创建 Slack App")}</Text>
+                <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("1. Create the Slack app", "1. 创建 Slack App")}</Text>
                 <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Opens Slack with everything filled in: pick your workspace, then Create", "打开 Slack，配置已填好：选择工作区，点 Create")}</Text>
               </View>
               <Button label={L("Open Slack", "打开 Slack")} size="sm" variant="secondary" onPress={create} testID="slack-create" />
@@ -7937,7 +7944,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
               {(k, i) => (
                 <SettingsItem testID={`slack-key-${k().name}`} onPress={() => openKey(k().name)} style={{ flexDirection: "row", alignItems: "center" }}>
                   <View accessibilityLabel={k().label()} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                    <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
+                    <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{`${i() + 2}. ${k().label()}`}</Text>
                     <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{has(k().name) ? L(`Set ${dayLabel(dayKey(has(k().name)!.updated))}`, `${dayLabel(dayKey(has(k().name)!.updated))}设置`) : k().hint()}</Text>
                   </View>
                   <If when={has(k().name)} else={<Button label={L("Paste", "粘贴")} size="sm" variant="secondary" onPress={() => openKey(k().name)} testID={`slack-key-set-${k().name}`} />}>
@@ -7954,7 +7961,7 @@ function SlackSettings(props: { hub: Hub; settings: Settings; Wrap: (p: { title?
           )}>
             <SettingsItem first testID="slack-limit" style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
               <View style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={{ fontSize: textSize.note, color: colors.text, numberOfLines: 1 }}>{L("Replies per day", "每天代答上限")}</Text>
+                <Text style={{ fontSize: controlFont, color: colors.text, numberOfLines: 1 }}>{L("Replies per day", "每天代答上限")}</Text>
                 <Text style={{ fontSize: textSize.small, color: colors.faint, numberOfLines: 2 }}>{L("Past the limit, every message waits for you", "超过上限后，消息都等你处理")}</Text>
               </View>
               <Dropdown
@@ -8015,6 +8022,9 @@ const groupedCard = () => (isDark() ? colors.surface : colors.field);
 const isGrouped = (r: Route) => touch && !(r.name === "team" && isWide()) && ["team", "settings", "notify", "member", "routine", "rules"].includes(r.name);
 const pageColor = (r: Route) => (isGrouped(r) ? groupedPage() : colors.background);
 
+/** Between two groups of a grouped page. */
+const GROUP_GAP = 24;
+
 /** A page of sections on the grouped background. */
 function Grouped(props: { testID?: string; settings?: Settings; children: JSX.Element }) {
   return (
@@ -8024,7 +8034,7 @@ function Grouped(props: { testID?: string; settings?: Settings; children: JSX.El
         <SettingsLoadError settings={props.settings!} style={{ paddingHorizontal: 32, paddingVertical: 8 }} />
       </If>
       <Scroll testID={props.testID} fadingEdgeLength={LIST_FADE} style={{ flex: 1 }}>
-        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: 24, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
+        <View style={{ width: "100%", maxWidth: 640, alignSelf: "center", gap: GROUP_GAP, paddingTop: 16, paddingBottom: footRoom(32) }}>{props.children}</View>
       </Scroll>
     </View>
   );
@@ -8039,6 +8049,9 @@ function SaveNote(props: { settings: Settings }) {
     </If>
   );
 }
+
+/** This device and its browser, as the page names them ("iPhone, Safari"), with the punctuation of the language in use. */
+const deviceName = (push: Push) => push.info()?.device?.replace(/[,，] ?/, L(", ", "，")) ?? L("This device", "本设备");
 
 const routineValue = (r: Routine, offset?: number) => (r.enabled ? scheduleLabel(r.every, offset) : L("Off", "已关闭"));
 
@@ -8077,7 +8090,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
         <View
           role="button"
           testID="settings-section-account"
-          accessibilityLabel={`${phoneSectionTitle("account")}，${accountTitleOf(props.hub)}，${connLabel(props.hub.conn())}`}
+          accessibilityLabel={[phoneSectionTitle("account"), accountTitleOf(props.hub), connLabel(props.hub.conn())].join(L(", ", "，"))}
           onPress={() => props.onOpen({ name: "settings", section: "account" })}
           class="active:bg-raised"
           style={{ flexDirection: "row", alignItems: "center", gap: 14, paddingLeft: 16, paddingRight: 14, paddingVertical: 12 }}
@@ -8088,7 +8101,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
             <Text testID="settings-account" style={{ fontSize: Math.max(12, Math.min(17, Math.floor((windowSize().width - 158) / (0.6 * accountTitleOf(props.hub).length)))), fontWeight: "600", color: colors.text, numberOfLines: 1 }}>{accountTitleOf(props.hub)}</Text>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
               <Indicator status={connStatus(props.hub.conn())} />
-              <Text testID="settings-conn" style={{ fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}{L(", account and connection", "，账号")}</Text>
+              <Text testID="settings-conn" style={{ flexShrink: 1, minWidth: 0, fontSize: textSize.note, color: colors.muted, numberOfLines: 1 }}>{connLabel(props.hub.conn())}</Text>
             </View>
           </View>
           <Icon name="chevron" size={16} tint={colors.faint} />
@@ -8109,10 +8122,7 @@ function PhoneSettings(props: { hub: Hub; push: Push; settings: Settings; /** On
         {row("claude", false)}
         {row("slack", false, () => slackShort(eff()?.slack))}
         {row("discord", false, () => discordShort(eff()?.discord))}
-        {row("github", false, () => {
-          const n = eff()?.github?.repos?.length ?? props.hub.prs().repos?.length ?? 0;
-          return n ? String(n) : undefined;
-        })}
+        {row("github", false, () => { const n = eff()?.github?.repos?.length; return n ? String(n) : undefined; })}
       </Section>
       <Section title={L("System", "系统")}>
         {row("storage", true, () => view() ? L(`${mediaDaysOf(view())} days`, `${mediaDaysOf(view())} 天`) : undefined)}
@@ -8145,7 +8155,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
       <If when={is("members") || is("routines") || is("parallel")}>
         <If when={eff()} else={loading()}>
           {(e) => (
-            <View style={{ gap: 28 }}>
+            <View style={{ gap: GROUP_GAP }}>
               <If when={is("members")}>
                 <Section hint={L("Open one to choose which AI it runs on, how hard it thinks, and how big a decision it brings to you.", "点开可以设置它用哪个 AI、思考多深、多大的事要先问你。")}>
                   <Each of={memberIds(view()!)} key={(id) => id}>
@@ -8160,7 +8170,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
-                  <If when={canEditTeam(props.settings)}><SetRow label={L("Add a member", "添加成员")} tone="accent" onPress={() => adding.set("member")} testID="member-add" /></If>
+                  <If when={canEditTeam(props.settings)}><AddRow label={L("Add a member", "添加成员")} onPress={() => adding.set("member")} testID="member-add" /></If>
                 </Section>
               </If>
               <If when={is("routines")}>
@@ -8180,7 +8190,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
                       />
                     )}
                   </Each>
-                  <If when={canEditTeam(props.settings)}><SetRow first={!e().routines.length} label={L("Add a routine", "添加例行任务")} tone="accent" onPress={() => adding.set("routine")} testID="routine-add" /></If>
+                  <If when={canEditTeam(props.settings)}><AddRow first={!e().routines.length} label={L("Add a routine", "添加例行任务")} onPress={() => adding.set("routine")} testID="routine-add" /></If>
                 </Section>
               </If>
               <MemberEditor settings={props.settings} id={adding() === "member" ? "" : null} onClose={() => adding.set(null)} />
@@ -8259,7 +8269,7 @@ function PhoneSettingsSection(props: { section: PhoneSection; hub: Hub; push: Pu
             testID="account-email"
           />
           <AddressRow url={props.hub.cfg.url} />
-          <SetRow label={demoLabel(props.hub.cfg)} onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" inset={0} />
+          <SetRow label={demoLabel(props.hub.cfg)} onPress={() => void toggleDemo(props.hub.cfg, { keepSettingsTab: "account", onNeedLogin: props.onDisconnect })} testID="switch-demo" />
         </Section>
         <Section title={L("Add a device", "添加设备")} hint={PAIR_HINT()}>
           <PairDevice hub={props.hub} />
@@ -8286,7 +8296,7 @@ function PhoneNotify(props: { push: Push; settings: Settings }) {
   return (
     <Grouped testID="phone-notify" settings={props.settings}>
       <Section title={L("This device", "本设备")} hint={L("When on, important messages are pushed to this device.", "开启后，重要消息会推送到这台设备。")}>
-        <SetRow first label={push.info()?.device ?? L("This device", "本设备")} trailing={<Text testID="push-state" style={{ fontSize: textSize.body, color: colors.muted }}>{notify.short()}</Text>} />
+        <SetRow first label={deviceName(push)} trailing={<Text testID="push-state" style={{ fontSize: textSize.body, color: colors.muted }}>{notify.short()}</Text>} />
         <If
           when={push.info()?.subscribed}
           else={<SetRow label={L("Turn on notifications", "开启通知")} tone="accent" disabled={!push.canAsk() || push.busy()} onPress={push.enable} testID="push-enable" />}
@@ -8446,7 +8456,7 @@ function RulesList(props: { hub: Hub; /** In the settings window, whose page scr
         {(gs) => (
           <>
           <Part title="">
-            <SetRow first label={L("Tell the team something to keep in mind", "告诉团队一件要一直记住的事")} tone="accent" onPress={() => { note.set(""); adding.set(true); }} testID="rule-add" />
+            <AddRow first label={L("Tell the team something to keep in mind", "告诉团队一件要一直记住的事")} onPress={() => { note.set(""); adding.set(true); }} testID="rule-add" />
           </Part>
           <Each of={gs()} key={(g) => g.key}>
             {(g) => (
@@ -10369,7 +10379,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
       case "settings": return phoneSectionTitle(r.section);
       case "member": return memberName(r.id);
       case "routine": return settings.view()?.effective.routines.find((x) => x.name === r.routine)?.title ?? r.routine;
-      case "rules": return L("Memory", "记忆");
+      case "rules": return L("Rules & memory", "规则与记忆");
       case "doc": return ruleTitle(r.path, displayName);
     }
   };
@@ -10802,6 +10812,10 @@ const fieldLook = (): InputStyle => ({
   color: colors.text,
   ...eases("border-color, outline-color"),
 });
+/** How high a field of a form is, and what stands in line with one. */
+const FIELD_HEIGHT = touch ? size.field : size.control;
+/** The frame of a field of several lines: its text starts where a one-line field's does. */
+const longFieldLook = (): ViewStyle => ({ ...(fieldLook() as ViewStyle), paddingHorizontal: 12, paddingVertical: touch ? 8 : 4, overflow: "hidden" });
 const fieldHover = (): ViewStyle => ({ borderColor: alpha(colors.text, 0.24) });
 
 function Field(props: {
@@ -10844,7 +10858,7 @@ function Field(props: {
         focusStyle={fieldFocus()}
         style={{
           ...fieldLook(),
-          height: props.big ? 56 : touch ? 44 : 36,
+          height: props.big ? 56 : FIELD_HEIGHT,
           fontSize: controlFont,
           ...(props.big ? { fontSize: textSize.display, letterSpacing: 10, textAlign: "center", fontVariant: ["tabular-nums"] } : {}),
         }}
