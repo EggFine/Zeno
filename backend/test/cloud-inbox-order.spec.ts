@@ -208,6 +208,18 @@ test("a message for which the chat only looked up a task that was closed since s
   rmSync(list(P("tasks", "inbox"))[0]!);
 });
 
+test("what is pressed after a message on a task's page stands as well", async () => {
+  task("T-0021", {}, "inbox");
+  const { press, say } = await cloud(), { prompts, free, over } = chat(act("amend_task", { id: "T-0021", text: "Cover the docs too" }), silent, silent);
+  const id = say("Please cover the docs too", { ref: "T-0021", thread: true });
+  await until(() => prompts.length > 0);
+  press({ type: "cancel", id: "T-0021", done: true });
+  await until(() => state("T-0021").dir === "done");
+  free(); await over();
+  expect(state("T-0021").dir).toBe("done");
+  expect(feed("", 5000).filter((e) => e.re === id).map((e) => e.text)).toEqual([expect.stringContaining("T-0021")]); // said once, without an "On it."
+});
+
 test("a message whose turn a crash cut off is named to the owner, once, and not handled again", async () => {
   const { say, start } = await cloud(), { prompts } = chat(), failed = (id: string) => feed("", 5000).filter((e) => e.failed && e.re === id);
   const id = say("Publish the release", { channel: "news" });
