@@ -372,8 +372,8 @@ async function deployWorker(c: Cfg, { asked = false, hasClient = false, now = Da
   const last = cloud.lastDeploy(), failed = (last.failed ?? 0) + 1;
   cloud.saveDeploy({ ...last, failed, next: now + Math.min(DEPLOY_RETRY_MS * 2 ** (failed - 1), 24 * 60 * 60_000) - 5 * 60_000 });
   if (failed > 1 && !asked) return;
-  const { L, hostName, journal } = await import("./core"), said = why.replace(/\s+/g, " ").trim().slice(-300);
-  journal(hostName(c), L(`⚠️ the Worker and the web page are still the old version, updating them failed: ${said}. Zeno tries again by itself; to do it now, run \`zeno cloud deploy\``, `⚠️ 云端和网页还是旧版，更新失败：${said}。Zeno 会自己再试；想马上更新，运行 \`zeno cloud deploy\``));
+  const { L, hostName, journal } = await import("./core"), said = why.replace(/\s+/g, " ").trim().slice(-300), auto = c.update?.auto !== false;
+  journal(hostName(c), L(`⚠️ the Worker and the web page are still the old version, updating them failed: ${said}. ${auto ? "Zeno tries again by itself; to do it now" : "To try again"}, run \`zeno cloud deploy\``, `⚠️ 云端和网页还是旧版，更新失败：${said}。${auto ? "Zeno 会自己再试；想马上更新" : "要再试一次"}，运行 \`zeno cloud deploy\``));
 }
 
 /** At a check that finds the code current, and before any other update can begin: brings the Worker up to date when its last deploy failed, or when the code here (the installer, an

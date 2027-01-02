@@ -115,7 +115,7 @@ describe.skipIf(process.platform === "win32")("on an installed primary", () => {
     writeFileSync(m.offline, "");
     await m.update("backend/cloud/src/new.ts");
     expect([m.asked("deploy"), m.told().length]).toEqual([1, 1]);
-    expect(m.told()[0]).toContain("fetch failed");
+    expect(m.told()[0]).toMatch(/fetch failed.*tries again by itself/);
     await m.check(0.1);
     expect(m.asked("deploy")).toBe(1); // not yet
     for (let h = 1; h <= 24; h++) await m.check(h);
@@ -129,8 +129,10 @@ describe.skipIf(process.platform === "win32")("on an installed primary", () => {
     await m.check(24 * 10); await m.check(24 * 11);
     expect([m.asked("deploy") - tries, m.served()]).toEqual([1, "built here"]);
     writeFileSync(m.offline, "");
+    writeFileSync(join(m.data, "config.toml"), m.config().replace("auto = true", "auto = false")); // no checks, so nothing tries again
     await m.update("backend/cloud/src/newest.ts");
     expect(m.told().length).toBe(2); // another failure
+    expect(m.told()[1]).not.toContain("by itself");
   }, 120_000);
 
   test("code that came without a deploy, by the installer or in an update that was cut off, goes up at the next check", async () => {
