@@ -21,6 +21,7 @@ import { mergePrompt } from "./merge";
 import { channelPrompt } from "./channels";
 import { agyMcpConfig, claudeMcpConfig, codexMcpLaunch, mcpServers, usableMcp, withOAuth } from "../../src/state/mcp-servers";
 import { accountEnv, claudeAuthArgs, claudeAuthSettings, onAccounts } from "./accounts";
+import { claudeModel } from "../cloud/src/models";
 import { addUsage, dropSession, fingerprint, newUsage, RESUME_CONTEXT, saveSession, type Session, sweepRun, takesFixedPart, textFile, type Usage, usageLine, warmSession } from "./prompt-cache";
 import { RULES_FILE, loadedRules, writeRules } from "./rules";
 import { sharedSecrets } from "./secrets";
@@ -961,7 +962,7 @@ export async function ask(prompt: string, cfg: Cfg, logFile: string, fixed?: (ru
       const agy = cli === "agy" ? agyAsk(text, cli === set ? String(cfg.judge?.model ?? "") : "") : undefined;
       const cmd = agy ? agy.cmd : cli === "claude"
         ? ["claude", "-p", "--output-format", "text", "--model", model, "--tools", "", ...(flags?.args ?? []), ...(Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [])]
-        : ["codex", "exec", "--skip-git-repo-check", "-"];
+        : ["codex", "exec", "--skip-git-repo-check", ...(cli === set && cfg.judge?.model && !claudeModel(String(cfg.judge.model)) ? ["-m", String(cfg.judge.model)] : []), "-"]; // a Claude model stayed there from before
       const input = promptStdin(agy?.input ?? text);
       const proc = Bun.spawn(unshim(cmd), { cwd: ROOT, stdin: input.stdin, stdout: "pipe", stderr: "pipe", env: { ...process.env, ...env } });
       input.done();

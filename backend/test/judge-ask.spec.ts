@@ -55,6 +55,21 @@ async function answered(text: string, call: () => Promise<unknown>) {
 const ALL = ["claude", "codex", "agy"], ruling = '{"verdict":"hold","answer":"A"}';
 const judge = (own: object, more: object = {}) => ({ accounts: ALL.map((cli) => ({ cli, name: `ask-${cli}`, dir: join(dir, `ask-${cli}`) })), judge: own, ...more }) as any;
 const rule = (c: any, text = ruling) => answered(text, () => ask("Merge it?", c, join(dir, "ask.log")));
+/** The model each started CLI was told to use. */
+const model = (cmd: string[]) => cmd[Math.max(cmd.indexOf("-m"), cmd.indexOf("--model")) + 1];
+
+test("the judge runs on the model chosen for it, with every CLI", async () => {
+  for (const cli of ["claude", "codex"]) {
+    const { result, cmds } = await rule(judge({ cli, model: "my-judge" }));
+    expect(result).toEqual({ verdict: "hold", answer: "A" });
+    expect([cmds.length, model(cmds[0]!)]).toEqual([1, "my-judge"]);
+  }
+  // Codex's own choice stands without one, and a model chosen for another CLI, or left from when Claude was the judge, is not for Codex
+  const none = (await rule(judge({ cli: "codex" }))).cmds[0]!, other = (await rule(judge({ cli: "claude", model: "my-judge" }, { clis: { preference: ["codex"] } }))).cmds[0]!,
+    left = (await rule(judge({ cli: "codex", model: "claude-opus-5-6" }))).cmds[0]!;
+  for (const cmd of [none, other, left]) { expect(cmd.join(" ")).toContain("codex exec"); expect(cmd).not.toContain("-m"); expect(cmd.at(-1)).toBe("-"); }
+});
+
 test("a ruling or a plan is read behind words with braces in them", async () => {
   const text = `The option \`{ id }\` is the safer one.\n\n${ruling}\n`, c = judge({ cli: "codex" });
   expect((await rule(c, text)).result).toEqual({ verdict: "hold", answer: "A" });
