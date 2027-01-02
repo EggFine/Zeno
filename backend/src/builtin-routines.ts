@@ -1,10 +1,7 @@
 // Routines every Zeno deployment can turn on (all off until the owner does), defined with the code (not in config.toml) so fixes and new safety checks reach
 // every fleet with the next update. A [[routine]] of the same name in config.toml replaces one; the settings page can
-// turn one off (settings.json routines.<name>.enabled) like any other routine.
-
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { intervalMinutes, validEvery } from "../../src/state/schedule";
+// turn one off (settings.json routines.<name>.enabled) like any other routine. Data only: the Worker lists them as well
+// (backend/cloud/src/tools.ts listRoutines), so nothing of Node or Bun may be imported here.
 
 /** The built-in weekly routine (same-name [[routine]] in config.toml overrides it, and the settings page turns it on). Each machine checks itself; the result goes to the owner as the task's result. */
 const SECURITY_ROUTINE = {
@@ -60,22 +57,3 @@ Never repeat items from earlier digests (check the previous discord-digest task 
 };
 
 export const BUILTIN_ROUTINES: Record<string, unknown>[] = [SECURITY_ROUTINE, USAGE_ROUTINE, DIGEST_ROUTINE];
-
-/** What may differ from the routine Zeno ships without making it another one: whether and when it runs, and what it is called. */
-const FREE = new Set(["enabled", "every", "title", "desc"]);
-const DAY = 24 * 60;
-/** Every routine that comes with Zeno: the ones above, and those a new install gets in its config.toml. */
-let shipped: Record<string, unknown>[] | undefined;
-function shippedRoutines(): Record<string, unknown>[] {
-  if (shipped) return shipped;
-  const f = resolve(import.meta.dir, "../templates/config.toml");
-  const own = existsSync(f) ? (Bun.TOML.parse(readFileSync(f, "utf8")) as { routine?: Record<string, unknown>[] }).routine ?? [] : [];
-  return (shipped = [...BUILTIN_ROUTINES, ...own]);
-}
-/** True when this is a routine as Zeno ships it, doing the same by the same member with nothing added, at most once a day. The
- *  name alone proves nothing: a member can edit config.toml. The texts are those of 1.0.0 and 1.0.1 too; when one is changed here,
- *  installs that have the one before are asked about it again unless that is accepted as well. */
-export function isShipped(r: Record<string, unknown>): boolean {
-  const ship = shippedRoutines().find((s) => s.name === r.name), every = String(r.every ?? "");
-  return !!ship && validEvery(every) && (intervalMinutes(every) ?? DAY) >= DAY && [...new Set([...Object.keys(ship), ...Object.keys(r)])].every((k) => FREE.has(k) || Bun.deepEquals(ship[k], r[k], true));
-}

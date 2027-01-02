@@ -5,9 +5,11 @@
 import { effect, mount, signal, Text, View } from "nsh";
 import { PrsPage } from "../../src/prs/PrsPage";
 import { createDemoHub } from "../../src/state/demo";
+import { createDrafts } from "../../src/state/drafts";
 import type { PrSnapshot } from "../../src/state/prs";
 
 const hub = createDemoHub({ pace: 0 });
+const drafts = createDrafts(() => ({ list: signal<never[]>([]) }));
 const prs = signal<PrSnapshot>({ items: [], repos: [], updatedAt: "" });
 
 async function api(method: string, path: string, body?: unknown) {
@@ -28,7 +30,7 @@ function Fixture() {
         selectedId="acme/mobile#8625"
         onSelect={() => {}}
         onGone={() => gone.set(true)}
-        bridge={{ prs, api, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
+        bridge={{ prs, api, drafts, onRefresh: load, onLoadPrs: load, onOpenTask() {}, onOpenDocFile() {}, onOpenMediaDoc() {}, onOpenDecision() {} }}
       />
     </View>
   );

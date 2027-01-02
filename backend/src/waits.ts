@@ -52,10 +52,10 @@ const WHILE_RUNNING = /^(?:(?:pgrep|ps|kill -0|systemctl (?:--user )?is-active)\
 const WATCHES_RUN = /\b(?:pgrep|ps|kill -0|is-active)\b|! (?:test |\[ )?-/;
 /** The check had nothing left to wait for when its task parked, going by its baseline ("<exit code> <command>", cli.ts
  *  `parkedWaitBase`): it will not change, so it must not hold the task. In doubt it is not over: no baseline (the check
- *  timed out), or several commands of which one watches something that runs. */
+ *  timed out), none to compare with (-1: it could not ask GitHub), or several commands of which one watches something that runs. */
 function checkIsOver(base: string | undefined): boolean {
   const [, code, line] = base?.match(/^(-?\d+) ([\s\S]*)$/) ?? [];
-  if (code === undefined) return false;
+  if (code === undefined || Number(code) < 0) return false;
   const cmd = line.replace(/'[^']*'|"[^"]*"/g, "").replace(/\d*&?>+&?\s*\S+/g, "").replace(/\s+/g, " ").trim();
   if (/[|&;]/.test(cmd)) return code === "0" && !WATCHES_RUN.test(cmd);
   const bare = cmd.replace(/^! /, "");

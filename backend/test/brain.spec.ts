@@ -147,6 +147,39 @@ test("brain: reads, then answers; writes run after the reply is posted", async (
   expect(out.rounds).toBe(2);
 });
 
+test("a long task, memory file or feed keeps its start and its newest end, and says that the middle is left out", async () => {
+  const runs = Array.from({ length: 12 }, (_, n) => `\n\n## Run 2026-10-${10 + n}T08:00:00Z · pc · claude\n**done** — Round ${n + 1}: ${'looked at "one" more page\n'.repeat(90)}`).join("");
+  const body = `Check every page of the handbook.${runs}\n\n## Run 2026-11-02T08:00:00Z · pc · claude\n**done** — All pages are right now.\n`;
+  put("tasks/done/T-0501.md", `---\nid: T-0501\ntitle: Handbook check\nagent: lead\n---\n${body}`);
+  put("memory/handbook.md", `# Handbook\n${"- a rule from long ago\n".repeat(1200)}- The newest rule.\n`);
+  const chatter = Array.from({ length: 60 }, (_, n) => ({ id: `e${n}`, ts: "2026-11-03T10:00:00Z", from: "lead", kind: "notice", ref: "T-0501", text: `Message ${n}. ${"More words. ".repeat(40)}` }));
+  const st = localStore({ acts: {}, status: () => ({}), feed: () => chatter });
+  try {
+    for (const [tool, args, start, end] of [["get_task", { id: "T-0501" }, "Check every page", "All pages are right now."], ["fetch", { id: "T-0501" }, "Check every page", "All pages are right now."],
+      ["read_memory", { file: "memory/handbook.md" }, "# Handbook", "- The newest rule."], ["get_feed", { limit: 60 }, '"cursor":60', "Message 59."]] as const) {
+      const { data } = await runTool(st, tool, args) as any;
+      if (!data.events || data.body) {
+        const text = data.body ?? data.text;
+        expect([text.includes(start), text.includes(end), / characters left out\)…/.test(text), text.length < 20_100]).toEqual([true, true, true, true]);
+      }
+      // the chat model is given less of it, by the same rule
+      const model = scripted([JSON.stringify({ calls: [{ tool, args }], reply: "" }), '{"calls":[],"reply":"ok"}']);
+      await think({ text: "how is it going?" }, st, model, () => {});
+      const given = model.seen[1]!;
+      expect([tool, given.includes(start), given.includes(end), /left[ _]out/.test(given), given.length < 7000]).toEqual([tool, true, true, true, true]);
+      if (tool === "get_task") expect(given).toContain("Message 59.");
+    }
+    // a list is newest first: it keeps its start
+    for (let n = 0; n < 90; n++) put(`tasks/done/T-06${String(n).padStart(2, "0")}.md`, `---\nid: T-06${String(n).padStart(2, "0")}\ntitle: Old page ${n}\nagent: lead\n---\nx\n`);
+    const model = scripted(['{"calls":[{"tool":"list_tasks","args":{"state":"done","limit":200}}],"reply":""}', '{"calls":[],"reply":"ok"}']);
+    await think({ text: "what was done?" }, st, model, () => {});
+    expect(model.seen[1]).toMatch(/…\(\d+ characters left out\)/);
+  } finally {
+    rmSync(join(DATA, "memory/handbook.md")); rmSync(join(DATA, "tasks/done/T-0501.md"));
+    for (let n = 0; n < 90; n++) rmSync(join(DATA, `tasks/done/T-06${String(n).padStart(2, "0")}.md`), { force: true });
+  }
+});
+
 test("brain: what is said about a new task waits until the task exists; a task that could not be made is never announced", async () => {
   const make = '{"calls":[{"tool":"create_task","args":{"title":"Extend the FlymeX components"}}],"reply":"I took the phone screens only."}';
   const said = async (ok: boolean) => {
@@ -286,6 +319,39 @@ test("list_routines: a change made in settings wins over config.toml, as it does
   };
   const rows = listRoutines({ read: (p: string) => (files[p] === undefined ? undefined : { text: files[p] }) } as any);
   expect(rows.map((r) => [r.name, r.enabled, r.every])).toEqual([["macos-check", false, "1d"], ["nightly", true, "2h"]]);
+});
+
+test("list_routines: as the scheduler runs them, with those written in the app and the built-in ones switched on", () => {
+  const files: Record<string, string> = {
+    "config.toml": `[[routine]]\nname = "nightly"\nevery = "1d"\nagent = "lead"\nprompt = "y"\n`,
+    "settings.json": JSON.stringify({ routines: {
+      nightly: { every: "", agent: "reviewer", title: "Night check" },
+      "r-1": { custom: true, enabled: true, title: "Photo copies", prompt: "Copy the new photos to the second disk.\nSay how many.", every: "daily 09:00" },
+      "r-2": { custom: true, enabled: false, title: "Stale branches", desc: "Lists old branches", prompt: "z", every: "1d", agent: "reviewer" },
+      "r-3": { custom: true, deleted: true, title: "Gone", prompt: "z", every: "1d" },
+      "usage-report": { enabled: true, every: "weekly FRI 17:00" },
+      "security-check": { enabled: true },
+    } }),
+  };
+  const st = { read: (p: string) => (files[p] === undefined ? null : { text: files[p] }), list: () => [], status: () => ({}) } as any;
+  const rows = listRoutines(st);
+  expect(rows.map((r) => [r.name, r.title, r.every, r.agent, r.enabled])).toEqual([
+    ["nightly", "Night check", "1d", "reviewer", true],
+    ["security-check", undefined, "weekly MON 09:00", "lead", true], // this fleet has no ops-watcher
+    ["usage-report", undefined, "weekly FRI 17:00", undefined, true], // counted by code: no member runs it
+    ["r-1", "Photo copies", "daily 09:00", "lead", true],
+    ["r-2", "Stale branches", "1d", "reviewer", false],
+  ]);
+  expect(rows.slice(3).map((r) => r.about)).toEqual(["Copy the new photos to the second disk.", "Lists old branches"]);
+  expect(context(st, { text: "what runs on its own?" })).toContain(`usage-report (weekly FRI 17:00); r-1 "Photo copies" (daily 09:00, lead); r-2 "Stale branches" (1d, reviewer, off)`);
+});
+
+test("the Worker takes nothing only Node or Bun has", async () => {
+  const found: string[] = [];
+  const out = await Bun.build({ entrypoints: [join(import.meta.dir, "../cloud/src/index.ts")], target: "browser", external: ["cloudflare:*"],
+    plugins: [{ name: "builtins", setup: (b) => void b.onResolve({ filter: /^(node:|bun(:|$))/ }, (a) => { found.push(`${a.path} in ${a.importer}`); return { path: a.path, external: true }; }) }] });
+  expect(out.success).toBe(true);
+  expect(found).toEqual([]);
 });
 
 test("a reply on an answered card tells the brain it is new work, not a second answer (T-12417)", () => {

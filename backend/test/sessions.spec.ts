@@ -1,8 +1,11 @@
 // Learn digest: only the owner's own words get in, and secrets never do.
 import { expect, test } from "bun:test";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { resolveProposals, supersedeProposed } from "../src/autonomy";
+import { closeTask } from "../src/cli";
+import { P, writeDoc } from "../src/core";
 import { collect, ownerText, readClaude, readCodex, redact } from "../src/sessions";
 
 // Fake values, assembled so the source never holds anything key-shaped.
@@ -153,4 +156,32 @@ test("collect: a session file that changes only re-sends turns newer than the la
   const r = collect(cfg);
   expect(r.turns).toBe(1);
   expect(readFileSync(r.file!, "utf8")).not.toContain("把按钮对齐");
+});
+
+test("collect: only what the owner turned down counts as declined, not what Zeno replaced by itself", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "zeno-learn-")), created = new Date().toISOString();
+  const clean = () => { for (const d of ["tasks", "decisions"]) rmSync(P(d), { recursive: true, force: true }); };
+  clean();
+  mkdirSync(P("journal"), { recursive: true });
+  const proposed = (id: string, title: string, source = "routine:tidy-docs") => writeDoc(P("tasks", "proposed", `${id}.md`), { id, title, agent: "writer", source, created }, "x");
+  try {
+    proposed("T-0001", "Tidy the docs, first copy");
+    proposed("T-0002", "Tidy the docs, second copy");
+    expect(supersedeProposed("tidy-docs", "T-0002")).toEqual(["T-0001"]); // the next round is due
+    proposed("T-0003", "Rewrite the intro", "followup:T-0009");
+    writeDoc(P("decisions", "open", "P-0001.md"), { id: "P-0001", kind: "proposals", items: "T-0002,T-0003", created }, "x");
+    expect(resolveProposals("P-0001", "1", "owner(chat)")).toBe(true);
+    const queued = (id: string, title: string, extra: Record<string, string>) => writeDoc(P("tasks", "inbox", `${id}.md`), { id, title, agent: "lead", created, ...extra }, "x");
+    queued("T-0004", "Draw a logo", { source: "owner@chat", children: "T-0005,T-0006" });
+    queued("T-0005", "Pick the colors", { parent: "T-0004" });
+    queued("T-0006", "Make ten sketches", { parent: "T-0004" });
+    expect(await closeTask("pc", "T-0006")).toBe("cancelled"); // this step they did not want
+    expect(await closeTask("pc", "T-0004")).toBe("cancelled"); // and then none of it: the other step goes with it
+    const { file } = collect({ learn: { claude_dir: join(dir, "claude"), codex_dir: join(dir, "codex") } } as any, { full: true });
+    expect(readFileSync(file!, "utf8").split("\n").filter((l) => l.startsWith("- [hub-rejected]") || l.startsWith("- [hub-cancelled]"))).toEqual([
+      "- [hub-rejected] owner declined proposed task: Rewrite the intro (writer)",
+      "- [hub-cancelled] owner cancelled task: Draw a logo (lead)",
+      "- [hub-cancelled] owner cancelled task: Make ten sketches (lead)",
+    ]);
+  } finally { clean(); }
 });

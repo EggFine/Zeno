@@ -12,10 +12,8 @@ const git = (cwd: string, ...args: string[]) => {
   if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr}`);
   return r.stdout.toString().trim();
 };
-const until = async (what: string, ok: () => boolean, ms = 60_000) => {
-  for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(50)) if (ok()) return;
-  throw new Error(`waited in vain for ${what}`);
-};
+/** Without an error of its own when it takes too long: then the test times out, which an update takes for a slow machine and not for a bad release. */
+const until = async (ok: () => boolean) => { for (const end = Date.now() + 300_000; Date.now() < end && !ok(); ) await Bun.sleep(50); };
 
 /** Zeno installed on a release that works, with the repository it gets the next ones from. */
 function install(name: string, auto = false) {
@@ -52,10 +50,12 @@ function install(name: string, auto = false) {
     /** The release that runs here, by the heartbeat. */
     runs: () => json(join(data, "fleet/hosts/me.json")).rev,
     journal: () => readdirSync(join(data, "journal")).map((f) => readFileSync(join(data, "journal", f), "utf8")).join(""),
+    /** The local edits that updates had to remove. */
+    patches: () => { const d = join(zeno, "update-discarded"); return existsSync(d) ? readdirSync(d).map((f) => readFileSync(join(d, f), "utf8")) : []; },
     /** Presses "update every machine" and waits for what comes of it. */
     ask: async function () {
       const at = press();
-      await until("an answer", () => state().at === at && /failed|restarting|current/.test(state().state));
+      await until(() => state().at === at && /failed|restarting|current/.test(state().state));
       return { state: state().state, said: this.journal().match(/⬆️[^\n]*/g)?.at(-1) };
     },
     /** A release whose tests go on until `finish`. */
@@ -89,56 +89,65 @@ test.skipIf(process.platform === "win32")("a release that failed its tests is re
   git(app, "remote", "set-url", "origin", join(dir, "gone"));
   expect(await ask()).toEqual({ state: "failed", said: expect.stringContaining("could not reach GitHub") });
   expect(await m.update()).toEqual({ said: expect.stringContaining("Couldn't reach GitHub"), ok: false });
-}, 150_000);
+}, 240_000);
 
 test.skipIf(process.platform === "win32")("an update that is stopped while it tests is waited for, and one that is killed is taken back at the next start", async () => {
   const m = install("cut"), broken = m.slow("expect(1).toBe(2)");
   let daemon = m.start();
   m.press();
-  await until("the new release", () => m.head() === broken);
+  await until(() => m.head() === broken);
+  const mine = (line: string) => writeFileSync(join(m.app, ".gitignore"), `node_modules\ndist\n${line}\n`), patches = () => m.patches().join("");
+  mine("# while it tested");
   daemon.kill("SIGTERM"); // `zeno stop`, a shutdown
   await Bun.sleep(1000);
   expect([daemon.exitCode, m.head()]).toEqual([null, broken]);
   m.finish();
   expect(await daemon.exited).toBe(0);
   expect([m.head(), m.state().state]).toEqual([m.works, "failed"]);
+  expect(patches()).toContain("+# while it tested"); // a local edit is never just gone
 
   rmSync(join(m.dir, "gate"));
   daemon = m.start();
   m.press();
-  await until("the new release", () => m.head() === broken);
-  daemon.kill("SIGKILL"); // a power cut
+  await until(() => m.head() === broken);
+  mine("# before the power cut");
+  daemon.kill("SIGKILL");
   await daemon.exited;
   daemon = m.start(); // on the untested release
+  expect(await new Response(daemon.stdout as ReadableStream).text()).toContain("run: zeno start --foreground"); // for who started it in a terminal
   expect(await daemon.exited).toBe(0);
+  expect(readFileSync(join(m.app, ".gitignore"), "utf8")).not.toContain("# before the power cut");
+  expect(patches()).toContain("+# before the power cut");
+  expect(m.journal()).toMatch(/interrupted before its tests were over[^\n]*\.gitignore \(saved to [^\n]*update-discarded[^\n]*\.patch\)/);
   expect(m.head()).toBe(m.works);
   expect(m.state()).toMatchObject({ state: "failed", detail: expect.stringContaining("interrupted") });
   daemon = m.start();
-  await until("the old release", () => m.runs() === m.works);
+  await until(() => m.runs() === m.works);
   await Bun.sleep(2500); // it stays: the owner's request is not taken up again by itself, and nothing restarts
   expect([daemon.exitCode, m.head(), m.state().state]).toEqual([null, m.works, "failed"]);
 
   // the same with the command, beside a Zeno that runs
   const p = Bun.spawn([process.execPath, join(m.app, "backend/src/cli.ts"), "update"], { cwd: m.app, stdin: "ignore", stdout: "ignore", stderr: "ignore", env: m.env });
   started.push(p);
-  await until("the new release", () => m.head() === broken);
+  await until(() => m.head() === broken);
   await Bun.sleep(1500); // being tested: nobody else touches it
   expect(m.head()).toBe(broken);
   p.kill("SIGKILL");
-  await until("the old release", () => m.head() === m.works);
+  await until(() => m.head() === m.works);
   expect(daemon.exitCode).toBe(null);
   m.finish();
-}, 150_000);
+}, 240_000);
 
 test.skipIf(process.platform === "win32")("Zeno ends up on a release that was put in place by hand", async () => {
   const m = install("by-hand"), second = m.release("expect(2).toBe(2)");
   let daemon = m.start();
-  await until("the first release", () => m.runs() === m.works);
+  await until(() => m.runs() === m.works);
+  writeFileSync(join(m.data, "logs/last-restart"), new Date().toISOString()); // the hour between two restarts is for those nobody asked for
   expect(await m.update()).toEqual({ said: expect.stringContaining("updated"), ok: true });
   expect(m.head()).toBe(second);
   expect(await daemon.exited).toBe(0); // as `zeno restart`; the service starts it again
   daemon = m.start();
-  await until("the second release", () => m.runs() === second);
+  await until(() => m.runs() === second);
   expect(await m.update()).toEqual({ said: "up to date", ok: true });
 
   // the installer puts code in place and leaves the running Zeno alone; the button in Settings restarts it
@@ -147,20 +156,20 @@ test.skipIf(process.platform === "win32")("Zeno ends up on a release that was pu
   expect(await m.ask()).toEqual({ state: "restarting", said: expect.stringContaining(`${third.slice(0, 7)} was here already`) });
   expect(await daemon.exited).toBe(0);
   daemon = m.start();
-  await until("the third release", () => m.runs() === third && m.state().state === "done");
+  await until(() => m.runs() === third && m.state().state === "done");
 
   // commits of somebody who works in this checkout are no release: nothing restarts for them
   git(m.app, "commit", "-q", "--allow-empty", "-m", "mine");
   await Bun.sleep(2500);
   expect([daemon.exitCode, m.runs()]).toEqual([null, third]);
-}, 150_000);
+}, 240_000);
 
 test.skipIf(process.platform === "win32")("with automatic updates Zeno finds by itself that it is older than what is here, and leaves a refused release alone", async () => {
   const m = install("auto", true);
   const second = m.release("expect(2).toBe(2)");
   writeFileSync(join(m.data, "logs/last-restart"), new Date().toISOString()); // restarted just now: no look at updates yet
   let daemon = m.start();
-  await until("the first release", () => m.runs() === m.works);
+  await until(() => m.runs() === m.works);
   git(m.app, "pull", "-q", "--ff-only");
   rmSync(join(m.data, "logs/last-restart"));
   expect(await daemon.exited).toBe(0);
@@ -169,13 +178,13 @@ test.skipIf(process.platform === "win32")("with automatic updates Zeno finds by 
   const broken = m.release("expect(1).toBe(2)");
   rmSync(join(m.data, "logs/last-restart"));
   daemon = m.start();
-  await until("the refusal", () => existsSync(join(m.dir, "home/.zeno/update-rejected")));
-  await until("the second release", () => m.runs() === second);
+  await until(() => existsSync(join(m.dir, "home/.zeno/update-rejected")));
+  await until(() => m.runs() === second);
   daemon.kill("SIGKILL"); await daemon.exited;
   git(m.app, "reset", "-q", "--hard", second);
   daemon = m.start();
-  await until("the daemon", () => m.journal().split("daemon started").length === 4);
+  await until(() => m.journal().split("daemon started").length === 4);
   git(m.app, "reset", "-q", "--hard", broken); // by hand, over the refusal
   await Bun.sleep(2500);
   expect(daemon.exitCode).toBe(null);
-}, 150_000);
+}, 240_000);

@@ -136,7 +136,8 @@ describe("mergeRefusals", () => {
 test.skipIf(process.platform === "win32")("zeno pr merge reads the ledger before it merges", async () => {
   const repo = "eggfine/ledger-check", dir = mkdtempSync(join(tmpdir(), "zeno-merge-")), log = join(dir, "merged"), ledger = ledgerPath(repo, 7), config = P("config.toml");
   // a stand-in for gh: an open, green PR, and a note of every merge
-  writeFileSync(join(dir, "gh"), `#!/bin/sh\ncase "$1 $2" in\n"pr view") echo '${JSON.stringify(green)}';;\n"pr merge") echo "$@" >> '${log}';;\napi*) echo '[]';;\nesac\n`);
+  const fake = (onMerge: string) => writeFileSync(join(dir, "gh"), `#!/bin/sh\ncase "$1 $2" in\n"pr view") echo '${JSON.stringify(green)}';;\n"pr merge") ${onMerge};;\napi*) echo '[]';;\nesac\n`);
+  fake(`echo "$@" >> '${log}'`);
   chmodSync(join(dir, "gh"), 0o755);
   mkdirSync(P("reviews"), { recursive: true });
   writeFileSync(config, `[gates]\nagent_merge = ["${repo}"]\n`);
@@ -153,6 +154,8 @@ test.skipIf(process.platform === "win32")("zeno pr merge reads the ledger before
     expect(await merge()).toEqual({ said: expect.stringContaining("refused to merge"), merged: false });
     writeFileSync(ledger, "# eggfine/ledger-check#7\n## 2026-12-31 · T-0013 · head abc123d · ✅ Approve\n- Saves again.\n");
     expect(await merge()).toEqual({ said: expect.stringContaining("merged eggfine/ledger-check#7"), merged: true });
+    fake(`echo "! The merge strategy for main is set by the merge queue" >&2`); // and gh ends well
+    expect((await merge()).said).toContain("not merged yet");
   } finally { for (const f of [dir, ledger, config]) rmSync(f, { recursive: true, force: true }); }
 }, 60_000);
 

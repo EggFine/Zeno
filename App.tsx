@@ -304,6 +304,8 @@ import {
 } from "./src/state/hub";
 import { notificationFor, type NotifyRules } from "./src/state/notify";
 import { columns, nameOf, unmarked } from "./src/state/options";
+import { createDrafts } from "./src/state/drafts";
+import { PAGE_MOST, taskCursor } from "./src/state/task-pages";
 import { type McpServer, mcpServers, mcpProblem, sameMcp, mcpVars, formatPairs, parsePairs, splitCommand, joinCommand } from "./src/state/mcp-servers";
 import { pairOf } from "./src/state/pair";
 import { DEMO_CODE, DEMO_EMAIL, DEMO_TOKEN, DEMO_TOTP, DEMO_URL, hubFetch, isDemo, openSocket, type Socket } from "./src/state/demo";
@@ -483,7 +485,7 @@ function createHub(cfg: Config) {
           delete remaining[id];
           changed = true;
           prOpSettled.set({ prId: id, kind: entry.kind, ok: false, message: op.message || L("Operation failed.", "操作失败。"), at: nowMs });
-        } else if (op?.state === "done" || (entry.kind === "merge" && gone)) {
+        } else if (op?.state === "done") { // not when the PR is gone alone: it may have been closed
           delete remaining[id];
           changed = true;
           prOpSettled.set({
@@ -505,7 +507,7 @@ function createHub(cfg: Config) {
             prId: id,
             kind: entry.kind,
             ok: false,
-            message: entry.kind === "merge"
+            message: entry.kind === "merge" && gone ? L(`${id} is not open any more: merged or closed. See it on GitHub.`, `${id} 已不在未合并的 PR 里：可能已合并，也可能被关闭了，请到 GitHub 上看。`) : entry.kind === "merge"
               ? L(`Merge timed out for ${id}. Check host status or refresh.`, `${id} 合并超时，请看主机是否在线，或刷新确认。`)
               : L(`Review update timed out for ${id}. Check host status or refresh.`, `${id} 更改评审超时，请看主机是否在线，或刷新确认。`),
             at: nowMs,
@@ -944,7 +946,7 @@ function createHub(cfg: Config) {
     if (prsRefreshTimer) clearTimeout(prsRefreshTimer);
     socket?.close();
   };
-  return { events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, send, settings, api, logout, dispose, cfg };
+  return { drafts: createDrafts(createAttachments), events, status, account, prs, pendingPrOps, prOpSettled, loadPrs, refreshPrs, loadPrDetail, setPrRepos, markPrOpPending, clearPrOpPending, patchPrOptimistic, conn, trouble, blockedIp, loaded, asked, links, kept, send, settings, api, logout, dispose, cfg };
 }
 type Hub = ReturnType<typeof createHub>;
 
@@ -2487,8 +2489,6 @@ function since(iso?: string, end?: string): string {
 }
 
 const HISTORY_PAGE = 50;
-/** The most the server gives at once. */
-const HISTORY_MOST = 200;
 
 /** One event read record, shared by all views on this device. The old chat watermark migrates once. */
 function createMessageReads(hub: Hub) {
@@ -2672,6 +2672,7 @@ function TaskOrder(props: { sort: string; onSort: (id: string) => void }) {
 const createHistory = () => ({
   tasks: signal<TaskInfo[]>([]),
   total: signal<number | null>(null),
+  left: signal(0), // how many come after the last one here
   query: signal(""),
   searched: signal(""), // the query the shown results are for
   state: signal(""), // the status filter: "" for every task, else a HISTORY_FILTER id
@@ -2686,25 +2687,38 @@ const createHistory = () => ({
 /** 全部任务: every task the team has, newest first, a page at a time. */
 function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; wide: boolean; /** On screen, and not the tab beside the one that is. */ on: () => boolean; onTask: (id: string) => void }) {
   const kept = props.kept;
-  const { tasks, total, query, searched, state, sort, error, loading, searching } = kept;
+  const { tasks, total, left, query, searched, state, sort, error, loading, searching } = kept;
   /** The first page (`reset`), the next one, or (`again`) as many as are shown, as they are now. */
   async function load(reset: boolean, again = false) {
     const mine = ++kept.asked;
     kept.next = !reset;
     loading.set(true);
-    const offset = reset ? 0 : untracked(tasks).length;
+    let shown = reset ? [] : untracked(tasks);
+    const by = untracked(sort);
     const q = reset && !again ? untracked(query).trim() : untracked(searched);
     if (reset) searching.set(!again);
-    const r = await props.hub.api("GET", `/api/tasks?limit=${again ? Math.min(HISTORY_MOST, Math.max(HISTORY_PAGE, untracked(tasks).length)) : HISTORY_PAGE}&offset=${offset}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${untracked(sort)}`);
+    const ask = (limit: number, from: string) => props.hub.api("GET", `/api/tasks?limit=${Math.min(PAGE_MOST, limit)}&${from}&q=${encodeURIComponent(q)}&state=${untracked(state)}&sort=${by}`);
+    // the next page goes by the last task here, and brings what has changed since; an older server goes by `offset`
+    let r = await ask(again ? Math.max(HISTORY_PAGE, untracked(tasks).length) : HISTORY_PAGE, `offset=${shown.length}${shown.length ? `&after=${encodeURIComponent(taskCursor(shown.at(-1)!, by))}&newer=${encodeURIComponent(taskCursor(shown[0]!, by))}` : ""}`);
     if (mine !== kept.asked) return;
+    let newer = (r.data.newer as TaskInfo[] | undefined) ?? [], page = (r.data.tasks as TaskInfo[] | undefined) ?? [];
+    if (r.ok && shown.length && !r.data.newer && (Number(r.data.total) !== untracked(total) || page.some((t) => shown.some((s) => s.id === t.id)))) {
+      // by position, and the list has moved since: what moved is at its top
+      const all = shown.length + HISTORY_PAGE;
+      r = await ask(all, "offset=0");
+      if (mine !== kept.asked) return;
+      newer = (r.data.tasks as TaskInfo[] | undefined) ?? [];
+      if (r.ok && all <= PAGE_MOST) shown = page = [];
+    }
     loading.set(false);
     searching.set(false);
     if (!r.ok) { error.set(r.status ? L(`Couldn’t load (${r.status})`, `读取失败（${r.status}）`) : L("Can’t reach the server", "连不上服务器")); return; }
     error.set("");
     if (reset) searched.set(q); // with its answer: until then the tasks here are narrowed by what is typed
-    const page = (r.data.tasks as TaskInfo[] | undefined) ?? [];
-    tasks.set(reset ? page : [...untracked(tasks), ...page]);
+    const ids = new Set<string>(), now = [...newer, ...shown, ...page].filter((t) => !ids.has(t.id) && !!ids.add(t.id));
+    tasks.set(now);
     total.set(Number(r.data.total ?? 0));
+    left.set(typeof r.data.left === "number" ? r.data.left : Math.max(0, Number(r.data.total ?? 0) - now.length));
   }
   /** What a task at work is at comes with the status, not with the history. */
   const running = (t: TaskInfo) => (now(t) === "active" ? props.hub.status()?.active.find((a) => a.id === t.id) ?? null : null);
@@ -2796,9 +2810,9 @@ function TaskHistory(props: { kept: ReturnType<typeof createHistory>; hub: Hub; 
         </View>
           )}
         </Each>
-        <If when={!typed() && total() !== null && tasks().length < total()!}>
+        <If when={!typed() && total() !== null && left() > 0}>
           <View style={{ alignSelf: "flex-start" }}>
-            <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${total()! - tasks().length} left)`, `加载更多（还有 ${total()! - tasks().length} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
+            <Button testID="task-more" label={loading() ? L("Loading…", "读取中…") : L(`Load more (${left()} left)`, `加载更多（还有 ${left()} 个）`)} variant="secondary" disabled={loading()} onPress={() => void load(false)} />
           </View>
         </If>
         </View></If>
@@ -3096,7 +3110,8 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const saying = signal<HubEvent[]>([]);
   const talk = computed(() => {
     const refs = new Set([props.id, ...(older()?.decisions ?? []), ...(t()?.decision ? [t()!.decision!] : [])]);
-    return merge(merge(older()?.events ?? [], props.hub.events()), saying()).filter((e) => !!e.ref && refs.has(e.ref) && (e.thread || e.withdrawn || !(isHub(e.from) && e.kind === "system")));
+    const here = merge(older()?.events ?? [], props.hub.events()), arrived = new Set(here.map((e) => e.client_id));
+    return merge(here, saying().filter((e) => !arrived.has(e.id))).filter((e) => !!e.ref && refs.has(e.ref) && (e.thread || e.withdrawn || !(isHub(e.from) && e.kind === "system")));
   });
   /** The live feed with this task's older messages: where its cards' answers are looked up. */
   const heard = computed(() => merge(props.hub.events(), talk()));
@@ -3113,7 +3128,9 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   /** Its pull requests: what it reported, and the open ones that name it (by their branch, before its first result). */
   const prIds = computed(() => [...new Set([...(older()?.prs ?? []), ...(t()?.prs ?? []),
     ...props.hub.prs().items.filter((p) => p.linkedTasks?.some((x) => x.id === props.id)).map((p) => p.id.toLowerCase())])]);
-  const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: older()?.runs ?? t()?.runs }, talk()));
+  /** Its runs: as read when the page opened, or as the status has them once a later one is there. Each has the last few only, so their number does not tell. */
+  const runs = () => { const read = older()?.runs ?? [], now = t()?.runs ?? [], ended = (l: typeof now) => Date.parse(l.at(-1)?.ts ?? "") || 0; return ended(now) > ended(read) ? now : read; };
+  const conversation = computed(() => taskConversation({ ...older(), ...t(), id: props.id, title: t()?.title ?? "", agent: t()?.agent ?? "", request: older()?.request ?? t()?.request, runs: runs() }, talk()));
   /** The questions this task put to the owner, oldest first, each with its answer (or that it still waits), and the last run's
    *  result: the head sums up what was decided and where it ended, so the owner need not read the whole conversation. */
   const decisions = computed(() => {
@@ -3129,7 +3146,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     }
     return out;
   });
-  const lastRun = computed(() => { const r = older()?.runs ?? t()?.runs ?? []; const x = r[r.length - 1]; return x && t()?.state !== "active" && x.summary ? x : null; });
+  const lastRun = computed(() => { const x = runs().at(-1); return x && t()?.state !== "active" && x.summary ? x : null; });
   const timeline = computed(() => rows(conversation()));
   const latest = computed(() => lastReply(conversation()));
   /** Cards answered here whose answer is on its way: they take no second press. */
@@ -3146,7 +3163,11 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
       .catch((err) => note.set(String((err as Error)?.message ?? err)))
       .finally(() => answering.update((m) => { const next = new Map(m); next.delete(ref); return next; }));
   }
-  const text = signal("");
+  // kept outside of the page: leaving it loses neither the words nor what could not be sent
+  const drafts = props.hub.drafts, text = computed(() => drafts.of(props.id)?.text ?? "");
+  const setText = (v: string) => drafts.set(props.id, v);
+  let left = false;
+  cleanup(() => { left = true; });
   // an answer still to come, looked at again when it would be overdue
   const clockTick = signal(0);
   const waitingFor = computed(() => { clockTick(); return awaitingAnswer(conversation(), Date.now(), props.id, heard(), props.hub.status()?.hub?.seen); });
@@ -3160,21 +3181,21 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   const waiting = (): TaskRow[] => (waitingFor() ? [{ key: "thinking", thinking: true }] : lost() && !lost()!.told ? [{ key: `unanswered:${lost()!.event.id}`, unanswered: true }] : []);
   /** Sends the message that could not be handled once more. Not an agreed step, which may have got through before it failed, and
    *  not one with files, which only the owner can attach again. */
-  const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length ? () => void deliver(e.text, [], false, true) : undefined; };
+  const again = () => { const e = lost()?.told && lost()!.event; return e && !e.act && !e.attachments?.length ? () => void deliver(e.text, [], false, againId(e.id), true) : undefined; };
+  /** Pressed again after a lost reply it counts once, as an answer does. */
+  const againId = (of: string) => { const text = `again ${of}`, id = answerIds.get(text) ?? `local:${crypto.randomUUID()}`; answerIds.set(text, id); return id; };
   const proposal = computed(() => openProposal(conversation(), props.id)?.id);
   let taskComposer: InputRef | undefined;
   const typedText = endsComposing(text, () => taskComposer);
   /** The box holds an agreed step: sent, it is done rather than discussed. */
-  const acting = signal(false);
+  const acting = computed(() => !!drafts.of(props.id)?.act);
   let wantsCaret = false;
   const confirmAct = (what: string) => {
-    text.set(what);
-    acting.set(true);
+    drafts.step(props.id, what);
     hint.set("");
     wantsCaret = true;
     taskComposer?.focus();
   };
-  effect(() => { if (!text().trim()) acting.set(false); });
   effect(() => {
     const d = discussing();
     if (d?.id !== props.id) return;
@@ -3188,22 +3209,21 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
   let taskCaret: { start: number; end: number } | null = null;
   const note = signal("");
   const hint = signal("");
-  let said = 0;
   // images pasted or dropped on the box go with the message, as in the main chat
-  const files = createAttachments();
+  const files = drafts.files(props.id);
   async function say() {
     const v = text().trim();
     const sent = files.list(), act = acting();
     if (!v && !sent.length) return;
-    text.set("");
+    const { id } = drafts.leaving(props.id, v, act, sent);
     files.note.set(null);
     files.list.set([]);
-    await deliver(v, sent, act);
+    setText(""); // after the files: what waited beside a step comes back with its own
+    await deliver(v, sent, act, id);
   }
   /** Says `v` here. `again`: not from the box, which keeps what is in it. */
-  async function deliver(v: string, sent: Attachment[], act: boolean, again = false) {
+  async function deliver(v: string, sent: Attachment[], act: boolean, id: string, again = false) {
     // reads as sent at once; only a failure brings the words back to the box, with the reason
-    const id = `local:${++said}`;
     saying.update((l) => [...l, { id, ts: sentAt(untracked(conversation)), from: "owner", kind: "owner", ref: props.id, thread: true, ...(act ? { act } : {}), text: v, ...(sent.length ? { attachments: sent.map((f) => f.preview) } : {}) }]);
     hint.set("");
     note.set("");
@@ -3211,13 +3231,10 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
     setTimeout(() => page?.scrollToEnd({ animated: !reduceMotion() }), 40);
     try {
       const now = untracked(() => t()?.state === "active" && atOnce());
-      await props.hub.send(v, props.id, sent, true, undefined, undefined, { ...(now ? { now } : {}), ...(act ? { act } : {}) });
+      await props.hub.send(v, props.id, sent, true, id, undefined, { ...(now ? { now } : {}), ...(act ? { act } : {}) });
     } catch (e) {
-      if (!again) {
-        text.update((now) => (now.trim() ? `${v}\n${now}` : v));
-        acting.set(act);
-        files.list.update((now) => [...sent, ...now]);
-      }
+      if (!again) drafts.giveBack(props.id, { id, text: v, act, files: sent });
+      if (left && !again) { const title = untracked(t)?.title ?? props.id; props.settings.toast.show(L(`Couldn’t send what you said about “${title}”. It is still in that task’s box.`, `你在「${title}」里说的话没发出去，还在那个任务的输入框里。`), "danger"); }
       note.set(String((e as Error)?.message ?? e));
     }
     saying.update((l) => l.filter((x) => x.id !== id));
@@ -3335,7 +3352,7 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
           <Text style={{ fontSize: textSize.note, color: colors.danger }}>{note()}</Text>
         </If>
         <If when={acting()}>
-          <ActHint onCancel={() => { acting.set(false); text.set(""); }} />
+          <ActHint onCancel={() => setText("")} />
         </If>
         <If when={hint() && !note()}>
           <Text style={{ fontSize: textSize.note, color: colors.muted }}>{hint()}</Text>
@@ -3389,10 +3406,10 @@ function TaskDetail(props: { hub: Hub; settings: Settings; id: string; wide: boo
             onSelectionChange={({ start, end }) => (taskCaret = { start, end })}
             multiline
             value={text()}
-            onChange={({ value }) => { typedText(value); text.set(value); }}
+            onChange={({ value }) => { typedText(value); setText(value); }}
             pasteBehavior="report"
             onPaste={(e) => files.paste(e, text(), taskCaret, (v, at) => {
-              text.set(v);
+              setText(v);
               taskCaret = { start: at, end: at };
               taskComposer?.setSelection(at);
             })}
@@ -5469,31 +5486,32 @@ function createSettings(hub: Hub) {
     if (!settingsHere(v)) throw new Error(L("The team’s settings are not here yet: no computer has reported them", "还没有团队的设置：没有电脑上报过"));
     return v;
   };
-  let loading = false;
-  const load = () => {
-    if (loading) return;
-    loading = true;
+  let loading: Promise<boolean> | null = null;
+  /** Whether what the server has now is shown. */
+  const load = (): Promise<boolean> => {
+    if (loading) return loading;
     error.set("");
     loadError.set("");
     const started = revision;
-    read()
+    return loading = read()
       .then((v) => {
-        if (started === revision && !saving()) {
-          const prev = confirmed;
-          confirmed = v;
-          try {
-            refresh();
-          } catch (e) {
-            confirmed = prev;
-            throw e;
-          }
+        if (started !== revision || saving()) return false;
+        const prev = confirmed;
+        confirmed = v;
+        try {
+          refresh();
+        } catch (e) {
+          confirmed = prev;
+          throw e;
         }
+        return true;
       })
       .catch((e) => {
         if (started === revision && !saving()) loadError.set(String((e as { message?: unknown })?.message ?? e));
+        return false;
       })
       .finally(() => {
-        loading = false;
+        loading = null;
       });
   };
   /** Whether it was saved. What a control was editing must stay in it until this says so. `said`: what the toast says instead of
@@ -9208,7 +9226,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   // An update restarts the app: what looks sent leaves first, and what is being typed comes back.
   async function restartToUpdate() {
     await Promise.allSettled(deliverHeld());
-    if (draft()) await Storage.setItem(KEYS.draft, draft());
+    const typed = [draft(), ...setAside.map((x) => x.text).reverse()].filter((x) => x.trim()).join("\n");
+    if (typed) await Storage.setItem(KEYS.draft, typed);
     await updates.install();
     await Storage.removeItem(KEYS.draft); // the install failed: this run still holds the draft
   }
@@ -9217,18 +9236,43 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     if (!untracked(draft)) draft.set(v);
     void Storage.removeItem(KEYS.draft);
   });
+  /** What was being written to somebody else when a message came back to the box by Undo, the latest last: here again once the box is empty. */
+  const setAside: { text: string; ref: string | null; note: string | null; files: Attachment[]; ask: Ask; on: string | null }[] = [];
+  effect(() => {
+    if (draft() || attachments().length) return;
+    queueMicrotask(() => { // not while a message is still leaving the box
+      if (untracked(draft) || untracked(attachments).length) return;
+      const x = setAside.pop();
+      if (!x) return;
+      draft.set(x.text);
+      replyNote.set(x.note);
+      replyTo.set(x.ref);
+      attachments.set(x.files);
+      ask.set(x.ask);
+      begunOn = x.on;
+    });
+  });
   function undo(id?: string) {
     const o = id ? outbox().find((x) => x.id === id) : [...outbox()].reverse().find((x) => x.state === "held");
     if (!o || !holds.has(o.id)) return false;
     if (untracked(statusId) === o.id) statusId.set(null);
     clearTimeout(holds.get(o.id));
     holds.delete(o.id);
+    unreadWords.delete(o.id);
     outbox.update((list) => list.filter((x) => x.id !== o.id));
     if (o.card) chosen.set(o.card.ref); // back on the page, wherever it stood in the queue
     if (!/^[DLP]-[A-Z]?\d{4} \S+$/.test(o.text) || o.ref || o.files.length) {
-      draft.set(o.text);
-      replyNote.set(null);
-      replyTo.set(o.ref);
+      if (speech() !== "off") stopDictation(true); // its next words would take the box over
+      // typed after it: stays, under it; but not where one of them is a reply, which the other words are no part of
+      if ((draft().trim() || attachments().length) && replyTo() !== o.ref) {
+        setAside.push({ text: draft(), ref: replyTo(), note: replyNote(), files: attachments(), ask: ask(), on: begunOn });
+        draft.set("");
+        attachments.set([]);
+        ask.set({});
+      }
+      const since = draft();
+      draft.set(since.trim() ? `${o.text}\n${since}` : o.text);
+      if (replyTo() !== o.ref) { replyNote.set(null); replyTo.set(o.ref); }
       attachments.update((a) => [...o.files, ...a]);
       if (o.ask) ask.set(o.ask);
       composer?.focus();
@@ -9238,6 +9282,7 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   async function deliver(id: string) {
     const o = outbox().find((x) => x.id === id);
     if (!o || o.state === "sending") return;
+    keepWords(id);
     const { text, ref, files, channel, ask: who, card } = o;
     // pressed on a card settled elsewhere meanwhile (another device, a withdrawal): nothing is left to answer
     const st = untracked(hub.status);
@@ -9278,12 +9323,32 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
   const cmdSel = signal(0);
   effect(() => { slash(); cmdSel.set(0); });
   const pickedCommand = () => commands()[Math.min(cmdSel(), commands().length - 1)];
-  effect(() => { if (slash() != null && !untracked(settings.view)) settings.load(); });
+  // read each time the list opens: a command changed on another device must not send its old words
+  const choosing = computed(() => slash() != null);
+  let commandsRead = Promise.resolve(true);
+  /** Messages made from a command whose words are still being read, with its name. */
+  const unreadWords = new Map<string, string>();
+  /** Such a message goes out as it is. */
+  const keepWords = (id: string) => {
+    const name = unreadWords.get(id);
+    if (unreadWords.delete(id)) settings.toast.show(L(`Couldn’t read the newest words of “/${name}” in time. It goes out with those this device has.`, `没来得及读到「/${name}」的最新内容，按这台设备上的内容发出。`), "danger");
+  };
+  effect(() => { if (choosing()) commandsRead = untracked(settings.load); });
   function runCommand(c: CommandItem) {
     draft.set("");
     inputHeight.set(28);
-    if (c.action === "update-fleet") void updateAllMachines(hub);
-    else if (c.text) void send(c.text, null);
+    if (c.action === "update-fleet") return void updateAllMachines(hub);
+    if (!c.text) return;
+    const id = `local:${crypto.randomUUID()}`;
+    send(c.text, null, id);
+    // sent before they were read: the message is still held here for Undo, and takes the words as they are now
+    unreadWords.set(id, c.name);
+    void commandsRead.then((read) => {
+      if (!read) return keepWords(id);
+      if (!unreadWords.delete(id)) return;
+      const now = savedCommands(untracked(settings.view)).find((x) => x.name === c.name)?.text;
+      if (now) outbox.update((l) => l.map((o) => (o.id === id && o.state === "held" ? { ...o, text: now } : o)));
+    });
   }
 
   /** The card on screen as the message was begun: a bare "B" is for that one, also when another came up before it was sent. */
@@ -10310,7 +10375,8 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
     onLoadPrs: hub.loadPrs,
     onLoadDetail: hub.loadPrDetail,
     hostSeen: () => hub.status()?.hub?.seen,
-    onSendToTask: (taskId, text, act) => hub.send(text, taskId, [], true, undefined, undefined, act ? { act } : {}).then(() => {}),
+    drafts: hub.drafts,
+    onSendToTask: (taskId, text, id, act) => hub.send(text, taskId, [], true, id, undefined, act ? { act } : {}).then(() => {}),
     pendingPrOps: hub.pendingPrOps,
     prOpSettled: hub.prOpSettled,
     onMarkPrOpPending: hub.markPrOpPending,

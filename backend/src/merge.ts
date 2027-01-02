@@ -4,6 +4,7 @@
 // merges pinned to the head SHA it checked. Repos not listed (e.g. longbridge/nsh) still need an owner decision.
 import type { PrLedgerEntry } from "../../src/state/prs";
 import type { Cfg } from "./core";
+import { onlyQueued } from "./merge-queue";
 
 export type PrState = {
   state: string;
@@ -124,6 +125,7 @@ export async function prMergeCmd(cfg: Cfg, ref: string, o: { repo?: string; meth
   if (o.dryRun) return `would merge ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method}): allowed`;
   const r = await gh(["pr", "merge", String(target.number), "-R", target.repo, `--${method}`, "--match-head-commit", pr!.headRefOid]);
   if (r.code !== 0) throw new Error(`gh pr merge ${label} failed: ${(r.err || r.out).trim()}`);
+  if (onlyQueued(r)) return `put ${label} in GitHub's merge queue at ${pr!.headRefOid.slice(0, 9)}: not merged yet, GitHub does it once the checks there pass`;
   return `merged ${label} at ${pr!.headRefOid.slice(0, 9)} (--${method})`;
 }
 

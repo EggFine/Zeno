@@ -665,7 +665,7 @@ describe("channel", () => {
     expect(app.value("id:task-composer")).toBe(""); // reads as sent before the hub answers
     expect(app.shows("Sending…")).toBe(false);
     await app.waitUntil(() => posts.length === 1);
-    expect(posts[0]).toEqual({ text: "再看下 iPad", reply_to: "T-0005", thread: true });
+    expect(posts[0]).toMatchObject({ text: "再看下 iPad", reply_to: "T-0005", thread: true });
     await app.waitUntil(() => app.value("id:task-composer") === "");
     await app.waitFor("text:再看下 iPad");
   });

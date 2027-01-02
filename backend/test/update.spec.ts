@@ -263,6 +263,33 @@ test("check now runs the OTA flow and says what it found", async () => {
   expect(await shell.updates.checkNow()).toBe("shell");
 });
 
+test("check now, pressed while the hourly check is still downloading, waits for what that one finds", async () => {
+  for (const arrives of [true, false]) {
+    const t = withPackages(pkg);
+    t.api.check = async () => null;
+    let end = () => {};
+    t.packages.download = () => new Promise<void>((ok, no) => { end = () => (arrives ? ok() : no(new Error("offline"))); });
+    const hourly = t.updates.check();
+    const said = t.updates.checkNow();
+    expect(await Promise.race([said, Bun.sleep(20).then(() => "still looking")])).toBe("still looking");
+    end();
+    await hourly;
+    expect(await said).toBe(arrives ? "ready" : "failed");
+  }
+});
+
+test("check now during the app's own download says that there is a newer app", async () => {
+  const t = withPackages(null);
+  t.api.check = async () => ({ ...update, shell: true });
+  await t.updates.check();
+  let end = () => {};
+  t.api.download = () => new Promise<void>((ok) => { end = ok; });
+  const installing = t.updates.installShell();
+  expect(await t.updates.checkNow()).toBe("shell");
+  end();
+  await installing;
+});
+
 test("a failed OTA restart is reported as failed, not hidden behind the shell", async () => {
   const t = withPackages(pkg);
   await t.updates.check();

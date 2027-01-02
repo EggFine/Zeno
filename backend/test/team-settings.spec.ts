@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { handleFiles, handleOwnerWrite, initFilesSchema } from "../cloud/src/files";
 import { needsApproval } from "../src/autonomy";
-import { agentName, isEnglish, loadConfig, memberNames, P } from "../src/core";
+import { agentName, isEnglish, loadConfig, memberNames, P, signed } from "../src/core";
 import { blockedCommands, memberPresets, routinesPatch, saveSettings, settingsView, workDirs, writeDataFile } from "../src/server";
 import { describeMember, formatProfile, memberId, memberLabel, memberSlug, parseProfile, withMemberFile } from "../../src/state/roles";
 import { formatEvery, parseEvery } from "../../src/state/schedule";
@@ -39,6 +39,21 @@ test("members are called what they do, or what the owner calls them; old senders
   put("agents/lead/profile.md", formatProfile({ ...parseProfile(LEAD), name: "阿总" }));
   expect(memberNames()).toEqual({ dev: "开发", lead: "阿总" });
   expect([memberSlug("Data analyst", []), memberSlug("数据分析", ["member-2"]), memberSlug("Lead", [])]).toEqual(["data-analyst", "member-3", "lead-2"]);
+});
+
+test("a member of the owner's own goes by the name it was given, also one the built-in members had before", () => {
+  for (const name of ["Atlas", "Echo", "Iris"]) {
+    const file = formatProfile({ title: name, name: "", about: "Reads the market news", body: "Read the news." });
+    const id = memberSlug(name, ["lead"]);
+    expect(memberLabel(`${id}@studio`, false, { [id]: describeMember(id, file, false).name })).toBe(name);
+    // one that was added before ids kept clear of these names
+    const old = name.toLowerCase();
+    put(`agents/${old}/profile.md`, file);
+    expect(memberLabel(`${old}@studio`, true, memberNames())).toBe(name);
+    expect(signed({ owner: { language: "en", signature: "{agent}" } } as any, { zeno: "Zeno", owner: "", agent: old })).toBe(name);
+  }
+  expect(memberSlug("Echo", ["echo-2"])).toBe("echo-3");
+  expect(memberLabel("Atlas@studio", false, { lead: "Ann" })).toBe("Releases"); // an old message of the built-in one
 });
 
 test("the app gets every routine with a member and a schedule, as text: the 1.0.0 apps fail on a missing one", () => {

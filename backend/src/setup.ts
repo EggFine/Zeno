@@ -262,6 +262,25 @@ function hostLoad(cfg: Cfg): string {
   } catch { return "under load"; }
 }
 
+/** Save the uncommitted edits (staged or not) at `dir` as a patch under `backupDir`, before a reset deletes them. Returns what
+ *  the journal says of it, empty when there were none. */
+async function saveEdits(dir: string, backupDir: string): Promise<string> {
+  const g = (...a: string[]) => $`git ${a}`.cwd(dir).quiet().nothrow();
+  const dirty = dirtyPaths((await g("status", "--porcelain", "--untracked-files=no")).stdout.toString());
+  if (!dirty.length) return "";
+  const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
+  const patch = join(backupDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${head.slice(0, 7)}.patch`);
+  try {
+    mkdirSync(backupDir, { recursive: true });
+    const diff = await g("diff", "--no-ext-diff", "--no-color", "--binary", "HEAD");
+    if (diff.exitCode !== 0) throw new Error("git diff failed");
+    // a reset that git refused is tried again, with the same edits there still: one patch of them is enough
+    const same = readdirSync(backupDir).filter((f) => f.endsWith(`-${head.slice(0, 7)}.patch`)).map((f) => join(backupDir, f)).find((f) => readFileSync(f).equals(diff.stdout));
+    if (!same) writeFileSync(patch, diff.stdout);
+    return `discarded local edits ${dirty.join(", ")} (saved to ${same ?? patch})`;
+  } catch { return `discarded local edits ${dirty.join(", ")} (could not save a patch)`; }
+}
+
 /** Move the checkout at `dir` to `target`, whatever is in the way. Uncommitted edits (staged or not) are saved as a
  *  patch under `backupDir`; commits that `target` lacks stay reachable on a `zeno/local-<sha>` branch; then
  *  `switchTo` (when set) is checked out and reset hard to `target`. `note` says what was set aside, empty when nothing. */
@@ -269,17 +288,8 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   const g = (...a: string[]) => $`git ${a}`.cwd(dir).quiet().nothrow();
   const notes: string[] = [];
   const head = (await g("rev-parse", "HEAD")).stdout.toString().trim();
-  const dirty = dirtyPaths((await g("status", "--porcelain", "--untracked-files=no")).stdout.toString());
-  if (dirty.length) {
-    const patch = join(backupDir, `${new Date().toISOString().replace(/[:.]/g, "-")}-${head.slice(0, 7)}.patch`);
-    try {
-      mkdirSync(backupDir, { recursive: true });
-      const diff = await g("diff", "--no-ext-diff", "--no-color", "--binary", "HEAD");
-      if (diff.exitCode !== 0) throw new Error("git diff failed");
-      writeFileSync(patch, diff.stdout);
-      notes.push(`discarded local edits ${dirty.join(", ")} (saved to ${patch})`);
-    } catch { notes.push(`discarded local edits ${dirty.join(", ")} (could not save a patch)`); }
-  }
+  const edits = await saveEdits(dir, backupDir);
+  if (edits) notes.push(edits);
   const branch = (await g("rev-parse", "--abbrev-ref", "HEAD")).stdout.toString().trim();
   if (switchTo && branch !== switchTo) {
     if (branch === "HEAD") {
@@ -308,6 +318,7 @@ export async function forceToUpstream(dir: string, switchTo: string | null, targ
   return { ok: true, note: notes.join("; "), from };
 }
 
+const DISCARDED = () => join(HOME_DIR, "update-discarded"); // machine-local: patches of the local edits an update had to remove
 const TESTING = () => join(HOME_DIR, "update-testing"); // machine-local: "<from> <to> <pid>", from before a release is put in place until its tests are over
 /** The release that is in place without having passed its tests, or the code that is being deployed (from = to); `busy`: another process
  *  is at it right now. */
@@ -362,17 +373,17 @@ export async function takeBackUntested(): Promise<boolean> {
   if (!head) return false;
   const say = async (line: string) => { try { const { loadConfig, hostName, journal } = await import("./core"); journal(hostName(loadConfig()), line); } catch {} };
   if (head === u.to || head === u.from) { // else somebody has moved it since
-    // on the old version still: it went down amid the switch, maybe before local edits were saved
-    const back = head === u.to ? await g("reset", "--hard", "-q", u.from).then((r) => ({ ok: r.exitCode === 0, error: r.stderr.toString().trim().slice(-300) }))
-      : await forceToUpstream(CODE, null, u.from, join(HOME_DIR, "update-discarded"));
-    if (!back.ok) { // the next look tries again
-      const line = `⏸ an interrupted self-update to ${u.to.slice(0, 7)} could not be taken back: ${back.error}`;
+    // edits made since, or, on the old version still, the ones it had not come to save when it went down amid the switch
+    const edits = await saveEdits(CODE, DISCARDED());
+    const back = await g("reset", "--hard", "-q", u.from);
+    if (back.exitCode !== 0) { // the next look tries again
+      const line = `⏸ an interrupted self-update to ${u.to.slice(0, 7)} could not be taken back: ${back.stderr.toString().trim().slice(-300)}`;
       if (updateBlocked(line)) await say(line);
       return false;
     }
     if (head === u.to) await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
     if (!updateRejected(u.to)) try { writeFileSync(REJECTED(), `${u.to} ${Date.now()} timeout`); } catch {}
-    await say(`↩️ self-update to ${u.to.slice(0, 7)} was interrupted before its tests were over: back on ${u.from.slice(0, 7)}`);
+    await say(`↩️ self-update to ${u.to.slice(0, 7)} was interrupted before its tests were over: back on ${u.from.slice(0, 7)}${edits && `; ${edits}`}`);
   }
   rmSync(TESTING(), { force: true });
   return head === u.to;
@@ -442,7 +453,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   // Updating always wins over local changes (owner, 2026-12-02): a hand edit or a medic fix left in the install
   // froze a host for days ("self-update blocked — local edits"). Save them first, then follow origin.
   if (!noteUntested((onOtherBranch && (await g("rev-parse", "--verify", "-q", "refs/heads/main")).stdout.toString().trim()) || head, up)) return selfUpdate(opts); // look again after that one
-  const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, join(HOME_DIR, "update-discarded"));
+  const forced = await forceToUpstream(CODE, onOtherBranch ? "main" : null, target, DISCARDED());
   if (!forced.ok) { // never test, report and restart on code that was not actually switched
     rmSync(TESTING(), { force: true });
     lastUpdateError ||= "refused";
@@ -475,6 +486,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
   try { unregisterAgent("self-update", suite); } catch {}
   if (deps.exitCode !== 0 || test.exitCode !== 0) {
     lastUpdateError ||= "refused";
+    const edits = await saveEdits(CODE, DISCARDED()); // made while the tests ran
     const back = await g("reset", "--hard", "-q", head); // roll back a bad release
     await $`bun install --frozen-lockfile`.cwd(CODE).quiet().nothrow();
     if (back.exitCode === 0) rmSync(TESTING(), { force: true }); // else takeBackUntested tries again
@@ -487,6 +499,7 @@ export async function selfUpdate(opts: { busy?: number; force?: boolean; deploy?
     console.error(`self-update to ${up.slice(0, 7)} failed tests → rolled back to ${head.slice(0, 7)}`);
     const { hostName, journal, loadConfig } = await import("./core");
     const cfg = loadConfig();
+    if (edits) try { journal(hostName(cfg), `♻️ self-update ${up.slice(0, 7)} → ${head.slice(0, 7)} (taken back) ${edits}`); } catch {}
     if (kind === "timeout") {
       // Nothing for the medic to fix: the same suite passed CI, and the timeouts measure this host, not the code
       // (2026-12-02: a Mac with 600 MB of swap left took 20 min over the budget simulation's 2; each attempt woke
