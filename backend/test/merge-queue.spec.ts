@@ -355,6 +355,29 @@ describe("a merge the owner asked for", () => {
       expect(getPrSnapshot().items[0]!.ledgerRounds!.map((r) => r.round)).toEqual([8, 7, 6, 5, 4, 1]);
       expect(await held({ ledgerSeen: "" })).toBe(false);
     });
+
+    test("sent back and approved on the same commit after the press: bringing the branch up to date does not undo the approval", async () => {
+      const both = round(1, "❌ Request Changes") + round(2, "✅ Approve"), heads = [HEAD, NEXT, "c".repeat(40)];
+      pushed = "base-only";
+      // approved before the next look at it, or between two looks; and the base branch is merged in twice
+      for (const looks of [false, true]) {
+        rmSync(file, { force: true });
+        await refreshPrSnapshot(followed, { force: true });
+        live.headRefOid = HEAD; live.mergeable = "MERGEABLE"; merges = [];
+        putMergeEntry({ id: ID, repo: REPO, number: 1, headSha: HEAD, method: "squash", requestedAt: ago(60), ledgerSeen: "", baseRef: "main", oldTitle: "Fix it", state: "waiting", note: "", nextAt: 0, tries: 0, errors: 0, rounds: 0 });
+        writeFileSync(file, both);
+        const gh = { code: 1, out: "", err: "X Pull request is not mergeable: the base branch policy prohibits the merge." };
+        setPrRunners({ git: fakeGit, gh: async (args) => args[1] === "merge" ? (merges.push(args), merges.length > 2 ? { code: 0, out: "", err: "" } : gh) : { code: 0, err: "", out: JSON.stringify({ title: "Fix it", ...live }) } });
+        for (const head of looks ? heads : heads.slice(1).concat(heads[2]!)) { live.headRefOid = head; await runMergeQueue(cfg, {}, LATER()); }
+        expect([merges.length, mergeEntries()]).toEqual([3, []]);
+      }
+      // sent back again, on the new commit
+      putMergeEntry({ id: ID, repo: REPO, number: 1, headSha: HEAD, method: "squash", requestedAt: ago(60), ledgerSeen: "", baseRef: "main", oldTitle: "Fix it", state: "waiting", note: "", nextAt: 0, tries: 0, errors: 0, rounds: 0 });
+      live.headRefOid = NEXT;
+      writeFileSync(file, both + round(3, "❌ Request Changes", NEXT));
+      await runMergeQueue(cfg, {}, LATER());
+      expect(mergeEntry(ID)?.state).toBe("held");
+    });
   });
 
   test("a Request Changes in the review ledger after the press stops it: the owner's own PRs have it nowhere else", async () => {

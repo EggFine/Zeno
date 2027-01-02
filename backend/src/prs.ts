@@ -1536,11 +1536,12 @@ function ledgerSeenBy(id: string, { ledgerSeen, seenAt }: PrSeen): string {
   const listed = !pr || [pr.ledger, ...(pr.ledgerRounds ?? [])].some((e) => prLedgerRejection(e) === last);
   return listed && (seen === undefined || seen === prLedgerRejection(entry)) ? last : seen ?? "";
 }
-/** Names the last Request Changes in the ledger while one stands against merging `head`, by the rule that agents' merges go by;
- *  "" otherwise. The only place such a review shows on the owner's own PRs, where GitHub refuses a formal one. */
-function ledgerRejection(repo: string, number: number, head: string): string {
-  const { sentBack, lastSentBack } = parseReviewLedger(readLedgerFile(repo, number) ?? "", head);
-  return sentBack ? prLedgerRejection(lastSentBack) : "";
+/** The last Request Changes in the ledger by name, "" without one, and whether one stands against merging: by the rule that
+ *  agents' merges go by, and for each of `heads`. The only place such a review shows on the owner's own PRs, where GitHub
+ *  refuses a formal one. */
+function ledgerRejection(repo: string, number: number, heads: string[]): { last: string; stands: boolean } {
+  const ledger = readLedgerFile(repo, number) ?? "", at = heads.map((head) => parseReviewLedger(ledger, head));
+  return { last: prLedgerRejection(at[0]!.lastSentBack), stands: at.every((x) => x.sentBack) };
 }
 /** The Request Changes in the ledger that keeps an agent from merging `head`. The owner's own merge goes by `ledgerRejection`. */
 export const ledgerSentBack = (repo: string, number: number, head: string): PrLedgerEntry | undefined => parseReviewLedger(readLedgerFile(repo, number) ?? "", head).sentBack;
@@ -1765,13 +1766,20 @@ async function tryMerge(cfg: Cfg, id: string, hooks: { onNotice?: (text: string)
   if (entry.baseRef !== baseRef) {
     return hold(entry, L(`The PR now goes into ${baseRef}, not ${entry.baseRef}. Look at it, then merge again.`, `该 PR 的目标分支从 ${entry.baseRef} 改成了 ${baseRef}，请看过后再点一次合并。`), hooks);
   }
-  const ledger = ledgerRejection(repo, number, live.headRefOid);
+  // A ✅ for the commit that the owner approved counts as well: what came on top of that one is looked at below.
+  const ledger = ledgerRejection(repo, number, [live.headRefOid, entry.headSha]);
   const owner = String(cfg.owner?.github ?? "").trim().toLowerCase(); // who has seen their own review, in whatever list
   const since = (login: string) => (owner && login.toLowerCase() === owner ? entry.requestedAt : entry.seenAt ?? entry.requestedAt);
-  if (rejectedAfter(live.reviews ?? [], since) || (ledger && ledger !== entry.ledgerSeen)) {
+  if (rejectedAfter(live.reviews ?? [], since) || (ledger.stands && ledger.last !== entry.ledgerSeen)) {
     // the list shows it then, and a press of Merge in that one goes over it
     if (snapshot.items.some((x) => x.id === id)) void refreshPrSnapshot(cfg, { force: true, repo }).catch(() => {});
     return hold(entry, L("A review requested changes that you had not seen when you pressed Merge. Look at it, then merge again.", "有评审要求修改，你点合并时还没看到，请看过后再点一次合并。"), hooks);
+  }
+
+  if (ledger.last && ledger.last !== entry.ledgerSeen) { // answered: also once the base branch is merged in, which nobody reviews again
+    const next = advance(entry, { ledgerSeen: ledger.last });
+    if (!next) return superseded(id);
+    entry = next;
   }
 
   // Is this still the PR the owner approved?
