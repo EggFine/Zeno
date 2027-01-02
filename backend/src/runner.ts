@@ -285,8 +285,8 @@ function rosterLine(): string {
  *  `workDirs` is the owner's `[resources].work_dirs`: wherever they keep their repos, not only the default `~/work`. */
 export function codexWritableDirs(home = homedir(), workDirs: string[] = [], root = ROOT): string[] {
   const configured = workDirs.map((d) => d.replace(/^~/, home));
-  // created here: a machine that never listened has neither, and a sandboxed run cannot create them itself
-  for (const d of [slackDir(), discordDir(), join(root, "..", "outbox")]) try { mkdirSync(d, { recursive: true }); } catch {}
+  // created here: a machine that never listened, or never said a word, has none of them, and a sandboxed run cannot create them itself
+  for (const d of [slackDir(), discordDir(), join(root, "..", "feed"), join(root, "..", "outbox")]) try { mkdirSync(d, { recursive: true }); } catch {}
   const dirs = [join(home, "work"), join(home, ".zeno", "work"), join(home, ".agent-hub", "work"), root, join(root, "..", "feed"), join(root, "..", "outbox"), join(home, ".cargo"),
     slackDir(), discordDir(), // `zeno slack|discord reply` records what it sent there
     ...configured];

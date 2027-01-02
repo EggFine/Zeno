@@ -30,10 +30,9 @@ test("codex can write the hub's feed, where `zeno notify` appends, and the outbo
   const home = tmp("zeno-home-");
   const root = join(home, "data");
   mkdirSync(root);
-  mkdirSync(join(home, "feed")); // server.ts keeps it next to the data dir, not inside it
   const dirs = codexWritableDirs(home, [], root);
-  expect(dirs).toContain(join(home, "feed"));
-  expect(dirs).toContain(join(home, "outbox")); // made here: a sandboxed run cannot make it
+  // next to the data dir, not inside it; made here, as a sandboxed run cannot make them
+  for (const d of ["feed", "outbox"]) expect(dirs).toContain(realpathSync(join(home, d)));
   expect(dirs).toContain(root);
 });
 

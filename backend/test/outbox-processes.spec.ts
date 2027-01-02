@@ -169,6 +169,22 @@ test("a command that may not write where messages wait, as in a sandbox set up b
   expect([await command.finish(), got]).toEqual([true, ["one", "two"]]);
 });
 
+test("a command that can write nothing down but is the one that sends ends after its message, not before", async () => {
+  quiet();
+  const got: string[] = [];
+  const p = pair(async (e) => { await Bun.sleep(30); got.push(e.text); return { ok: true, status: 200, data: {} }; });
+  writeFileSync(join(p.home, "drop"), ""); mkdirSync(join(p.home, "box.json.tmp"));
+  const command = p.open(false);
+  command.push(p.event("one"));
+  expect([await command.finish(), got]).toEqual([true, ["one"]]);
+});
+
+test("a message goes up when the feed cannot be written, as in a sandbox from before its folder was", async () => {
+  const h = hub(), c = computer(h.url, "laptop");
+  writeFileSync(join(c.home, "feed"), ""); // no folder can be made there
+  expect([await c.zeno("notify", "one"), h.texts()]).toEqual([0, ["one"]]);
+});
+
 test("a command does not wait for ever, and what it could not send is there for the next one", async () => {
   quiet();
   let answer!: (a: Answer) => void, got: string[] = [], hangs = true;

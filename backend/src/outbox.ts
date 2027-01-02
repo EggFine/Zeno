@@ -237,6 +237,7 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { file: str
     if (!o.stays) return once();
     const to = sender();
     if (to) { takeOver(to); await to.flush(); }
+    await alone?.flush();
   };
   return {
     push(event: Event) {
@@ -248,13 +249,13 @@ export function sharedOutbox(o: Parameters<typeof createOutbox>[0] & { file: str
       else (sender() ?? (alone ??= createOutbox({ ...o, file: undefined }))).push(event);
     },
     flush,
-    wake() { box?.wake(); },
+    wake() { box?.wake(); alone?.wake(); },
     /** The command ends: what has not gone up within `ms` stays on disk for the next one that sends. One that said nothing does not wait
      *  for what others left. False when a request is still under way. */
     async finish(ms = 5_000): Promise<boolean> {
       if (!said) { box?.stop(); return !running; }
       let t: ReturnType<typeof setTimeout> | undefined;
-      const done = await Promise.race([Promise.all([flush(), alone?.flush()]).then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => { box?.stop(); alone?.stop(); r(false); }, ms); })]);
+      const done = await Promise.race([Promise.all([flush(), box?.flush(), alone?.flush()]).then(() => true), new Promise<boolean>((r) => { t = setTimeout(() => { box?.stop(); alone?.stop(); r(false); }, ms); })]);
       clearTimeout(t);
       return done;
     },

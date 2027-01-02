@@ -147,12 +147,18 @@ let mirror: ((e: Event) => void) | null = null; // this machine's outbox (cloud.
 export const setMirror = (fn: (e: Event) => void) => { mirror = fn; };
 
 export function appendEvent(e: Omit<Event, "id" | "ts"> & Partial<Pick<Event, "id" | "ts">>, opts: { mirror?: boolean } = {}): Event {
-  mkdirSync(FEED_DIR, { recursive: true });
   const ev: Event = { id: crypto.randomUUID(), ts: new Date().toISOString(), ...e };
   // results and cards of work started in a channel are not tagged with it: they show in the main chat, and the
   // channel's digest picks them up through its task refs (the owner reads conclusions in the main chat, 2026-11-26)
-  if (opts.mirror !== false) mirror?.(ev);
-  appendFileSync(join(FEED_DIR, `${today()}.jsonl`), JSON.stringify(ev) + "\n");
+  const up = opts.mirror !== false && !!mirror;
+  if (up) mirror!(ev);
+  try {
+    mkdirSync(FEED_DIR, { recursive: true });
+    appendFileSync(join(FEED_DIR, `${today()}.jsonl`), JSON.stringify(ev) + "\n");
+  } catch (err) {
+    if (!up) throw err;
+    console.error(`feed: ${err}`); // the disk is full, or a sandbox from before this folder was: the owner gets it all the same
+  }
   for (const ws of sockets) ws.send(JSON.stringify(ev));
   return ev;
 }
