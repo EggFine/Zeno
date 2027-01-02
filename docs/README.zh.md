@@ -26,10 +26,12 @@
 
 <br>
 
-<a href="https://devnav.dev/tools/zeno/"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://devnav.dev/badge/featured-on-devnav-dark.svg">
-  <img src="https://devnav.dev/badge/featured-on-devnav.svg" alt="已收录于 DevNav，一个人工审核的开发者工具目录" width="195" height="48">
-</picture></a>
+<a href="https://devnav.dev/tools/zeno/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://devnav.dev/badge/featured-on-devnav-dark.svg">
+    <img src="https://devnav.dev/badge/featured-on-devnav.svg" alt="已收录于 DevNav，一个人工审核的开发者工具目录" width="195" height="48">
+  </picture>
+</a>
 
 </div>
 

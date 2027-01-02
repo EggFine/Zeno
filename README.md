@@ -26,10 +26,12 @@ Zeno takes your to-do list to zero: agents on your own computers do the work, an
 
 <br>
 
-<a href="https://devnav.dev/tools/zeno/"><picture>
-  <source media="(prefers-color-scheme: dark)" srcset="https://devnav.dev/badge/featured-on-devnav-dark.svg">
-  <img src="https://devnav.dev/badge/featured-on-devnav.svg" alt="Featured on DevNav, a directory of developer tools reviewed by a person" width="195" height="48">
-</picture></a>
+<a href="https://devnav.dev/tools/zeno/">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://devnav.dev/badge/featured-on-devnav-dark.svg">
+    <img src="https://devnav.dev/badge/featured-on-devnav.svg" alt="Featured on DevNav, a directory of developer tools reviewed by a person" width="195" height="48">
+  </picture>
+</a>
 
 </div>
 
