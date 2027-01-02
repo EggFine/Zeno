@@ -2103,7 +2103,8 @@ function choseText(o: Outgoing, e?: HubEvent, bare = false): string {
   if (choice === IGNORE) return L("Left to the team", "交给团队定");
   const words = e && choicesOf(e).some((c) => c === choice) && /^[A-Z]$/i.test(choice) ? optionText(e, choice).replace(new RegExp(`^\\s*${choice}\\s*[:：.、)]?\\s*`, "i"), "") : "", name = unmarked(nameOf(words).name || words); // one line: its name, where it has one
   if (words && words !== choice) return bare ? name : L(`Chose “${name}”`, `已选 ${name}`);
-  return answerText(`${ref} ${choice}`);
+  const said = answerText(`${ref} ${choice}`);
+  return bare || !ref.startsWith("P-") ? said : L(`Chose “${said}”`, `已选 ${said}`);
 }
 
 function answerText(t: string): string {
@@ -2131,7 +2132,7 @@ function MsgMenu(props: MsgActs & { children: JSX.Element }) {
         <MenuRow testID={`copy-${props.id}`} icon="copy" label={L("Copy", "复制")} onSelect={() => void Clipboard.writeText(props.text.trim()).catch(() => {})} />
         <If when={props.onReply}><MenuRow testID={`reply-${props.id}`} icon="reply" label={L("Reply", "回复")} onSelect={() => props.onReply?.()} /></If>
         <If when={props.onDiscuss}><MenuRow testID={`discuss-${props.id}`} icon="chat" label={L("Discuss in its task", "在任务里讨论")} onSelect={() => props.onDiscuss?.()} /></If>
-        <If when={props.onToggleRead}><MenuRow testID={`toggle-read-${props.id}`} icon="check" label={props.unread?.() ? L("Mark as read", "标为已读") : L("Mark as unread", "标为未读")} onSelect={() => props.onToggleRead?.()} /></If>
+        <If when={props.onToggleRead}><MenuRow testID={`toggle-read-${props.id}`} icon={props.unread?.() ? "check" : "unread"} label={props.unread?.() ? L("Mark as read", "标为已读") : L("Mark as unread", "标为未读")} onSelect={() => props.onToggleRead?.()} /></If>
       </MenuPanel>
     </ContextMenu>
   );
@@ -9999,9 +10000,9 @@ function Chat(props: { hub: Hub; openRef?: string | null; onConnection: () => vo
                     if ("unread" in row) {
                       return (
                         <View testID="unread" style={{ flexDirection: "row", alignItems: "center", gap: 12, marginTop: 16, marginBottom: 4 }}>
-                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
-                          <Text style={{ fontSize: textSize.small, fontWeight: "500", color: alpha(colors.danger, 0.8) }}>{L("New messages", "以下为新消息")}</Text>
-                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.danger, 0.14) }} />
+                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.text, 0.3) }} />
+                          <Text testID="unread-label" style={{ fontSize: textSize.small, fontWeight: "600", color: colors.text }}>{L("New messages", "以下为新消息")}</Text>
+                          <View style={{ flex: 1, height: 1, backgroundColor: alpha(colors.text, 0.3) }} />
                         </View>
                       );
                     }
