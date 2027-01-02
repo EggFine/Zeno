@@ -16,7 +16,7 @@
 
 - Machines never accept inbound connections; they call the Worker.
 - Shared state is a set of files. Each machine keeps a local mirror (`DATA`) so agents read and write plain Markdown; `backend/src/sync.ts` syncs it with the Worker (`backend/cloud/src/files.ts`).
-- Commits are compare-and-swap per path (`base_version`). A 409 means another host won; task claims rely on this, so exactly one host claims a task.
+- Commits are compare-and-swap per path (`base_version`). A 409 means another host won; task claims rely on this, so exactly one host claims a task. When two hosts moved the same task, or one moved it while the other wrote on it, the second one makes one file of both before it commits (`backend/src/task-copies.ts`): the later state stays, with the owner's words.
 - Every file version is kept in `history` (90 days / 20k rows, latest per path always kept; past 500 MB only that latest version, and none for `reports/`) and can be reverted — this is how self-evolution edits are audited and undone.
 - The primary mirrors chat events to the Worker and long-polls its inbox (`GET /api/host/inbox?wait=25`: the Worker holds the request until something arrives) for the owner's messages, settings and MCP writes (`backend/src/cloud.ts`).
 - Every machine sends its own chat events through an outbox on disk (`backend/src/outbox.ts`). A `zeno` command leaves its event in `feed/outbox/`; the process that holds `cloud-outbox.lock` (the daemon, or the command itself when none runs) sends what waits, in order, and the Worker knows an event by its id. Nothing is requested while nothing waits.

@@ -1384,7 +1384,7 @@ export async function tick(cfg: Cfg, background = false, holdMs = checksHoldMs(b
     try { writeRules(); } catch (e) { console.error(`rules.md: ${e}`); }
     heartbeat(cfg, running, sample(cfg));
     warnClockSkew(host);
-    await noticeStops(host);
+    await noticeStops(host, primary);
     const back = takeBack(host);
     if (primary) {
       runRoutines(cfg, host, primary);
@@ -1616,13 +1616,18 @@ async function foreground(cfg: Cfg) {
 }
 
 /** What the owner asked of a task running here, written on the primary and read with this machine's own pull. */
-async function noticeStops(host: string) {
+async function noticeStops(host: string, primary: boolean) {
   for (const id of runningIds) {
     const f = P("tasks", "active", `${id}.md`);
     const { stop, claimed_by } = existsSync(f) ? readDoc(f).meta : ({} as Record<string, string>);
     if (!stop || claimed_by !== host || stopped.has(id) || cancelled.has(id)) continue;
     if (stop === "cancel" || stop === "finish") void closeTask(host, id, stop === "finish"); // it takes the lock itself: after this section
     else stopRun(id);
+  }
+  // it had left its run just before they asked (sync.ts joinTask): nothing runs that could take it up
+  if (primary) for (const d of ["inbox", "waiting", "blocked"]) for (const p of list(P("tasks", d), /^T-.*\.md$/)) {
+    const { id, stop } = readDoc(p).meta;
+    if (id && (stop === "cancel" || stop === "finish")) void closeTask(host, id, stop === "finish");
   }
 }
 

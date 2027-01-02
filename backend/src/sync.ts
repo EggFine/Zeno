@@ -16,6 +16,7 @@ import { hostname, uptime } from "node:os";
 import { machineName } from "./machine";
 import { LAZY_PUSH_MS, PULL_MIN_MS, latestOnly } from "../cloud/src/budget";
 import { isDamaged, nulCount, writeFileDurable } from "./integrity";
+import { type Copy, TASK_DIRS, joinCopies } from "./task-copies";
 
 export const MAX_FILE = 1_500_000;
 
@@ -356,13 +357,13 @@ function mergeTail(rel: string, base: Uint8Array | null, l: string, r: string): 
 /** `by`: who stored this version (a machine's name, or "owner"); missing from a Worker that is not updated yet. */
 type Remote = { path: string; version: number; hash: string | null; deleted: boolean; content: string | null; by?: string | null };
 
-/** Apply one remote row. Returns "lost" when a local edit was overwritten. */
-function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
+/** Apply one remote row. Returns "lost" when a local edit was overwritten, "own" for a commit of this machine coming back. */
+function applyRemote(st: State, f: Remote): "ok" | "own" | "merged" | "lost" {
   if (ignored(f.path) || f.path.includes("..")) return "ok";
   const abs = join(D(), f.path);
   const e = st.files[f.path];
-  if (e && e.v >= f.version) return "ok"; // our own commit echoing back (local may have moved on since)
-  if (f.deleted && st.gone?.[f.path] === f.version) return "ok"; // so does our own deletion, and the path may be in use again
+  if (e && e.v >= f.version) return "own"; // our own commit echoing back (local may have moved on since)
+  if (f.deleted && st.gone?.[f.path] === f.version) return "own"; // so does our own deletion, and the path may be in use again
   const sent = f.by === undefined ? undefined : st.sent?.[f.path]; // not known whose it is: the remote version wins
   if (st.sent) delete st.sent[f.path]; // from here on the Worker's version is known
   const local = readLocal(f.path);
@@ -381,7 +382,7 @@ function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
   if (f.by === me() && sent?.includes(rh) && lh !== rh && !(local && isDamaged(f.path, local))) {
     setBase(f.path, remote);
     if (remote) st.files[f.path] = { v: f.version, h: f.hash ?? hash(remote), m: -1, s: -1 }; else delete st.files[f.path];
-    return "ok";
+    return "own";
   }
   const modified = lh !== (e?.h ?? null);
   let outcome: "ok" | "merged" | "lost" = "ok";
@@ -398,17 +399,56 @@ function applyRemote(st: State, f: Remote): "ok" | "merged" | "lost" {
   return outcome;
 }
 
+// ------------------------------------------------------------------ a task that two machines moved
+const TASK = new RegExp(`^tasks/(?:${TASK_DIRS.join("|")})/(T-[^/]+)\\.md$`);
+const taskPath = (dir: string, id: string) => `tasks/${dir}/${id}.md`;
+type Mine = { base?: Copy; ours: Copy };
+/** What this machine has made of a task and not sent yet, and the version it started from. Undefined when there is nothing, or when the
+ *  task lies in more than one place already (being moved by another process at this moment, or doubled by an older release). */
+function mineOf(st: State, id: string): Mine | undefined {
+  const base: Copy[] = [], ours: Copy[] = [];
+  for (const dir of TASK_DIRS) {
+    const p = taskPath(dir, id), e = st.files[p], local = readLocal(p);
+    if (e) base.push({ dir, text: text(getBase(p)) ?? "" });
+    if (local && hash(local) !== e?.h && !isDamaged(p, local)) ours.push({ dir, text: text(local) ?? "" });
+  }
+  return ours.length === 1 && base.length <= 1 ? { base: base[0], ours: ours[0]! } : undefined;
+}
+/** After a pull: where another machine changed the same task, leave one file of the two. It goes up with the next commit, which names
+ *  the version it replaces, so a third machine cannot come in between. True when something of ours is in it. */
+function joinTask(st: State, id: string, { base, ours }: Mine): boolean {
+  const live = TASK_DIRS.filter((dir) => st.files[taskPath(dir, id)]);
+  if (live.length !== 1) return false; // gone there: ours is the only one
+  const at = taskPath(live[0]!, id), theirs = { dir: live[0]!, text: text(readLocal(at)) ?? "" };
+  const one = joinCopies(base, ours, theirs);
+  if (!one) return false;
+  const to = taskPath(one.dir, id);
+  if (one !== theirs) { writeAtomic(join(D(), to), new TextEncoder().encode(one.text)); st.files[at]!.m = -1; }
+  for (const p of [at, taskPath(ours.dir, id)]) if (p !== to) rmFile(join(D(), p));
+  return one !== theirs;
+}
+
 /** Progress after each page of a pull: files and (decoded) bytes received so far. */
 export type PullProgress = (files: number, bytes: number) => void;
 
 async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<{ ok: boolean; lost: Set<string>; seen: Set<string> }> {
-  const lost = new Set<string>(), seen = new Set<string>();
+  const lost = new Set<string>(), seen = new Set<string>(), mine = new Map<string, Mine | undefined>();
+  const joinTasks = () => {
+    for (const [id, m] of mine) if (m && joinTask(st, id, m)) for (const dir of TASK_DIRS) lost.delete(taskPath(dir, id)); // not lost: to be sent
+    if (mine.size) saveState(st);
+  };
   let files = 0, bytes = 0;
   for (let page = 0; page < 10_000; page++) {
     const r = await t(`/api/files/changes?since=${st.rev}`);
-    if (!r || r.status !== 200) { if (r) console.error(`sync: pull failed ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`); return { ok: false, lost, seen }; }
-    if (!Array.isArray(r.json?.files) || typeof r.json.rev !== "number") { console.error(`sync: pull got a malformed reply ${JSON.stringify(r.json).slice(0, 200)}`); return { ok: false, lost, seen }; }
-    for (const f of r.json.files as Remote[]) { seen.add(f.path); if (applyRemote(st, f) === "lost") lost.add(f.path); }
+    if (!r || r.status !== 200) { if (r) console.error(`sync: pull failed ${r.status} ${JSON.stringify(r.json).slice(0, 200)}`); joinTasks(); return { ok: false, lost, seen }; }
+    if (!Array.isArray(r.json?.files) || typeof r.json.rev !== "number") { console.error(`sync: pull got a malformed reply ${JSON.stringify(r.json).slice(0, 200)}`); joinTasks(); return { ok: false, lost, seen }; }
+    for (const f of r.json.files as Remote[]) {
+      seen.add(f.path);
+      const id = TASK.exec(f.path)?.[1], before = id && !mine.has(id) ? mineOf(st, id) : undefined;
+      const r = applyRemote(st, f);
+      if (r === "lost") lost.add(f.path);
+      if (id && r !== "own" && !mine.has(id)) mine.set(id, before);
+    }
     st.rev = r.json.rev;
     saveState(st);
     if (progress) {
@@ -418,6 +458,7 @@ async function _pull(st: State, t: Transport, progress?: PullProgress): Promise<
     }
     if (!r.json.more) break;
   }
+  joinTasks();
   if (st.sent || st.gone) { delete st.sent; delete st.gone; saveState(st); } // whatever was stored of ours has come by
   return { ok: true, lost, seen };
 }
@@ -449,7 +490,8 @@ async function rebase(st: State, t: Transport): Promise<boolean> {
       const remote = unb64(f.content), local = readLocal(f.path);
       setBase(f.path, remote);
       if (!local) {
-        if (st.files[f.path]) { next.files[f.path] = { v: f.version, h: f.hash ?? hash(remote), m: -1, s: -1 }; continue; } // we deleted it since
+        const id = TASK.exec(f.path)?.[1];
+        if (st.files[f.path] || (id && TASK_DIRS.some((dir) => st.files[taskPath(dir, id)]))) { next.files[f.path] = { v: f.version, h: f.hash ?? hash(remote), m: -1, s: -1 }; continue; } // we deleted or moved it since
         writeAtomic(join(D(), f.path), remote);
         next.files[f.path] = { v: f.version, h: f.hash ?? hash(remote), ...stamp(f.path) };
         continue;

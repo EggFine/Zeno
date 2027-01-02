@@ -47,6 +47,26 @@ test("a claim lost to a host that already moved the task on starts nothing and q
   }
 });
 
+test("a claim of a task that was cancelled a moment before starts nothing, and the task stays cancelled", async () => {
+  sync.setSyncData(DATA, HOME_DIR);
+  mkdirSync(P("tasks", "inbox"), { recursive: true });
+  const src = P("tasks", "inbox", "T-9305.md"), text = "---\nid: T-9305\ntitle: queued\n---\nbody\n";
+  const t = await sync.fakeTransport(":memory:");
+  sync.setTransport(t);
+  try {
+    writeFileSync(src, text);
+    expect(await sync.commitPush("queue", { force: true })).toBe(true);
+    const content = Buffer.from(text.replace("title", "cancelled: 2027-01-01T09:00:00Z\ntitle")).toString("base64");
+    expect((await t("/api/files/commit", { method: "POST", body: { msg: "cancel", changes: [{ path: "tasks/inbox/T-9305.md", base_version: 1, deleted: true }, { path: "tasks/rejected/T-9305.md", base_version: 0, content }] } }))!.status).toBe(200);
+    expect(await claim(src, "h1")).toBeNull();
+    expect(["inbox", "active", "rejected"].map((d) => existsSync(P("tasks", d, "T-9305.md")))).toEqual([false, false, true]);
+  } finally {
+    sync.setTransport(null);
+    rmSync(P("tasks", "rejected", "T-9305.md"), { force: true });
+    sync.resetSyncState();
+  }
+});
+
 test("an offline claim puts the task back at once, also while another process holds the sync lock", async () => {
   sync.setSyncData(DATA, HOME_DIR);
   mkdirSync(P("tasks", "inbox"), { recursive: true });

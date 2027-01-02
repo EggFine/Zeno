@@ -8,6 +8,7 @@ import { machineName } from "./machine";
 import { simulatorFault, simulatorFaultSince } from "./simulator";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import * as sync from "./sync";
+import { docText } from "./task-copies";
 import { damagedMemory, isDamaged, recoverMemory, snapshotMemory } from "./integrity";
 import { BUILTIN_ROUTINES } from "./builtin-routines";
 import type { Stall } from "../../src/state/queue";
@@ -195,9 +196,7 @@ export const asText = (v: unknown): string =>
 
 export function writeDoc(path: string, meta: Record<string, string | undefined>, body: string) {
   mkdirSync(dirname(path), { recursive: true });
-  const head = Object.entries(meta).filter(([, v]) => v !== undefined)
-    .map(([k, v]) => `${k}: ${String(v).replace(/\n/g, " ")}`).join("\n");
-  writeFileSync(path, `---\n${head}\n---\n${asText(body).trimEnd()}\n`);
+  writeFileSync(path, docText(meta, asText(body)));
 }
 
 export const list = (dir: string, re = /\.md$/) =>
